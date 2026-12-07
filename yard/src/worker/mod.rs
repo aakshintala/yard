@@ -1272,6 +1272,7 @@ impl Worker {
             | Message::ToolsOf { .. }
             | Message::Result { .. }
             | Message::Tokens { .. }
+            | Message::EndDelegated { .. }
             | Message::Fetch { .. }
             | Message::Cancel { .. }
             | Message::Git { .. }) => self.forward(link, call),

@@ -102,11 +102,15 @@ pub struct CostDay {
     pub tokens: Option<i64>,
     /// The jobs those activations delegated (section 3, "An activation
     /// delegates"), their input plus output tokens, and how many gave no
-    /// usage. `delegated_tokens` is `None` when any gave none, or when no
-    /// activation of the day recorded its delegated jobs.
+    /// usage. `delegated_tokens` is `None` when any gave none, when any
+    /// activation of the day recorded no delegated jobs at all
+    /// (`delegated_unrecorded`: it ended before the migration, or its runner
+    /// could not list them), or when no activation of the day did: a sum of
+    /// the known rows is never shown as the day's whole.
     pub delegated_jobs: i64,
     pub delegated_tokens: Option<i64>,
     pub delegated_missing: i64,
+    pub delegated_unrecorded: i64,
     pub tokens_in: Option<i64>,
     pub cache_read: Option<i64>,
     pub cache_write: Option<i64>,
@@ -390,6 +394,7 @@ impl Store {
                     delegated_jobs: 0,
                     delegated_tokens: None,
                     delegated_missing: 0,
+                    delegated_unrecorded: 0,
                     tokens_in: None,
                     cache_read: None,
                     cache_write: None,
@@ -414,7 +419,8 @@ impl Store {
             "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, count(*),
                     SUM(a.tokens_in), SUM(a.cache_read), SUM(a.cache_write), SUM(a.tokens_out),
                     SUM(a.wall_ms), SUM(a.tokens), coalesce(SUM(a.delegated_jobs), 0),
-                    SUM(a.delegated_counted), coalesce(SUM(a.delegated_unknown), 0)
+                    SUM(a.delegated_counted), coalesce(SUM(a.delegated_unknown), 0),
+                    coalesce(SUM(a.delegated_jobs IS NULL), 0)
              FROM activations a
              WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
              GROUP BY a.role, day",
@@ -433,8 +439,10 @@ impl Store {
                 entry.tokens = row.get(8)?;
                 entry.delegated_jobs = row.get(9)?;
                 entry.delegated_missing = row.get(11)?;
-                entry.delegated_tokens = match entry.delegated_missing {
-                    0 => row.get(10)?,
+                entry.delegated_unrecorded = row.get(12)?;
+                entry.delegated_tokens = match (entry.delegated_missing, entry.delegated_unrecorded)
+                {
+                    (0, 0) => row.get(10)?,
                     _ => None,
                 };
             }

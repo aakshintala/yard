@@ -15,8 +15,8 @@ use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
 use crate::store::{
-    Activation, ActivationState, EndReason, Ended, Exit, Started, Store, StoreError, Subject,
-    SubjectKind, TicketKind,
+    Activation, ActivationState, Delegated, EndReason, Ended, Exit, Started, Store, StoreError,
+    Subject, SubjectKind, TicketKind,
 };
 use crate::types::{TicketId, Tier};
 
@@ -45,7 +45,12 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
                 // (contracts.md, rule 11). Before that nothing launched.
                 if store.activation(row.id)?.state == ActivationState::Queued {
                     let failed = Exit::Job { succeeded: false };
-                    store.end_activation(row.id, failed, &Ended::default())?;
+                    // No job launched, so none was delegated.
+                    let none = Ended {
+                        delegated: Some(Delegated::default()),
+                        ..Ended::default()
+                    };
+                    store.end_activation(row.id, failed, &none)?;
                 }
             }
         }
@@ -118,9 +123,7 @@ fn end_if_over(
     // The jobs it delegated end with it, and their tokens are its role's
     // (roles.md section 3, "An activation delegates"). One that cannot be
     // stopped or listed leaves the row running for the next tick.
-    let tag = crate::ports::job_runner::activation_tag(row.id);
-    let delegated = jobs
-        .end_delegated(&tag, handle.as_ref())
+    let delegated = end_delegated(store, jobs, row, handle.as_ref())
         .map_err(|error| format!("its delegated jobs: {error}"))?;
     let ended = match (ended, &handle) {
         (Some(ended), _) => ended,
@@ -132,6 +135,52 @@ fn end_if_over(
         .end_activation(row.id, exit, &ended)
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// End the jobs `row` delegated and read what they used. A job `row`
+/// resumed from an earlier activation of its session keeps that
+/// activation's tag (`delegate resume` copies it), so the earlier ones'
+/// tags are swept too: a job still running under them is stopped, and the
+/// tokens it used are added to the activation that started it, whose row
+/// is rewritten. The jobs of the session's own activations are left out of
+/// every sweep, since a resumed one carries an earlier tag.
+fn end_delegated(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    row: &Activation,
+    handle: Option<&JobHandle>,
+) -> Result<Option<Delegated>, String> {
+    let mut earlier = Vec::new();
+    let mut next = row.resumes;
+    while let Some(id) = next.filter(|id| earlier.iter().all(|a: &Activation| a.id != *id)) {
+        let before = store.activation(id).map_err(|error| error.to_string())?;
+        next = before.resumes;
+        earlier.push(before);
+    }
+    let own: Vec<JobHandle> = handle
+        .cloned()
+        .into_iter()
+        .chain(
+            earlier
+                .iter()
+                .filter_map(|a| a.handle.clone().map(JobHandle)),
+        )
+        .collect();
+    let tag = crate::ports::job_runner::activation_tag(row.id);
+    let delegated = jobs.end_delegated(&tag, &own).map_err(|e| e.to_string())?;
+    for before in earlier
+        .iter()
+        .filter(|before| before.delegated_jobs.is_some_and(|jobs| jobs > 0))
+    {
+        let tag = crate::ports::job_runner::activation_tag(before.id);
+        let Some(now) = jobs.end_delegated(&tag, &own).map_err(|e| e.to_string())? else {
+            continue;
+        };
+        store
+            .record_delegated(before.id, now)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(delegated)
 }
 
 /// Whether the job log at `path` ends with the note of a job cancelled at
@@ -2307,6 +2356,31 @@ mod tests {
         );
     }
 
+    /// F-1478: a day with one activation that recorded its delegated jobs
+    /// and one that recorded none is not an exact total of the first.
+    #[test]
+    fn a_day_with_an_activation_that_recorded_no_delegated_jobs_is_unknown() {
+        let h = harness("");
+        let known = settled_run(&h, Usage::default());
+        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(
+            (today.delegated_tokens, today.delegated_unrecorded),
+            (Some(0), 0)
+        );
+        let unrecorded = settled_run(&h, Usage::default());
+        crate::store::testing::clear_delegated(&h.store, unrecorded);
+        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(
+            (
+                today.activations,
+                today.delegated_tokens,
+                today.delegated_unrecorded
+            ),
+            (2, None, 1),
+            "{known}"
+        );
+    }
+
     /// A delegated job another activation resumes keeps the first one's
     /// tag, so its tokens count to the first activation, not the resumer.
     #[test]
@@ -2319,7 +2393,7 @@ mod tests {
         let first_tag = format!("activation:{first}");
         let job = h.jobs.delegate(&first_tag, Some(10), false);
         // The later activation resumes it.
-        let resumed = h.jobs.resume_delegated(&job, Some(7)).unwrap();
+        let resumed = h.jobs.resume_delegated(&job, Some(7), false).unwrap();
         assert_eq!(h.jobs.delegated_tag(&resumed), Some(first_tag));
         h.store.stop_activation(later).unwrap();
         h.tick();
@@ -2335,6 +2409,49 @@ mod tests {
             (first.delegated_jobs, first.delegated_tokens),
             (Some(2), Some(17))
         );
+    }
+
+    /// F-1473, F-1476: the first activation has ended when a later one of
+    /// its session resumes one of its helpers. The helper keeps the first
+    /// tag; the later end stops it, and its tokens are added to the first
+    /// activation's row, which counts toward the day.
+    #[test]
+    fn a_helper_resumed_after_its_activation_ended_is_stopped_with_the_resumer_and_counted_to_the_first()
+     {
+        let h = harness("");
+        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        let job = h
+            .jobs
+            .delegate(&format!("activation:{first}"), Some(10), false);
+        h.post(ROLE, "", PostKind::Reply, Some(note));
+        h.tick();
+        let ended = h.row(first);
+        assert_eq!(
+            (ended.delegated_jobs, ended.delegated_tokens),
+            (Some(1), Some(10))
+        );
+        // A later activation of the session resumes the helper, which runs.
+        h.post("owner", ROLE, PostKind::Note, None);
+        let [later] = h.tick().try_into().unwrap();
+        crate::store::testing::set_resumed(&h.store, later, first);
+        let resumed = h.jobs.resume_delegated(&job, Some(7), true).unwrap();
+        h.store.stop_activation(later).unwrap();
+        h.tick();
+        assert_eq!(h.jobs.cancelled_delegated(), vec![resumed]);
+        let first = h.row(first);
+        assert_eq!(
+            (first.delegated_jobs, first.delegated_tokens),
+            (Some(2), Some(17))
+        );
+        // The later activation delegated nothing of its own.
+        let later = h.row(later);
+        assert_eq!(
+            (later.delegated_jobs, later.delegated_tokens),
+            (Some(0), Some(0))
+        );
+        // 100 each for the two activations' own jobs, plus the helpers.
+        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 217);
     }
 
     /// P-467: a resumed run on Claude Code reports its session's cost so

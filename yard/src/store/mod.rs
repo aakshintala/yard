@@ -927,6 +927,20 @@ pub(crate) mod testing {
             .unwrap();
     }
 
+    /// Forget what activation `id` recorded of its delegated jobs, as a row
+    /// from before the migration, or one whose runner could not list them,
+    /// has it.
+    pub(crate) fn clear_delegated(store: &Store, id: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET delegated_jobs = NULL, delegated_tokens = NULL,
+                     delegated_unknown = NULL, delegated_counted = NULL WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .unwrap();
+    }
+
     /// Mark activation `id` as following `earlier` without resuming its
     /// harness session: a fresh conversation.
     pub(crate) fn set_follows(store: &Store, id: i64, earlier: i64) {

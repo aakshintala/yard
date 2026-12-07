@@ -627,7 +627,9 @@ fn an_activations_delegated_job_runs_without_its_token_and_ends_with_it() {
     fs::write(setup.bin("job-2.running"), "").unwrap();
     fs::write(setup.bin("job-7.tag"), "activation:10").unwrap();
     fs::write(setup.bin("job-7.running"), "").unwrap();
-    let ended = runner.end_delegated("activation:9", Some(&job)).unwrap();
+    let ended = runner
+        .end_delegated("activation:9", std::slice::from_ref(&job))
+        .unwrap();
     assert!(setup.bin("job-2.cancelled").exists());
     assert!(!setup.bin("job-1.cancelled").exists());
     assert!(!setup.bin("job-7.cancelled").exists());
@@ -638,6 +640,44 @@ fn an_activations_delegated_job_runs_without_its_token_and_ends_with_it() {
             jobs: 1,
             tokens,
             unknown: 0
+        })
+    );
+}
+
+/// F-1477: a `delegate watch` that cannot be read is an error to try again,
+/// not a job that used nothing; a record read that gives no usage is
+/// counted unknown.
+#[test]
+fn a_delegated_jobs_usage_that_cannot_be_read_is_retried_not_counted_as_none() {
+    let setup = Setup::new("delegated-retry");
+    let runner = setup.runner();
+    setup.record("DONE", "Read the diff.");
+    // Input 1000 plus output 200, from the fake record.
+    let tokens = 1200;
+    fs::write(setup.bin("job-9.tag"), "activation:5").unwrap();
+    fs::write(setup.bin("job-9.exit2"), "").unwrap();
+    let error = runner.end_delegated("activation:5", &[]).unwrap_err();
+    assert!(
+        error.to_string().contains("delegate watch job-9"),
+        "{error}"
+    );
+    fs::remove_file(setup.bin("job-9.exit2")).unwrap();
+    assert_eq!(
+        runner.end_delegated("activation:5", &[]).unwrap(),
+        Some(crate::store::Delegated {
+            jobs: 1,
+            tokens,
+            unknown: 0
+        })
+    );
+    // A record that was read and gives no usage is unknown, not an error.
+    fs::write(setup.bin("record.json"), "{\"status\":\"DONE\"}").unwrap();
+    assert_eq!(
+        runner.end_delegated("activation:5", &[]).unwrap(),
+        Some(crate::store::Delegated {
+            jobs: 1,
+            tokens: 0,
+            unknown: 1
         })
     );
 }

@@ -668,13 +668,16 @@ pub trait JobRunner {
     /// End the jobs an activation delegated (`docs/design/roles.md`,
     /// section 3, "An activation delegates"): cancel each `delegate` job
     /// carrying `tag` that still runs, then read what every job carrying it
-    /// used. `own`, the activation's own job, is left out: started through
-    /// `delegate run`, its record carries the tag too. `None` from a runner
-    /// that cannot list jobs by tag.
+    /// used. `own`, the jobs of the activation and of the earlier ones of
+    /// its session, is left out: started through `delegate run` or
+    /// `delegate resume`, their records carry a tag too. `None` from a
+    /// runner that cannot list jobs by tag. A job whose usage cannot be read
+    /// is an error, so the caller tries again; one whose record gives none
+    /// is counted `unknown`.
     fn end_delegated(
         &self,
         tag: &str,
-        own: Option<&JobHandle>,
+        own: &[JobHandle],
     ) -> Result<Option<crate::store::Delegated>, PortError> {
         let _ = (tag, own);
         Ok(None)

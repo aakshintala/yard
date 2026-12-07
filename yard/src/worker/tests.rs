@@ -2138,6 +2138,91 @@ fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
     );
 }
 
+/// F-1472: a service host that is a worker has its activations' `delegate`
+/// jobs on that host. The remote runner asks the worker to cancel those
+/// still running and to sum what every tagged job used, instead of
+/// answering as if there were none.
+#[test]
+fn a_remote_runner_has_the_worker_end_and_sum_an_activations_delegated_jobs() {
+    use crate::ports::job_runner::remote::Connection;
+
+    let dir = temp_dir("remote-end-delegated");
+    // job-1 runs and job-2 has ended; job-3, the activation's own, is left out.
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\n\
+         case \"$1\" in\n\
+         list) if [ \"$4\" = --running ]; then echo job-1; else printf 'job-1\\njob-2\\njob-3\\n'; fi ;;\n\
+         cancel) echo \"$2\" >> {cancelled:?} ;;\n\
+         status) echo \"$2: CANCELLED\" ;;\n\
+         watch) echo '{{\"status\":\"DONE\",\"result\":{{\"usage\":{{\"inputTokens\":30,\"outputTokens\":12}}}}}}' ;;\n\
+         esac\n",
+        cancelled = dir.join("cancelled")
+    );
+    fs::write(bin.join("delegate"), script).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(bin.join("delegate"), mode).unwrap();
+    // The worker's record of its own activation job: it ran `delegate run`,
+    // which printed job-3.
+    let own = "t-0-activation-1000-1";
+    fs::create_dir_all(dir.join("worker-jobs").join(own)).unwrap();
+    fs::write(dir.join("worker-jobs").join(own).join("stdout"), "job-3\n").unwrap();
+    let worker = Arc::new(runner::Runner::new(worker_config(
+        &dir,
+        "127.0.0.1:1",
+        RIGHT,
+    )));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(Message::EndDelegated { id, tag, own })) = read(&mut reader) {
+            let reply = match worker.end_delegated(&tag, &own) {
+                Ok(runner::Answer::Value(ok)) => Message::Reply { id, ok },
+                _ => panic!("the worker could not end the delegated jobs"),
+            };
+            replies.write_all(reply.line().as_bytes()).unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let remote = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
+        send_mid_run: true,
+    };
+    let ended = remote
+        .end_delegated("activation:1", &[JobHandle(own.to_string())])
+        .unwrap();
+    assert_eq!(
+        ended,
+        Some(crate::store::Delegated {
+            jobs: 2,
+            tokens: 84,
+            unknown: 0
+        })
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("cancelled")).unwrap(),
+        "job-1\n"
+    );
+}
+
 #[test]
 fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() {
     let job = JobHandle("t-1-build-1000-1".to_string());

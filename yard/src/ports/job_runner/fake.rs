@@ -115,11 +115,11 @@ impl FakeJobRunner {
     }
 
     /// `delegate resume <id>`, whatever the resumer's environment: the new
-    /// job keeps the old record's tag. Returns its id; `None` when there is
-    /// no job `id`.
-    pub fn resume_delegated(&self, id: &str, tokens: Option<u64>) -> Option<String> {
+    /// job keeps the old record's tag, and runs when `running`. Returns its
+    /// id; `None` when there is no job `id`.
+    pub fn resume_delegated(&self, id: &str, tokens: Option<u64>, running: bool) -> Option<String> {
         let tag = self.delegated_tag(id)?;
-        Some(self.delegate(&tag, tokens, false))
+        Some(self.delegate(&tag, tokens, running))
     }
 
     /// The tag on the `delegate` record `id`, when it has one.
@@ -540,14 +540,13 @@ impl JobRunner for FakeJobRunner {
     fn end_delegated(
         &self,
         tag: &str,
-        own: Option<&JobHandle>,
+        own: &[JobHandle],
     ) -> Result<Option<crate::store::Delegated>, PortError> {
         let mut ended = crate::store::Delegated::default();
         let mut delegated = self.delegated.borrow_mut();
-        let own = own.map(|own| own.0.as_str());
         for job in delegated
             .iter_mut()
-            .filter(|job| job.tag == tag && Some(job.id.as_str()) != own)
+            .filter(|job| job.tag == tag && !own.iter().any(|own| own.0 == job.id))
         {
             if job.running {
                 job.running = false;

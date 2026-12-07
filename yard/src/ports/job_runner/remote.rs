@@ -943,6 +943,29 @@ impl JobRunner for RemoteJobRunner {
         }
     }
 
+    /// The worker lists, cancels and sums the activation's `delegate` jobs:
+    /// they and their records are on its host.
+    fn end_delegated(
+        &self,
+        tag: &str,
+        own: &[JobHandle],
+    ) -> Result<Option<crate::store::Delegated>, PortError> {
+        let connection = self.connection()?;
+        let (tag, own) = (
+            tag.to_string(),
+            own.iter().map(|job| job.0.clone()).collect(),
+        );
+        match connection.call(|id| Message::EndDelegated { id, tag, own })? {
+            Message::Reply { ok, .. } => serde_json::from_value(ok)
+                .map(Some)
+                .map_err(|error| failed(format!("unexpected reply to end_delegated: {error}"))),
+            Message::Error { error, .. } => Err(error.into_port(PORT)),
+            other => Err(failed(format!(
+                "unexpected reply to end_delegated: {other:?}"
+            ))),
+        }
+    }
+
     /// Copies the job's files from the worker into this side's job dir,
     /// `<jobs.state>/<key>/`, and returns the copy of its log.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

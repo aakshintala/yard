@@ -1641,9 +1641,13 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         ),
         None => "none recorded".to_string(),
     };
-    let delegated = match day.delegated_missing {
-        0 => n(day.delegated_tokens),
-        missing => format!("unknown ({missing} jobs with no usage)"),
+    let delegated = match (day.delegated_missing, day.delegated_unrecorded) {
+        (0, 0) => n(day.delegated_tokens),
+        (0, unrecorded) => format!("unknown ({unrecorded} activations with no delegated record)"),
+        (missing, 0) => format!("unknown ({missing} jobs with no usage)"),
+        (missing, unrecorded) => format!(
+            "unknown ({missing} jobs with no usage, {unrecorded} activations with no delegated record)"
+        ),
     };
     let per = match day.activations {
         0 => "-".to_string(),
@@ -2025,6 +2029,18 @@ fn reads_only(command: &Command) -> bool {
             | Command::GhToken {
                 read_only: true,
                 ..
+            }
+            | Command::Archive {
+                command: ArchiveCommand::Search { .. } | ArchiveCommand::Show { .. },
+            }
+            // Printing a mark, or the set to pick from, sets nothing.
+            | Command::Role {
+                command: RoleCommand::Mark { list: true, .. }
+                    | RoleCommand::Mark {
+                        glyph: None,
+                        colour: None,
+                        ..
+                    },
             }
     )
 }
@@ -12222,6 +12238,7 @@ esac
             delegated_jobs: 3,
             delegated_tokens: Some(42),
             delegated_missing: 0,
+            delegated_unrecorded: 0,
             tokens_in: None,
             cache_read: None,
             cache_write: None,
@@ -12249,6 +12266,15 @@ esac
             "{}",
             cost_line(&day)
         );
+        day.delegated_missing = 0;
+        day.delegated_unrecorded = 1;
+        assert!(
+            cost_line(&day).contains(
+                "\ttokens 100, delegated unknown (1 activations with no delegated record) in 3 jobs\t"
+            ),
+            "{}",
+            cost_line(&day)
+        );
     }
 
     /// A delegated job's `yard` reads and never writes.
@@ -12270,9 +12296,17 @@ esac
             &["status"][..],
             &["ticket", "list"],
             &["activation", "cost"],
+            // F-1474: archived issues are read, and a mark is printed.
+            &["archive", "search", "delegation"],
+            &["archive", "show", "owner/repo#1"],
+            &["role", "mark", "--list"],
+            &["role", "mark", "--role", "surveyor"],
         ] {
             refuse_delegated_write(&parse(read), set.clone()).unwrap();
         }
+        // Setting a mark is a write.
+        let set_mark = parse(&["role", "mark", "--glyph", "star"]);
+        refuse_delegated_write(&set_mark, set.clone()).unwrap_err();
         refuse_delegated_write(&write, None).unwrap();
         refuse_delegated_write(&write, Some(std::ffi::OsString::new())).unwrap();
     }

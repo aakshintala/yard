@@ -476,6 +476,16 @@ pub enum Message {
         id: u64,
         key: String,
     },
+    /// yardd: end the `delegate` jobs an activation started on this host
+    /// (`docs/design/roles.md` section 3): cancel each still running that
+    /// carries `tag`, then sum the usage of all that do, leaving out the
+    /// jobs under the keys in `own`. The reply is a
+    /// [`Delegated`](crate::store::Delegated).
+    EndDelegated {
+        id: u64,
+        tag: String,
+        own: Vec<String>,
+    },
     /// yardd: give the running session of the job under `key` the message
     /// `text` (`docs/design/harness.md` section 2). The worker writes it to
     /// the job's supervisor itself, on its `ctl` socket, and never through
@@ -636,6 +646,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::EndDelegated { id, .. }
             | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
@@ -660,6 +671,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::EndDelegated { id, .. }
             | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
@@ -901,6 +913,13 @@ mod tests {
             },
             "send",
         );
+    }
+
+    #[test]
+    fn end_delegated_round_trips() {
+        let own = vec!["t-0-activation-1-1".to_string()];
+        let tag = "activation:1".to_string();
+        round_trip(Message::EndDelegated { id: 8, tag, own }, "end_delegated");
     }
 
     #[test]

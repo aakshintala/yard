@@ -1174,15 +1174,20 @@ impl LiveJobRunner {
     }
 
     /// Input plus output tokens of the ended `delegate` job `id`, from its
-    /// record's `result.usage`: `None` when it gives none or cannot be read.
-    /// Never its cost, which reads as cumulative on a resumed job
-    /// (switchyard#2337).
-    fn delegated_tokens(&self, id: &str) -> Option<u64> {
-        let out = self.watch_once(id, "1").ok()?;
+    /// record's `result.usage`: `Ok(None)` when `delegate watch` ran and its
+    /// record gives none (or no record, or a count that is not a whole
+    /// number, which a retry would not mend), `Err` when it could not run or
+    /// exited nonzero, so the caller tries again and no job is counted as
+    /// using nothing for want of a read. Never its cost, which reads as
+    /// cumulative on a resumed job (switchyard#2337).
+    fn delegated_tokens(&self, id: &str) -> Result<Option<u64>, PortError> {
+        let out = self.watch_once(id, "1")?;
         if out.status.code() != Some(0) {
-            return None;
+            return Err(watch_error(id, &out));
         }
-        tokens(&watched(&out.stdout).record?).ok().flatten()
+        Ok(watched(&out.stdout)
+            .record
+            .and_then(|record| tokens(&record).ok().flatten()))
     }
 
     /// Cancel the `delegate` job `id` and confirm from its record that it no
@@ -3072,21 +3077,24 @@ impl JobRunner for LiveJobRunner {
 
     /// Cancels each running job `delegate list --tag <tag> --running` names,
     /// then sums the usage of each `delegate list --tag <tag>` names. `own`
-    /// is the activation's own job, whose `delegate run` got the tag too; a
-    /// `builtin` one ran no `delegate`.
+    /// are the jobs of the activation and of the ones before it in its
+    /// session, whose `delegate run` or `delegate resume` carries a tag too;
+    /// a `builtin` one ran no `delegate`.
     fn end_delegated(
         &self,
         tag: &str,
-        own: Option<&JobHandle>,
+        own: &[JobHandle],
     ) -> Result<Option<crate::store::Delegated>, PortError> {
-        let own = match own {
-            Some(own) if !self.builtin(&own.0)? => self.delegate_id(&own.0)?,
-            _ => None,
-        };
+        let mut mine = Vec::new();
+        for own in own {
+            if !self.builtin(&own.0)?
+                && let Some(id) = self.delegate_id(&own.0)?
+            {
+                mine.push(id);
+            }
+        }
         let theirs = |ids: Vec<String>| -> Vec<String> {
-            ids.into_iter()
-                .filter(|id| Some(id) != own.as_ref())
-                .collect()
+            ids.into_iter().filter(|id| !mine.contains(id)).collect()
         };
         for id in theirs(self.tagged(tag, true)?) {
             self.cancel(&id)?;
@@ -3094,7 +3102,7 @@ impl JobRunner for LiveJobRunner {
         let mut ended = crate::store::Delegated::default();
         for id in theirs(self.tagged(tag, false)?) {
             ended.jobs += 1;
-            match self.delegated_tokens(&id) {
+            match self.delegated_tokens(&id)? {
                 Some(tokens) => ended.tokens += tokens,
                 None => ended.unknown += 1,
             }
