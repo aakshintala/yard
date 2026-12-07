@@ -436,21 +436,39 @@ impl Store {
         Ok(holders)
     }
 
-    /// Rewrite quota condition `name`'s detail: the reasons of the tickets
-    /// that hold it now, each once. A reason that names a provider stays
+    /// Rewrite quota condition `name`'s detail: the union of the reasons of
+    /// the tickets that hold it now, each once, with the tickets waiting on
+    /// it (t-352). A reason that names a provider, with its reset, stays
     /// while the provider is out; one a family rule gives stays while its
     /// holder does. `None` for no reason.
     fn quota_detail(&self, name: &str) -> Result<(), StoreError> {
         let key = self.condition_key(name)?;
         let out = self.quota_view()?.out;
-        let mut named: Vec<String> = Vec::new();
-        for why in self.quota_reasons(&key)?.into_values().flatten() {
-            let kept = why.ends_with(" wrote the change") || out.values().any(|out| *out == why);
-            if kept && !named.contains(&why) {
-                named.push(why);
+        let mut named: Vec<(String, Vec<TicketId>)> = Vec::new();
+        for (id, reasons) in self.quota_reasons(&key)? {
+            for why in reasons {
+                let kept =
+                    why.ends_with(" wrote the change") || out.values().any(|out| *out == why);
+                if !kept {
+                    continue;
+                }
+                match named.iter_mut().find(|(named, _)| *named == why) {
+                    Some((_, waiting)) if waiting.contains(&id) => {}
+                    Some((_, waiting)) => waiting.push(id),
+                    None => named.push((why, vec![id])),
+                }
             }
         }
-        let detail = (!named.is_empty()).then(|| format!("Out: {}.", named.join("; ")));
+        let detail = (!named.is_empty()).then(|| {
+            let named: Vec<String> = named
+                .iter()
+                .map(|(why, waiting)| {
+                    let waiting: Vec<String> = waiting.iter().map(ToString::to_string).collect();
+                    format!("{why} ({})", waiting.join(", "))
+                })
+                .collect();
+            format!("Out: {}.", named.join("; "))
+        });
         self.conn.execute(
             "UPDATE conditions SET detail = ?2 WHERE key = ?1",
             params![key, detail],
@@ -1041,5 +1059,45 @@ mod tests {
         // A pass that waits again replaces its own reasons only.
         store.quota_keep(name, &[(b, vec![])], |_| true).unwrap();
         assert_eq!(detail(&store), "");
+    }
+
+    /// t-352: two holders waiting on different providers. The alert names
+    /// each provider with its reset and the ticket waiting on it, and the
+    /// condition still names both after either one's pass runs again.
+    #[test]
+    fn a_quota_alert_names_every_holders_providers_whichever_pass_runs_last() {
+        let (store, clock) = store();
+        let small = ticket(&store, "small", &[]).id;
+        let deep = ticket(&store, "deep", &[]).id;
+        store.quota_depleted("p-x", Timestamp(10_000_000)).unwrap();
+        store.quota_depleted("p-y", Timestamp(20_000_000)).unwrap();
+        let out = store.quota_view().unwrap().out;
+        let (x, y) = (out["p-x"].clone(), out["p-y"].clone());
+        let name = "quota:build";
+        let both = format!("Out: {x} ({small}); {y} ({deep}).");
+        let detail = |store: &Store| store.open_conditions().unwrap()[0].detail.clone();
+
+        store
+            .quota_keep(name, &[(small, vec![x.clone()])], |_| true)
+            .unwrap();
+        store
+            .quota_keep(name, &[(deep, vec![y.clone()])], |_| true)
+            .unwrap();
+        assert_eq!(detail(&store).as_deref(), Some(both.as_str()));
+
+        clock.advance(std::time::Duration::from_secs(40 * 60));
+        assert!(store.condition_alert(name, 30, None).unwrap());
+        let alerts = posts_to(&store, "flywheel");
+        let body = &alerts.last().unwrap().body;
+        for named in [&x, &y, "until", &small.to_string(), &deep.to_string()] {
+            assert!(body.contains(named), "{body}");
+        }
+
+        for (id, why) in [(small, &x), (deep, &y), (small, &x)] {
+            store
+                .quota_keep(name, &[(id, vec![why.clone()])], |_| true)
+                .unwrap();
+            assert_eq!(detail(&store).as_deref(), Some(both.as_str()));
+        }
     }
 }

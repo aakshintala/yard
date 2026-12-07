@@ -6682,7 +6682,7 @@ fn a_list_the_family_rules_leave_empty_is_a_wait_not_a_park() {
     let open = world.store.open_conditions().unwrap();
     assert_eq!(
         open[0].detail.as_deref(),
-        Some("Out: family a wrote the change.")
+        Some(format!("Out: family a wrote the change ({ticket}).").as_str())
     );
     assert!(!world.record(ticket).contains(&"parked".to_string()));
     let jobs = world.store.jobs(ticket).unwrap();
