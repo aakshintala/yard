@@ -2803,3 +2803,146 @@ test("the cut past 2,000 bytes never splits a character, and a fence inside a bl
   assert.equal((q.match(/let line_(\d+) =/g) || []).length, 80, "every line once");
   assert.equal(page.run(`openFence("> \\x60\\x60\\x60\\nx\\n\\x60\\x60\\x60")`).prefix, "> ", "a fence at the top level does not close one in a quote");
 });
+
+/* ---------- Console 54: quoting a part of a post ---------- */
+/* An element inside post `pid` (none when null); one post is one element, as on a page. */
+const postEls = new Map();
+const inPost = pid => ({ nodeType: 1, closest: s => s !== "#posts .post" || pid == null ? null : postEls.get(pid) || postEls.set(pid, { dataset: { pid: String(pid) } }).get(pid) });
+/* A selection of `text` from post `from` to post `to` (one post when `to` is left out), its box at `rect`. */
+function select(page, text, from, to = from, rect = { top: 300, bottom: 320, left: 50, width: 100 }) {
+  const node = pid => ({ nodeType: 3, parentElement: inPost(pid) });
+  const sel = { isCollapsed: !text, rangeCount: text ? 1 : 0, cleared: false, toString: () => text, anchorNode: node(from), focusNode: node(to),
+    getRangeAt: () => ({ getBoundingClientRect: () => rect }), removeAllRanges() { this.cleared = true; this.isCollapsed = true; this.rangeCount = 0; } };
+  page.document.getSelection = () => sel;
+  page.fire("selectionchange", {});
+  return sel;
+}
+
+
+test("selecting text in one post shows Quote, below the selection at 390px and above it at 1280px; over two posts, or no text, none", async () => {
+  for (const wide of [false, true]) {
+    const at = wide ? "1280px" : "390px", clock = fakeClock();
+    const { page } = await menuAt("#needs/topic/10", [], wide, clock);
+    box(page, 10, "");
+    const q = page.el("#quote");
+    select(page, "the same user", 12);
+    assert.equal(q.hidden, false, `${at}: Quote shows`);
+    const top = parseFloat(q.style.top);
+    if (wide) assert.ok(q.dataset.side === "above" && top + 44 <= 300, `${at}: above the selection: ${q.style.top}`);
+    else assert.ok(q.dataset.side === "below" && top >= 320, `${at}: below the selection: ${q.style.top}`);
+    assert.ok(parseFloat(q.style.left) >= 16, `${at}: inside the page's gutter`);
+    select(page, "one approval.\n\nYes, drop", 12, 13);
+    clock.advance(300);
+    assert.equal(q.hidden, true, `${at}: a selection over two posts shows none`);
+    select(page, "the same user", 12); select(page, "   ", 12); clock.advance(300);
+    assert.equal(q.hidden, true, `${at}: a selection of no text shows none`);
+    select(page, "the same user", 12); select(page, "Surveyor put this", 11); clock.advance(300);
+    assert.equal(q.hidden, true, `${at}: an event line is not quoted`);
+    select(page, "outside", null); clock.advance(300);
+    assert.equal(q.hidden, true, `${at}: text outside the posts shows none`);
+  }
+  // Direct: offered on a post of the thread the box replies to, and not on the Direct page, where the box starts a thread.
+  const { page } = await menuAt("#dm/coordinator/topic/90", [], true);
+  const pid = page.run(`data["topics/90"].posts.find(p => p.kind !== "event").id`);
+  box(page, 90, "");
+  select(page, "a word", pid);
+  assert.equal(page.el("#quote").hidden, false, "in Direct, on a post of the thread the box replies to");
+  page.el("#quote").hidden = true;
+  box(page, "dm.coordinator", "");
+  select(page, "a word", pid);
+  assert.equal(page.el("#quote").hidden, true, "not where the box does not reply to that post's thread");
+});
+
+test("Quote writes > lines and an empty line after what is in the box, focuses it and sets reply_to; two quotes give one reply answering the second", async () => {
+  const posts = [];
+  const { page } = await menuAt("#needs/topic/10", posts, true);
+  const ta = box(page, 10, "First, my own words.");
+  ta.focused = 0;
+  const sel = select(page, "The prompt proves\nyour device", 12);
+  await page.click({ dataset: { quote: "sel" } });
+  assert.equal(ta.value, "First, my own words.\n\n> The prompt proves\n> your device\n\n");
+  assert.ok(ta.focused >= 1, "the box takes focus");
+  assert.ok(sel.cleared, "the selection is cleared");
+  assert.equal(page.run("state.sel"), 12);
+  assert.match(page.el(".ctop").innerHTML, /Replying to Design: /);
+  assert.equal(page.run(`draft.get("10")`), ta.value, "the draft keeps it");
+  ta.value += "Agreed with that.";
+  select(page, "Fine by me.", 15);
+  await page.click({ dataset: { quote: "sel" } });
+  assert.equal(ta.value, "First, my own words.\n\n> The prompt proves\n> your device\n\nAgreed with that.\n\n> Fine by me.\n\n");
+  assert.equal(page.run("state.sel"), 15, "the reply answers the post of the last part quoted");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  assert.deepEqual(posts, [["api/topics/10/reply", { text: "First, my own words.\n\n> The prompt proves\n> your device\n\nAgreed with that.\n\n> Fine by me.", reply_to: 15, tags: [], cc: [] }, false]]);
+});
+
+test("Reply on a whole post keeps what is in the box", async () => {
+  const { page } = await menuAt("#needs/topic/10", [], true);
+  const ta = box(page, 10, "> Fine by me.\n\nWhat I think");
+  await page.click({ dataset: { replyto: "12" } });
+  assert.equal(ta.value, "> Fine by me.\n\nWhat I think");
+  assert.equal(page.run("state.sel"), 12);
+  await page.click({ dataset: { sel: "14" } });
+  assert.equal(ta.value, "> Fine by me.\n\nWhat I think");
+  assert.equal(page.run("state.sel"), 14);
+});
+
+test("a quote past 2,000 bytes as written is cut to at most 2,000 ending > …: at a line end, or in one long line at a whole character", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  const cut = t => page.run(`quoteBlock(${JSON.stringify(t)})`);
+  const bytes = s => Buffer.byteLength(s);
+  const whole = s => !/�|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+  assert.equal(cut("a\nb"), "> a\n> b");
+  // Exactly 2,000 bytes as written is kept whole.
+  const fits = "é".repeat(999);   // "> " + 1,998 bytes
+  assert.equal(bytes(cut(fits)), 2000); assert.ok(!cut(fits).endsWith("> …"));
+  // Many lines of multi-byte text: cut at the last line end that leaves room for "> …".
+  const line = "Ünïcödé ✓ 日本 😀";
+  const lines = Array.from({ length: 200 }, (_, i) => `${i} ${line}`);
+  const q = cut(lines.join("\n")), kept = q.split("\n");
+  assert.ok(bytes(q) <= 2000, `at most 2,000 bytes: ${bytes(q)}`);
+  assert.equal(kept.pop(), "> …");
+  assert.deepEqual(kept, lines.slice(0, kept.length).map(l => "> " + l), "whole lines, each a > line");
+  assert.ok(bytes(kept.concat("> " + lines[kept.length], "> …").join("\n")) > 2000, "the last line end that leaves room");
+  assert.ok(whole(q));
+  // One long line: cut at a whole character, for 2-, 3- and 4-byte characters at every alignment.
+  for (const ch of ["é", "日", "😀"]) for (const pad of ["", "a", "ab", "abc"]) {
+    const t = pad + ch.repeat(1200), c = cut(t), [first, last, more] = c.split("\n");
+    assert.ok(bytes(c) <= 2000 && last === "> …" && more === undefined, `${ch}${pad}: one cut line and > …`);
+    assert.ok(whole(c), `${ch}${pad}: no character split`);
+    assert.ok(("> " + t).startsWith(first), `${ch}${pad}: the start of the line`);
+    assert.ok(bytes(c) + bytes(ch) > 2000, `${ch}${pad}: the last whole character that leaves room`);
+  }
+  // A short first line and then one long line: the line end is the cut.
+  assert.equal(cut("short\n" + "日".repeat(1000)), "> short\n> …");
+});
+
+test("from 900px the menu key and a right click on selected text offer Quote; under 900px the menu stays Reply and Copy text", async () => {
+  for (const wide of [true, false]) {
+    const at = wide ? "1280px" : "390px";
+    const { page } = await menuAt("#needs/topic/10", [], wide);
+    const ta = box(page, 10, "");
+    select(page, "Written up as a design change.", 14);
+    focusPost(page, 14);
+    assert.ok(page.key("ContextMenu").prevented && page.el("#sheet").open, `${at}: the menu key opens the post's menu`);
+    assert.deepEqual(sheetActions(page), wide ? ["Quote", "Reply", "Copy text", "Cancel"] : ["Reply", "Copy text", "Cancel"], at);
+    page.el("#sheet").close();
+    if (!wide) continue;
+    // Shift+F10 is the menu key's twin; the Quote it offers writes the selection.
+    select(page, "Written up as a design change.", 14);
+    focusPost(page, 14); page.key("F10", { shiftKey: true });
+    await page.click({ dataset: { quote: "sheet" } });
+    assert.equal(page.el("#sheet").open, false);
+    assert.equal(ta.value, "> Written up as a design change.\n\n");
+    assert.equal(page.run("state.sel"), 14);
+    // A right click on the selected text, with focus elsewhere.
+    select(page, "Fine by me.", 15);
+    page.document.activeElement = null;
+    assert.ok(page.fire("contextmenu", { target: inPost(15) }).prevented, "the right click is the page's");
+    assert.deepEqual(sheetActions(page), ["Quote", "Reply", "Copy text", "Cancel"]);
+    page.el("#sheet").close();
+    // Over another post, or with nothing selected, the browser keeps its own menu.
+    assert.ok(!page.fire("contextmenu", { target: inPost(12) }).prevented, "a right click on another post");
+    select(page, "", 15);
+    assert.ok(!page.fire("contextmenu", { target: inPost(15) }).prevented, "a right click with nothing selected");
+  }
+});
