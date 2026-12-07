@@ -239,3 +239,38 @@ fn a_remote_hosts_bundle_comes_back_over_the_network_api() {
     let last = store.events(ticket).unwrap().pop().unwrap();
     assert_eq!(last.payload["by"], "switchyard");
 }
+
+/// The base branch holding the park's commit does not stop the bundle: a
+/// taker's clone may not have it, so the bundle carries it whole.
+#[test]
+fn a_commit_already_on_the_base_branch_is_still_bundled() {
+    let (lane, lanes, store, commit) = parked("bundle-on-base", "push");
+    let ticket = lane.ticket;
+    let worktree = lane.git.worktree(REPO, ticket).unwrap();
+    git(
+        &worktree.path,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(&worktree.path, &["fetch", "--quiet", "origin"]);
+    let output =
+        crate::service::server::park_bundle(&store, &lanes, ticket, &switchyard()).unwrap();
+    let out = lane.dir.join("onbase.bundle");
+    crate::cli::write_bundle(output, &out).unwrap();
+    let fresh = lane.dir.join("fresh-empty");
+    git(&lane.dir, &["init", "--quiet", fresh.to_str().unwrap()]);
+    git(
+        &fresh,
+        &["bundle", "verify", "--quiet", out.to_str().unwrap()],
+    );
+    let one = format!("refs/yard/bundle/{ticket}");
+    git(
+        &fresh,
+        &[
+            "fetch",
+            "--quiet",
+            out.to_str().unwrap(),
+            &format!("{one}:refs/heads/got"),
+        ],
+    );
+    assert_eq!(git_out(&fresh, &["rev-parse", "refs/heads/got"]), commit.0);
+}

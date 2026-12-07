@@ -189,6 +189,8 @@ impl Store {
 pub struct ParkCommit {
     /// The park's taker.
     pub taker: String,
+    /// The open park's own record: a release and a new park is another.
+    pub park_seq: i64,
     /// The commit the runner bundles: the worktree's head for a held push,
     /// what a close saves for a held close.
     pub outgoing: Outgoing,
@@ -237,6 +239,7 @@ impl Store {
         if park.payload["step"] == "after_merge" {
             return Ok(ParkCommit {
                 taker,
+                park_seq: park.seq,
                 outgoing: Outgoing::Closed,
                 held: None,
                 reference: crate::ports::git::closed_ref(ticket),
@@ -255,34 +258,37 @@ impl Store {
         let branch = held.payload["branch"].as_str().unwrap_or_default();
         Ok(ParkCommit {
             taker,
+            park_seq: park.seq,
             outgoing: Outgoing::Head,
             held: Some(CommitSha(commit.to_string())),
             reference: format!("refs/heads/{branch}"),
         })
     }
 
-    /// Record that `by` got `commit`, for pushing to `reference`, as a
-    /// bundle of `ticket`'s `workflow_edit` park: `park.bundled`. Refused
-    /// when the park has been released since [`Store::park_commit`] read
-    /// it.
+    /// Record that `by` got `commit` as a bundle of `ticket`'s
+    /// `workflow_edit` park: `park.bundled`. In one transaction it reads
+    /// the park again and refuses unless it is the very park `park` was
+    /// read from and `by` is still its taker, so a park released, moved or
+    /// replaced while the runner built the bundle gives nothing.
     pub fn record_park_bundle(
         &self,
         ticket: TicketId,
+        park: &ParkCommit,
         commit: &CommitSha,
-        reference: &str,
         by: &str,
+        admin: bool,
     ) -> Result<EventRow, StoreError> {
         let tx = self.join()?;
-        let events = self.events(ticket)?;
-        let open = open_stop(&events)
-            .and_then(|stop| stop_reason(&events[stop].name, &events[stop].payload));
-        if open.as_deref() != Some("workflow_edit") {
+        let now = self.park_commit(ticket, by, admin)?;
+        if now.park_seq != park.park_seq || now.taker != park.taker {
             return Err(StoreError::Refused {
                 ticket,
-                reason: format!("{ticket} is no longer parked workflow_edit"),
+                reason: format!(
+                    "{ticket}'s commit not bundled: its park changed while the bundle was made"
+                ),
             });
         }
-        let payload = json!({ "commit": commit, "ref": reference, "by": by });
+        let payload = json!({ "commit": commit, "ref": park.reference, "by": by });
         let row = self.append_event(ticket, PARK_BUNDLED, &payload)?;
         if let Some(tx) = tx {
             tx.commit()?;

@@ -1446,7 +1446,7 @@ impl Git for LiveGit {
         ticket: TicketId,
         outgoing: bundle::Outgoing,
     ) -> Result<Option<bundle::Bundled>, PortError> {
-        self.bundle(repo, ticket, outgoing)
+        self.bundle_with(repo, ticket, outgoing, true)
     }
 
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {

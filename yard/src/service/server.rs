@@ -1894,11 +1894,11 @@ pub fn park_bundle(
     }
     let Some(bundle) = bundled.bundle else {
         return Err(refused(format!(
-            "{} is on the base branch already: there is nothing to carry",
+            "the runner gave no bundle of {}",
             bundled.commit.0
         )));
     };
-    store.record_park_bundle(ticket, &bundled.commit, &park.reference, &by)?;
+    store.record_park_bundle(ticket, &park, &bundled.commit, &by, admin)?;
     let value = serde_json::json!({
         "ticket": ticket,
         "commit": bundled.commit,

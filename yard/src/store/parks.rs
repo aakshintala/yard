@@ -1971,15 +1971,11 @@ mod tests {
                 || Ok(()),
             )
             .unwrap();
-        assert!(store.park_commit(id, "flywheel", false).is_ok());
+        let moved = store.park_commit(id, "flywheel", false).unwrap();
         assert!(store.park_commit(id, "switchyard", false).is_err());
+        let c1 = crate::types::CommitSha("c1".to_string());
         let row = store
-            .record_park_bundle(
-                id,
-                &crate::types::CommitSha("c1".to_string()),
-                "refs/heads/yard/t-1",
-                "flywheel",
-            )
+            .record_park_bundle(id, &moved, &c1, "flywheel", false)
             .unwrap();
         assert_eq!(row.name, PARK_BUNDLED);
         // An annotation: the park stays the last record.
@@ -1996,15 +1992,48 @@ mod tests {
         let error = refused(store.park_commit(id, "flywheel", false));
         assert!(error.contains("it is not parked"), "{error}");
         let error = store
-            .record_park_bundle(
-                id,
-                &crate::types::CommitSha("c1".to_string()),
-                "r",
-                "flywheel",
-            )
+            .record_park_bundle(id, &moved, &c1, "flywheel", false)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("no longer parked workflow_edit"), "{error}");
+        assert!(error.contains("it is not parked"), "{error}");
+
+        // A park moved to another taker, or released and parked again,
+        // while the bundle was made: the caller gets nothing recorded.
+        let held = json!({"commit": "c1", "branch": "yard/t-1", "paths": [], "permissions": [], "question": null});
+        store
+            .append_event(id, crate::store::PUSH_HELD, &held)
+            .unwrap();
+        let payload = json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        let read = store.park_commit(id, "switchyard", false).unwrap();
+        store
+            .move_park(id, "flywheel", "switchyard", "to flywheel", || Ok(()))
+            .unwrap();
+        let error = store
+            .record_park_bundle(id, &read, &c1, "switchyard", false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the park's taker is flywheel"), "{error}");
+        store
+            .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+            .unwrap();
+        store
+            .append_event(id, crate::store::PUSH_HELD, &held)
+            .unwrap();
+        store.append_event(id, "parked", &payload).unwrap();
+        let again = store.park_commit(id, "switchyard", false).unwrap();
+        assert_ne!(again.park_seq, read.park_seq);
+        let error = store
+            .record_park_bundle(id, &read, &c1, "switchyard", false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("its park changed"), "{error}");
+        store
+            .record_park_bundle(id, &again, &c1, "switchyard", false)
+            .unwrap();
+        store
+            .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+            .unwrap();
 
         // A close's park: what the close saves, for its ref. With no grant
         // holder the owner takes it, and admin is the owner over SSH.

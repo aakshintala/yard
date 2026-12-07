@@ -342,6 +342,13 @@ impl Git for RemoteGit {
         outgoing: super::live::bundle::Outgoing,
     ) -> Result<Option<super::live::bundle::Bundled>, PortError> {
         let repo = repo.to_string();
-        self.call(ticket, GitCall::Bundle { repo, outgoing })
+        self.call(
+            ticket,
+            GitCall::Bundle {
+                repo,
+                outgoing,
+                whole: true,
+            },
+        )
     }
 }
