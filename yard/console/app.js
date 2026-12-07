@@ -505,8 +505,8 @@ function listHtml() {
    below `next_before`. Polling refreshes only the first page; the older pages held are read again from its cursor down
    to the oldest held, so a thread that moves to the first page, or out of it, is neither dropped nor shown twice. */
 const pagedList = name => threadQuery(name) && /[?&]state=(closed|any)(&|$)/.test(name);
-const listOlder = { name: null, topics: [], next: undefined };
-const resetListOlder = () => { listOlder.name = null; listOlder.topics = []; listOlder.next = undefined; };
+const listOlder = { name: null, topics: [], next: undefined, start: undefined };   // start: the first page's cursor the pages held follow on from
+const resetListOlder = () => { listOlder.name = null; listOlder.topics = []; listOlder.next = undefined; listOlder.start = undefined; };
 const listOlderMark = () => `${listOlder.name}|${listOlder.topics.length}|${listOlder.next}`;   // changes when a press or a sync changes the pages held
 function listTopics(name, d) {
   if (listOlder.name !== name || !listOlder.topics.length) return d.topics;
@@ -531,8 +531,12 @@ async function loadListOlder(before) {
     const j = await threadPage(name, before);
     if (listSource() !== name || listOlderMark() !== was) return false;   // the owner moved on, or a sync rebuilt the pages, while it loaded
     if (listOlder.name !== name) { resetListOlder(); listOlder.name = name; }
+    if (!listOlder.topics.length) listOlder.start = before;
     const held = new Set(listOlder.topics.map(t => String(t.id)));
     listOlder.topics.push(...j.topics.filter(t => !held.has(String(t.id)))); listOlder.next = j.next_before;
+    // A poll that moved the first page while this loaded left threads between its new cursor and the pages held: rebuild from it.
+    const first = data[name];
+    if (first && String(first.next_before) !== String(listOlder.start)) await syncListOlder();
     return true;
   } catch (e) { toast(`Could not load older threads: ${e.message}`); return false; }
 }
@@ -552,7 +556,7 @@ async function syncListOlder() {
     const seen = new Set(first.topics.map(t => String(t.id)));
     const kept = got.filter(t => !seen.has(String(t.id)) && seen.add(String(t.id)));
     const same = listOlder.next === next && JSON.stringify(listOlder.topics) === JSON.stringify(kept);
-    listOlder.topics = kept; listOlder.next = next;
+    listOlder.topics = kept; listOlder.next = next; listOlder.start = first.next_before;
     return !same;
   } catch (e) { errors[name] = e.message; return false; }
 }

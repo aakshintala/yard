@@ -1320,6 +1320,30 @@ test("All threads: a poll while older pages are shown neither drops nor repeats 
   assert.deepEqual(listedIds(page).sort((a, b) => a - b), after.sort((a, b) => a - b));
 });
 
+test("All threads: Show older that lands after a poll moved the first page drops no thread", async () => {
+  const threads = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, last_id: i + 1 }));
+  let release, held = false;
+  const gate = new Promise(r => { release = r; });
+  const serve = allThreads(threads);
+  const page = boot({ fixtures: false, wide: true, hash: "#all", fetch: async (u, o) => {
+    if (held && /state=any&before=26$/.test(String(u))) { const r = await serve(u, o); await gate; return r; }   // the page for the old cursor, answered late
+    return serve(u, o);
+  } });
+  await settle();
+  assert.equal(listOlderCursor(page), "26");
+  held = true;
+  const pressed = page.click({ dataset: { listOlder: "26" } });
+  await tick();
+  threads.find(t => t.id === 1).last_id = 100; threads.find(t => t.id === 2).last_id = 101;   // the first page now ends at 28
+  await page.run("refresh()"); await settle();
+  assert.equal(page.run('data["topics?all=1&state=any"].next_before'), 28);
+  release(); await pressed;
+  const shown = listedIds(page);
+  assert.equal(new Set(shown).size, shown.length, "no thread twice: " + shown);
+  for (const id of [26, 27]) assert.ok(shown.includes(id), `thread ${id}, which left the first page, is shown`);
+  assert.ok(shown.length >= 40, "every thread down to the oldest held is shown: " + shown.length);
+});
+
 test("only thread lists read with state=closed or state=any page; the others draw no Show older", async () => {
   const page = await at("#needs");
   for (const [name, paged] of [["topics?all=1&state=any", true], ["topics?work=x&state=closed", true], ["topics?state=open", false], ["topics?general=1", false], ["topics?state=closed&ticket=t-1", false]])
