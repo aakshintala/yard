@@ -734,6 +734,7 @@ impl Server {
                     TicketCommand::Mark {
                         args,
                         clear,
+                        from_branch,
                         all,
                         by,
                     },
@@ -750,7 +751,7 @@ impl Server {
                             .map_err(|error| CliError::Usage(error.to_string()))?;
                         match mark.strip_prefix("not-harness:") {
                             Some(harness) => self.mark_not_harness(id, harness, *clear, by),
-                            None => self.mark(id, mark, *clear, by),
+                            None => self.mark(id, mark, *clear, *from_branch, by),
                         }
                     }
                     _ => Err(CliError::Usage(
@@ -885,12 +886,20 @@ impl Server {
 
     /// `yard ticket mark <id> host:<name>`, or `host --clear`. A mark that
     /// could never be placed is refused and nothing is written: a host not
-    /// in `[hosts]`, a ticket already placed on another host, and, for a
-    /// host whose worker has said what it takes, a repo it does not list or
-    /// an `outside` ticket for a host that takes only marked tickets
-    /// (identities.md section 3). What is known only later is said at
-    /// placement ([`dispatcher::place_ready`]).
-    fn mark(&self, id: TicketId, mark: &str, clear: bool, by: &str) -> Result<Output, CliError> {
+    /// in `[hosts]`, and, for a host whose worker has said what it takes, a
+    /// repo it does not list or an `outside` ticket for a host that takes
+    /// only marked tickets (identities.md section 3). What is known only
+    /// later is said at placement ([`dispatcher::place_ready`]). A mark for
+    /// another host on a placed ticket moves it there
+    /// ([`Store::move_placement`], parks.md section 3).
+    fn mark(
+        &self,
+        id: TicketId,
+        mark: &str,
+        clear: bool,
+        from_branch: bool,
+        by: &str,
+    ) -> Result<Output, CliError> {
         let host = match (mark, clear) {
             ("host", true) => None,
             (_, true) => {
@@ -909,16 +918,14 @@ impl Server {
         };
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let ticket = store.ticket(id)?;
+        let mut moving = None;
         if let Some(host) = host {
             let refuse = |why: String| Err(CliError::Service(format!("{id} not marked: {why}")));
             if !self.config.hosts.contains_key(host) {
                 return refuse(format!("host {host} is not in yardd's [hosts]"));
             }
-            if let Some(placed) =
-                dispatcher::pinned(&store.events(id)?, &self.config).filter(|placed| placed != host)
-            {
-                return refuse(format!("it is placed on {placed}"));
-            }
+            moving = dispatcher::pinned(&store.events(id)?, &self.config)
+                .filter(|placed| placed != host);
             // A worker's repos and `only_marked` are known once it has sent
             // its `capacity`; a host in this process lists every repo.
             let heard = !self.config.remote(host)
@@ -940,10 +947,20 @@ impl Server {
                 }
             }
         }
-        let row = store.set_host_mark(id, host, by)?;
-        let text = match host {
-            Some(host) => format!("{id} marked host:{host} by {by}"),
-            None => format!("{id} host mark cleared by {by}"),
+        let (row, text) = match (host, moving) {
+            (Some(host), Some(from)) => {
+                let row = store.move_placement(id, &from, host, by, from_branch)?;
+                let text = format!("{id} moved from {from} to {host} by {by}");
+                (row, text)
+            }
+            (Some(host), None) => {
+                let row = store.set_host_mark(id, Some(host), by)?;
+                (row, format!("{id} marked host:{host} by {by}"))
+            }
+            (None, _) => {
+                let row = store.set_host_mark(id, None, by)?;
+                (row, format!("{id} host mark cleared by {by}"))
+            }
         };
         Ok(Output {
             value: serde_json::to_value(row).map_err(StoreError::from)?,
@@ -1387,6 +1404,12 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
 /// carries a path is decided here.
 fn names_a_path(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Role {
+            command: crate::cli::RoleCommand::Picture { file, .. },
+        } => file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "file"),
         Command::Ticket { command } => match command {
             TicketCommand::New(new) => new
                 .body_file
@@ -1454,7 +1477,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Wait { .. }
         | Command::Work { .. }
         | Command::Topic { .. }
-        | Command::Role { .. }
+        | Command::Role {
+            command: crate::cli::RoleCommand::Mark { .. },
+        }
         | Command::Token { .. }
         | Command::Owner { .. }
         | Command::Commitment { .. }
@@ -1586,7 +1611,8 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: ActivationCommand::Start { by, .. },
         }
         | Command::Role {
-            command: crate::cli::RoleCommand::Mark { by, .. },
+            command:
+                crate::cli::RoleCommand::Mark { by, .. } | crate::cli::RoleCommand::Picture { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),

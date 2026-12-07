@@ -32,7 +32,9 @@ pub(crate) fn attempt(
     clock: &dyn Clock,
     on: &mut dyn FnMut(&Event),
 ) -> Outcome {
-    let Driver::Claude = spec.driver;
+    if spec.driver == Driver::Fiber {
+        return crate::fiber::attempt(spec, handle, clock, on);
+    }
     let fresh;
     let session = match spec.resume.as_deref() {
         Some(id) => Session::Resume(id),
@@ -200,7 +202,7 @@ pub(crate) fn attempt(
 
 /// Which window, if any, has run out at `now`: the deadline first, then the
 /// idle window, each at its limit exactly.
-fn expired(
+pub(crate) fn expired(
     now: Instant,
     last: Instant,
     deadline: Option<Instant>,
@@ -237,7 +239,7 @@ fn signal(pid: libc::pid_t, sig: libc::c_int) {
 }
 
 /// A random version 4 UUID, from the system's random device.
-fn random_uuid() -> String {
+pub(crate) fn random_uuid() -> String {
     let mut b = [0u8; 16];
     if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
         let _ = f.read_exact(&mut b);

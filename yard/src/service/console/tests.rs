@@ -940,6 +940,7 @@ mod activity;
 mod command;
 mod parks;
 mod passkey;
+mod pictures;
 mod roles;
 mod rounds;
 mod system;
