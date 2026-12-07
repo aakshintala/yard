@@ -39,6 +39,8 @@ enum Turn {
     /// Play the stream's first lines, then close the connection and the
     /// socket: the hub is gone.
     Cut(Vec<String>),
+    /// As `Hold`, until a `steer`: the hub applies it and plays the rest.
+    Steer(Vec<String>),
 }
 
 struct Hub {
@@ -110,10 +112,12 @@ fn serve(conn: UnixStream, turn: Turn, log: &Mutex<Vec<Value>>) {
     let hello = json!({"kind":"hub_hello","schema_version":1,"payload":{"fiber_version":"0.0.0"}});
     let _ = writeln!(out, "{hello}");
     let lines = match &turn {
-        Turn::Play(l) | Turn::Hold(l) | Turn::Cut(l) => l.clone(),
+        Turn::Play(l) | Turn::Hold(l) | Turn::Cut(l) | Turn::Steer(l) => l.clone(),
     };
     let mut started = false;
     let mut exit: Option<Value> = None;
+    // Where a held stream goes on from, and the prompt's id.
+    let mut held: Option<(usize, String)> = None;
     for line in BufReader::new(conn).lines() {
         let Ok(line) = line else { return };
         let cmd: Value = serde_json::from_str(&line).unwrap();
@@ -137,18 +141,36 @@ fn serve(conn: UnixStream, turn: Turn, log: &Mutex<Vec<Value>>) {
                 let _ = writeln!(out, "{first}");
             }
             "subscribe" => send(&mut out, accept(json!({})), None),
-            "prompt" => {
+            "prompt" | "steer" => {
+                let (from, prompt) = match cmd["command"] == "steer" {
+                    true => match held.take() {
+                        Some(held) => held,
+                        None => continue,
+                    },
+                    false => (0, id.clone()),
+                };
                 send(&mut out, accept(Value::Null), None);
+                if from > 0 {
+                    send(
+                        &mut out,
+                        json!({"kind":"steering_applied","session_id":SESSION,"schema_version":1,
+                            "turn_id":"t_a5f8596b8519294b","payload":{"command_id":id}}),
+                        None,
+                    );
+                }
                 let ends = lines.iter().any(|l| l.contains("\"turn_completed\""));
-                for (n, raw) in lines.iter().enumerate() {
-                    let value: Value = serde_json::from_str(&raw.replace("$C", &id)).unwrap();
+                for (n, raw) in lines.iter().enumerate().skip(from) {
+                    let value: Value = serde_json::from_str(&raw.replace("$C", &prompt)).unwrap();
                     if value["kind"] == "fiber_exited" && ends {
                         exit = Some(value);
                         continue;
                     }
                     send(&mut out, value.clone(), None);
-                    let hold =
-                        matches!(turn, Turn::Hold(_)) && value["kind"] == "tool_call_requested";
+                    let holds = matches!(turn, Turn::Hold(_) | Turn::Steer(_)) && from == 0;
+                    let hold = holds && value["kind"] == "tool_call_requested";
+                    if hold && matches!(turn, Turn::Steer(_)) {
+                        held = Some((n + 1, prompt.clone()));
+                    }
                     if hold || (matches!(turn, Turn::Cut(_)) && n == 2) {
                         break;
                     }
@@ -354,6 +376,31 @@ fn a_stop_closes_the_session_now() {
     let close = named(&cmds, "close");
     assert_eq!(close.len(), 1);
     assert_eq!(close[0]["args"]["now"], true);
+}
+
+/// harness.md section 2: a message to a running Fiber turn goes as the
+/// hub's steer request, and is `sent` once the hub applies it; the turn
+/// then ends in the same session, with no further one.
+#[test]
+fn a_message_is_steered_into_the_running_turn() {
+    let hub = hub(vec![Turn::Steer(stream("fiber-clean-end"))]);
+    let handle = Handle::default();
+    let mut sender = None;
+    let done = harness::run(&spec(&hub), &handle, &mut |event| {
+        if matches!(event, Event::Session(_)) && sender.is_none() {
+            let handle = handle.clone();
+            sender = Some(std::thread::spawn(move || handle.send("[yard] note n-1")));
+        }
+    });
+    assert_eq!(sender.unwrap().join().unwrap(), harness::Sent::Sent);
+    assert_eq!(done.status, "DONE");
+    let cmds = commands(&hub);
+    let steer = named(&cmds, "steer");
+    assert_eq!(steer.len(), 1);
+    assert_eq!(steer[0]["session_id"], SESSION);
+    assert_eq!(steer[0]["args"]["content"][0]["text"], "[yard] note n-1");
+    assert_eq!(named(&cmds, "prompt").len(), 1);
+    assert_eq!(handle.send("late"), harness::Sent::Ended);
 }
 
 /// Time the test moves.
@@ -567,4 +614,60 @@ fn usage_seen_before_the_hub_was_lost_is_kept() {
             cache_write: 0
         }
     );
+}
+
+/// harness.md section 2, H5: the daemon's steer request against the real
+/// hub, through this crate's driver. A message sent while a tool call runs
+/// is answered `sent` once the hub applies the steer, and the model acts on
+/// it in the same turn. Starts a model, so it runs only when asked:
+/// `cargo test -p harness --test fiber -- --ignored`. `HARNESS_FIBER_MODEL`
+/// names the model (default the first review list's); the hub is the one
+/// `FIBER_HOME` names, else `~/.fiber`'s.
+#[test]
+#[ignore = "starts a real model"]
+fn live_fiber_takes_a_steer_during_a_tool_call() {
+    let cwd = std::env::temp_dir().join(format!("harness-steer-{}", std::process::id()));
+    std::fs::create_dir_all(&cwd).unwrap();
+    let started = cwd.join("started");
+    let _ = std::fs::remove_file(&started);
+    let spec = Spec {
+        driver: Driver::Fiber,
+        program: "fiber".into(),
+        cwd: cwd.clone(),
+        model: std::env::var("HARNESS_FIBER_MODEL")
+            .unwrap_or_else(|_| "fiber/codex/gpt-6-luna".to_string()),
+        effort: None,
+        prompt: format!(
+            "Run exactly this one shell command and wait for it: `touch {} && sleep 20`. \
+             When it returns, reply with one line: the code word you were given while it \
+             ran, or NONE if you were given none.",
+            started.display()
+        ),
+        env: Vec::new(),
+        resume: None,
+        idle: Duration::from_secs(120),
+        tool_idle: Duration::from_secs(120),
+        deadline: None,
+        grace: Duration::from_secs(5),
+    };
+    let handle = Handle::default();
+    let h = handle.clone();
+    let run = std::thread::spawn(move || harness::run(&spec, &h, &mut |_| {}));
+    for _ in 0..1200 {
+        if started.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(started.exists(), "the tool call never started");
+    let sent =
+        handle.send("[yard] decision d-1 by surveyor, while you work:\nThe code word is PELICAN.");
+    let done = run.join().unwrap();
+    eprintln!(
+        "model {:?}, harness {:?}, status {}, retries {}, text {:?}",
+        done.last.model, done.last.version, done.status, done.retries, done.last.text
+    );
+    assert_eq!(sent, harness::Sent::Sent);
+    assert!(done.last.text.contains("PELICAN"), "{}", done.last.text);
+    assert_eq!(handle.send("after the end"), harness::Sent::Ended);
 }

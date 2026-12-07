@@ -92,6 +92,11 @@ pub struct Ticket {
     /// 1 when filed, raised by each `yard ticket edit`. An edit names the
     /// revision it read, so two edits from one revision cannot both win.
     pub revision: i64,
+    /// The activation whose token filed it (`docs/design/roles.md`, section
+    /// 4); `None` for every other filer. One an `improve` activation filed
+    /// also carries the label `improve`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation: Option<i64>,
 }
 
 /// What a ticket moved onto yard carries beside a [`NewTicket`]'s fields.
@@ -225,7 +230,7 @@ pub struct NewTicket {
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
      rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
-     fixes_main_at, outside, host_mark, not_harness";
+     fixes_main_at, outside, host_mark, not_harness, activation";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -269,6 +274,7 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         not_harness: serde_json::from_str(&row.get::<_, String>(27)?).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(27, rusqlite::types::Type::Text, error.into())
         })?,
+        activation: row.get(28)?,
     })
 }
 
@@ -335,16 +341,19 @@ impl Store {
         moved: &Moved,
     ) -> Result<Ticket, StoreError> {
         let tx = self.join()?;
-        let id = self
-            .insert_ticket(new, filed_by.unwrap_or(UNKNOWN_FILER))?
-            .id;
+        let inserted = self.insert_ticket(new, filed_by.unwrap_or(UNKNOWN_FILER))?;
+        let id = inserted.id;
+        // The labels it was filed with (`improve`) stay beside those it moved
+        // with.
+        let mut labels = moved.labels.clone();
+        labels.extend(inserted.labels);
         self.conn.execute(
             "UPDATE tickets SET labels = ?2, milestone = ?3, branch = ?4, rounds_before = ?5,
                  diagnose_first = ?6, imported_label = ?7, outside = ?8
              WHERE id = ?1",
             params![
                 id.0,
-                labels_text(&moved.labels)?,
+                labels_text(&labels)?,
                 moved.milestone,
                 moved.branch,
                 moved.rounds_before,
@@ -558,9 +567,38 @@ impl Store {
         if !ticket.internal && ticket.github_issue.is_none() {
             self.want_issue(ticket.id)?;
         }
+        let ticket = self.stamp_filing_activation(ticket)?;
         self.fire_on_new_ticket(&ticket)?;
         self.activate_on_new_ticket(&ticket)?;
         Ok(ticket)
+    }
+
+    /// A ticket an activation's token filed records the activation, and one
+    /// an `improve` activation filed carries the label `improve`, so `yard
+    /// ticket list` and the console show it came from the self-improvement
+    /// run (`docs/design/roles.md`, section 4). For the caller's
+    /// transaction.
+    fn stamp_filing_activation(&self, ticket: Ticket) -> Result<Ticket, StoreError> {
+        let Some((activation, _)) = &self.activation else {
+            return Ok(ticket);
+        };
+        let kind: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT subject_kind FROM activations WHERE id = ?1",
+                [activation],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut labels = ticket.labels.clone();
+        if kind.as_deref() == Some("improve") {
+            labels.push(crate::store::IMPROVE_LABEL.to_string());
+        }
+        self.conn.execute(
+            "UPDATE tickets SET activation = ?2, labels = ?3 WHERE id = ?1",
+            params![ticket.id.0, activation, labels_text(&labels)?],
+        )?;
+        self.ticket(ticket.id)
     }
 
     pub fn ticket(&self, id: TicketId) -> Result<Ticket, StoreError> {

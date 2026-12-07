@@ -36,8 +36,10 @@ use crate::types::{
 mod archive;
 pub mod check_perms;
 pub mod doctor;
+mod journal;
 mod lessons;
 pub use archive::ArchiveCommand;
+pub use journal::JournalCommand;
 pub use lessons::{LessonCommand, SessionCommand};
 
 /// Exit codes of `yard run`, one per outcome.
@@ -406,6 +408,10 @@ pub enum Command {
         /// answer its questions, not retracted, oldest said first: name,
         /// said at, `owner`, the recording role, `owner_session`, ticket,
         /// topic and words, then `in_session` and `holds` or `replaced`.
+        /// From an activation, every form first prints each `repo` decision
+        /// recorded in any repo since it last read decisions, marked `new:`,
+        /// and moves that point to now, so a decision the guard refused can
+        /// be made again (roles.md section 5).
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
         decisions: bool,
         /// With `--decisions`: every live decision on this ticket and on
@@ -506,10 +512,11 @@ pub enum Command {
         #[arg(long)]
         why: Option<String>,
     },
-    /// Set a host's lane and build caps while yardd runs. A cap never takes
-    /// effect above the host's ceiling: its worker's `capacity`, or for a
-    /// host in this process its `[hosts.<name>]` lanes and builds. Prints the
-    /// effective caps beside the asked ones when they differ.
+    /// Set a host's lane, build and job caps while yardd runs. A cap never
+    /// takes effect above the host's ceiling: its worker's `capacity`, or
+    /// for a host in this process its `[hosts.<name>]` lanes, builds and
+    /// jobs. Prints the effective caps beside the asked ones when they
+    /// differ.
     Caps {
         /// The configured host.
         #[arg(long)]
@@ -520,6 +527,10 @@ pub enum Command {
         /// Builds at once. Default: the host's cap now.
         #[arg(long)]
         builds: Option<u32>,
+        /// Model jobs at once (a check is not one). Default: the cap set
+        /// before, else `[hosts.<name>] jobs`, else the lane cap.
+        #[arg(long)]
+        jobs: Option<u32>,
     },
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
@@ -576,10 +587,21 @@ pub enum Command {
         #[command(subcommand)]
         command: SessionCommand,
     },
+    /// Write and read a role's journal: short lines a session leaves for
+    /// the role's other sessions (roles.md, section 10).
+    Journal {
+        #[command(subcommand)]
+        command: JournalCommand,
+    },
     /// A role's activations. `brief` prints the brief one would get.
     Activation {
         #[command(subcommand)]
         command: ActivationCommand,
+    },
+    /// The self-improvement run's inputs.
+    Improve {
+        #[command(subcommand)]
+        command: ImproveCommand,
     },
     /// Stop a ticket's running jobs, move a job to other tools, or show a
     /// job. yardd only.
@@ -657,6 +679,12 @@ pub enum Command {
     Credential {
         /// What git asks: `get`, `store` or `erase`.
         action: String,
+        /// Ask `yardd` on the config's socket, whatever `[client] url` or
+        /// `YARD_URL` say: `yardd`'s own git, which holds no token for the
+        /// network API.
+        #[arg(long)]
+        #[serde(default)]
+        socket: bool,
     },
     /// The pipelines a ticket's steps follow (`docs/design/pipeline.md`).
     Pipeline {
@@ -1522,13 +1550,28 @@ fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ImproveCommand {
+    /// Print one input of the role's self-improvement run for the current
+    /// period, whole, with no budget: what a "left out" line leaves out.
+    Inputs {
+        #[arg(long)]
+        role: String,
+        /// owner, misses, parks, retries, refusals, cost, activations,
+        /// repeating, commitments, cross, reach, lessons or report.
+        #[arg(long)]
+        input: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActivationCommand {
     /// Print the brief an activation of the role would get for the subject,
     /// starting nothing and recording nothing.
     Brief {
         #[arg(long)]
         role: String,
-        /// topic:<root>, post:<id>, park:<event seq> or due:<commitment>.
+        /// topic:<root>, post:<id>, park:<event seq>, due:<commitment> or improve.
         #[arg(long)]
         subject: String,
     },
@@ -1603,9 +1646,14 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         ),
         None => "none recorded".to_string(),
     };
+    let per = match day.activations {
+        0 => "-".to_string(),
+        n => format!("{:.1}", day.journal_lines as f64 / n as f64),
+    };
     format!(
         "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
+         journal {} lines, {per} per activation, {} activations wrote none\t\
          long session: {session}",
         day.role,
         day.day,
@@ -1620,6 +1668,8 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         day.unprompted_notes,
         day.misses_by_role,
         day.misses_by_others,
+        day.journal_lines,
+        day.journal_none,
     )
 }
 
@@ -1711,9 +1761,23 @@ fn activation_command(
         std::fs::read_to_string(path)
             .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))
     };
-    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = crate::store::Subject::parse(subject)?;
+    if subject.kind == crate::store::SubjectKind::Improve {
+        let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+        let brief = crate::improve::build(store, role, &settings, &preamble, &charter)
+            .map_err(CliError::Usage)?;
+        let text = brief.text();
+        let value = json!({
+            "brief": text,
+            "brief_bytes": text.len(),
+            "stable_bytes": brief.stable_bytes,
+            "lessons_applied": brief.lessons_applied,
+            "lessons_left_out": brief.lessons_left_out,
+        });
+        return Output::raw(value, text);
+    }
+    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &charter, &triage,
@@ -1758,7 +1822,7 @@ fn parse_commitment(text: &str) -> Result<i64, String> {
 
 /// A ticket id, written `t-<n>` or `<n>`.
 /// `<n>h` or `<n>d`, with `n` at least 1, as milliseconds.
-fn parse_since(text: &str) -> Result<i64, String> {
+pub(crate) fn parse_since(text: &str) -> Result<i64, String> {
     let bad = || format!("\"{text}\" is not a span: write <n>h or <n>d");
     let (digits, unit) = match text.char_indices().last() {
         Some((at, 'h')) => (&text[..at], 3_600_000),
@@ -1863,10 +1927,11 @@ pub struct Env<'a> {
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     // git runs the helper; it reads git's request and asks yardd itself.
-    if let Command::Credential { action } = &cli.command {
+    if let Command::Credential { action, socket } = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
         return credential_helper(
             action,
+            *socket,
             config.as_ref(),
             &env_token,
             &env_git_token,
@@ -1979,6 +2044,7 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
 /// git sends `store` and `erase` to every helper, and other hosts' requests.
 fn credential_helper(
     action: &str,
+    socket: bool,
     config: Option<&Config>,
     env_token: &dyn Fn() -> Option<String>,
     held: &dyn Fn() -> Option<String>,
@@ -2004,6 +2070,12 @@ fn credential_helper(
             stdin: String::new(),
             token: token(config, env_token)?,
         };
+        if socket {
+            let config = config.ok_or_else(|| {
+                CliError::Usage("credential --socket needs the config: --config".to_string())
+            })?;
+            return Ok(server::ask(&config.service.socket, &request)?.text);
+        }
         Ok(send(config, &request)?.text)
     };
     credential(action, &text, config.map(|config| &config.repos), &gh_token)
@@ -2290,7 +2362,8 @@ pub fn live_ports(
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
-    git.credential_config = config.source.clone().or(git.credential_config.take());
+    git.credential_config = config.source.clone();
+    git.credential_socket = true;
     git.yard = Some(crate::ports::git::live::cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
@@ -2321,6 +2394,10 @@ pub fn live_ports(
         credential_config: config.source.clone(),
         url: None,
         token: None,
+        api_url: Some(config.job_api_url()),
+        // yardd runs these jobs itself, as their own user: a one-user host.
+        own_uid_sends: true,
+        send_dir: None,
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -2589,7 +2666,14 @@ pub fn execute_store_on(
             by,
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
+        Command::Journal { command } => journal::journal_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
+        Command::Improve {
+            command: ImproveCommand::Inputs { role, input },
+        } => {
+            let text = crate::improve::input_text(store, role, input).map_err(CliError::Usage)?;
+            Output::raw(json!({ "role": role, "input": input, "text": text }), text)
+        }
         Command::Job {
             command: JobCommand::Stop { .. },
         } => Err(CliError::NeedsService("job stop")),
@@ -2797,29 +2881,47 @@ pub fn execute_store_on(
                 let from = since.map_or(Timestamp(0), |span| {
                     Timestamp(store.now().0.saturating_sub(span))
                 });
-                let listed = store.decisions_by(role, from)?;
-                let text = listed
-                    .iter()
-                    .map(|decision| crate::brief::role_decision_line(role, decision))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Output::new(listed, text)
+                // The read and the move of `seen_at` stand or fall together.
+                store.atomically(|| {
+                    let listed = store.decisions_by(role, from)?;
+                    let new = new_decisions(store)?;
+                    let text = new
+                        .iter()
+                        .cloned()
+                        .chain(
+                            listed
+                                .iter()
+                                .map(|decision| crate::brief::role_decision_line(role, decision)),
+                        )
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let mut value = serde_json::to_value(&listed)?;
+                    if let Value::Array(items) = &mut value {
+                        items.splice(..0, new.into_iter().map(Value::String));
+                    }
+                    Output::new(value, text)
+                })
             }
             (None, topic, None)
                 if *decisions && (ticket.is_some() || repo.is_some() || topic.is_some()) =>
             {
-                let mut lines = Vec::new();
-                if let Some(ticket) = ticket {
-                    lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
-                }
-                if let Some(repo) = repo {
-                    lines.extend(crate::brief::repo_decision_lines(store, repo)?);
-                }
-                if let Some(topic) = topic {
-                    lines.extend(crate::brief::topic_decision_lines(store, *topic)?);
-                }
-                let text = lines.join("\n");
-                Output::new(lines, text)
+                // What is asked is read first and the new decisions after, in
+                // one transaction: a read that fails moves nothing.
+                store.atomically(|| {
+                    let mut lines = Vec::new();
+                    if let Some(ticket) = ticket {
+                        lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
+                    }
+                    if let Some(repo) = repo {
+                        lines.extend(crate::brief::repo_decision_lines(store, repo)?);
+                    }
+                    if let Some(topic) = topic {
+                        lines.extend(crate::brief::topic_decision_lines(store, *topic)?);
+                    }
+                    lines.splice(..0, new_decisions(store)?);
+                    let text = lines.join("\n");
+                    Output::new(lines, text)
+                })
             }
             (None, Some(id), _) => {
                 let topic = store.topic(*id)?;
@@ -2831,25 +2933,27 @@ pub fn execute_store_on(
                 let text = topic_lines(&topic);
                 Output::new(topic, text)
             }
-            (None, None, Some(name)) if *decisions => {
+            (None, None, Some(name)) if *decisions => store.atomically(|| {
                 let answers = store.owner_answers(name)?;
                 let session = store.session_answers(name)?;
-                let lines = answers.iter().map(|answer| {
+                let new = new_decisions(store)?;
+                let lines = new.iter().cloned().chain(answers.iter().map(|answer| {
                     let signed = answer.how();
                     let passkey = answer.passkey.as_deref().unwrap_or("-");
                     let holds = if answer.holds { "holds" } else { "replaced" };
                     format!("{}\t{signed}\t{passkey}\t{holds}", post_line(&answer.post))
-                });
+                }));
                 let text = lines
                     .chain(session.iter().map(session_answer_line))
                     .collect::<Vec<_>>()
                     .join("\n");
                 let mut value = serde_json::to_value(&answers)?;
                 if let Value::Array(items) = &mut value {
+                    items.splice(..0, new.into_iter().map(Value::String));
                     items.extend(session.iter().map(|answer| json!(answer)));
                 }
                 Output::new(value, text)
-            }
+            }),
             (None, None, Some(name)) if *open_topics => {
                 let mut topics = store.open_topics(name)?;
                 // The ones the name owes in first.
@@ -3387,6 +3491,16 @@ pub fn execute_store_on(
             Output::new(decision, text)
         }
     }
+}
+
+/// For an activation's `yard read --decisions`, in any form: the `repo`
+/// decisions recorded in any repo since it last read decisions, marked new,
+/// with its `seen_at` moved to now (roles.md section 5). Empty for any
+/// other caller.
+fn new_decisions(store: &Store) -> Result<Vec<String>, CliError> {
+    Ok(crate::brief::new_repo_decision_lines(
+        &store.read_new_decisions()?,
+    ))
 }
 
 /// The body of a capture ticket: the taker's `body`, then the parent's id,
@@ -4069,8 +4183,17 @@ fn session_answer_line(answer: &crate::store::SessionAnswer) -> String {
     )
 }
 
+/// A post's text as the CLI prints it: the body, then a blank line and the
+/// detail when it has one.
+fn post_text(post: &Post) -> String {
+    match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
+        Some(detail) => format!("{}\n\n{detail}", post.body),
+        None => post.body.clone(),
+    }
+}
+
 /// One post: id, at, sender, addressee, kind, ticket or `-`, reply_to or `-`,
-/// and the body escaped, tab-separated.
+/// and the body and detail ([`post_text`]) escaped, tab-separated.
 fn post_line(post: &Post) -> String {
     let ticket = post
         .ticket
@@ -4083,7 +4206,7 @@ fn post_line(post: &Post) -> String {
         post.sender,
         post.addressee,
         post.kind.word(),
-        escape(&post.body)
+        escape(&post_text(post))
     )
 }
 
@@ -4131,7 +4254,7 @@ fn open_topic_line(topic: &Topic, name: &str) -> String {
 
 /// A body on one line: backslash, newline, tab and carriage return become
 /// `\\`, `\n`, `\t` and `\r`, so the line reverses to the body.
-fn escape(body: &str) -> String {
+pub(crate) fn escape(body: &str) -> String {
     let mut escaped = String::with_capacity(body.len());
     for c in body.chars() {
         match c {
@@ -4815,6 +4938,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
+    if let Some(park) = store.open_park(id)? {
+        text += &format!("\n\n{}", post_text(&park));
+    }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
         text += &format!(
@@ -4886,10 +5012,19 @@ fn priority_text(ticket: &Ticket, effective: &Effective) -> String {
     text
 }
 
+/// `yard ticket list`: a line per ticket, with its labels when it has any,
+/// so a ticket a self-improvement run filed shows `improve`.
 fn tickets(tickets: Vec<Ticket>) -> Result<Output, CliError> {
     let text = tickets
         .iter()
-        .map(ticket_line)
+        .map(|ticket| match ticket.labels.is_empty() {
+            true => ticket_line(ticket),
+            false => format!(
+                "{}\tlabels: {}",
+                ticket_line(ticket),
+                ticket.labels.join(",")
+            ),
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Output::new(tickets, text)
@@ -4942,6 +5077,7 @@ mod tests {
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState, Pick};
     use crate::store::Cause;
+    use crate::testing::TempDir;
     use crate::types::Timestamp;
 
     /// A quote of a line that still shows each of `open`, as a Verifier
@@ -4962,7 +5098,7 @@ mod tests {
     /// A temp directory with a config file and its database, the fakes, and
     /// a clock the test controls.
     struct World {
-        dir: PathBuf,
+        dir: TempDir,
         config: Config,
         store: Store,
         github: FakeGitHub,
@@ -5010,6 +5146,71 @@ mod tests {
             execute(&cli.command, &env, &mut "".as_bytes())
         }
 
+        /// `args` run from activation `id` of `role`, as yardd serves a
+        /// call made with its token.
+        fn yard_in(&self, id: i64, role: &str, args: &[&str]) -> Result<Output, CliError> {
+            let store = Store::open(&self.config.database, self.clock.clone())
+                .unwrap()
+                .with_caller(role)
+                .with_activation(id, role);
+            let env = Env {
+                store: &store,
+                config: &self.config,
+                github: &self.github,
+                jobs: &self.jobs,
+                git: &self.git,
+            };
+            let args = ["yard", "--config", "unused.toml"].iter().chain(args);
+            let cli = Cli::try_parse_from(args).unwrap();
+            execute(&cli.command, &env, &mut "".as_bytes())
+        }
+
+        /// Give `flywheel` activations: a charter, a model and a budget.
+        fn activate_flywheel(&mut self) {
+            let charter = self.dir.join("charter.md");
+            std::fs::write(&charter, "# Flywheel\n\nLand tickets.\n").unwrap();
+            let path = self.dir.join("yard.toml");
+            let text = std::fs::read_to_string(&path).unwrap()
+                + &format!(
+                    "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
+                     model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+                    charter.display().to_string()
+                );
+            std::fs::write(&path, text).unwrap();
+            self.config = Config::load(&path).unwrap();
+        }
+
+        /// A running activation of `flywheel` on a note of its own, whose
+        /// `seen_at` is now; the clock then moves on a second. Needs
+        /// [`World::activate_flywheel`].
+        fn activation(&self) -> i64 {
+            let id = self.activation_now();
+            self.clock.advance(std::time::Duration::from_secs(1));
+            id
+        }
+
+        /// [`World::activation`] with the clock left where it is, so what
+        /// follows shares its millisecond.
+        fn activation_now(&self) -> i64 {
+            let note = self.value(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            ]);
+            let subject = crate::store::Subject::parse(&format!("post:{}", note["id"])).unwrap();
+            let store = Store::open(&self.config.database, self.clock.clone())
+                .unwrap()
+                .with_routing(self.config.park_routing());
+            let id = store
+                .start_activation("flywheel", subject, "owner")
+                .unwrap()
+                .id;
+            let started = crate::store::Started {
+                key: format!("A-{id}"),
+                ..crate::store::Started::default()
+            };
+            store.mark_running(id, &started).unwrap();
+            id
+        }
+
         fn yard_with_stdin(&self, args: &[&str], stdin: &str) -> Result<Output, CliError> {
             let env = Env {
                 store: &self.store,
@@ -5040,16 +5241,9 @@ mod tests {
         }
     }
 
-    impl Drop for World {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("yard-cli-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A dir of the test's own, removed when the guard drops, pass or fail.
+    fn temp_dir(name: &str) -> TempDir {
+        let dir = TempDir::new("cli", name);
         // A check run under `dir` must not start the machine's sccache.
         crate::ports::job_runner::live::no_rustc_wrapper(&dir);
         dir
@@ -8019,6 +8213,60 @@ mod tests {
     }
 
     #[test]
+    fn show_and_read_print_a_parks_text_then_a_blank_line_then_its_detail() {
+        let world = World::new("park-detail");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let payload =
+            json!({"step": "build", "reason": "job_failed", "seen": "error: boom", "logs": []});
+        world
+            .store
+            .append_event(TicketId(1), "parked", &payload)
+            .unwrap();
+        let park = world.store.open_park(TicketId(1)).unwrap().unwrap();
+        let detail = park.detail.clone().expect("a park carries its detail");
+        assert!(detail.contains("error: boom"), "{detail}");
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .ends_with(&format!("\n\n{}\n\n{detail}", park.body)),
+            "{}",
+            shown.text
+        );
+        let line = post_line(&park);
+        let text = unescape(line.split('\t').nth(7).unwrap());
+        assert_eq!(text, format!("{}\n\n{detail}", park.body));
+    }
+
+    #[test]
+    fn wait_returns_a_park_with_its_blank_line_and_detail_in_the_text_field() {
+        let world = World::new("park-wait-detail");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let payload =
+            json!({"step": "build", "reason": "job_failed", "seen": "error: boom", "logs": []});
+        world
+            .store
+            .append_event(TicketId(1), "parked", &payload)
+            .unwrap();
+        let park = world.store.open_park(TicketId(1)).unwrap().unwrap();
+        let detail = park.detail.clone().unwrap();
+        let taker = park.addressee.clone();
+        let out = world
+            .yard(&["wait", "--for", &taker, "--after", "0", "--timeout", "1"])
+            .unwrap();
+        let row = out
+            .text
+            .lines()
+            .find(|line| line.starts_with(&format!("{}\t", park.id)))
+            .unwrap_or_else(|| panic!("{}", out.text));
+        // A row is one line: the field reverses to the body, a blank line, the detail.
+        assert_eq!(
+            unescape(row.split('\t').nth(7).unwrap()),
+            format!("{}\n\n{detail}", park.body)
+        );
+    }
+
+    #[test]
     fn show_puts_the_filer_after_the_whole_tier_line() {
         let world = World::new("raised-filer");
         world.new_ticket("Typo", &["--by", "surveyor"]);
@@ -9120,6 +9368,7 @@ esac
         ] {
             let output = credential_helper(
                 action,
+                false,
                 Some(&config),
                 &env_token,
                 &|| None,
@@ -9132,6 +9381,7 @@ esac
         let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
         let error = credential_helper(
             "get",
+            false,
             Some(&config),
             &env_token,
             &|| None,
@@ -9157,6 +9407,7 @@ esac
         let request = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
         let output = credential_helper(
             "get",
+            false,
             Some(&config),
             &|| panic!("the helper asked for a `yard` token"),
             &|| Some("ghs_held".to_string()),
@@ -9667,6 +9918,7 @@ esac
             cc: Vec::new(),
             headline: None,
             quiet: false,
+            detail: None,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();
@@ -10889,6 +11141,453 @@ esac
         let body = world.yard(&["read", "--id", "1"]).unwrap();
         assert!(body.raw);
         assert_eq!(body.text, "hello\n");
+    }
+
+    /// A ticket parked on questions, which `yard answer` answers.
+    fn parked_on_questions(name: &str) -> World {
+        use crate::conductor::{ParkReport, Step};
+        use crate::types::JobId;
+
+        let world = World::new(name);
+        world.new_ticket("a", &[]);
+        let asked = Event::QuestionsAsked {
+            job: JobId(1),
+            questions: vec!["Fade or cut?".to_string()],
+            description: Default::default(),
+            warning: None,
+        };
+        let park = Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "questions no doc answers".to_string(),
+            logs: Vec::new(),
+        });
+        for event in [asked, park] {
+            let (name, payload) = event.to_row().unwrap();
+            world
+                .store
+                .append_event(TicketId(1), &name, &payload)
+                .unwrap();
+        }
+        world
+    }
+
+    /// `role`'s decision post on t-1 from activation `id`.
+    fn decide_on_ticket(world: &World, id: i64, role: &str, text: &str) {
+        world
+            .yard_in(
+                id,
+                role,
+                &[
+                    "post", "--from", role, "--to", "owner", "--kind", "decision", "--ticket",
+                    "t-1", "--text", text,
+                ],
+            )
+            .unwrap();
+        world.clock.advance(std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn an_answer_after_the_activations_own_decision_on_the_ticket_is_not_refused() {
+        let mut world = parked_on_questions("guard-answer-own");
+        world.activate_flywheel();
+        let id = world.activation();
+        decide_on_ticket(&world, id, "flywheel", "Cut it.");
+        world
+            .yard_in(
+                id,
+                "flywheel",
+                &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn an_answer_after_another_activations_decision_is_refused_until_the_read() {
+        let mut world = parked_on_questions("guard-answer-other");
+        world.activate_flywheel();
+        let answering = world.activation();
+        let other = world.activation();
+        decide_on_ticket(&world, other, "flywheel", "Cut it.");
+        let answer = || {
+            world.yard_in(
+                answering,
+                "flywheel",
+                &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+            )
+        };
+        let error = answer().unwrap_err().to_string();
+        assert!(
+            error.contains("by flywheel") && error.contains("Cut it."),
+            "{error}"
+        );
+        assert!(
+            error.contains("`yard read --decisions --ticket t-1`"),
+            "{error}"
+        );
+        assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+        world
+            .yard_in(
+                answering,
+                "flywheel",
+                &["read", "--decisions", "--ticket", "t-1"],
+            )
+            .unwrap();
+        answer().unwrap();
+        assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_unratified_team_decision_does_not_refuse_an_answer_the_read_would_not_show() {
+        let mut world = parked_on_questions("guard-unratified");
+        world.activate_flywheel();
+        let answering = world.activation();
+        world.clock.advance(std::time::Duration::from_secs(1));
+        // A proposal no second role has ratified: `read --decisions` hides it.
+        world
+            .store
+            .record_decision(
+                TicketId(1),
+                crate::store::DecisionKind::Team,
+                "Cut it.",
+                None,
+                Some("flywheel"),
+                None,
+            )
+            .unwrap();
+        world
+            .yard_in(
+                answering,
+                "flywheel",
+                &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_settle_is_guarded_by_another_activations_decision_and_not_by_its_own() {
+        let (mut world, open) = parked_on_round_limit("guard-settle", &["off by one"]);
+        world.activate_flywheel();
+        let settling = world.activation();
+        let other = world.activation();
+        decide_on_ticket(&world, settling, "flywheel", "Keep the bound.");
+        // The other activation is guarded too, until it reads.
+        world
+            .yard_in(
+                other,
+                "flywheel",
+                &["read", "--decisions", "--ticket", "t-1"],
+            )
+            .unwrap();
+        decide_on_ticket(&world, other, "flywheel", "Drop the bound.");
+        let finding = open[0].to_string();
+        let settle = || {
+            world.yard_in(
+                settling,
+                "flywheel",
+                &[
+                    "settle",
+                    "t-1",
+                    &finding,
+                    "--by",
+                    "flywheel",
+                    "--text",
+                    "Not a defect.",
+                ],
+            )
+        };
+        let error = settle().unwrap_err().to_string();
+        assert!(error.contains("Drop the bound."), "{error}");
+        assert!(!error.contains("Keep the bound."), "{error}");
+        world
+            .yard_in(
+                settling,
+                "flywheel",
+                &["read", "--decisions", "--ticket", "t-1"],
+            )
+            .unwrap();
+        settle().unwrap();
+        assert!(world.store.open_findings(TicketId(1)).unwrap().is_empty());
+    }
+
+    /// `role`'s `repo` decision in `repo`, from activation `id` when given.
+    fn decide_in_repo(
+        world: &World,
+        id: Option<i64>,
+        role: &str,
+        repo: &str,
+        text: &str,
+    ) -> Result<Output, CliError> {
+        let args = [
+            "post", "--from", role, "--to", "all", "--kind", "decision", "--reach", "repo",
+            "--repo", repo, "--doc", "d.md", "--text", text,
+        ];
+        let output = match id {
+            Some(id) => world.yard_in(id, role, &args),
+            None => world.yard(&args),
+        };
+        world.clock.advance(std::time::Duration::from_secs(1));
+        output
+    }
+
+    #[test]
+    fn a_repo_decision_is_refused_after_another_roles_in_that_repo_only() {
+        let mut world = World::new("guard-repo");
+        world.activate_flywheel();
+        let widgets = world.config.repos["example/widgets"].clone();
+        world
+            .config
+            .repos
+            .insert("example/other".to_string(), widgets);
+        let id = world.activation();
+        decide_in_repo(&world, None, "surveyor", "example/other", "Other rule.").unwrap();
+        decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "First.").unwrap();
+        decide_in_repo(&world, None, "surveyor", "example/widgets", "Their rule.").unwrap();
+        let error = decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "Second.")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("by surveyor") && error.contains("Their rule."),
+            "{error}"
+        );
+        assert!(
+            !error.contains("Other rule.") && !error.contains("First."),
+            "{error}"
+        );
+        assert!(
+            error.contains("`yard read --decisions --repo example/widgets`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn read_decisions_for_a_ticket_shows_new_repo_decisions_and_the_retry_succeeds() {
+        let mut world = World::new("guard-read");
+        world.activate_flywheel();
+        world.new_ticket("a", &[]);
+        let id = world.activation();
+        decide_in_repo(&world, None, "surveyor", "example/widgets", "Their rule.").unwrap();
+        assert!(decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "Mine.").is_err());
+        let read = world
+            .yard_in(id, "flywheel", &["read", "--decisions", "--ticket", "t-1"])
+            .unwrap();
+        let [line] = read.text.lines().collect::<Vec<_>>().try_into().unwrap();
+        assert!(
+            line.starts_with("new: in example/widgets: ") && line.contains("Their rule."),
+            "{line}"
+        );
+        decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "Mine.").unwrap();
+        // The guard skips the activation's own decision; the read prints it
+        // as new all the same, once.
+        let again = world
+            .yard_in(id, "flywheel", &["read", "--decisions", "--ticket", "t-1"])
+            .unwrap();
+        let [line] = again.text.lines().collect::<Vec<_>>().try_into().unwrap();
+        assert!(
+            line.starts_with("new: ") && line.contains("Mine."),
+            "{line}"
+        );
+        let last = world
+            .yard_in(id, "flywheel", &["read", "--decisions", "--ticket", "t-1"])
+            .unwrap();
+        assert!(!last.text.contains("new: "), "{}", last.text);
+    }
+
+    #[test]
+    fn a_decision_in_the_millisecond_of_the_activations_seen_at_is_guarded() {
+        let mut world = parked_on_questions("guard-same-ms");
+        world.activate_flywheel();
+        let answering = world.activation_now();
+        let other = world.activation_now();
+        // No `decide_on_ticket`: it moves the clock on, and this is the same
+        // millisecond for every write below.
+        let decide = |id: i64, text: &str| {
+            world
+                .yard_in(
+                    id,
+                    "flywheel",
+                    &[
+                        "post", "--from", "flywheel", "--to", "owner", "--kind", "decision",
+                        "--ticket", "t-1", "--text", text,
+                    ],
+                )
+                .unwrap();
+        };
+        let answer = || {
+            world.yard_in(
+                answering,
+                "flywheel",
+                &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+            )
+        };
+        let read = || {
+            world
+                .yard_in(
+                    answering,
+                    "flywheel",
+                    &["read", "--decisions", "--ticket", "t-1"],
+                )
+                .unwrap()
+        };
+        decide(other, "Cut it.");
+        assert!(answer().unwrap_err().to_string().contains("Cut it."));
+        read();
+        // Written after the read, in the same millisecond: not covered by it.
+        decide(other, "Cut it twice.");
+        let error = answer().unwrap_err().to_string();
+        assert!(error.contains("Cut it twice."), "{error}");
+        assert!(!error.contains("Cut it."), "{error}");
+        read();
+        answer().unwrap();
+    }
+
+    #[test]
+    fn a_repo_decision_in_the_millisecond_of_the_activations_seen_at_is_guarded() {
+        let mut world = World::new("guard-repo-same-ms");
+        world.activate_flywheel();
+        let id = world.activation_now();
+        let decide = |by: Option<i64>, role: &str, text: &str| {
+            let args = [
+                "post",
+                "--from",
+                role,
+                "--to",
+                "all",
+                "--kind",
+                "decision",
+                "--reach",
+                "repo",
+                "--repo",
+                "example/widgets",
+                "--doc",
+                "d.md",
+                "--text",
+                text,
+            ];
+            match by {
+                Some(id) => world.yard_in(id, role, &args),
+                None => world.yard(&args),
+            }
+        };
+        decide(None, "surveyor", "Their rule.").unwrap();
+        assert!(decide(Some(id), "flywheel", "Mine.").is_err());
+        world
+            .yard_in(
+                id,
+                "flywheel",
+                &["read", "--decisions", "--repo", "example/widgets"],
+            )
+            .unwrap();
+        decide(None, "surveyor", "Their next rule.").unwrap();
+        let error = decide(Some(id), "flywheel", "Mine.")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Their next rule."), "{error}");
+    }
+
+    #[test]
+    fn a_decision_recorded_while_the_brief_is_built_is_guarded_once_the_activation_runs() {
+        let mut world = parked_on_questions("guard-brief-time");
+        world.activate_flywheel();
+        let note = world.value(&[
+            "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+        ]);
+        let subject = crate::store::Subject::parse(&format!("post:{}", note["id"])).unwrap();
+        let store = Store::open(&world.config.database, world.clock.clone())
+            .unwrap()
+            .with_routing(world.config.park_routing());
+        let id = store
+            .start_activation("flywheel", subject, "owner")
+            .unwrap()
+            .id;
+        // The engine marks `seen_at` first, builds the brief, then marks the
+        // row running; a decision lands between, in the same millisecond.
+        store.mark_seen(id).unwrap();
+        world
+            .yard(&[
+                "post", "--from", "flywheel", "--to", "owner", "--kind", "decision", "--ticket",
+                "t-1", "--text", "Cut it.",
+            ])
+            .unwrap();
+        let started = crate::store::Started {
+            key: format!("A-{id}"),
+            ..crate::store::Started::default()
+        };
+        store.mark_running(id, &started).unwrap();
+        let error = world
+            .yard_in(
+                id,
+                "flywheel",
+                &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Cut it."), "{error}");
+    }
+
+    #[test]
+    fn a_read_that_fails_moves_seen_at_nowhere_and_the_refusal_stands() {
+        let mut world = World::new("guard-read-fails");
+        world.activate_flywheel();
+        world.new_ticket("a", &[]);
+        let id = world.activation();
+        decide_in_repo(&world, None, "surveyor", "example/widgets", "Their rule.").unwrap();
+        assert!(decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "Mine.").is_err());
+        for args in [
+            &["read", "--decisions", "--topic", "999"][..],
+            &["read", "--decisions", "--ticket", "t-1", "--topic", "999"][..],
+        ] {
+            assert!(world.yard_in(id, "flywheel", args).is_err(), "{args:?}");
+        }
+        let error = decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "Mine.")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Their rule."), "{error}");
+    }
+
+    #[test]
+    fn read_decisions_by_and_for_give_the_new_repo_decisions_in_json_too() {
+        let mut world = World::new("guard-read-json");
+        world.activate_flywheel();
+        let id = world.activation();
+        decide_in_repo(&world, None, "surveyor", "example/widgets", "Their rule.").unwrap();
+        let by = world
+            .yard_in(id, "flywheel", &["read", "--decisions", "--by", "surveyor"])
+            .unwrap();
+        let new = |value: &Value| {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|item| item.as_str())
+                .filter(|line| line.starts_with("new: ") && line.contains("Their rule."))
+                .count()
+        };
+        assert_eq!((new(&by.value), by.text.matches("new: ").count()), (1, 1));
+        // `seen_at` moved: the other form sees none new, until another lands.
+        decide_in_repo(&world, None, "surveyor", "example/widgets", "Their rule.").unwrap();
+        let which = world
+            .yard_in(
+                id,
+                "flywheel",
+                &["read", "--decisions", "--for", "flywheel"],
+            )
+            .unwrap();
+        assert_eq!(
+            (new(&which.value), which.text.matches("new: ").count()),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn read_decisions_outside_an_activation_prints_nothing_new() {
+        let world = World::new("guard-read-plain");
+        world.new_ticket("a", &[]);
+        decide_in_repo(&world, None, "surveyor", "example/widgets", "Their rule.").unwrap();
+        let read = world
+            .yard(&["read", "--decisions", "--ticket", "t-1"])
+            .unwrap();
+        assert!(!read.text.contains("new: "), "{}", read.text);
     }
 
     #[test]

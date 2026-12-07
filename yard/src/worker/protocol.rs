@@ -416,6 +416,10 @@ pub enum Message {
     Capacity {
         lanes: Option<u32>,
         builds: Option<u32>,
+        /// The most model jobs at once (worker.md section 6a); absent from
+        /// an older worker or one that sets none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jobs: Option<u32>,
         repos: Vec<String>,
         #[serde(default)]
         only_marked: bool,
@@ -475,6 +479,18 @@ pub enum Message {
     Tokens {
         id: u64,
         key: String,
+    },
+    /// yardd: give the running session of the job under `key` the message
+    /// `text` (`docs/design/harness.md` section 2). The worker writes it to
+    /// the job's supervisor itself, on its `ctl` socket, and never through
+    /// the runner: the supervisor takes a message only from a user other
+    /// than the jobs'. The reply is `"sent"`, `"held"` or `"ended"`, once
+    /// the supervisor answers; a job with no supervisor listening has
+    /// ended.
+    Send {
+        id: u64,
+        key: String,
+        text: String,
     },
     /// yardd: up to `max` bytes of the job file `file`, one of [`FILES`],
     /// from `offset`. The reply carries a [`Fetched`].
@@ -624,6 +640,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
@@ -647,6 +664,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
@@ -878,6 +896,18 @@ mod tests {
     }
 
     #[test]
+    fn send_round_trips() {
+        round_trip(
+            Message::Send {
+                id: 9,
+                key: "t-1-build-1-1".to_string(),
+                text: "[yard] decision".to_string(),
+            },
+            "send",
+        );
+    }
+
+    #[test]
     fn tokens_round_trips() {
         let key = "t-0-activation-1-1".to_string();
         round_trip(Message::Tokens { id: 8, key }, "tokens");
@@ -1012,6 +1042,7 @@ mod tests {
         let message = Message::Capacity {
             lanes: Some(2),
             builds: None,
+            jobs: Some(1),
             repos: vec!["owner/name".to_string()],
             only_marked: true,
             refuse_harness: vec!["claude".to_string()],

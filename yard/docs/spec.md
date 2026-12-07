@@ -20,7 +20,7 @@ Evidence behind the redesign (role interviews, 2026-12-01):
 ## 2. Constraints (owner)
 
 1. Runs on macOS (the Mac) and Linux (the box).
-2. Can run work on Claude Code, pi, Fiber and Muse. `delegate` is the adapter to those harnesses; yard calls its binary and does not embed it.
+2. Can run work on Claude Code, pi, Fiber and Muse. Its own harness layer (`docs/design/harness.md`) starts and holds each harness; a harness still reached through the `delegate` binary is so by config.
 3. Three persistent role agents manage everything: surveyor owns design on Fiber, flywheel operates the lanes, switchyard maintains the tooling.
 4. The owner interacts through something better than chat, ideally without opening Claude Code.
 5. GitHub stays for code, PRs and free CI.
@@ -93,7 +93,7 @@ The conductor runs the common path of one ticket with no orchestrator session ab
 10. After merge: close the ticket and publish its resolution, list the tickets it unblocks, delete the worktree and build output, delete the remote lane branch. A close request first closes its open PR with a comment naming the reason.
 
 Rules:
-- Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON). A fix job gets the findings and the diff, not a resumed builder context. `delegate` carries a contract test for each output yard parses.
+- Each step is a fresh model job started by yard's own harness layer (`docs/design/harness.md`); a harness still on `delegate` is so by config. A fix job gets the findings and the diff, not a resumed builder context. `delegate` carries a contract test for each output yard parses.
 - The conductor picks each job's model from the model ladder and quota headroom at launch, and does not go up a rung on failure (#2). A role may run a bug's diagnosis once more one rung up (`yard diagnose again`), on the `deep` list of `[models.diagnose]`.
 - No state file. The conductor appends events to the store and works out a ticket's position from the PR and the event log on every run. It reads GitHub only at step boundaries.
 - Every PR read compares the PR's head to the commit the conductor pushed. A different head or an empty check list means "wait", not a state. (GitHub can return the old head just after a push.)

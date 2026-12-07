@@ -122,7 +122,8 @@ When `parked` is appended, in the same transaction, `yardd` opens a topic to the
 | Field | Value |
 |---|---|
 | Kind | `park`, a new post kind, from `yardd` to the taker |
-| Body | The ticket and its title, the reason, the step, `seen`, the log paths, how many times this ticket has parked with this reason, and the commands that end it (`yard unpark`, `yard answer`, `yard settle`, `yard close`) |
+| Headline and body | A card by console-api.md Amendment (14), for every taker: the first line "<Title> (<id>) is stopped: <the reason's headline>", then whom it waits on. To the owner it adds who moved it, why and when, and the two controls "Let it continue" (the unpark write) and "Hand to a role" (the park-move write), each with its effect; to a role it says "Nothing is needed from you: <role> has it." |
+| Detail | `posts.detail`, under "Show the detail": the ticket's id, the reason, the step, `seen`, the log paths, how many times this ticket has parked with this reason, who moved it and why, and the commands that end it (`yard unpark`, `yard answer`, `yard settle`, `yard close`). A reply saying `seen` changed carries the new `seen` in its detail. `yard ticket show` and `yard read` print the body, a blank line, then the detail |
 | Owes | The taker, until the ticket is unparked or closed, whoever replies in the topic |
 | Closed | By `yardd`, in the transaction that appends `unparked` or `close.requested`, with a `closed` post naming who did it; or when the park moves or parks again with another reason, or when the ticket closes. `yard settle` appends `unparked` when it leaves no open finding on a `round_limit` or `surveyor` park, or no stuck finding on a `finding_stuck` park (D-129-1), or no unanswered `spec_gap` finding on a `spec_gap` park; it releases no other park and no `spend.stopped`. No other close is accepted, `yard close` included, and the socket refuses `yard close --by yardd` |
 
@@ -130,7 +131,7 @@ So the board's "who owes" answers "what is stuck and on whom" with no new view, 
 
 `yard status` lists parked tickets with reason, taker and age (#182). `parked` keeps its meaning, the ids this host holds; a new key `parks` lists every parked ticket as `{ticket, reason, taker, since}`. `GET /api/status` returns the whole `yard status` payload, to a signed-in session only (D-45-1).
 
-Backfill: the migration that adds the `park` kind gives every ticket that is stopped (its last `parked` or `spend.stopped` has no `unparked` or `close.requested` after it, so a later ack or tier change leaves it stopped, as the dispatcher reads it) a taker by the default table (`filed_by` where the table says so, surveyor when it is NULL) and an open `park` topic whose body carries the step, `seen`, logs, count and commands as any park topic does, so every park has a taker and something for `unparked` to close (D-45-1). The migration cannot read the config, so the first open that has it sets each backfilled topic's taker from the roles' `parks` lists and the `workflows` grant (`workflow_edit` goes to the first holder, or to `owner` with none).
+Backfill: the migration that adds the `park` kind gives every ticket that is stopped (its last `parked` or `spend.stopped` has no `unparked` or `close.requested` after it, so a later ack or tier change leaves it stopped, as the dispatcher reads it) a taker by the default table (`filed_by` where the table says so, surveyor when it is NULL) and an open `park` topic whose body carries the step, `seen`, logs, count and commands as park topics did before `posts.detail` (such a topic is drawn as written; no migration moves its fields to a detail), so every park has a taker and something for `unparked` to close (D-45-1). The migration cannot read the config, so the first open that has it sets each backfilled topic's taker from the roles' `parks` lists and the `workflows` grant (`workflow_edit` goes to the first holder, or to `owner` with none).
 
 A second `parked` with the same reason while the park's topic is open keeps the topic and the taker; when `seen` changed, the new `seen` is posted as a reply in it. A different reason closes the topic and opens a new one, taker recomputed. A role whose `parks` list changed in between uses `yard park move` (D-45-1). A `park.moved` event changes who takes the park, not what the ticket last did: every check that the last record is a given park (`yard answer`, `yard settle`, `yard adopt`, a lane's own unpark, the status group) looks past it. `since` is the time of the first of the run of `parked` events with the reason the park has now, so a repeat does not reset the age.
 
@@ -241,6 +242,7 @@ The change should not be made. The taker reads the workflow edit and rules that 
 | Either | Anything else | Refused, naming the three shas: someone pushed a commit that is not the parked head |
 
 - `push.held` gains `remote`: the remote branch's head as `yardd` read it for the compare, or null when the branch was absent. "What it was when the ticket parked" is that value, so the rule survives a restart and sees a push made between the park and the unpark. A `push.held` from before this field is read as unknown: a ruling on it is refused, saying to close the ticket or push.
+- The table covers a held push. On a `workflow_edit` park that `yard ticket close` opened, `yard unpark --ruling` is refused and the park is unchanged: a close has no builder and no branch head to send a change back to. The refusal names the two ways on: push the change to `refs/yard/closed/<ticket>`, or `yard park move` the park to a role that can (D-262-1). Rejected: a plain unpark, whose save would be refused; and a fix job, which reopens work the close ended.
 - The ruling may come from any taker. It needs no `workflows` token, because it pushes nothing. When the owner is the taker, the owner moves the park to a role with the reason, as for any ruling (section 2).
 - The fix job is one round on its own grant. It does not count against the review's round limit: no review asked for it.
 - A `permissions:` question to the owner that the park opened stays open while the park does. When the next push of that ticket holds no `permissions:` change, `yardd` closes the question with a `closed` post saying the change was withdrawn. An approving answer recorded before that is not carried to a later park: a later `permissions:` change asks again.
@@ -266,7 +268,7 @@ Rejected: dropping the workflow paths from the saved commit, always or by a flag
 
 Rejected: keeping the save in `yardd`'s clone only. A ref on one host is lost with the host, which is what the save is for.
 
-Where roles share `yardd`'s account. A role's session that runs under `yardd`'s own uid is `admin` to `yardd`, and `admin` never carries `workflows` (identities.md section 5). On such an install no role is given the grant, every `workflow_edit` park goes to the owner, and the pushes above that need a `workflows` token are the owner's. The grant is configured once each role runs under its own user.
+Where roles share `yardd`'s account. A role's session that runs under `yardd`'s own uid is `admin` to `yardd`, and `admin` never carries `workflows` (identities.md section 5). On such an install, a role given the grant in config (`may = ["workflows"]`) takes `workflow_edit` parks and makes the pushes above by hand with its own GitHub credential, as identities.md section 5 gives (D-WFP-1). With no role given it, every `workflow_edit` park goes to the owner, and those pushes are the owner's. Once each role runs under its own user, `gh-token --workflows` serves the grant and the hand route ends.
 
 ## 4. A park nobody acts on
 
@@ -284,12 +286,34 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 
 | Field | Meaning |
 |---|---|
-| `parks[]` | Per reason: count, median and 90th percentile time from `parked` to `unparked` or close, and the share that parked again with the same reason |
+| `parks[]` | Per reason, most first: `{reason, count, median_secs, p90_secs, repeat_share}`. Every park that began in the window, on a merged ticket or not (by park time, as `description_notes`). A park runs from the `parked` record that stops the ticket to its `unparked`, `close.requested` or the `after_merge.done` that closes it (a ticket may close while parked); a repeated `parked` record while it is already parked is the same park. A `spend.stopped` begins no park here: it is a brake, and `unassisted` counts it. An open park is counted and runs to now. A repeat is a park whose ticket has an earlier, ended park with the same reason, at any time; `repeat_share` is repeats over count, in whole percent as `by_cause`. Durations are whole seconds, nearest rank |
 | `park_moves[]` | Per reason and pair of roles: how often `yard park move` sent it from the first to the second. A reason that mostly moves gets a new default taker |
-| `waits[]` | Per condition: times opened, total time open, most tickets held at once |
-| `unassisted` | Tickets merged with no `parked` and no `spend.stopped` record, and no write by a person or role between claim and merge, of all merged |
+| `waits[]` | Per condition, longest open first: `{condition, opened, open_secs, peak_tickets}`: times opened, total time open in whole seconds, most tickets held at once. A span counts in the window it opened in, whole: its full time open and its own peak, even past the window's end. A span that opened before the window does not count, and nothing is clipped, so a peak is never one from before the window (D-158-4) |
+| `waits_from` | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. Time before it is not counted |
+| `unassisted` | `{count, total}`: tickets merged with no park and no hand between claim and merge, of all merged in the window. The System tab prints "1 of 3" |
 
-`unassisted` is the number the project exists to raise. It is reported on the System tab beside the rounds table.
+`unassisted` is the number the project exists to raise. It is reported on the System tab beside the rounds table, with `parks[]` and `waits[]` under it.
+
+Waits are recorded in a table `condition_spans` (D-158-1, option (a)): `condition`, `opened_at`, `closed_at`, `peak_tickets`. A row is written when a condition opens, in the transaction that opens it; its peak is raised whenever its holders are written while it is open; `closed_at` is set when it closes. A condition open when the table was added gets a row with the time it opened, and the report cuts it at `waits_from`. Rejected: (b), counting from the open `conditions` rows, which drops every closed condition. Closed rows are deleted once a day when they closed more than `[store] wait_days` ago, and the delete's cut is kept in `condition_spans_cut` (one row, only moving forward, as `held_from` does in worker.md section 6b); `waits_from` is the latest of the window's start, the time the table was added and that cut. Neither `ticket_waits` nor the setting is built yet, so P4 runs the delete itself with the default, 90 days, as a constant; when `[store] wait_days` lands it replaces the constant and the delete joins `ticket_waits`'s.
+
+Assisted (D-158-1). A merged ticket is assisted when, between its first `claim.done` and its `merge.done`, it has a stop, or a record a person or role wrote that changes what the pipeline does with it. A record that only orders or labels it does not count.
+
+| Counts as a hand | Does not count |
+|---|---|
+| `parked`, `spend.stopped` (a stop) | `rounds.acknowledged` |
+| A decision post on the ticket by a role (`yard note`), or a decision recorded on it (`yard decide`), which the next brief carries: a post or a row, with no event | A decision post by `yardd`, or one whose reach is `repo` |
+| `unparked` (`yard unpark`, with or without a note or ruling) | `ticket.marked`, `ticket.not_harness`, `placement.moved` (a mark) |
+| `questions.answered` (`yard answer`) | `ticket.fixes_main`, `role.mark_changed` (labels) |
+| `findings.settled` (`yard settle`) | A priority, a block or unblock: these write no event on the ticket |
+| `park.moved` | A reply in its topic that no job reads: a post, not a record on the ticket |
+| `ticket.edited`, `ticket.body_changed` (a body edit) | Every record the conductor writes for itself: a step's `.done`, `wait_ci.rerun`, `job.retried`, `tier.raised` |
+| `tier.set` (a tier change) | |
+| `job.stopped` (a stop of its job) | |
+| `diagnose.again` (a rerun) | |
+| `head.adopted` (`yard adopt`), `override.ran` | |
+| `decision.retracted` | |
+
+A hold or release writes no event and is refused on a claimed ticket, and a steer of a running job has no record yet: each joins the left column when it gains one.
 
 ### 5a. Blocked time, by the ticket that blocks (amendment, 2026-12-07)
 

@@ -12,7 +12,8 @@
       "needs_you": 1,
       "waiting": true,
       "unread": 1,
-      "last_at": 1796213400000
+      "last_at": 1796213400000,
+      "hidden": false
     },
     {
       "slug": "identities",
@@ -24,7 +25,8 @@
       "needs_you": 1,
       "waiting": false,
       "unread": 1,
-      "last_at": 1796215200000
+      "last_at": 1796215200000,
+      "hidden": false
     },
     {
       "slug": "fiber-cutover",
@@ -36,7 +38,8 @@
       "needs_you": 0,
       "waiting": false,
       "unread": 0,
-      "last_at": 1796208720000
+      "last_at": 1796208720000,
+      "hidden": false
     },
     {
       "slug": "release-notes",
@@ -60,7 +63,8 @@
       "needs_you": 0,
       "waiting": true,
       "unread": 0,
-      "last_at": 1796212800000
+      "last_at": 1796212800000,
+      "hidden": false
     }
   ],
   "general": {
@@ -74,6 +78,7 @@
       "role": "surveyor",
       "needs_you": 0,
       "reading": false,
+      "last_at": null,
       "unread": 0,
       "mark": {
         "glyph": "key",
@@ -85,6 +90,7 @@
       "role": "flywheel",
       "needs_you": 0,
       "reading": false,
+      "last_at": null,
       "unread": 0,
       "mark": {
         "glyph": "crown",
@@ -96,6 +102,7 @@
       "role": "switchyard",
       "needs_you": 0,
       "reading": false,
+      "last_at": null,
       "unread": 0,
       "mark": {
         "glyph": "pill",
@@ -107,6 +114,7 @@
       "role": "coordinator",
       "needs_you": 0,
       "reading": false,
+      "last_at": 1796214180000,
       "unread": 1,
       "mark": {
         "glyph": "flag",
@@ -118,6 +126,7 @@
       "role": "design",
       "needs_you": 0,
       "reading": false,
+      "last_at": null,
       "unread": 0,
       "mark": {
         "glyph": "arrow",

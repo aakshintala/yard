@@ -99,6 +99,16 @@ a { color: var(--owner); }
 .thread .where { color: var(--quiet); font-size: 14px; margin: 3px 0 0; }
 .thread > header > div { flex: 1 1 260px; min-width: 0; }
 .thread .tools { display: flex; gap: 8px; flex: none; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+/* A thread's header is one row at every width (Amendment 2026-12-07 (16)): the title on one line, cut with an ellipsis;
+   the controls never wrap to a second row, and scroll sideways in a column too narrow for them. */
+.thread > header.one { flex-wrap: nowrap; align-items: center; padding-top: 12px; padding-bottom: 12px; }
+.thread > header.one > div { flex: 1 1 0; min-width: 8em; }
+.thread > header.one h2 { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
+.thread > header.one .tools { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }   /* from the start, so every control scrolls into reach */
+.ttl { flex: 1 1 auto; min-width: 0; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+/* The thread's first block: the whole title, wrapped, and the members. It scrolls away with the posts. */
+.intro { margin: 0 0 22px; }
+.fulltitle { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; overflow-wrap: anywhere; }
 .sum.more, .swipe, .rowmenu { display: none; }   /* phone only: More in a thread's header, and the actions a swipe uncovers on a row */
 .back { display: none; background: none; border: 0; padding: 0 8px 0 0; font-size: 16px; color: var(--owner); font-weight: 700; }
 .sum { background: none; border: 1px solid var(--ink); border-radius: 8px; padding: 6px 12px; font-size: 14px; white-space: nowrap; }
@@ -142,6 +152,13 @@ details:not([open]) summary .less { display: none; }
 .body a { font-weight: 700; }
 .reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .reply[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
+/* From 900px a post's Reply shows while the post is hovered or has focus; under it there is none (a long press, the menu key). */
+.post .reply { opacity: 0; }
+.post:hover .reply, .post:focus-within .reply, .post .reply[aria-pressed="true"] { opacity: 1; }
+.post:focus-visible { outline-offset: 6px; border-radius: 6px; }
+/* Quote, beside text selected in a post: placed by the page, below the selection under 900px and above it from 900px. */
+.quotebtn { position: fixed; z-index: 5; min-height: 44px; padding: 0 16px; border: 1px solid var(--rule); border-radius: 22px; background: var(--sheet); color: var(--ink); font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .18); }
+.quotebtn[hidden] { display: none; }
 /* The owner's tick: a grey ring once stored, a filled blue disc once every owing role has picked the post up. */
 .tick { display: inline-flex; vertical-align: -3px; margin-left: 4px; }   /* beside the time */
 .tick svg { fill: none; stroke: var(--quiet); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -182,6 +199,7 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 .md code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .88em; background: rgba(0, 0, 0, .06); border-radius: 4px; padding: 0 3px; }
 .md pre { max-width: 100%; overflow-x: auto; white-space: pre; overflow-wrap: normal; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
 .md pre code { background: none; padding: 0; border-radius: 0; }
+pre.detail { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width: 100%; overflow-x: auto; white-space: pre; margin: 8px 0 0; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
 .md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; overflow-wrap: normal; }
 .md th, .md td { border: 1px solid var(--rule); padding: 4px 8px; text-align: left; vertical-align: top; }
 .md hr { border: 0; border-top: 1px solid var(--rule); margin: 12px 0; }
@@ -203,21 +221,17 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .hint { margin: 8px 0 0; font-size: 13px; color: var(--quiet); }
 .starts { margin: 8px 0 0; font-size: 14px; }
 .notice { margin: 0 0 10px; font-size: 14px; color: var(--quiet); }
-.archbar { border-top: 1px solid var(--rule); padding: 14px 28px 18px; display: flex; gap: 12px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.archbar { border-top: 1px solid var(--rule); padding: 14px 28px 18px; display: flex; gap: 12px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; position: relative; }
 .archbar p { margin: 0; color: var(--quiet); }
-.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
-.chips:empty { display: none; }
-.chip { display: inline-flex; align-items: center; gap: 2px; border: 1.5px solid var(--ink); border-radius: 8px; padding: 1px 2px 1px 10px; font-size: 14px; }
-.chip.cc { border-style: dashed; }
-.chip button { background: none; border: 0; border-radius: 6px; padding: 2px 8px; color: var(--quiet); font-size: 15px; line-height: 1; }
+/* "New messages": shown when a post arrives while the owner is scrolled up; it floats just above the composer, at the foot. */
+.newmsg { position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); z-index: 3; background: var(--ink); color: var(--sheet); border: 0; border-radius: 999px; padding: 8px 16px; min-height: 44px; font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); white-space: nowrap; }
+.newmsg[hidden] { display: none; }
 .picker { position: absolute; left: 28px; bottom: calc(100% - 8px); width: min(380px, calc(100% - 56px)); margin: 0; padding: 6px 0; list-style: none; background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 10px 30px rgba(28, 42, 36, .18); z-index: 5; }
 .picker .ph { padding: 4px 14px 8px; font-size: 13px; color: var(--quiet); border-bottom: 1px solid var(--rule); margin-bottom: 4px; }
 .picker li { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .picker .tagit { flex: 1; display: flex; align-items: center; gap: 10px; background: none; border: 0; border-radius: 8px; padding: 6px 8px; text-align: left; }
-.picker .tagit:hover, .picker .ccit:hover { background: var(--ballast); }
-.picker .tagit .on { margin-left: auto; visibility: hidden; font-weight: 700; }
-.picker .tagit[aria-pressed="true"] { font-weight: 700; }
-.picker .tagit[aria-pressed="true"] .on { visibility: visible; }
+.picker .tagit:hover, .picker .ccit:hover, .picker .tagit.marked { background: var(--ballast); }
+.picker .tagit .lbl { color: var(--quiet); font-size: 14px; }
 .picker .ccit { background: none; border: 1px solid var(--rule); border-radius: 8px; padding: 4px 10px; font-size: 14px; color: var(--quiet); }
 
 /* forms */
@@ -327,6 +341,11 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .thread > header { flex-wrap: nowrap; align-items: center; }
   .thread > header > div { flex: 1 1 0; }
   .thread > header .tools { display: none; }
+  .thread > header.one > div { min-width: 0; }
+  .fulltitle { font-size: 19px; }
+  .intro { scroll-margin-top: 96px; }   /* below the pinned header */
+  .post .reply { display: none; }
+  .posts .post { -webkit-touch-callout: none; }
   .sum.more { display: inline-flex; align-items: center; flex: none; }
   /* Every post reads at one size, the phone's reading size; code keeps the size it had (.88 of 15px). */
   .post .text, .post .head, .post .body { font-size: 17px; }
@@ -337,7 +356,7 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .formbody, .screen { padding: 18px 16px; }
   .archbar { padding: 12px 16px 16px; position: sticky; bottom: 0; background: var(--sheet); }
   .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice, .reply { min-height: 44px; }
-  .chip button, .x { min-width: 44px; min-height: 44px; }
+  .x { min-width: 44px; min-height: 44px; }
   .ico { min-width: 44px; height: 44px; }
   /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left and Done on the right. */
   .rowacts { display: none; }

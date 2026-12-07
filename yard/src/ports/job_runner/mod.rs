@@ -39,6 +39,10 @@ pub enum JobKind {
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
     Activation,
+    /// The console's summary of a topic (`console-api.md`, "Summarise"): one
+    /// short model session the owner waits for. It is outside the job cap
+    /// (D-340-1): it takes no job slot and no build slot.
+    Summarise,
 }
 
 /// What an activation's job needs beyond its brief.
@@ -342,6 +346,10 @@ pub struct Usage {
     /// summed over the attempts.
     #[serde(default)]
     pub retries: Option<u32>,
+    /// How many messages the job's supervisor refused because they came
+    /// from the job's own user (`docs/design/harness.md` section 2).
+    #[serde(default)]
+    pub sends_refused: Option<u32>,
     /// Whether `cost_usd` is the harness session's total rather than this
     /// run's own: a resumed job on Claude Code reports the session's cost
     /// so far (`docs/design/roles.md`, section 10; P-467). `None` when the
@@ -654,6 +662,18 @@ pub trait JobRunner {
         Ok(None)
     }
 
+    /// Give the running session of `job` the message `text`
+    /// (`docs/design/harness.md` section 2) and return the answer once its
+    /// supervisor gives one: `Sent` when the model was given it mid-run,
+    /// `Held` when it is given in one more turn before the job's end, and
+    /// `Ended` when the job takes no more messages. A runner that reaches no
+    /// running session answers `Ended`, and the message goes to the next
+    /// brief.
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        let _ = (job, text);
+        Ok(harness::Sent::Ended)
+    }
+
     /// The tools version the started job `job` runs with, and the harnesses
     /// on its host whose skills it does not pin, when its runner pins tools
     /// (`docs/design/worker.md`, section 9); `None` for an unpinned job.
@@ -712,6 +732,37 @@ pub trait JobRunner {
             port: "job_runner",
             message: format!("job {} cannot be resumed", from.0),
         })
+    }
+
+    /// [`JobRunner::start`] for a caller that counted the job's slot on a
+    /// route: `review` is `Some(true)` for the review worker, `Some(false)`
+    /// for the ticket's host. A runner that routes a job by what it reads as
+    /// it launches (review trust) reads it once and refuses the launch when
+    /// it reads the other route (`remote::REROUTED`), so a slot is never
+    /// counted on a host the job does not run on. A runner that does not
+    /// route ignores it.
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        let _ = review;
+        self.start(key, spec)
+    }
+
+    /// [`JobRunner::resume`] for a caller that counted the job's slot on a
+    /// route, as for [`JobRunner::start_routed`].
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        let _ = review;
+        self.resume(key, from, spec, prompt)
     }
 }
 

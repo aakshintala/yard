@@ -522,7 +522,12 @@ pub fn run_pass(
     let host = &host.to_string();
     let held_by = holder(host);
     let slots = shared.slots(host);
-    let apply_caps = || dispatcher::apply_caps(ports.store, config, shared, host).map(drop);
+    let review_slots = shared.slots(crate::store::REVIEW_WORKER);
+    let apply_caps = || {
+        dispatcher::apply_caps(ports.store, config, shared, host)?;
+        dispatcher::apply_review_job_cap(shared);
+        Ok(())
+    };
     let store = ports.store;
     let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
     let redactor = Redactor::from_config(config, Box::new(issued));
@@ -541,6 +546,7 @@ pub fn run_pass(
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
+        review_slots: Some(&review_slots),
         starts: &shared.starts,
         apply_caps: &apply_caps,
         need: &need,
@@ -646,6 +652,12 @@ pub fn reserve_unfinished(
         let repo = store.ticket(job.ticket)?.repo;
         Ok(gate::Need::of(config, &repo, job.ticket))
     };
+    // A model job holds a job slot as it did (worker.md section 6a). A
+    // pending one may already be starting: it holds its slot until it is
+    // found running, or it is stopped.
+    // What it asks includes whether it is its repo's fix of a red main, so
+    // the exemption a fix that ran over a role's cap used is still used.
+    let ask = |job: &UnfinishedJob| gate::job_ask_of(store, job.ticket);
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
         // A job sent to the review worker is its, not this host's: the pass
@@ -659,6 +671,9 @@ pub fn reserve_unfinished(
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
                 slots.reserve_with(&job.key, Some(&handle), need(&job)?);
+            }
+            if gate::takes_a_job(job.kind) {
+                slots.reserve_job(&job.key, Some(&handle), ask(&job)?);
             }
             continue;
         } else {
@@ -676,6 +691,9 @@ pub fn reserve_unfinished(
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
                 if gate::takes_a_slot(job.kind) {
                     slots.reserve_with(&job.key, None, need(&job)?);
+                }
+                if gate::takes_a_job(job.kind) {
+                    slots.reserve_job(&job.key, None, ask(&job)?);
                 }
                 shared.lock().unstopped.insert(job.key, job.ticket);
             }
@@ -753,6 +771,7 @@ pub fn stop_jobs(
 ) -> Result<(), ServiceError> {
     let wanted = |key: &String| keys.is_none_or(|keys| keys.contains(key));
     let slots = shared.slots(host);
+    let review_slots = shared.slots(crate::store::REVIEW_WORKER);
     let mut seen = Vec::new();
     for job in store.unfinished_jobs_on(host)? {
         if job.ticket != ticket || !wanted(&job.key) {
@@ -765,6 +784,8 @@ pub fn stop_jobs(
         {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;
+                // A job sent to the review worker counts under its slots.
+                review_slots.free_key(&job.key);
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {
@@ -779,6 +800,7 @@ pub fn stop_jobs(
         .filter(|key| !seen.contains(key))
     {
         slots.free_key(key);
+        review_slots.free_key(key);
         shared.lock().unstopped.remove(key);
     }
     Ok(())
@@ -806,9 +828,12 @@ impl Lanes for LiveLanes {
             .with_held_tokens(self.tokens.clone())
             .with_only_marked(dispatcher::only_marked_hosts(&self.config, shared));
         let repo = store.ticket(ticket)?.repo;
-        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let mut live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, &self.config);
         known(&self.config, host)?;
+        live.jobs = live
+            .jobs
+            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host));
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
@@ -829,6 +854,7 @@ impl Lanes for LiveLanes {
                     lane_token: self.lane_token(),
                     policy: live.jobs,
                     review: None,
+                    send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
                 };
                 (&remote_jobs, &remote_git)
             }
@@ -1142,6 +1168,7 @@ impl LiveLanes {
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
             policy: live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?.jobs,
             review: Some(repo.to_string()),
+            send_mid_run: true,
         })
     }
 
@@ -1172,8 +1199,11 @@ impl LiveLanes {
                 lane_token: self.lane_token(),
                 policy: live,
                 review: None,
+                send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
             }),
-            false => Box::new(live),
+            false => Box::new(
+                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host)),
+            ),
         })
     }
 }
@@ -1213,6 +1243,8 @@ pub enum ServiceError {
     WorkerToken(String),
     #[error("review trust is on, and {0}")]
     ReviewTrust(String),
+    #[error("{0}")]
+    TimeZone(String),
     #[error("{0}")]
     Key(String),
     #[error("the yard binary: {0}")]
@@ -1396,6 +1428,14 @@ pub fn started(
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
+    // Before any thread starts: it sets the process's time zone.
+    crate::store::cards::set_process_zone(
+        config
+            .console
+            .as_ref()
+            .and_then(|console| console.time_zone.as_deref()),
+    )
+    .map_err(ServiceError::TimeZone)?;
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;

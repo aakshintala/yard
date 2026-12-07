@@ -559,8 +559,11 @@ impl Runner {
                 None => order.clone(),
             };
             let order = self.with_host_env(&order);
+            // A runner that is not confined runs as the worker's user, so
+            // the worker's `send` comes from the jobs' own uid.
             let config = LiveConfig {
                 token,
+                own_uid_sends: !self.confined,
                 ..self.config.live()
             };
             let config = match &order.check {
@@ -941,6 +944,7 @@ impl Runner {
             )));
         }
         let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
+        git.credential_config = LiveGit::credential_config_from_env();
         git.main = base_branch.to_string();
         git.yard = Some(self.config.yard.clone());
         // The lane's token, never this host's own: a job can plant

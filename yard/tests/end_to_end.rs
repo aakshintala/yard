@@ -3113,13 +3113,18 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
     }
     assert_eq!(world.github.reruns(), [sha("c1")]);
     // One alert to the owner for the head, however often it parks there.
-    assert_eq!(
-        owner_alerts(&world),
-        [format!(
-            "{ticket} PR #1 can merge only past a red check (head {}): \
-             failed checks after a rerun: ci",
-            sha("c1").0
-        )]
+    let alerts = owner_alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(
+        alerts[0].starts_with(&format!(
+            "Add the widget ({ticket}) can merge only past a failing check\n\n\
+             Yard will not merge it."
+        )),
+        "{alerts:?}"
+    );
+    assert!(
+        alerts[0].contains("- [ci](https://github.com/example/widgets/actions/runs/1) failed"),
+        "{alerts:?}"
     );
     let reruns = world.record(ticket);
     // Main was in the branch already, so the rerun came with no merge.
@@ -3221,7 +3226,10 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
     assert_eq!(world.run(ticket).outcome, pending);
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+    assert!(
+        alerts[0].contains("CI has been queued for 1 hour on Add the widget"),
+        "{alerts:?}"
+    );
     assert_eq!(owner_notes(&world), Vec::<String>::new());
 
     // The job starts: checks pass, and the condition clears with one note.
@@ -3235,7 +3243,10 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
     world.run(ticket);
     let notes = owner_notes(&world);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("queued CI job"), "{notes:?}");
+    assert!(
+        notes[0].contains("no longer waiting on the queued CI"),
+        "{notes:?}"
+    );
     world.run(ticket);
     assert_eq!(owner_notes(&world).len(), 1);
 }
@@ -3352,7 +3363,10 @@ fn a_job_first_seen_queued_an_hour_after_the_push_alerts_once_it_has_stayed_queu
     assert_eq!(world.run(ticket).outcome, pending);
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+    assert!(
+        alerts[0].contains("CI has been queued for 1 hour on Add the widget"),
+        "{alerts:?}"
+    );
 }
 
 /// A required check's queue time is the ticket's own: a ticket whose job is
@@ -3390,7 +3404,10 @@ fn a_second_tickets_queue_clock_starts_at_its_own_first_sighting() {
     world.run(b);
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 2, "{alerts:?}");
-    assert!(alerts[1].contains("61 minutes on CI"), "{alerts:?}");
+    assert!(
+        alerts[1].contains("CI has been queued for 1 hour on Add the widget"),
+        "{alerts:?}"
+    );
 }
 
 #[test]
@@ -3463,7 +3480,10 @@ fn a_step_after_a_queue_sighting_starts_the_queue_clock_again() {
     world.run(ticket);
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+    assert!(
+        alerts[0].contains("CI has been queued for 1 hour on Add the widget"),
+        "{alerts:?}"
+    );
 }
 
 /// parks.md P2: a record that is no step (a tier set) does not postpone the
@@ -3552,7 +3572,12 @@ fn a_push_releases_the_queued_hold_while_github_still_reports_the_old_head() {
     ));
     let notes = owner_notes(&world);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("queued CI job"), "{notes:?}");
+    assert!(
+        notes[0].contains("no longer waiting on the queued CI"),
+        "{notes:?}"
+    );
+    // No check was read on the new head: the note does not say CI started.
+    assert!(!notes[0].contains("started"), "{notes:?}");
     // A second stale pass writes no second note.
     world.run(ticket);
     assert_eq!(owner_notes(&world).len(), 1);
@@ -3627,7 +3652,7 @@ fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it()
     world.run(ticket);
     let notes = owner_notes(&world);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("GitHub outage"), "{notes:?}");
+    assert!(notes[0].contains("GitHub answers again for"), "{notes:?}");
 }
 
 #[test]
@@ -3734,7 +3759,10 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
     assert_eq!(to("flywheel", Alert), alerts);
     let owner = to("owner", Alert);
     assert_eq!(owner.len(), 1, "{owner:?}");
-    assert!(owner[0].contains(&format!("github:{REPO}")), "{owner:?}");
+    assert!(
+        owner[0].starts_with(&format!("GitHub has not answered for {REPO} for ")),
+        "{owner:?}"
+    );
     let open = world.store.open_conditions().unwrap();
     let github = open.iter().find(|open| open.name == "github").unwrap();
     assert_eq!(github.tickets.len(), 20);
@@ -3748,7 +3776,11 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
     for role in ["switchyard", "flywheel", "owner"] {
         let notes = to(role, Note);
         assert_eq!(notes.len(), 1, "{role}: {notes:?}");
-        assert!(notes[0].contains("GitHub outage"), "{notes:?}");
+        let cleared = match role {
+            "owner" => "GitHub answers again for",
+            _ => "GitHub outage",
+        };
+        assert!(notes[0].contains(cleared), "{notes:?}");
         assert_eq!(to(role, Alert).len(), 1, "{role}");
     }
     assert!(world.store.open_conditions().unwrap().is_empty());
@@ -5662,8 +5694,10 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
 }
 
 /// The path of an empty report file: a build's report is read for the PR body.
-fn empty_report() -> String {
-    let path = std::env::temp_dir().join(format!("yard-e2e-empty-{}.log", std::process::id()));
+/// It is in the world's own dir, which goes when the world drops.
+fn empty_report(world: &World) -> String {
+    std::fs::create_dir_all(&world.passes).unwrap();
+    let path = world.passes.join("empty-report.log");
     std::fs::write(&path, "").unwrap();
     path.display().to_string()
 }
@@ -5677,7 +5711,7 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
         let state = JobState::Succeeded;
         world
             .store
-            .finish_job(job.id, state, &empty_report(), None)
+            .finish_job(job.id, state, &empty_report(world), None)
             .unwrap();
     }
     for event in [
@@ -5737,7 +5771,7 @@ fn a_pass_that_died_after_the_repair_finished_takes_its_commit_and_starts_no_sec
     let state = JobState::Succeeded;
     world
         .store
-        .finish_job(left.id, state, &empty_report(), None)
+        .finish_job(left.id, state, &empty_report(&world), None)
         .unwrap();
     world.git.set_head(sha("C"));
     world.git.leave_unchanged();
@@ -7802,6 +7836,7 @@ impl FullHost {
         let gate = yard::service::gate::Gated {
             jobs: &world.jobs,
             slots: &slots,
+            review_slots: None,
             starts: &self.starts,
             apply_caps: &|| Ok(()),
             need: &|_| yard::service::gate::Need::default(),
@@ -9078,7 +9113,7 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     for job in [asked.id, left.id] {
         world
             .store
-            .finish_job(job, state, &empty_report(), None)
+            .finish_job(job, state, &empty_report(&world), None)
             .unwrap();
     }
     world.git.set_head(sha("B"));
@@ -11810,6 +11845,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     let gate = yard::service::gate::Gated {
         jobs: &world.jobs,
         slots: &slots,
+        review_slots: None,
         starts: &starts,
         apply_caps: &|| Ok(()),
         store: &world.store,

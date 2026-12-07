@@ -73,6 +73,8 @@ pub struct HostTools {
 pub struct Capacity {
     pub lanes: Option<u32>,
     pub builds: Option<u32>,
+    /// The most model jobs at once (worker.md section 6a).
+    pub jobs: Option<u32>,
     pub repos: Vec<String>,
     /// The host takes only tickets marked for it (identities.md section 3).
     pub only_marked: bool,
@@ -237,6 +239,7 @@ impl Connection {
             Message::Capacity {
                 lanes,
                 builds,
+                jobs,
                 repos,
                 only_marked,
                 refuse_harness,
@@ -245,6 +248,7 @@ impl Connection {
                 let capacity = Capacity {
                     lanes: *lanes,
                     builds: *builds,
+                    jobs: *jobs,
                     repos: repos.clone(),
                     only_marked: *only_marked,
                     refuse_harness: refuse_harness.clone(),
@@ -495,6 +499,10 @@ pub struct RemoteJobRunner {
     /// pushed head each order names, for its runner to fetch into a
     /// checkout of its own. `None` for a lane host's worker.
     pub review: Option<String>,
+    /// `[hosts.<name>] send_mid_run`: false answers every `send` `ended`
+    /// without asking the worker, so a decision or a note reaches the next
+    /// brief (`docs/design/harness.md` section 2, "The path").
+    pub send_mid_run: bool,
 }
 
 /// Whether a job of `kind` is the review worker's once trust is on: a
@@ -502,6 +510,10 @@ pub struct RemoteJobRunner {
 pub fn reviews(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
+
+/// The message of the refusal a [`ReviewRouter`] gives a launch whose caller
+/// counted its slot on a route other than the one trust reads now.
+pub const REROUTED: &str = "review trust changed while the job's slot was taken, so the job waits to be counted on its host";
 
 /// A pass's jobs: review, behaviour and verify jobs go to the review worker
 /// once review trust is on, every other job to the ticket's host.
@@ -537,13 +549,27 @@ impl ReviewRouter<'_> {
     /// cleared again when the launch does not go out (the worker down, or a
     /// send error), unless an earlier launch had set it. Read once, so the
     /// marking and the route agree whatever `trust-on` does meanwhile.
+    ///
+    /// `expect` is the route the caller counted the job's slot on (`Some(true)`
+    /// the review worker). Trust is read here once; when it reads the other
+    /// route the launch is refused with [`REROUTED`] and nothing is sent, so
+    /// the caller's slot is never on a host the job does not run on.
     fn launch(
         &self,
         key: &str,
         kind: JobKind,
+        expect: Option<bool>,
         send: impl FnOnce(&dyn JobRunner) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
-        if !reviews(kind) || !self.trusted() {
+        let review = reviews(kind) && self.trusted();
+        if expect.is_some_and(|expected| expected != review) {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: Duration::ZERO,
+                message: REROUTED.to_string(),
+            });
+        }
+        if !review {
             return send(self.lanes);
         }
         let marking = |error: StoreError| {
@@ -591,7 +617,16 @@ impl JobRunner for ReviewRouter<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, |runner| runner.start(key, spec))
+        self.launch(key, spec.kind, None, |runner| runner.start(key, spec))
+    }
+
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, review, |runner| runner.start(key, spec))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -618,6 +653,10 @@ impl JobRunner for ReviewRouter<'_> {
         self.by_key(&job.0).reported_tokens(job)
     }
 
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        self.by_key(&job.0).send(job, text)
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.by_key(&job.0).can_resume(job)
     }
@@ -633,7 +672,20 @@ impl JobRunner for ReviewRouter<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, |runner| {
+        self.launch(key, spec.kind, None, |runner| {
+            runner.resume(key, from, spec, prompt)
+        })
+    }
+
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, review, |runner| {
             runner.resume(key, from, spec, prompt)
         })
     }
@@ -890,6 +942,32 @@ impl JobRunner for RemoteJobRunner {
         Ok(connection
             .wait_finished(&job.0, timeout)
             .map(|ended| ended.state))
+    }
+
+    /// The worker writes the message to the job's supervisor and answers
+    /// with its word. A host with `send_mid_run` false, or a job seen to end,
+    /// is answered `ended` here.
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if !self.send_mid_run {
+            return Ok(harness::Sent::Ended);
+        }
+        let connection = self.connection()?;
+        if connection.lock_finished().contains_key(key) {
+            return Ok(harness::Sent::Ended);
+        }
+        let (key, text) = (key.to_string(), text.to_string());
+        match connection.call(|id| Message::Send { id, key, text })? {
+            Message::Reply { ok, .. } => match ok.as_str() {
+                Some("sent") => Ok(harness::Sent::Sent),
+                Some("held") => Ok(harness::Sent::Held),
+                Some("ended") => Ok(harness::Sent::Ended),
+                _ => Err(failed(format!("unexpected answer to send: {ok}"))),
+            },
+            Message::Error { error, .. } => Err(error.into_port(PORT)),
+            other => Err(failed(format!("unexpected reply to send: {other:?}"))),
+        }
     }
 
     /// What the job has reported so far, asked of its worker: a job that

@@ -6,6 +6,7 @@
 mod activations;
 mod archive;
 mod brief_facts;
+pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
@@ -16,9 +17,13 @@ mod experiment;
 mod filings;
 mod flakes;
 mod github_calls;
+mod guard;
 mod handoffs;
 mod import;
+mod improve;
+pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod issue_sync;
+mod journal;
 mod lessons;
 mod marks;
 #[cfg(test)]
@@ -71,10 +76,10 @@ pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
-    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
-    format_stamp, parse_day, parse_stamp, stamp_before,
+    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
+    format_at, format_stamp, parse_day, parse_stamp, stamp_before,
 };
-pub use conditions::{OpenCondition, condition_roles, harness_condition, harness_host};
+pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
 };
@@ -85,6 +90,9 @@ pub use github_calls::GithubCall;
 pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
+#[cfg(test)]
+pub(crate) use journal::tests as journal_tests;
+pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
@@ -124,7 +132,7 @@ pub use review_trust::{
 };
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
-pub use rounds::RoundsReport;
+pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
@@ -287,7 +295,10 @@ pub enum StoreError {
     NoScope,
     #[error("the scope always cannot be combined with another scope")]
     AlwaysWithOthers,
-    #[error("\"{0}\" is not evidence: name a post P-<id>, an event E-<seq> or a miss M-<id>")]
+    #[error(
+        "\"{0}\" is not evidence: name a post P-<id>, an event E-<seq>, a miss M-<id>, an \
+         activation A-<id>, a journal line J-<id> or a refusal R-<id>"
+    )]
     BadEvidence(String),
     #[error("evidence {0} does not exist")]
     NoEvidence(String),
@@ -326,9 +337,17 @@ pub enum StoreError {
     NoParkEvent(i64),
     #[error("no activation A-{0}")]
     NoActivation(i64),
+    #[error("journal line J-{0} does not exist")]
+    NoJournalLine(i64),
+    /// A journal rule refused the call (roles.md, section 10).
+    #[error("{0}")]
+    Journal(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
+    /// The decision guard refused a decision (roles.md section 5).
+    #[error("{0}")]
+    UnreadDecisions(String),
     #[error("\"{0}\" is not a kind of miss: context or commitment")]
     BadMissKind(String),
     #[error("say why, with --why")]
@@ -881,6 +900,21 @@ pub(crate) mod testing {
             .unwrap()
     }
 
+    /// A running activation of `role` on a ticketless post subject.
+    /// Returns its id.
+    pub(crate) fn running_activation(store: &Store, role: &str) -> i64 {
+        let id = ended_activation(store, role, (0, 1), [None; 5], "h");
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET state = 'running', end_reason = NULL, ended_at = NULL
+                 WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .unwrap();
+        id
+    }
+
     /// Mark activation `id` as resuming `resumes`'s harness session, as a
     /// resume (`docs/design/roles.md`, section 10) will.
     pub(crate) fn set_resumed(store: &Store, id: i64, resumes: i64) {
@@ -903,6 +937,11 @@ pub(crate) mod testing {
                 rusqlite::params![id, earlier],
             )
             .unwrap();
+    }
+
+    /// Run `sql` on the store's connection: a fixture no command writes.
+    pub(crate) fn execute(store: &Store, sql: &str, params: impl rusqlite::Params) {
+        store.conn.execute(sql, params).unwrap();
     }
 
     /// Mark lesson `id` as last loaded into a brief at `at`, as an

@@ -254,10 +254,17 @@ fn whole_word(text: &str, word: &str) -> bool {
 /// What a lesson was learned from: a post, an event or a miss.
 fn parse_evidence(written: &str) -> Result<(&'static str, i64), StoreError> {
     let bad = || StoreError::BadEvidence(written.to_string());
-    let (table, id) = [("P-", "posts"), ("E-", "events"), ("M-", "misses")]
-        .iter()
-        .find_map(|(prefix, table)| Some((*table, written.strip_prefix(prefix)?)))
-        .ok_or_else(bad)?;
+    let (table, id) = [
+        ("P-", "posts"),
+        ("E-", "events"),
+        ("M-", "misses"),
+        ("A-", "activations"),
+        ("J-", "journal"),
+        ("R-", "refusals"),
+    ]
+    .iter()
+    .find_map(|(prefix, table)| Some((*table, written.strip_prefix(prefix)?)))
+    .ok_or_else(bad)?;
     let id = id
         .parse::<i64>()
         .ok()
@@ -525,15 +532,17 @@ impl Store {
         };
         let size = always(self)?;
         let id: i64 = self.conn.query_row(
-            "INSERT INTO lessons (role, kind, text, evidence, created_at, created_by, replaces)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?1, ?6) RETURNING id",
+            "INSERT INTO lessons (role, kind, text, evidence, created_at, created_by, replaces,
+                 activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?1, ?6, ?7) RETURNING id",
             params![
                 new.role,
                 text(&new.kind)?,
                 new.text,
                 new.evidence,
                 self.now().0,
-                replaced.map(|old| old.id)
+                replaced.map(|old| old.id),
+                self.activation_of(&new.role)
             ],
             |row| row.get(0),
         )?;
@@ -567,9 +576,15 @@ impl Store {
     fn retire(&self, old: &Lesson, why: &str, evidence: Option<&str>) -> Result<(), StoreError> {
         let changed = self.conn.execute(
             "UPDATE lessons SET retired_at = ?2, retired_by = role, retired_why = ?3,
-                 retired_evidence = ?4
+                 retired_evidence = ?4, retired_activation = ?5
              WHERE id = ?1 AND retired_at IS NULL",
-            params![old.id, self.now().0, why, evidence],
+            params![
+                old.id,
+                self.now().0,
+                why,
+                evidence,
+                self.activation_of(&old.role)
+            ],
         )?;
         match changed {
             1 => Ok(()),
@@ -579,6 +594,16 @@ impl Store {
 
     fn check_evidence(&self, evidence: &str) -> Result<(), StoreError> {
         let (table, id) = parse_evidence(evidence)?;
+        // The journal (roles.md section 10, ticket R14) is not built yet:
+        // no journal line exists to cite.
+        let built: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !built {
+            return Err(StoreError::NoEvidence(evidence.to_string()));
+        }
         let key = match table {
             "events" => "seq",
             _ => "id",

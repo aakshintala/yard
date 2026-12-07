@@ -3,6 +3,8 @@
 pub mod address;
 pub mod bundle;
 pub mod client;
+pub mod pictures;
+pub mod platform;
 pub mod profile;
 pub mod time;
 pub mod ui;

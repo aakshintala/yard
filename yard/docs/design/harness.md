@@ -103,7 +103,7 @@ The parser also reports a compaction when the stream shows one. roles.md reads t
 
 When no harness is left on `delegate`: `[jobs] delegate`, `worker.toml`'s `delegate`, the `doctor` check for it and the `delegate` part of a tools version (worker.md section 9) are removed by H10.
 
-`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn (below).
+`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn by H9 (below). R11 uses them until then (D-196-4).
 
 ### A role's helper jobs
 
@@ -148,11 +148,11 @@ The rule that bounds this: a job never takes an instruction from text another jo
 
 | Harness mode | Mid-run channel |
 |---|---|
-| A print-mode run that reads a stream of user messages on standard input | The supervisor keeps standard input open and writes the message as a line. When the harness reports the turn's end and nothing is waiting, the supervisor closes it and the run ends. Tested once (Evidence) |
-| A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate`. Where the harness answers that a steer was not consumed or cannot be confirmed, the supervisor waits for the turn's end and reads the harness's own record for it before it answers: `sent` only when the record shows the model was given it, else `held`, and the message is given at the turn's end marked as possibly a repeat. So `message.delivered` never records a message the model did not get |
+| A print-mode run that reads a stream of user messages on standard input | The supervisor keeps standard input open and writes the message as a line. When the harness reports the turn's end and nothing is waiting, the supervisor closes it and the run ends. Tested (H5): Claude Code 2.1.337 on `claude-opus-5-5`, the build list's first model, repeating the Evidence run through the channel: a message sent during a tool call was given after its result and acted on, answered `sent` (`harness/tests/send.rs`, the ignored live test) |
+| A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate`. Where the harness answers that a steer was not consumed or cannot be confirmed, the supervisor waits for the turn's end and reads the harness's own record for it before it answers: `sent` only when the record shows the model was given it, else `held`, and the message is given at the turn's end marked as possibly a repeat. So `message.delivered` never records a message the model did not get. Tested (H5): Fiber 0.0.0's hub on `codex/gpt-6-luna`, the review lists' first model: a steer sent during a tool call was queued, applied after the call's result and acted on in the same turn, answered `sent` (`harness/tests/fiber.rs`, the ignored live test). A steer the hub has not applied when the turn ends is `held` |
 | A harness with neither | None: `held` |
 
-By the reading of `delegate`'s code so far, three harnesses have a steer request and two have neither; one of the three expands a message that starts with `/` as a command, which the frame's first character rules out. Which mode each configured harness has is UNVERIFIED for all but the first row's one test. H5 tests the first harness's channel, since the channel does not exist before it; H2 to H4 each test their own. Each writes its result in this table, and a harness is `held` until its test passes. H1 is complete without that test: a harness moved by H1 alone takes no message mid-run.
+By the reading of `delegate`'s code so far, three harnesses have a steer request and two have neither; one of the three expands a message that starts with `/` as a command, which the frame's first character rules out. Which mode each configured harness has is UNVERIFIED except where a row names its test. H5 tests the first harness's channel, since the channel does not exist before it; H2 to H4 each test their own. Each writes its result in this table, and a harness is `held` until its test passes. H1 is complete without that test: a harness moved by H1 alone takes no message mid-run.
 
 - Held messages are not lost and are not late for the result. When a turn ends with messages waiting (`held`, or arrived after the turn began), the supervisor gives them in one more turn, and again while any are waiting. When a turn ends with none waiting, the supervisor closes `ctl` to `send` in the same step, so a later one is answered `ended`, and only then reports the job's end. So a job's result is always given by a session that has read every message the supervisor accepted. `yardd` waits for those turns, inside `job_timeout_secs`.
 - A message for a job that has ended is not sent. A decision is in the next brief's Amendments as today, and a note waits as above.
@@ -354,7 +354,7 @@ A deployment whose review lists name the harness of H3 has no H2: one harness is
 
 - [ ] `yard job run` and `yard job wait` from an activation; kind `helper`, `parent` set; the environment of section 1; refused for a harness with `carries_env = false`, for a lane's token and outside an activation.
 - [ ] `delegated_jobs` and `delegated_tokens` are sums over helper rows; ending the activation cancels them.
-- [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built to this ticket and not to `DELEGATE_TAG`.
+- [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built first on `DELEGATE_TAG` (D-196-4), and this ticket moves its jobs to helper jobs and retires the tag.
 
 ### H10. The last of `delegate` in yard (after every harness in a configured list is `builtin`)
 

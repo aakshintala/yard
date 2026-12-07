@@ -58,6 +58,7 @@ fn host_reports(world: &World) {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -790,6 +791,117 @@ fn gh_token_and_the_credential_helper_work_over_the_network_with_no_config() {
         assert_eq!(body["permissions"], json!({ "contents": "read" }));
     }
     let _ = std::fs::remove_file(key);
+}
+
+/// A build job `yardd` starts on its own host, with `YARD_CONFIG` in
+/// `yardd`'s environment and no `[client] url`: the runner points it at the
+/// network API `[console] listen` names and drops `YARD_CONFIG`, so its
+/// `yard job end done` is the lane's, and recorded. With the `YARD_CONFIG`
+/// left in, its `yard` would go to the socket instead, where `yardd`'s own
+/// user is admin, which may not end a job.
+#[test]
+fn a_job_given_yardds_environment_ends_as_its_lane_over_the_network_api() {
+    use std::io::Write as _;
+    let world = world_from(
+        "command-job-end",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        &crate::config::testing::text("yard.db"),
+    );
+    assert_eq!(world.config.client.url, None);
+    let address = world.config.job_api_url().unwrap();
+    assert_eq!(address, url(&world));
+    let ticket = super::tickets::ticket_n(&world, 1, "example/widgets", "Work", "", None);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(ticket, holder, Duration::from_secs(3600))
+        .unwrap();
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let job = world
+        .store
+        .new_job(run, ticket, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    world
+        .store
+        .issue_job_token(ticket, holder, &actor::hash(LANE), &job.key)
+        .unwrap();
+    // `yardd`'s config, which its environment names.
+    let config = world.dir.join("yard.toml");
+    std::fs::write(&config, crate::config::testing::text("yard.db")).unwrap();
+
+    let mut command = std::process::Command::new(crate::worker::tests::yard_binary());
+    command
+        .env("YARD_CONFIG", &config)
+        .env_remove("YARD_URL")
+        .env("YARD_TOKEN", LANE)
+        .env("YARD_JOB", &job.key);
+    crate::ports::job_runner::live::reach_at(&mut command, &address);
+    let mut child = command
+        .args(["job", "end", "done", "--form", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let form = r#"{"changed": "- A change.", "check": "- `cargo test`: passes",
+                   "left_out": "", "weakened": "none"}"#;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(form.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout.trim(), "recorded");
+    let handoff = world.store.handoff(job.id).unwrap().expect("no handoff");
+    assert_eq!(handoff.outcome, "done");
+}
+
+/// An activation's job on `yardd`'s own host reaches it at the network API
+/// too, with its activation's token, which is accepted there while the
+/// activation runs. A role token of no activation stays refused there.
+#[test]
+fn a_running_activations_token_is_accepted_over_the_network() {
+    let world = world_from(
+        "command-activation",
+        Duration::from_secs(5),
+        None,
+        None,
+        &enforced(),
+    );
+    tokens(&world);
+    let activation = crate::store::testing::running_activation(&world.store, "surveyor");
+    let token = "yard_role_activationtokenforthenetwork";
+    world
+        .store
+        .issue_activation_token(
+            activation,
+            "surveyor",
+            &actor::hash(token),
+            Timestamp(i64::MAX),
+        )
+        .unwrap();
+    let out = yard_by_url(&world, token, &["status"], "");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = yard_by_url(&world, ROLE, &["status"], "");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unauthorized"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// The Mac's worker token (INSTALL.md, section 11) is one string in two

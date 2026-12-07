@@ -65,6 +65,8 @@ fn checked(st: &mut State, origin: String, answer: Result<nav::Nav, ReadError>) 
                 return;
             }
             super::reset(st, Screen::Home(home::Home::ready(origin, nav)));
+            // The check read the nav; Needs you and System are read now.
+            home::refresh(st);
         }
         Err(ReadError::NoAnswer) => field.error = Some(format!("Could not reach Yard at {origin}")),
         Err(ReadError::NotYard) => field.error = Some("That address did not answer as Yard".into()),

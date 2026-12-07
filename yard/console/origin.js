@@ -35,7 +35,7 @@ function showNotice(tries) {
     const notice = document.querySelector("#origin-notice"), link = document.createElement("a");
     link.href = target;
     link.textContent = new URL(target).origin;
-    notice.textContent = "Passkeys work only at the console's own address: ";
+    notice.textContent = "Passkeys work only at Yard's own address: ";
     notice.append(link);
     notice.hidden = false;
   });
