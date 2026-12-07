@@ -68,6 +68,16 @@ const STUCK_MS: i64 = 60 * 60 * 1000;
 /// (identities.md, section 2).
 pub const COMMAND: &str = "/v1/command";
 
+/// The owner's picture: `POST` sets it from the body's bytes, `DELETE`
+/// clears it (console-api.md, Amendment 2026-12-05 (6)).
+const PICTURE: &str = "/api/picture";
+/// The most of a picture write's body that is taken: twice the limit. A
+/// body over it is refused with the picture's size refusal (400 `size`)
+/// from its declared length, unread, not as a request too large.
+const PICTURE_READ_MAX: usize = 2 * crate::store::PICTURE_MAX_BYTES;
+/// A name's picture, read by a signed-in session.
+const PICTURES: &str = "/api/pictures/";
+
 /// A write route only the tests have: it answers with the passkey's label.
 #[cfg(test)]
 const TEST_WRITE: &str = "/api/test/write";
@@ -108,6 +118,10 @@ struct Answer {
     cookie: Option<String>,
     /// A page or script the browser must revalidate (`Cache-Control: no-cache`).
     revalidate: bool,
+    /// A `Cache-Control` value in place of the default.
+    cache: Option<&'static str>,
+    /// `Content-Disposition: inline`.
+    inline: bool,
 }
 
 /// A request read whole, as the routes see it.
@@ -137,6 +151,8 @@ impl Answer {
             allow: None,
             cookie: None,
             revalidate: false,
+            cache: None,
+            inline: false,
         }
     }
 
@@ -206,6 +222,14 @@ enum Incoming {
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
     Refuse(u16, bool),
+    /// A picture write over its body cap: the size refusal, for the
+    /// declared length in bytes, with that much of the body still unread;
+    /// the flag is as for `Refuse`.
+    PictureTooLarge {
+        length: usize,
+        rest: usize,
+        head_only: bool,
+    },
     /// The client sent nothing in time, or went away: close unanswered.
     Drop,
 }
@@ -291,6 +315,21 @@ impl Console {
                 // The path may not be known, so every refusal is `no-store`.
                 let mut answer = Timed::new(stream, self.timeout);
                 let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
+                return;
+            }
+            Incoming::PictureTooLarge {
+                length,
+                rest,
+                head_only,
+            } => {
+                let reason = crate::store::picture_too_large(length);
+                let answer = writes::Refusal::coded(400, "size", &reason).answer();
+                let mut out = Timed::new(stream, self.timeout);
+                let _ = write(&mut out, &answer, head_only, true);
+                // The body is neither kept nor measured, but its bytes are
+                // read away until the deadline: closing on unread bytes
+                // resets the connection and the client never sees the answer.
+                let _ = std::io::copy(&mut (&mut request).take(rest as u64), &mut std::io::sink());
                 return;
             }
             Incoming::Drop => return,
@@ -408,6 +447,16 @@ impl Console {
                 _ => {
                     let mut answer = Answer::error(405, true);
                     answer.allow = Some("POST");
+                    answer
+                }
+            };
+        }
+        if path == PICTURE {
+            return match (&by, method) {
+                (Some(by), "POST" | "DELETE") => self.picture_write(by, method, content_type, body),
+                _ => {
+                    let mut answer = Answer::error(405, true);
+                    answer.allow = Some("POST, DELETE");
                     answer
                 }
             };
@@ -534,6 +583,8 @@ impl Console {
                         }),
                         Err(_) => Answer::error(400, true),
                     }
+                } else if let Some(name) = path.strip_prefix(PICTURES) {
+                    self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let roles = self.config.role_names();
                     match id.parse::<i64>() {
@@ -667,6 +718,88 @@ impl Console {
         match done {
             Ok(value) => Answer::json(200, &value),
             Err(refusal) => refusal.answer(),
+        }
+    }
+
+    /// `POST /api/picture` with the picture's bytes, or `DELETE`: the
+    /// owner's own picture, set or cleared. The body is the file as it is,
+    /// sent as `application/octet-stream`; its type is read from its bytes.
+    fn picture_write(
+        &self,
+        by: &passkey::Admitted,
+        method: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Answer {
+        let bytes = content_type
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/octet-stream"));
+        if method == "POST" && !bytes {
+            return writes::Refusal::new(
+                415,
+                "send the picture's bytes as Content-Type: application/octet-stream",
+            )
+            .answer();
+        }
+        let done = Store::open_configured(&self.config, self.clock.clone())
+            .map_err(writes::Refusal::from)
+            .and_then(|store| {
+                by.run(&store, || {
+                    let owner = topics::OWNER;
+                    let value = match method {
+                        "POST" => {
+                            let set = store.set_picture(owner, body, owner)?;
+                            json!({ "ok": true, "text": "Your picture is set", "picture": set.hash })
+                        }
+                        _ => {
+                            let text = match store.clear_picture(owner, owner)? {
+                                true => "Your picture is cleared",
+                                false => "You had no picture",
+                            };
+                            json!({ "ok": true, "text": text, "picture": null })
+                        }
+                    };
+                    Ok((value, None))
+                })
+            });
+        match done {
+            Ok(value) => Answer::json(200, &value),
+            Err(refusal) => refusal.answer(),
+        }
+    }
+
+    /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
+    /// to a signed-in session only; 404 without one. Cached a year when
+    /// `v` is its hash, so a new picture is a new address.
+    fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
+        let found = Store::open_configured(&self.config, self.clock.clone()).and_then(|store| {
+            let hash = request
+                .session
+                .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
+            match hash {
+                Some(hash) if store.session(&hash)?.is_some() => store.picture(name).map(Ok),
+                _ => Ok(Err(())),
+            }
+        });
+        match found {
+            Ok(Ok(Some(picture))) => {
+                let current = query_of(request.target)
+                    .split('&')
+                    .any(|pair| pair.strip_prefix("v=") == Some(picture.hash.as_str()));
+                let mut answer = Answer::new(200, picture.kind.mime(), picture.bytes);
+                answer.inline = true;
+                answer.cache = Some(match current {
+                    true => "private, max-age=31536000, immutable",
+                    false => "no-store",
+                });
+                answer
+            }
+            Ok(Ok(None)) => Answer::error(404, true),
+            Ok(Err(())) => passkey::sign_in("sign in with your passkey").answer(),
+            Err(error) => {
+                eprintln!("yardd: console /api/pictures/{{name}}: {error}");
+                Answer::error(500, true)
+            }
         }
     }
 
@@ -1037,11 +1170,22 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         }
     }
     // A command carries a ticket body, as large as the socket takes.
-    let max = match target.split(['?', '#']).next() == Some(COMMAND) {
-        true => super::server::MAX_REQUEST as usize,
-        false => MAX_BODY,
+    // A picture write is taken to `PICTURE_READ_MAX`; over that it gets the
+    // size refusal a picture over 512 KB gets, the rest of the body unread.
+    let route = target.split(['?', '#']).next();
+    let max = match route {
+        Some(COMMAND) => super::server::MAX_REQUEST as usize,
+        Some(PICTURE) => PICTURE_READ_MAX,
+        _ => MAX_BODY,
     };
     if body > max {
+        if route == Some(PICTURE) {
+            return Incoming::PictureTooLarge {
+                length: body,
+                rest: body.saturating_sub(already),
+                head_only: head.starts_with(b"HEAD "),
+            };
+        }
         return refuse(413, &head);
     }
     let mut start = head[end + 4..].to_vec();
@@ -1086,13 +1230,18 @@ fn write(
         answer.content_type,
         answer.body.len(),
     );
-    if api {
+    if let Some(cache) = answer.cache {
+        out += &format!("Cache-Control: {cache}\r\n");
+    } else if api {
         out += "Cache-Control: no-store\r\n";
     } else if answer.revalidate {
         out += "Cache-Control: no-cache\r\n";
     }
     if let Some(allow) = answer.allow {
         out += &format!("Allow: {allow}\r\n");
+    }
+    if answer.inline {
+        out += "Content-Disposition: inline\r\n";
     }
     if let Some(cookie) = &answer.cookie {
         out += &format!("Set-Cookie: {cookie}\r\n");

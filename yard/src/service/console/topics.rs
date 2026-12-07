@@ -1008,9 +1008,15 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             }))
         })
         .collect::<Result<Vec<Value>, StoreError>>()?;
+    let pictures = store.picture_hashes()?;
     let role_marks: serde_json::Map<String, Value> = marks
         .iter()
-        .map(|(role, mark)| (role.clone(), json!({ "mark": mark.mark })))
+        .map(|(role, mark)| {
+            (
+                role.clone(),
+                json!({ "mark": mark.mark, "picture": pictures.get(role) }),
+            )
+        })
         .collect();
     let alert = open.iter().any(|thread| {
         thread.topic.root.kind == PostKind::Alert && thread.topic.root.sender == "yardd"
@@ -1034,6 +1040,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         },
         "direct": direct,
         "roles": role_marks,
+        "owner": { "picture": pictures.get(OWNER) },
         "system": { "state": state },
     }))
 }
