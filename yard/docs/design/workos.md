@@ -75,7 +75,7 @@ The factory's rules are per command: a role may run `yard ticket edit`, may not 
 
 | Action | Inside the owner's team | Outside |
 |---|---|---|
-| Send a reply in a thread the owner started | Ask first, unless the owner turned on "may reply" for that thread | Ask first, always |
+| Send a reply in an existing thread, whoever started it | Ask first, unless the owner turned on "may reply" for that thread | Ask first, always |
 | Send a new message | Ask first | Ask first |
 | Accept a meeting | Ask first | Ask first |
 | Share a document | Ask first | Ask first, and the card names every recipient |
