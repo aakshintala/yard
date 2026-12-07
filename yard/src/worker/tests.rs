@@ -3622,8 +3622,16 @@ fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capac
     worker.hup.store(true, Ordering::SeqCst);
     let thread = connect();
     let mut yardd = FakeYardd::accept(&listener);
-    // The reconnect's first frame carries the reread ceiling.
-    let first = read(&mut yardd.reader).unwrap().unwrap();
+    // The reconnect's first frame other than a heartbeat carries the reread
+    // ceiling. The first heartbeat goes out as the connection opens, so it
+    // may come before or after the capacity; a capacity sent before the
+    // `SIGHUP` is applied still carries the old ceiling and fails below.
+    let first = loop {
+        match read(&mut yardd.reader).unwrap().unwrap() {
+            Message::Heartbeat { .. } => continue,
+            other => break other,
+        }
+    };
     assert!(
         matches!(
             first,

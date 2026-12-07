@@ -100,6 +100,8 @@ pub struct FakeGit {
     diff_stat: RefCell<String>,
     /// What the next `locate` answers; `Here` when unset.
     locate: RefCell<Option<Located>>,
+    /// The `from_saved` each `locate` was called with, in order.
+    located_from_saved: RefCell<Vec<bool>>,
     /// Each remote branch `push_saved` wrote, with its head.
     branches: RefCell<HashMap<String, CommitSha>>,
     /// Called with the branch at the start of each `push_saved`. Unit tests
@@ -187,6 +189,7 @@ impl FakeGit {
                 "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
             ),
             locate: RefCell::new(None),
+            located_from_saved: RefCell::new(Vec::new()),
             branches: RefCell::new(HashMap::new()),
             #[cfg(test)]
             on_push_saved: RefCell::new(None),
@@ -440,6 +443,11 @@ impl FakeGit {
         *self.locate.borrow_mut() = Some(located);
     }
 
+    /// The `from_saved` each `locate` was called with, in order.
+    pub fn located_from_saved(&self) -> Vec<bool> {
+        self.located_from_saved.borrow().clone()
+    }
+
     /// How many times `worktree` was called: each returns the ticket's one
     /// worktree, made or found.
     pub fn worktree_calls(&self) -> u32 {
@@ -571,7 +579,9 @@ impl Git for FakeGit {
         _ticket: TicketId,
         _recorded: &Worktree,
         _branch: Option<&str>,
+        from_saved: bool,
     ) -> Result<Located, PortError> {
+        self.located_from_saved.borrow_mut().push(from_saved);
         let located = self.locate.borrow_mut().take().unwrap_or(Located::Here);
         if let Located::Rerooted { commit, .. } = &located {
             *self.head.borrow_mut() = Some(commit.clone());

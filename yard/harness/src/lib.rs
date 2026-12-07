@@ -10,6 +10,7 @@
 //! - Result: the [`Finished`] that [`run`] returns.
 
 pub mod claude;
+pub mod fiber;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -115,6 +116,8 @@ pub struct Outcome {
     pub usage: Usage,
     /// This run's own cost as the harness reported it.
     pub cost_usd: Option<f64>,
+    /// The harness reported the cost as its own estimate, not a charge.
+    pub cost_estimated: bool,
     pub session_id: Option<String>,
     /// The harness's version, from its stream.
     pub version: Option<String>,
@@ -130,6 +133,9 @@ pub struct Outcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Driver {
     Claude,
+    /// Sessions run in Fiber's hub, a daemon reached over a socket; they do
+    /// not get the job's environment.
+    Fiber,
 }
 
 impl Driver {
@@ -137,18 +143,21 @@ impl Driver {
     pub fn named(name: &str) -> Option<Driver> {
         match name {
             "claude" => Some(Driver::Claude),
+            "fiber" => Some(Driver::Fiber),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 1] = ["claude"];
+    pub const NAMES: [&str; 2] = ["claude", "fiber"];
 }
 
 /// What to run.
 #[derive(Debug, Clone)]
 pub struct Spec {
     pub driver: Driver,
-    /// The harness's program, a name on `PATH` or a path.
+    /// The harness's program, a name on `PATH` or a path. Fiber's sessions
+    /// run in its hub, which is reached by socket, so its program is not
+    /// run.
     pub program: String,
     pub cwd: PathBuf,
     pub model: String,
@@ -157,7 +166,8 @@ pub struct Spec {
     pub effort: Option<String>,
     /// The brief. The status instruction is added to it.
     pub prompt: String,
-    /// Added to the inherited environment.
+    /// Added to the inherited environment. A Fiber session runs in the
+    /// hub and gets none of it; `FIBER_HOME` here names the hub.
     pub env: Vec<(String, String)>,
     /// The session to continue; None starts a new one.
     pub resume: Option<String>,
@@ -188,6 +198,8 @@ impl Handle {
 
     /// Give the running session a message. Claude Code run with `-p` takes
     /// no input after its start, so a message is held until the turn ends.
+    /// Fiber's hub takes a steer request (`fiber::hub::steer_command`), but
+    /// it is not sent from here until H5 designs `send`: held too.
     pub fn send(&self, _message: &str) -> Sent {
         if self.ended.load(Ordering::SeqCst) {
             Sent::Ended
@@ -265,12 +277,14 @@ pub fn run_with_clock(
     attempt.prompt = status::with_instruction(&spec.prompt);
     let mut usage = Usage::default();
     let mut reported = Some(0.0);
+    let mut estimated = false;
     let mut retries = 0;
     let mut retried_401 = false;
     let last = loop {
         let out = process::attempt(&attempt, handle, clock, on);
         usage.add(&out.usage);
         reported = reported.zip(out.cost_usd).map(|(a, b)| a + b);
+        estimated |= out.cost_estimated;
         if retries < MAX_RETRIES && !handle.stopping() && retryable(&out, retried_401) {
             retried_401 |= out.api_error_status == Some(401);
             retries += 1;
@@ -282,7 +296,7 @@ pub fn run_with_clock(
     };
     handle.ended.store(true, Ordering::SeqCst);
     let (cost_usd, cost_estimated) = match reported {
-        Some(c) => (Some(c), false),
+        Some(c) => (Some(c), estimated),
         None => (pricing::cost(&spec.model, &usage), true),
     };
     let status = if last.ended == Ended::Exited {
