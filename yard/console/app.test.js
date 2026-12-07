@@ -1673,6 +1673,129 @@ test("Escape with the sign-in dialog open leaves the open thread alone", async (
   assert.equal(page.ctx.location.hash, "needs");
 });
 
+/* A live yardd that also takes the picture writes, recording each as [method, Content-Type, body]. */
+function livePictures(writes, reply = () => ({ status: 200, j: { ok: true, text: "done" } })) {
+  const base = live([]);
+  return async (url, opt) => {
+    if (/api\/picture$/.test(String(url))) {
+      writes.push([opt.method, opt.headers["Content-Type"], opt.body]);
+      const { status, j } = reply();
+      return { ok: status === 200, status, json: async () => j };
+    }
+    return base(url, opt);
+  };
+}
+
+test("pictures at 390px: drawn over the mark wherever a mark is, from nav's hash; a picture that fails leaves the mark", async () => {
+  const page = boot({ fixtures: false, fetch: live([]), hash: "#w/fiber-cutover/topic/30", wide: false });
+  await settle();
+  const file = JSON.parse(fs.readFileSync(path.join(__dirname, "marks.json"), "utf8"));
+  assert.doesNotMatch(page.run(`mark("flywheel")`), /<img/, "no picture without a hash");
+  page.run(`data.nav.roles.flywheel.picture = "abc"; data.nav.owner.picture = "def"; renderOpen(true)`);
+  const fly = page.run(`mark("flywheel")`);
+  assert.match(fly, /<img class="pic" src="api\/pictures\/flywheel\?v=abc" alt="" decoding="async">/);
+  assert.ok(fly.includes(file.glyphs.find(g => g.name === "crown").path), "the mark is still drawn under it");
+  assert.match(page.run(`mark("owner", true)`), /class="mark sm glyph fixed"[^]*src="api\/pictures\/owner\?v=def"/);
+  assert.doesNotMatch(page.run(`mark("yardd")`), /<img/);
+  // A thread's posts draw theirs through mark() too.
+  assert.match(page.el("#thread").innerHTML, /<span class="mark[^"]*" data-role="flywheel"[^>]*>[^]*?<img class="pic" src="api\/pictures\/flywheel\?v=abc"/);
+  // Load hides the mark under it; an error drops the picture and the mark shows again, and is not asked for again.
+  const parent = { cls: new Set(["mark"]), classList: { add(c) { parent.cls.add(c); }, remove(c) { parent.cls.delete(c); } } };
+  const img = { removed: false, parentNode: parent, classList: { contains: c => c === "pic" }, getAttribute: () => "api/pictures/flywheel?v=abc", remove() { this.removed = true; } };
+  page.fire("load", { target: img });
+  assert.ok(parent.cls.has("pic-on"));
+  page.fire("error", { target: img });
+  assert.ok(img.removed && !parent.cls.has("pic-on"));
+  assert.doesNotMatch(page.run(`mark("flywheel")`), /<img/);
+  page.run(`data.nav.roles.flywheel.picture = "new"`);
+  assert.match(page.run(`mark("flywheel")`), /v=new/, "a new hash is asked for");
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.mark \.pic \{[^}]*object-fit: cover; object-position: center; border-radius: 50%;/);
+});
+
+test("the owner's picture sheet at 390px sets a picture from a file as its bytes and clears it; a refusal keeps the sheet", async () => {
+  const writes = [];
+  let answer = { status: 200, j: { ok: true, text: "Your picture is set" } };
+  const page = boot({ fixtures: false, fetch: livePictures(writes, () => answer), hash: "#system", wide: false });
+  await settle();
+  assert.match(page.el("#thread").innerHTML, /<h3>Your picture<\/h3>[^]*None: your mark is shown[^]*data-picture="sheet"/);
+  await page.click({ dataset: { picture: "sheet" } });
+  assert.equal(page.el("#sheet").open, true);
+  const sheet = page.el("#sheet-body").innerHTML;
+  assert.match(sheet, /<label for="pic-file">Picture<\/label><input type="file" id="pic-file" accept="image\/png,image\/jpeg,image\/webp">/);
+  assert.doesNotMatch(sheet, /data-picture="clear"/, "nothing to remove");
+  page.el("#pic-file").files = [];
+  await page.click({ dataset: { picture: "set" } });
+  assert.match(page.el("#toast").textContent, /Pick a picture first/);
+  assert.equal(writes.length, 0);
+  const face = { name: "face.png", type: "image/png" };
+  page.el("#pic-file").files = [face];
+  answer = { status: 400, j: { ok: false, error: "type", detail: "an SVG or other markup is refused" } };
+  await page.click({ dataset: { picture: "set" } });
+  assert.match(page.el("#toast").textContent, /Not sent: an SVG or other markup is refused/);
+  assert.equal(page.el("#sheet").open, true, "a refusal keeps the sheet");
+  answer = { status: 200, j: { ok: true, text: "Your picture is set" } };
+  await page.click({ dataset: { picture: "set" } });
+  assert.deepEqual(writes[1], ["POST", "application/octet-stream", face], "the file as it is, as bytes");
+  assert.equal(page.el("#sheet").open, false);
+  page.run(`data.nav.owner.picture = "h1"`);
+  await page.click({ dataset: { picture: "sheet" } });
+  assert.match(page.el("#sheet-body").innerHTML, /src="api\/pictures\/owner\?v=h1"[^]*data-picture="clear"/);
+  answer = { status: 200, j: { ok: true, text: "Your picture is cleared" } };
+  await page.click({ dataset: { picture: "clear" } });
+  assert.deepEqual(writes[2], ["DELETE", undefined, undefined]);
+  assert.equal(page.el("#sheet").open, false);
+  assert.match(page.el("#toast").textContent, /Your picture is cleared/);
+});
+
+test("a picture that failed for want of a session is asked for again after sign-in; More holds Your picture at 390px", async () => {
+  let session = false;
+  const base = live([]);
+  const page = boot({ fixtures: false, hash: "#w/fiber-cutover/topic/30", wide: false, fetch: async (url, opt) => {
+    const u = String(url);
+    if (/auth\/login\/options$/.test(u)) return { ok: true, status: 200, json: async () => ({ publicKey: {} }) };
+    if (/auth\/login$/.test(u)) { session = true; return { ok: true, status: 200, json: async () => ({ ok: true }) }; }
+    if (/api\/picture$/.test(u)) return session ? { ok: true, status: 200, json: async () => ({ ok: true, text: "Your picture is set" }) } : { ok: false, status: 401, json: async () => ({ ok: false, error: "sign_in" }) };
+    return base(url, opt);
+  } });
+  await settle();
+  page.run(`data.nav.roles.flywheel.picture = "abc"; renderOpen(true)`);
+  const parent = { classList: { add() {}, remove() {} } };
+  page.fire("error", { target: { parentNode: parent, classList: { contains: c => c === "pic" }, getAttribute: () => "api/pictures/flywheel?v=abc", remove() {} } });
+  assert.doesNotMatch(page.run(`mark("flywheel")`), /<img/, "the failed picture is not asked for");
+  // More, the sheet of a thread at 390px, holds the owner's picture control; a write that needs the session signs in.
+  await page.click({ dataset: { more: "30" } });
+  assert.match(page.el("#sheet-body").innerHTML, /data-picture="sheet">Your picture<\/button>/);
+  await page.click({ dataset: { picture: "sheet" } });
+  page.el("#pic-file").files = [{ name: "a.png" }];
+  await page.click({ dataset: { picture: "set" } });
+  assert.equal(session, true);
+  assert.match(page.run(`mark("flywheel")`), /v=abc/, "signing in lets the failed picture be asked for again");
+});
+
+test("a picture that failed while yardd was unreachable is asked for again when yardd answers", async () => {
+  const page = boot({ fixtures: false, hash: "#w/fiber-cutover/topic/30", wide: false, fetch: live([]) });
+  await settle();
+  page.run(`data.nav.roles.flywheel.picture = "abc"; renderOpen(true); errors.nav = "network"; renderFoot()`);
+  const parent = { classList: { add() {}, remove() {} } };
+  page.fire("error", { target: { parentNode: parent, classList: { contains: c => c === "pic" }, getAttribute: () => "api/pictures/flywheel?v=abc", remove() {} } });
+  assert.doesNotMatch(page.run(`mark("flywheel")`), /<img/, "the failed picture is not asked for");
+  page.run(`delete errors.nav; renderFoot()`);
+  assert.match(page.run(`mark("flywheel")`), /v=abc/, "yardd answering again lets it be asked for again");
+});
+
+test("a picture that failed is asked for again after the next successful refresh, with no poll failure between", async () => {
+  const page = boot({ fixtures: false, hash: "#w/fiber-cutover/topic/30", wide: false, fetch: live([]) });
+  await settle();
+  page.run(`data.nav.roles.flywheel.picture = "abc"; renderOpen(true)`);
+  const parent = { classList: { add() {}, remove() {} } };
+  page.fire("error", { target: { parentNode: parent, classList: { contains: c => c === "pic" }, getAttribute: () => "api/pictures/flywheel?v=abc", remove() {} } });
+  assert.doesNotMatch(page.run(`mark("flywheel")`), /<img/, "the failed picture is not asked for");
+  assert.equal(page.run(`Object.keys(errors).length`), 0, "no poll failed");
+  await page.run(`refresh()`);
+  assert.match(page.run(`mark("flywheel")`), /v=abc/, "a successful refresh lets it be asked for again");
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of cases) {
@@ -1796,7 +1919,7 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
   const more = async () => { await page.click({ dataset: { more: "10" } }); assert.equal(page.el("#sheet").open, true); return page.el("#sheet-body").innerHTML; };
   const sheet = await more();
   const actions = [...sheet.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").replace("✓", "").trim());
-  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Mute", "Done", "Cancel"]);
+  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Mute", "Done", "Your picture", "Cancel"]);   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
   // Rename: a sheet with the title, sent as one line.
   await page.click({ dataset: { rename: "10" } });
   assert.match(page.el("#sheet-body").innerHTML, /<label for="rn-title">Title<\/label><input type="text" id="rn-title" value="Touch ID/);
