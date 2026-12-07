@@ -1559,6 +1559,18 @@ test("a decision row puts its text first, then who and when; a replaced one wait
   assert.match(hidden, /<summary>Show replaced \(1\)<\/summary>[\s\S]*one batch per 200 events[\s\S]*replaced by D-44-3/);
 });
 
+test("a ticket with a pr_url links Changes to the pull request's files view; one without has no Changes", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.open = { kind: "t", id: "t-44" }`);
+  const view = t => page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  const t44 = fixture("tickets/t-44.json");
+  assert.match(view(t44), /<a href="https:\/\/github\.com\/example\/yard\/pull\/49\/files" target="_blank" rel="noopener noreferrer" data-ext="the changes in PR #49">Changes<\/a>/);
+  assert.match(view({ ...t44, pr_url: "https://github.com/example/yard/pull/49/" }), /href="https:\/\/github\.com\/example\/yard\/pull\/49\/files"/);
+  assert.doesNotMatch(view({ ...t44, pr: null, pr_url: null }), />Changes</);
+  assert.doesNotMatch(view({ ...t44, pr_url: "javascript:alert(1)" }), />Changes</);
+});
+
 /* Activity has no screen since Console 18; GET /api/activity stays served, and its fixtures follow the quieter feed. */
 test("System spans both right columns as a set of cards; the activity fixture has no CI rows and ?all=1 has them", async () => {
   const page = await at("#system");
