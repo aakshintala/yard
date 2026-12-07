@@ -9,6 +9,7 @@ pub mod picture;
 pub mod system;
 pub mod thread;
 
+use std::sync::RwLock;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -58,11 +59,38 @@ pub trait Fetch: Send + Sync {
     }
 }
 
-/// The real client: `GET` with a [`LIMIT`] on the whole request.
-pub struct Http(ureq::Agent);
+/// The real client: `GET` with a [`LIMIT`] on the whole request, and the console session's token
+/// for the requests that need a signed-in session.
+pub struct Http(ureq::Agent, RwLock<Option<String>>);
+
+/// Where the token comes from until the app's own sign-in keeps one in the Keychain (app.md,
+/// ticket 3, which calls [`Http::set_token`]).
+pub const TOKEN_ENV: &str = "YARD_SESSION_TOKEN";
 
 impl Http {
+    /// A client with the session token the environment names ([`TOKEN_ENV`]), if any.
     pub fn new() -> Http {
+        let http = Http::unsigned();
+        http.set_token(std::env::var(TOKEN_ENV).ok());
+        http
+    }
+
+    /// Sets the session token, or drops it with `None`. An empty one is none.
+    pub fn set_token(&self, token: Option<String>) {
+        *self.1.write().unwrap() = token.filter(|t| !t.is_empty());
+    }
+
+    /// `Authorization: Bearer <token>` for a request that needs a signed-in session: pictures
+    /// are served to one only, and written by one. With no token the request goes as it is and
+    /// the console answers 401. The JSON reads send none: an expired token would refuse them.
+    fn session<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        match &*self.1.read().unwrap() {
+            Some(token) => request.header("Authorization", format!("Bearer {token}")),
+            None => request,
+        }
+    }
+
+    fn unsigned() -> Http {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(LIMIT))
             // The origin asked is the origin read: a redirect is an answer that is not Yard.
@@ -70,7 +98,7 @@ impl Http {
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .build();
-        Http(config.into())
+        Http(config.into(), RwLock::new(None))
     }
 }
 
@@ -96,7 +124,7 @@ impl Fetch for Http {
     }
 
     fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
-        let mut res = self.0.get(url).call().map_err(|_| NoAnswer)?;
+        let mut res = self.session(self.0.get(url)).call().map_err(|_| NoAnswer)?;
         let status = res.status().as_u16();
         // A picture is at most 512 KB; ureq's own limit of 10 MB bounds what is read.
         let body = res.body_mut().read_to_vec().unwrap_or_default();
@@ -107,14 +135,12 @@ impl Fetch for Http {
         const KIND: &str = "application/octet-stream";
         let sent = match method {
             Method::Post => self
-                .0
-                .post(url)
+                .session(self.0.post(url))
                 .header("Accept", "application/json")
                 .header("Content-Type", KIND)
                 .send(body),
             Method::Delete => self
-                .0
-                .delete(url)
+                .session(self.0.delete(url))
                 .header("Accept", "application/json")
                 .header("Content-Type", KIND)
                 .call(),
@@ -167,12 +193,61 @@ mod tests {
         origin
     }
 
+    /// As [`serve`], and sends each request's head down the channel.
+    fn serve_heads(response: Vec<u8>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut buf = [0; 4096];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = conn.write_all(&response);
+            }
+        });
+        (origin, rx)
+    }
+
     fn json_200(body: &str) -> Vec<u8> {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn pictures_are_read_and_written_with_the_session_token() {
+        let (origin, heads) = serve_heads(json_200("{}"));
+        let http = Http::unsigned();
+        http.set_token(Some("tok123".into()));
+        let _ = http.get_bytes(&format!("{origin}/api/pictures/owner?v=ab"));
+        let _ = http.send(Method::Post, &format!("{origin}/api/picture"), b"x");
+        let _ = http.send(Method::Delete, &format!("{origin}/api/picture"), b"");
+        for _ in 0..3 {
+            let head = heads.recv().unwrap().to_ascii_lowercase();
+            assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
+        }
+        // The JSON reads send none, and neither does a client with no token.
+        let _ = http.get(&format!("{origin}/api/nav"));
+        assert!(
+            !heads
+                .recv()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("authorization")
+        );
+        http.set_token(None);
+        let _ = http.get_bytes(&format!("{origin}/api/pictures/owner?v=ab"));
+        assert!(
+            !heads
+                .recv()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("authorization")
+        );
     }
 
     #[test]

@@ -189,15 +189,17 @@ mod tests {
     use rune::Runtime;
     use rune::prefs::Prefs;
 
-    const DESIGN: &str = "d0d0";
-    const OWNER: &str = "0e0e";
+    fn sha(bytes: &[u8]) -> String {
+        crate::pictures::sha256_hex(bytes)
+    }
 
-    /// The fixtures with a picture for design and the owner.
-    fn pictured() -> Arc<Fake> {
+    /// The fixtures with a picture for design and the owner, at the content hashes of `design`
+    /// and `owner`, as the console gives them.
+    fn pictured(design: &[u8], owner: &[u8]) -> Arc<Fake> {
         let fake = Fake::console();
         let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
-        nav["roles"]["design"]["picture"] = DESIGN.into();
-        nav["owner"]["picture"] = OWNER.into();
+        nav["roles"]["design"]["picture"] = sha(design).into();
+        nav["owner"]["picture"] = sha(owner).into();
         fake.serve("/api/nav", nav.to_string());
         Arc::new(fake)
     }
@@ -223,9 +225,10 @@ mod tests {
 
     #[test]
     fn a_role_s_picture_is_drawn_in_place_of_its_mark() {
-        let fake = pictured();
-        fake.picture("design", DESIGN, &png(200, 100));
-        fake.picture("owner", OWNER, &png(64, 64));
+        let (design, owner) = (png(200, 100), png(64, 64));
+        let fake = pictured(&design, &owner);
+        fake.picture("design", &sha(&design), &design);
+        fake.picture("owner", &sha(&owner), &owner);
         let mut rt = home(&fake, crate::ui_tests::kept(KEPT), PHONE, 2);
         assert!(has(&rt, "picture-design") && !has(&rt, "mark-design"));
         assert!(
@@ -233,7 +236,7 @@ mod tests {
             "a role with no picture keeps its mark"
         );
         assert!(
-            read(&mut rt, |_| landed(OWNER)),
+            read(&mut rt, move |_| landed(&sha(&owner))),
             "the owner's picture is loaded too"
         );
         compare(&mut rt, "home-picture-phone");
@@ -241,14 +244,15 @@ mod tests {
 
     #[test]
     fn a_picture_that_fails_to_load_leaves_the_mark() {
-        let fake = pictured();
+        let (design, owner) = (png(100, 100), b"not a picture".to_vec());
+        let fake = pictured(&design, &owner);
         // The console has no picture at that hash, and the owner's is not a picture.
-        fake.picture("owner", OWNER, b"not a picture");
+        fake.picture("owner", &sha(&owner), &owner);
         let mut rt = home(&fake, crate::ui_tests::kept(KEPT), WIDE, 2);
         assert!(has(&rt, "mark-design") && !has(&rt, "picture-design"));
-        assert!(!read(&mut rt, |_| landed(OWNER)));
+        assert!(!read(&mut rt, move |_| landed(&sha(&owner))));
         // Asked for again after the next read of the nav.
-        fake.picture("design", DESIGN, &png(100, 100));
+        fake.picture("design", &sha(&design), &design);
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, |st| st.tried >= 4);
         assert!(has(&rt, "picture-design"));
@@ -258,15 +262,16 @@ mod tests {
     fn a_picture_is_kept_between_launches_by_its_hash() {
         let dir = std::env::temp_dir().join(format!("yard-app-kept-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let fake = pictured();
-        fake.picture("design", DESIGN, &png(100, 100));
-        fake.picture("owner", OWNER, &png(100, 100));
+        let (design, owner) = (png(100, 100), png(120, 120));
+        let fake = pictured(&design, &owner);
+        fake.picture("design", &sha(&design), &design);
+        fake.picture("owner", &sha(&owner), &owner);
         let rt = home(&fake, kept_at(&dir), PHONE, 2);
         assert!(has(&rt, "picture-design"));
-        assert!(dir.join("pictures").join(DESIGN).exists());
+        assert!(dir.join("pictures").join(sha(&design)).exists());
         drop(rt);
         // The next launch: a console that serves no pictures.
-        let next = pictured();
+        let next = pictured(&design, &owner);
         let rt = home(&next, kept_at(&dir), PHONE, 2);
         assert!(has(&rt, "picture-design"));
         assert!(

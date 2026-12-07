@@ -96,6 +96,17 @@ pub(super) fn nav(st: &mut State) -> Option<&Nav> {
     }
 }
 
+/// Holds `hash` as the owner's picture in the nav Home has, until the next read gives it.
+pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
+    if let Some(Home {
+        read: Read::Ready(lists),
+        ..
+    }) = find(st)
+    {
+        lists.nav.owner.picture = hash;
+    }
+}
+
 /// Home's lists, read again. What is drawn stays until the answer lands, except a failed read,
 /// which shows Loading.
 pub fn refresh(st: &mut State) {

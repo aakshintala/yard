@@ -89,14 +89,18 @@ fn landed(st: &mut State, answer: Result<Sent, String>) {
             (line, Some(written.picture))
         }
     };
-    let Some(p) = find(st) else {
-        return;
-    };
-    p.busy = false;
-    p.line = Some(line);
-    if let Some(hash) = written {
-        p.hash = hash;
+    // The write is done whether or not the screen is still open: Home takes the new hash at
+    // once, so a sheet opened again shows it, and reads the nav again.
+    if let Some(hash) = &written {
+        home::set_owner_picture(st, hash.clone());
         home::refresh(st);
+    }
+    if let Some(p) = find(st) {
+        p.busy = false;
+        p.line = Some(line);
+        if let Some(hash) = written {
+            p.hash = hash;
+        }
     }
 }
 
@@ -361,6 +365,26 @@ mod tests {
         );
         assert_eq!(line(&mut rt).as_deref(), Some("Your picture is cleared"));
         assert!(!has(&rt, "picture-remove") && has(&rt, "mark-owner"));
+    }
+
+    #[test]
+    fn a_write_that_lands_after_the_sheet_is_left_still_updates_home() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet(&fake);
+        click(&mut rt, "back");
+        click(&mut rt, "back");
+        assert!(has(&rt, "home") && !has(&rt, "picture"));
+        let before = fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        let mut owner = None;
+        rt.update(|st, _| {
+            let done = Written { text: String::new(), picture: Some("5e7".into()) };
+            landed(st, Ok((Ok(done), None)));
+            owner = home::nav(st).and_then(|n| n.picture("owner").map(str::to_owned));
+        });
+        assert_eq!(owner.as_deref(), Some("5e7"));
+        until(&mut rt, home_settled);
+        let after = fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        assert!(after > before, "Home reads the nav again");
     }
 
     #[test]

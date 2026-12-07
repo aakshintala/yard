@@ -76,6 +76,8 @@ bash app/run-mac.sh
 
 It builds, wraps the binary in `target/Yard.app`, signs it ad hoc for this Mac only, and opens it. `PROFILE=release` builds the release app, which starts much faster.
 
+Pictures are served to a signed-in session only, and set or cleared by one. Until the app's own sign-in (ticket 3) keeps a token in the Keychain, the client sends the console session token named by `YARD_SESSION_TOKEN` as `Authorization: Bearer` on those requests (and only those); with none, pictures stay as marks and a set or clear says "sign in to Yard first".
+
 In the iPhone simulator:
 
 ```sh

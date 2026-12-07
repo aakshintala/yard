@@ -35,8 +35,19 @@ pub fn dir(settings: Option<&Path>) -> Option<PathBuf> {
     Some(settings?.parent()?.join("pictures"))
 }
 
+/// The content hash `yardd` gives `bytes`: their SHA-256, in lower-case hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// The bytes of the picture of `name` at `hash`: those kept in `dir` when there are some, else
-/// the console's, which are then kept.
+/// the console's, which are then kept. Bytes whose hash is not `hash` are the console's answer
+/// for another picture (it changed after the nav was read, and the answer is not cached): they
+/// are neither kept nor drawn, and the next read of the nav names the new hash.
 pub fn load(
     fetch: &dyn Fetch,
     origin: &str,
@@ -55,6 +66,9 @@ pub fn load(
         return Ok(bytes);
     }
     let bytes = picture::get(fetch, origin, name, hash)?;
+    if !sha256_hex(&bytes).eq_ignore_ascii_case(hash) {
+        return Err(ReadError::NotYard);
+    }
     if let Some(d) = dir {
         keep(d, hash, &bytes);
     }
@@ -302,26 +316,43 @@ pub(crate) mod tests {
     fn a_picture_fetched_once_is_kept_by_its_hash() {
         let dir = scratch("kept");
         let fake = Fake::console();
-        fake.picture("surveyor", "ab", b"first");
+        let ab = sha256_hex(b"first");
+        fake.picture("surveyor", &ab, b"first");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", "ab").unwrap(),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", &ab).unwrap(),
             b"first"
         );
-        assert_eq!(std::fs::read(dir.join("ab")).unwrap(), b"first");
+        assert_eq!(std::fs::read(dir.join(&ab)).unwrap(), b"first");
         // Another launch with a console that does not answer still has it.
         let silent = Fake::silent();
         assert_eq!(
-            load(&silent, ORIGIN, Some(&dir), "surveyor", "ab").unwrap(),
+            load(&silent, ORIGIN, Some(&dir), "surveyor", &ab).unwrap(),
             b"first"
         );
         assert!(silent.asked().is_empty());
         // A new hash is a new picture, fetched.
-        fake.picture("surveyor", "cd", b"second");
+        let cd = sha256_hex(b"second");
+        fake.picture("surveyor", &cd, b"second");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", "cd").unwrap(),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", &cd).unwrap(),
             b"second"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bytes_that_are_not_the_hash_asked_for_are_neither_kept_nor_drawn() {
+        let dir = scratch("changed");
+        let fake = Fake::console();
+        // The picture changed after the nav was read: the console answers the old `?v=` with
+        // the new bytes.
+        let old = sha256_hex(b"old");
+        fake.picture("surveyor", &old, b"new");
+        assert_eq!(
+            load(&fake, ORIGIN, Some(&dir), "surveyor", &old),
+            Err(ReadError::NotYard)
+        );
+        assert!(!dir.exists(), "nothing is kept under the old hash");
     }
 
     #[test]
@@ -341,8 +372,9 @@ pub(crate) mod tests {
     #[test]
     fn with_nowhere_to_keep_a_picture_is_fetched() {
         let fake = Fake::console();
-        fake.picture("owner", "ef", b"mine");
-        assert_eq!(load(&fake, ORIGIN, None, "owner", "ef").unwrap(), b"mine");
+        let ef = sha256_hex(b"mine");
+        fake.picture("owner", &ef, b"mine");
+        assert_eq!(load(&fake, ORIGIN, None, "owner", &ef).unwrap(), b"mine");
         assert_eq!(dir(None), None);
         assert_eq!(
             dir(Some(Path::new("/a/dev.yard.app/prefs.json"))),
