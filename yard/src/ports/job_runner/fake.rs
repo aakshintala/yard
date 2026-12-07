@@ -307,8 +307,35 @@ impl FakeJobRunner {
             message: format!("{}: {error}", path.display()),
         })?;
         let shown = path.display().to_string();
+        remove_at_exit(&path);
         self.written.borrow_mut().push(path);
         Ok(shown)
+    }
+}
+
+/// Every job file a fake runner wrote in this process, removed again as the
+/// process exits: a runner a test hands to a thread that never ends is never
+/// dropped.
+static WRITTEN: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn remove_at_exit(path: &std::path::Path) {
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if written.is_empty() {
+        // SAFETY: `remove_written` is an `extern "C" fn()` that does not unwind.
+        unsafe { libc::atexit(remove_written) };
+    }
+    written.push(path.to_path_buf());
+}
+
+extern "C" fn remove_written() {
+    let written = match WRITTEN.try_lock() {
+        Ok(written) => written,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        // A thread holds the list as the process exits: leave it.
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    for path in written.iter() {
+        let _ = std::fs::remove_file(path);
     }
 }
 
