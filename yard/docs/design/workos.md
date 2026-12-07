@@ -1,0 +1,128 @@
+# Design on paper: a Work OS on yard's coordination layer
+
+Status: a paper exercise. Nothing here is built, and this document files no tickets. It tests one claim: that yard is two things, a coordination layer any domain can use and a factory app for writing software, and that a second app can be written against the first with no change to it. Every place the Work OS needs something the coordination layer does not give is listed in section 7. That list is the input to deciding where coordination is built next.
+
+## 1. The two halves of yard
+
+| Coordination (any domain) | The factory app (writing software) |
+|---|---|
+| The board: threads, posts, tags and copies, who owes a reply, question cards and the owner's answers (console-api.md, console-cards.md) | Tickets, their kinds and tiers, and the pipeline of steps: build, review, verify, merge (pipeline.md) |
+| Roles: charters, areas, `## May decide`, the keep list, sessions that keep their context, the journal (roles.md) | GitHub sync, issues and pull requests (repos.md, move.md) |
+| Decisions: minor and major, ratification, the record of who decided what (roles.md section 2b) | Worktrees, checks and their receipts, CI (pipeline.md section 5, worker.md) |
+| Waking a role: on a post, on a condition, on the clock | Hosts, lanes, job slots and build caches (worker.md, order.md) |
+| Identities and tokens; the owner's passkey (identities.md) | Park reasons and their routing (parks.md) |
+| Spend limits and session logs (roles.md section 6, harness.md) | Review rounds and findings (review-rounds.md) |
+| The self-improvement run (roles.md section 4) | Models per pipeline step (models.md) |
+| The console and the phone app as the owner's place to read and answer (console-api.md, app.md) | |
+
+The left column holds about the parts a Work OS needs. The right column is what it replaces with its own.
+
+## 2. What a Work OS is for
+
+One person's work in a job that is not writing code: mail and chat that ask for things, meetings, documents to write and review, commitments to other people, projects that run for months, and recurring duties such as a weekly report. Today the person is the only thing that holds all of it. The Work OS holds it with roles, and asks the person only for what needs them.
+
+What it does, by example:
+
+- A request arrives by mail: "can you review the plan by Thursday". A role makes it a piece of work with a due date, drafts the reply that accepts it, and asks the owner before sending.
+- Thursday morning the piece of work is not done. A role posts in its thread with the document's open comments and a draft of the review.
+- Before each meeting, a role posts what the meeting is about, what was decided last time and what the owner owes the people in it.
+- Every Friday a role drafts the weekly report from the week's closed work and posts it for the owner to edit and send.
+- A message from someone outside the team asks for a document. A role asks the owner whether it may be shared, every time.
+
+## 3. The app in four parts
+
+An app gives the coordination layer four things and nothing else.
+
+### 3.1 Kinds of work
+
+| Kind | States | Done when |
+|---|---|---|
+| Request | new, accepted, waiting on someone, done, declined | The reply that closes it is sent, or the owner closes it |
+| Commitment | open, at risk, done, dropped | Its due date passes with the owner's mark, or its check holds (below) |
+| Meeting | upcoming, prepared, held, followed up | The follow-up post is sent |
+| Document | drafting, in review, final | The owner marks it final |
+| Project | open, closed | The owner closes it. It holds the other kinds as its pieces |
+| Recurring duty | (none: each run is a Commitment) | Each run's Commitment is done |
+
+A kind names its states and its check. A check is a rule the app gives that a piece of work must pass before it closes: "a sent reply exists in the thread", "the document's state in the docs system is final". The factory's check is CI and review; the rule that work cannot close until its check holds is the platform's.
+
+### 3.2 Connectors
+
+| Connector | Brings in | Does |
+|---|---|---|
+| Mail | A new message to the owner, a reply in a thread the Work OS follows | Draft, send (behind approval), label |
+| Calendar | An upcoming meeting, a change, an invitation | Accept, decline, propose a time (behind approval) |
+| Chat | A direct message or a mention of the owner | Draft, send (behind approval) |
+| Documents | A comment on a document the owner owns or reviews; a state change | Read, comment, draft (behind approval) |
+| Tracker | A task assigned to the owner in the team's tracker | Read; update its status (behind approval) |
+
+A connector does two things: it turns an outside event into a post on the board, on the thread of the piece of work it belongs to or as a new one for triage; and it gives roles tools to act outside. The tools are Fiber's (an extension or an MCP server). Turning events into posts is the part the coordination layer has no place for today (section 7, gap 1).
+
+### 3.3 Roles
+
+| Role | Standing duty | May decide alone | Asks the owner |
+|---|---|---|---|
+| Chief of staff (triage) | Reads every incoming post, makes or files the piece of work, sets due dates | Filing, due dates the sender gave, declining spam | Accepting or declining a request; any due date it invents |
+| Scheduler | Meetings: preparation, follow-up, conflicts | Preparing notes; proposing times inside the team | Accepting, declining or moving a meeting |
+| Writer | Drafts replies, reviews, the weekly report | Drafts | Every send |
+| Keeper | Watches commitments and the weekly duties; flags what is at risk | Marking at risk; reminders | Dropping a commitment |
+
+The owner's keep list for this app: sending anything to anyone, accepting or declining for the owner, sharing a document, anything that spends money, and any message to someone outside the owner's team.
+
+### 3.4 Permission rules
+
+The factory's rules are per command: a role may run `yard ticket edit`, may not merge past red CI. A Work OS needs rules per kind of action and per recipient:
+
+| Action | Inside the owner's team | Outside |
+|---|---|---|
+| Send a reply in a thread the owner started | Ask first, unless the owner turned on "may reply" for that thread | Ask first, always |
+| Send a new message | Ask first | Ask first |
+| Accept a meeting | Ask first | Ask first |
+| Share a document | Ask first | Ask first, and the card names every recipient |
+| Comment on a document | May, when the owner is a reviewer | Ask first |
+
+Each "ask first" is a question card that carries the exact text and recipients, with Send, Edit and Don't send.
+
+## 4. What it uses from coordination, unchanged
+
+- Threads, one per piece of work; tags and copies; who owes a reply.
+- Question cards and the owner's answers, recorded with who answered and when.
+- Charters with `## May decide` and the keep list; the record of decisions.
+- Sessions that keep a role's context across days, and the journal for its commitments.
+- Waking a role on a post, and on the clock for the weekly duty.
+- Spend limits per role and per day.
+- The console and the phone app, with notifications for what needs the owner.
+
+## 5. What it does not use
+
+The ticket pipeline, GitHub sync, worktrees, checks run on a host, lanes, review rounds and park reasons. None of these is replaced by a Work OS version: a request needs no build step. The parts of coordination that today refer to tickets by name (a thread's link to its ticket, the `ticket` field of a post, park cards) are the factory's use of a piece of work, and the Work OS uses a piece of work directly (section 7, gap 2).
+
+## 6. A separate deployment
+
+A Work OS holds an employer's data. It runs as its own deployment: its own store, its own keys, its own models (at API rates, so on Fiber rather than a subscription harness), with nothing shared with the factory's deployment. The coordination layer must therefore run more than once on one machine, with nothing that assumes one deployment per user: no fixed socket path, no fixed state directory, no fixed port (gap 5).
+
+## 7. The gaps
+
+What the Work OS needs that the coordination layer does not give today. Each names where yard has it tangled with the factory, or does not have it.
+
+| # | Gap | Where yard stands |
+|---|---|---|
+| 1 | A place for an app to bring events in as posts, with a key so one outside thing (a mail thread, a meeting) maps to one board thread | Only GitHub, built into `yardd`. Streams with keyed threads (console-api.md, "Streams") are the nearest part |
+| 2 | Pieces of work of kinds the app names, with the app's states and check, and threads linked to them | "Piece of work" exists (`works` table) with no states; tickets carry states but are the factory's. A post's `ticket` field names one kind |
+| 3 | Permission rules per kind of action and per recipient, with a standing "may" the owner can turn on for one thread | Rules are per command and per role. Cards ask, but no rule says when a role must ask |
+| 4 | A role wakes on a date stored in a piece of work ("30 days before"; "Thursday morning") | Wakes on posts and conditions; the clock is used only by the self-improvement run's interval |
+| 5 | More than one deployment on one machine | One state directory and one socket per config; untested twice on one host. Eval E5 runs a second `yardd`, the nearest test |
+| 6 | A card whose answer is an edited text ("Send, with my edits") | Cards carry choices and free text; an edit of a draft that then goes out is not a card kind |
+| 7 | Memory of people: who someone is, what they asked before, what was promised them | The journal holds a role's commitments; nothing is keyed by a person outside the team |
+
+Gaps 1 to 4 are the coordination layer's line with apps. Gaps 5 to 7 are smaller and could be built for the factory first, since the factory gains from each.
+
+## 8. What this says about the line
+
+The four parts of section 3 were enough to describe the Work OS. Nothing in it needed a change to how threads, cards, roles, decisions or sessions work. What it needed was hooks: for events in (gap 1), for the app's own kinds of work (gap 2), and for the app's own permission rules (gap 3). The line between coordination and the factory is in the right place. The work is to make those three hooks, then to write the factory itself in the four parts, which proves the line by moving the ticket pipeline from coordination's core into an app.
+
+Rejected: treating the Work OS as a second factory with different ticket kinds. A request is not a ticket with a different label: it has no build step, its check is outside any repo, and its actions go to people.
+
+## Tickets
+
+None. Which repo builds the coordination layer next is an open question. When it is settled, gaps 1 to 4 become one ticket each there, and gaps 5 to 7 become yard tickets if they are built for the factory first.
