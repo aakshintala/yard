@@ -544,9 +544,10 @@ const box = (page, id, value = "") => Object.assign(page.el("#reply-text"), { ta
 /* The box as the page drew it: holding its draft. */
 const boxNow = (page, id) => box(page, id, page.run(`draft.get(${JSON.stringify(String(id))})`));
 /* Typing, as a keyboard does: each character is an input event that carries it. */
-const typeIn = (page, ta, s) => { for (const ch of s) { ta.value += ch; page.input(ta, ch); } return ta; };
-/* A paste, a deletion or an edit by dictation: the text changes and the event carries no typed character. */
-const editTo = (page, ta, text) => { ta.value = text; page.input(ta, null); return ta; };
+const typeIn = (page, ta, s) => { for (const ch of s) { ta.value += ch; ta.selectionStart = ta.value.length; page.input(ta, ch); } return ta; };
+/* A paste, a deletion or an edit by dictation: the text changes and the event carries no typed character. The caret ends
+   where the edit ends, as a browser leaves it; by default at the end of the text. */
+const editTo = (page, ta, text, caret = text.length) => { ta.value = text; ta.selectionStart = caret; page.input(ta, null); return ta; };
 const panelOf = page => page.el(".ctop").innerHTML;
 const rowsOf = page => [...panelOf(page).matchAll(/data-(?:tag|chan)="([^"]*)"/g)].map(m => m[1]);
 const order = (html, ids) => ids.map(id => html.indexOf(`data-row="${id}"`));
@@ -2464,15 +2465,17 @@ for (const how of ["keyboard", "touch"]) {
     typeIn(page, ta, "and @");
     await picker[how](page, ta, "tag", "design");
     typeIn(page, ta, "now");
-    editTo(page, ta, "Please ask " + ta.value.slice(4));   // an edit before the name
+    editTo(page, ta, "Please ask " + ta.value.slice(4), "Please ask ".length);   // an edit before the name
     editTo(page, ta, ta.value + ", today");               // and one after it
     assert.equal(ta.value, "Please ask @surveyor and @design now, today");
     assert.deepEqual(await sentBy(page, posts, 10), [{ text: "Please ask @surveyor and @design now, today", reply_to: null, tags: ["design"], cc: [] }]);
-    for (const [what, edit] of [["deleted", v => v.replace("@design ", "")], ["changed", v => v.replace("@design", "@designer")], ["cut short", v => v.replace("@design", "@desig")]]) {
+    // Each edit leaves the caret where it ends, as a browser does, so only the edit itself can take the pick away.
+    const at = (v, from, to) => [v.replace(from, to), v.indexOf(from) + to.length];
+    for (const [what, edit] of [["deleted", v => at(v, "@design ", "")], ["changed", v => at(v, "@design", "@designer")], ["cut short", v => at(v, "@design", "@desig")]]) {
       typeIn(page, boxNow(page, 10), "Hi @");
       await picker[how](page, page.el("#reply-text"), "tag", "design");
       typeIn(page, page.el("#reply-text"), "there");
-      editTo(page, page.el("#reply-text"), edit(page.el("#reply-text").value));
+      editTo(page, page.el("#reply-text"), ...edit(page.el("#reply-text").value));
       assert.deepEqual((await sentBy(page, posts, 10)).map(b => b.tags), [[]], what);
     }
   });
@@ -2552,6 +2555,20 @@ test("a new thread opens with #<slug> picked in a channel, #general in General, 
   page.go("needs"); await settle();
   page.go("needs/new/thread"); await settle();
   assert.equal(page.run(`draft.get("new")`), "", "a draft of names only says nothing of its own");
+});
+
+test("Continue on a role's page starts with @<role>, not the continued thread's piece of work; elsewhere it takes that work", async () => {
+  const posts = [];
+  const page = await liveAt("#dm/design", posts);
+  page.run(`state.continues = { id: 80, title: "Sign-in page wording", work: "eval" }`);
+  page.go("dm/design/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "@design ");
+  typeIn(page, boxNow(page, "new"), "Again");
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "@design Again", work: null, to: "design", tags: [], cc: [], continues: 80 }]);
+  page.go("needs"); await settle();
+  page.run(`state.continues = { id: 80, title: "Sign-in page wording", work: "eval" }`);
+  page.go("needs/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "#eval ", "from home, the continued thread's piece of work");
 });
 
 test("a draft keeps its picked role and channel after leaving the thread and after a reload; the same names pasted do neither", async () => {
@@ -2645,6 +2662,10 @@ test("the box's picks follow edits: an edit before a name moves it, one over it 
   assert.deepEqual(run("hi @design x", p, "hi @desgn x"), []);
   assert.deepEqual(run("hi @design x", p, "hi  x"), []);
   assert.deepEqual(run("aa @design", [{ kind: "tag", name: "design", at: 3 }], "aaa @design", 1), [{ kind: "tag", name: "design", at: 4 }], "the caret places a letter typed beside the same letter");
+  const at0 = [{ kind: "tag", name: "design", at: 0 }];
+  for (const ch of ["@", "#", "x"])
+    assert.deepEqual(run("@design thanks", at0, ch + "@design thanks", 1), [{ kind: "tag", name: "design", at: 1 }], `${ch} typed just before a pick at 0 moves it`);
+  assert.deepEqual(run("#eval hi", [{ kind: "work", name: "eval", at: 0 }], "##eval hi", 1), [{ kind: "work", name: "eval", at: 1 }], "and a channel's pick too");
   assert.equal(page.run(`whole("@designer", { kind: "tag", name: "design", at: 0 })`), false);
   assert.equal(page.run(`whole("@design, hi", { kind: "tag", name: "design", at: 0 })`), true);
 });

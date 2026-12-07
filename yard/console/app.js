@@ -893,9 +893,15 @@ function saveBox(k, b) {
 /* The one edit that turns `from` into `to`: [at, at + del) replaced by `ins` characters. The caret, where known, places
    it when the text alone cannot say (a letter typed beside the same letter). */
 function editOf(from, to, caret) {
+  // Where the caret says it: the text after the caret is what the edit left, and the common start comes only before it.
+  if (caret != null && caret <= to.length && to.length - caret <= from.length && from.endsWith(to.slice(caret))) {
+    const b = to.length - caret, max = Math.min(caret, from.length - b);
+    let a = 0;
+    while (a < max && from[a] === to[a]) a++;
+    return { at: a, del: from.length - a - b, ins: to.length - a - b };
+  }
   let a = 0;
-  const max = Math.min(from.length, to.length, caret == null ? Infinity : caret);
-  while (a < max && from[a] === to[a]) a++;
+  while (a < Math.min(from.length, to.length) && from[a] === to[a]) a++;
   let b = 0;
   while (b < Math.min(from.length, to.length) - a && from[from.length - 1 - b] === to[to.length - 1 - b]) b++;
   return { at: a, del: from.length - a - b, ins: to.length - a - b };
@@ -922,12 +928,12 @@ function newThreadTo(b) {
   if (!tags.length) return { work: null, to: null, tags: [], cc };
   return { work: null, to: tags.length > 1 ? tags : tags[0], tags: [], cc };
 }
-/* Where a new thread starts: in a channel with its #<slug> picked, on a role's page with @<role> picked, else empty. */
+/* Where a new thread starts: in a channel with its #<slug> picked, on a role's page with @<role> picked, else empty. A
+   thread that continues another takes that one's piece of work only where the page has no start of its own. */
 function startOf() {
   const v = state.view, c = state.continues;
-  const chan = v.startsWith("w/") ? { kind: "work", name: v.slice(2) } : v === "general" ? { kind: "general", name: "general" }
-    : c && c.work ? { kind: "work", name: c.work } : null;
-  const p = chan || (v.startsWith("dm/") ? { kind: "tag", name: v.slice(3) } : null);
+  const p = v.startsWith("w/") ? { kind: "work", name: v.slice(2) } : v === "general" ? { kind: "general", name: "general" }
+    : v.startsWith("dm/") ? { kind: "tag", name: v.slice(3) } : c && c.work ? { kind: "work", name: c.work } : null;
   return p ? { text: pickText(p) + " ", picks: [{ ...p, at: 0 }] } : { text: "", picks: [] };
 }
 /* A draft that holds nothing but picked names says nothing of its own. */
