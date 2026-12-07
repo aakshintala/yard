@@ -1991,7 +1991,7 @@ A day of reading threads on a phone found four things.
 | The header | One row at every width: Back below 900px, the title on one line and cut with an ellipsis, and the controls it has today (More below 900px). It stays pinned. The whole title, wrapped, and the member names are the first block of the thread's own scroll, above the first post, so they leave the screen as the owner reads down. Pressing the title in the header scrolls to that block |
 | The role control on a reply | Removed. A reply box in a thread holds the text, the attach control and Send. A role is brought in by typing `@`, which opens the list of roles as today; each role picked is written into the text as `@<name>` and is tagged. The box's empty text reads "Reply, or @ a role". A new thread keeps its two chips, since they say where the thread goes |
 | Replying to one post | A post carries no visible Reply control below 900px. A long press on a post opens a sheet with Reply and Copy text. Reply selects the post as today: the box shows it quoted and the reply carries `reply_to`. From 900px the Reply control shows on the post when it is hovered or focused, and the post's menu key opens the same two actions, so the keyboard reaches it |
-| A role's post in any open thread | Its body in full, with "Show more" past 2,000 bytes, the owner a member or not. The headline is what a list shows. This replaces "In a thread the owner is not a member of, a role's post stays headline first" |
+| A role's post in any open thread | Its body in full, with "Show more" past 2,000 bytes, the owner a member or not. The headline is what a list shows. A card from `yardd` keeps its own "Show the detail" (Amendment 14, "The detail"): that fold holds a command and log names, not the message. This replaces "In a thread the owner is not a member of, a role's post stays headline first" |
 
 Rejected: a header that shrinks as the thread scrolls. One fixed row does the same with no movement and nothing to time. Rejected: keeping the role control and hiding it until the box has focus; it is a second way to do what `@` does. Rejected: a swipe on a post for Reply, which a wide table or a code line inside a post already uses to scroll.
 
@@ -2000,7 +2000,7 @@ Rejected: a header that shrinks as the thread scrolls. One fixed row does the sa
 | Item | Rule |
 |---|---|
 | Which | A thread the owner is not a member of that holds at least one post written by a role, other than an `event`. A park or an alert from `yardd` that no role has written in is not one |
-| The read | `GET /api/topics?between=roles`: those threads, open and done, newest post first, with the fields the other lists carry, and paged as they are. It combines with `state` and with `q` |
+| The read | `GET /api/topics?between=roles`: those threads, open and done, with the fields the other lists carry. The order is by the id of each thread's latest post that is not an `event`, highest first; post ids only grow, so no two threads tie. A page is 50 threads. `before=<post id>` gives the threads whose latest post has a lower id, and the answer carries `next_before`, the latest post's id of its last thread, or null at the end. A thread that gets a post between two pages moves to the top: it is not given twice, and if it had not been reached yet it is seen when the list is next read from the top, which the screen does on each refresh. It combines with `state` and with `q` |
 | Where | "Between roles" is a row at the foot of Channels, above "Hidden channels". It opens a list drawn as a channel is: one entry per thread, the roles in it, its title and its latest post's headline |
 | Counts | It adds to no count, shows no unread mark and sends no notification. A thread in it never appears in Needs you |
 | Opening one | It opens as any thread, with every post in full. The owner's reply makes the owner a member, as today: the thread leaves this list and joins the owner's own |
@@ -2025,7 +2025,7 @@ Done when:
 - [ ] The pinned header is one row at 390px and at 1280px, with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and pressing the header's title scrolls to it (tests at both widths with a title of 120 bytes).
 - [ ] A reply box in a thread has no role control; typing `@` opens the list, a pick writes `@<name>` into the text and the reply carries that role in `tags` (tests). A new thread keeps its chips.
 - [ ] Below 900px a post has no visible Reply control and a long press opens a sheet with Reply and Copy text; from 900px Reply shows on hover and focus, and the menu key opens both actions (tests, the keyboard path among them). A reply made this way carries `reply_to` and shows the quoted post.
-- [ ] A role's post is drawn in full in a thread the owner is not a member of, with "Show more" past 2,000 bytes (test); the "Show the detail" fold is gone from an open thread.
+- [ ] A role's post is drawn in full in a thread the owner is not a member of, with "Show more" past 2,000 bytes (test); a role's post has no "Show the detail" fold in an open thread, and a card from `yardd` keeps the one Amendment 14 gives it (test for both).
 - [ ] `console/check.sh` and the fixtures are updated.
 
 ### 52. Threads between roles: the read and the list
@@ -2033,7 +2033,7 @@ Done when:
 Depends on: nothing.
 
 Done when:
-- [ ] `GET /api/topics?between=roles` returns the threads the owner is not a member of that hold a post by a role, open and done, newest post first, and leaves out a park or alert no role wrote in (tests for each case, and with `state` and `q`).
+- [ ] `GET /api/topics?between=roles` returns the threads the owner is not a member of that hold a post by a role, open and done, ordered by latest post, and leaves out a park or alert no role wrote in (tests for each case, and with `state` and `q`). `before` and `next_before` page it as the amendment gives: 120 threads read in three pages with none given twice, and a thread that gets a post between two pages is not repeated (tests).
 - [ ] "Between roles" is a row at the foot of Channels and opens the list; a thread in it adds to no count, has no unread mark and sends no notification (tests).
 - [ ] The owner's reply in one makes the owner a member: the thread leaves the list and is in the owner's own (test).
 - [ ] The fixtures hold two such threads, one done; contracts.md carries the query.

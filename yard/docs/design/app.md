@@ -304,6 +304,6 @@ This bump is by hand, by the steps in Rune's README. Ticket 18's script takes ov
 
 ### 27. Threads between roles
 
-Depends on 5, and on console ticket 52 for the read. Done when:
+Depends on 5 and 6, and on console ticket 52 for the read. Done when:
 - [ ] "Between roles" is a row at the foot of Channels and lists the threads `GET /api/topics?between=roles` gives, drawn as a channel's entries are; it shows no count and no unread mark (rendered test over the fixtures).
 - [ ] A thread opens from it with every post in full, and the owner's reply moves it to the owner's own lists (test).
