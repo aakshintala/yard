@@ -1610,6 +1610,15 @@ pub enum ActivationCommand {
         /// How many days back, today included. Default: 7.
         #[arg(long, default_value_t = 7)]
         days: u32,
+        /// Print the ruling-quality figures instead (roles.md section 9):
+        /// review rounds after the role's answers and unparks, its decisions
+        /// replaced or corrected within 7 days, and those the owner replaced.
+        #[arg(long)]
+        quality: bool,
+        /// With --quality, only this UTC day (`YYYY-MM-DD`), in place of
+        /// --days.
+        #[arg(long, requires = "quality")]
+        day: Option<String>,
     },
 }
 
@@ -1668,6 +1677,45 @@ fn cost_line(day: &crate::store::CostDay) -> String {
     )
 }
 
+/// One day of `yard activation cost --quality`: a heading line, then each
+/// figure with the ids it counted.
+fn quality_lines(day: &crate::store::QualityDay) -> String {
+    let ids = |ids: &[String]| match ids {
+        [] => String::new(),
+        ids => format!(": {}", ids.join(" ")),
+    };
+    let median = day
+        .rounds_median
+        .map_or("-".to_string(), |median| format!("{median}"));
+    let counted: Vec<String> = day
+        .rounds
+        .iter()
+        .map(|ruling| format!("{} ({})", ruling.id, ruling.rounds))
+        .collect();
+    let open = match day.rounds_open.as_slice() {
+        [] => String::new(),
+        open => format!("; open: {}", open.join(" ")),
+    };
+    format!(
+        "{} {}\n\
+         \x20 review rounds after a ruling, median {median} of {}{}{open}\n\
+         \x20 replaced by another role or the owner within 7 days {}{}\n\
+         \x20 replaced by itself (corrections) {}{}\n\
+         \x20 replaced by the owner {}{}\n\
+         \x20 (decision posts only: a D- ruling has no replace path, so none is counted)",
+        day.role,
+        day.day,
+        counted.len(),
+        ids(&counted),
+        day.replaced.len(),
+        ids(&day.replaced),
+        day.corrected.len(),
+        ids(&day.corrected),
+        day.overridden.len(),
+        ids(&day.overridden),
+    )
+}
+
 /// One line of `yard activation list`.
 fn activation_line(row: &crate::store::Activation) -> String {
     let state = match row.end_reason {
@@ -1708,11 +1756,29 @@ fn activation_command(
                 .join("\n");
             return Output::new(rows, text);
         }
-        ActivationCommand::Cost { role, days } => {
+        ActivationCommand::Cost {
+            role,
+            days,
+            quality,
+            day,
+        } => {
             let roles = match role {
                 Some(role) => vec![role.as_str()],
                 None => config.role_names(),
             };
+            if *quality {
+                let window = match day {
+                    Some(day) => vec![day.clone()],
+                    None => store.last_days(*days)?,
+                };
+                let rows = store.quality_days(&roles, &config.role_names(), &window)?;
+                let text = rows
+                    .iter()
+                    .map(quality_lines)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Output::new(rows, text);
+            }
             let rows = store.cost_days(&roles, *days)?;
             let text = rows.iter().map(cost_line).collect::<Vec<_>>().join("\n");
             return Output::new(rows, text);
