@@ -128,8 +128,11 @@ pub enum Command {
         by: Option<String>,
         /// The ruling the ticket goes on with: recorded as a `role` decision
         /// the briefs and the PR body carry, naming the open `spec_gap`
-        /// findings it answers. Required on a `spec_gap` park. At most 2,000
-        /// characters. `--note` is its older name.
+        /// findings it answers. Required on a `spec_gap` park. On a
+        /// `surveyor` or `spec_gap` park it closes the open UNDECIDED
+        /// findings, those held for surveyor, as `yard settle` does; other
+        /// open findings stay open. At most 2,000 characters. `--note` is
+        /// its older name.
         #[arg(long, visible_alias = "note", conflicts_with = "ruling_file")]
         ruling: Option<String>,
         /// A file holding the ruling, or `-` for stdin. `--note-file` is its
@@ -5381,44 +5384,65 @@ mod tests {
             .collect()
     }
 
-    /// A ruling on a `surveyor` park takes the held finding out of the hold
-    /// and buys one fix round, whose brief names the park and the ruling
-    /// (D-239-4).
+    /// The t-166 case: a ruling on a `surveyor` park closes the held
+    /// `UNDECIDED` finding as `yard settle` does, with `findings.settled`
+    /// by the ruler before `unparked` and the ruling as the decision. The
+    /// next pass runs no fix for it and does not park on it again (t-263).
     #[test]
-    fn a_ruling_on_a_surveyor_park_runs_a_fix_with_the_ruling() {
-        let world = parked_on_surveyor("surveyor-ruling");
-        assert_eq!(fix_briefs(&world).len(), 1);
-        let unpark = ["unpark", "t-1", "--by", "surveyor", "--ruling", NOTE];
-        world.yard(&unpark).unwrap();
-        let record = world.store.events(TicketId(1)).unwrap();
-        let unparked = &record.last().unwrap().payload;
-        assert_eq!(unparked["ruling"], "D-1-1");
-        assert_eq!(unparked["findings"], json!([1]));
+    fn a_ruling_on_a_surveyor_park_settles_the_held_finding() {
+        for (name, flag) in [
+            ("surveyor-ruling", "--ruling"),
+            ("surveyor-ruling-file", "--ruling-file"),
+        ] {
+            let world = parked_on_surveyor(name);
+            assert_eq!(fix_briefs(&world).len(), 1);
+            let path = world.dir.join("ruling.txt");
+            std::fs::write(&path, NOTE).unwrap();
+            let value = match flag {
+                "--ruling" => NOTE.to_string(),
+                _ => path.display().to_string(),
+            };
+            let unpark = ["unpark", "t-1", "--by", "surveyor", flag, &value];
+            world.yard(&unpark).unwrap();
+            assert!(world.store.open_findings(TicketId(1)).unwrap().is_empty());
+            let record = world.store.events(TicketId(1)).unwrap();
+            let tail: Vec<(&str, &Value)> = record[record.len() - 2..]
+                .iter()
+                .map(|event| (event.name.as_str(), &event.payload))
+                .collect();
+            assert_eq!(tail[0].0, "findings.settled");
+            assert_eq!(
+                tail[0].1,
+                &json!({"findings": [1], "by": "surveyor", "cause": "disputed"})
+            );
+            assert_eq!(tail[1].0, "unparked");
+            assert_eq!(tail[1].1["ruling"], "D-1-1");
+            assert_eq!(tail[1].1.get("findings"), None);
+            let decisions = world.store.decisions(TicketId(1)).unwrap();
+            assert_eq!(decisions.len(), 1);
+            assert_eq!(decisions[0].text, NOTE);
+            assert_eq!(decisions[0].decided_by.as_deref(), Some("surveyor"));
 
-        let done = drive(&world);
-        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
-        let briefs = fix_briefs(&world);
-        assert_eq!(briefs.len(), 2);
-        let brief = &briefs[1];
-        assert!(brief.contains("parked `surveyor`"), "{brief}");
-        assert!(
-            brief.contains(&format!("released with ruling D-1-1: {NOTE}")),
-            "{brief}"
-        );
-        let mut sent = world
-            .jobs
-            .started()
-            .into_iter()
-            .filter(|spec| spec.kind == JobKind::Fix);
-        let sent: Vec<FindingId> = sent
-            .next_back()
-            .unwrap()
-            .findings
-            .iter()
-            .map(|f| f.id)
-            .collect();
-        assert_eq!(sent, [FindingId(1)]);
-        assert!(world.store.open_findings(TicketId(1)).unwrap().is_empty());
+            let done = drive(&world);
+            assert_eq!(done.code, EXIT_DONE, "{flag}: {}", done.text);
+            assert_eq!(fix_briefs(&world).len(), 1, "{flag}: no fix runs for it");
+            let parks = world.store.events(TicketId(1)).unwrap();
+            let parks = parks.iter().filter(|event| event.name == "parked").count();
+            assert_eq!(parks, 1, "{flag}: it does not park on the finding again");
+        }
+    }
+
+    /// A plain unpark of a `surveyor` park is unchanged: the held finding
+    /// stays open and the next pass parks on it again.
+    #[test]
+    fn a_plain_unpark_of_a_surveyor_park_parks_again() {
+        let world = parked_on_surveyor("surveyor-plain");
+        world.yard(&["unpark", "t-1", "--by", "surveyor"]).unwrap();
+        assert_eq!(world.store.open_findings(TicketId(1)).unwrap().len(), 1);
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "surveyor");
+        assert_eq!(fix_briefs(&world).len(), 1);
     }
 
     /// `yard settle` on a `surveyor` park still closes the held finding with

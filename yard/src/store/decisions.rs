@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{EventRow, Store, StoreError, text};
 use crate::conductor::{Event, ParkReason};
-use crate::types::{TicketId, Timestamp};
+use crate::types::{FindingId, TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -304,9 +304,12 @@ impl Store {
     /// finding takes cause `implementation`, `unparked` carries `not_a_gap`
     /// and `causes`, and the one miss per finding is against `review`.
     ///
-    /// On a `surveyor` park `unparked` names, as `findings`, the findings
-    /// held for surveyor: they leave the hold and one fix round runs with
-    /// the ruling in its brief (D-239-4).
+    /// On a `surveyor` or `spec_gap` park the open `UNDECIDED` findings,
+    /// those the last verify held for surveyor, are closed with the ruling
+    /// as `yard settle` closes them: `findings.settled` by `by` with cause
+    /// `disputed`, before `unparked`, which no longer names them. The ticket
+    /// goes on with them closed, so the next pass does not park on them
+    /// again. Open findings that are not `UNDECIDED` stay open (t-263).
     ///
     /// On a `no_ci_job` park `proof` is required, and `unparked` carries
     /// its `ci_job` or `waive_proof`; on any other park it is refused
@@ -377,13 +380,27 @@ impl Store {
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its
         // taker then (review-rounds.md, section 1d).
-        // A ruling on a `surveyor` park names the findings held for surveyor:
-        // they leave the hold and one fix round runs (D-239-4).
-        let findings = match open_park(&rows) {
-            Some(ParkReason::Surveyor) => facts.surveyor.clone(),
-            _ if facts.environment_findings().is_empty() => facts.spec_gaps(),
+        // A ruling on a `surveyor` or `spec_gap` park closes the open
+        // findings held for surveyor, the `UNDECIDED` ones, as `yard settle`
+        // closes them: the ruling is in hand, so the ticket goes on with no
+        // second round trip (t-263).
+        let undecided: Vec<FindingId> = match open_park(&rows) {
+            Some(ParkReason::Surveyor | ParkReason::SpecGap) => facts
+                .surveyor
+                .iter()
+                .copied()
+                .filter(|id| facts.open_findings.contains(id))
+                .collect(),
             _ => Vec::new(),
         };
+        let findings: Vec<FindingId> = match open_park(&rows) {
+            Some(ParkReason::Surveyor) => Vec::new(),
+            _ if facts.environment_findings().is_empty() => facts.spec_gaps(),
+            _ => Vec::new(),
+        }
+        .into_iter()
+        .filter(|id| !undecided.contains(id))
+        .collect();
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
         if let Some(body) = body {
             self.change_body(ticket, body, &decision.name(), by)?;
@@ -430,6 +447,15 @@ impl Store {
                     )?;
                 }
             }
+        }
+        if !undecided.is_empty() {
+            let (name, payload) = Event::FindingsSettled {
+                findings: undecided.clone(),
+                by: by.to_string(),
+                cause: Some(super::Cause::Disputed),
+            }
+            .to_row()?;
+            self.settle(ticket, &undecided, &name, &payload)?;
         }
         let unparked = Event::Unparked {
             by: by.to_string(),
@@ -842,6 +868,52 @@ mod tests {
                 row(1, "flywheel"),
             ]
         );
+    }
+
+    /// On a `spec_gap` park a ruling closes the open finding the last verify
+    /// held for surveyor, the `UNDECIDED` one, as `yard settle` does:
+    /// `findings.settled` with cause `disputed` before `unparked`, which
+    /// names only the gap it answers. The finding not held stays open
+    /// (t-263).
+    #[test]
+    fn a_ruling_settles_the_undecided_findings_and_leaves_the_rest_open() {
+        use crate::types::{CommitSha, JobId};
+
+        let (store, id, findings) = spec_gap_park(Some("flywheel"), false);
+        let verified = Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
+            reading: None,
+            job: JobId(9),
+            commit: CommitSha("c1".to_string()),
+            open: findings.clone(),
+            surveyor: vec![findings[0]],
+            causes: Default::default(),
+        };
+        let (name, payload) = verified.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        let decision = rule(&store, id, "flywheel");
+
+        let open: Vec<_> = store
+            .open_findings(id)
+            .unwrap()
+            .into_iter()
+            .map(|finding| finding.id)
+            .collect();
+        assert_eq!(open, [findings[1]]);
+        let rows = store.events(id).unwrap();
+        let tail: Vec<(&str, &Value)> = rows[rows.len() - 2..]
+            .iter()
+            .map(|row| (row.name.as_str(), &row.payload))
+            .collect();
+        assert_eq!(tail[0].0, "findings.settled");
+        assert_eq!(
+            tail[0].1,
+            &serde_json::json!({"findings": [findings[0].0], "by": "flywheel", "cause": "disputed"})
+        );
+        assert_eq!(tail[1].0, "unparked");
+        assert_eq!(tail[1].1["ruling"], decision.name());
+        assert_eq!(tail[1].1["findings"], serde_json::json!([findings[1].0]));
     }
 
     /// A ticket the owner filed charges only the question pass: not the

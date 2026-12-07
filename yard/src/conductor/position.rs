@@ -1002,10 +1002,14 @@ impl Facts {
                             facts.owed_failure = failure;
                             facts.answering = Some(ruling.clone());
                         }
-                        // A ruling on a `surveyor` park releases the held
-                        // findings it names from the hold: one fix round
-                        // runs, with the ruling in its brief (D-239-4).
-                        (Some(ruling), false) if last_park == Some(ParkReason::Surveyor) => {
+                        // A ruling on a `surveyor` park recorded before
+                        // t-263 releases the held findings it names from the
+                        // hold: one fix round runs, with the ruling in its
+                        // brief (D-239-4). A ruling since closes them first
+                        // with `findings.settled` and names none.
+                        (Some(ruling), false)
+                            if last_park == Some(ParkReason::Surveyor) && !findings.is_empty() =>
+                        {
                             facts.surveyor.retain(|id| !findings.contains(id));
                             facts.fix_owed = Some(ParkReason::Surveyor);
                             facts.answering = Some(ruling.clone());
