@@ -1,7 +1,8 @@
 //! The live runner against a fake `delegate`: a shell script each test
 //! writes and puts on the `PATH` the runner is given, so the bare name
 //! `delegate` is looked up as it is in use. `run` prints `job-<n>` and keeps
-//! its arguments, and its `YARD_TOKEN` (or `unset`) in `run-<n>.token`. `watch` prints the test's `record.json`, or exits 1 while a
+//! its arguments, and its `YARD_TOKEN` (or `unset`) in `run-<n>.token`,
+//! its `YARD_URL` in `run-<n>.url` and its `YARD_CONFIG` in `run-<n>.config`. `watch` prints the test's `record.json`, or exits 1 while a
 //! `<id>.running` file exists. Per job, a `<id>.exit1` file makes `watch` exit
 //! 1 every time, `<id>.flaky` makes it exit 1 once, and `<id>.exit2` makes it
 //! fail with exit 2. `status` prints `<id>: RUNNING` while it runs, otherwise
@@ -39,6 +40,8 @@ run|resume)
     echo "$@" > "$dir/run-$n.args"
     echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
     printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
+    printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
+    printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
     hold() {
         echo $$ > "$dir/run-started.tmp" && mv "$dir/run-started.tmp" "$dir/run-started"
         while [ ! -f "$dir/release" ] && [ -d "$dir" ]; do sleep 0.01; done
@@ -148,6 +151,7 @@ impl Setup {
             credential_config: None,
             url: None,
             token: None,
+            api_url: None,
             own_uid_sends: false,
             send_dir: None,
         }
@@ -4391,6 +4395,134 @@ fn a_model_job_gets_its_lane_token_in_its_environment_only() {
         fs::read_to_string(setup.bin("run-2.token")).unwrap(),
         "unset"
     );
+}
+
+/// What [`in_process_job_gets_yard_url_and_no_yard_config`] sets in the
+/// child it starts: the `YARD_CONFIG` a `yardd` would have in its own
+/// environment.
+const YARD_CONFIG_CHILD: &str = "YARD_TEST_RUNNER_YARD_CONFIG_CHILD";
+
+/// A model job and an activation started in process reach `yardd` at its
+/// network API (`YARD_URL`) and are never given a `YARD_CONFIG`, though the
+/// runner's own environment holds one: with it, the job's `yard` would reach
+/// the socket, where `yardd`'s own user is admin. The environment is
+/// process-wide and tests run in threads, so the runner runs in a process
+/// of its own: this test starts the test binary on
+/// [`in_process_jobs_under_a_yard_config`] with `YARD_CONFIG` set.
+#[test]
+fn in_process_job_gets_yard_url_and_no_yard_config() {
+    let exe = std::env::current_exe().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = format!("{module}::in_process_jobs_under_a_yard_config");
+    let out = Command::new(&exe)
+        .args(["--exact", child.as_str(), "--test-threads=1"])
+        .env(YARD_CONFIG_CHILD, "1")
+        .env("YARD_CONFIG", "/etc/yard/yard.toml")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("1 passed"), "the child ran nothing: {text}");
+}
+
+/// The child of the test above. Without [`YARD_CONFIG_CHILD`] it passes at
+/// once.
+#[test]
+fn in_process_jobs_under_a_yard_config() {
+    if std::env::var_os(YARD_CONFIG_CHILD).is_none() {
+        return;
+    }
+    assert_eq!(
+        std::env::var_os("YARD_CONFIG").as_deref(),
+        Some(std::ffi::OsStr::new("/etc/yard/yard.toml"))
+    );
+    let setup = Setup::new("in-process-url");
+    let url = "http://127.0.0.1:7878";
+    let runner = LiveJobRunner::new(LiveConfig {
+        api_url: Some(Ok(url.to_string())),
+        ..setup.config()
+    });
+    setup.record("DONE", "Built.");
+    let mut spec = setup.spec(JobKind::Build);
+    spec.token = Some(LaneToken("yard_lane_inprocess".to_string()));
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let job = runner.start("t-0-activation-1000-9", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+
+    for (n, token) in [(1, "yard_lane_inprocess"), (2, "role-token-for-9")] {
+        let read = |what: &str| fs::read_to_string(setup.bin(&format!("run-{n}.{what}"))).unwrap();
+        assert_eq!(read("token"), token);
+        assert_eq!(read("url"), url, "run {n}");
+        assert_eq!(read("config"), "unset", "run {n}");
+    }
+}
+
+/// With no address for `yardd`'s network API in the config, a job that
+/// carries a token does not start: its `yard` would otherwise reach the
+/// socket as admin. The refusal names the settings that are missing, and
+/// nothing of the job is left behind. A job with no token starts as before.
+#[test]
+fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
+    let setup = Setup::new("no-api-url");
+    let runner = LiveJobRunner::new(LiveConfig {
+        api_url: Some(Err(crate::config::NO_JOB_API_URL.to_string())),
+        ..setup.config()
+    });
+    setup.record("DONE", "Built.");
+    let mut spec = setup.spec(JobKind::Build);
+    spec.token = Some(LaneToken("yard_lane_nourl".to_string()));
+    let error = runner
+        .start("t-3-build-1-1", &spec)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("[client] url"), "{error}");
+    assert!(error.contains("[console] listen"), "{error}");
+    assert!(!setup.root.join("state/t-3-build-1-1").exists());
+    assert_eq!(setup.runs(), 0);
+
+    let activation = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let error = runner
+        .start("t-0-activation-1000-9", &activation)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("[console] listen"), "{error}");
+    assert_eq!(setup.runs(), 0);
+
+    let job = runner
+        .start("t-3-build-1-2", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(setup.runs(), 1);
 }
 
 /// A failed check's base run gets the check's lane token, and the order

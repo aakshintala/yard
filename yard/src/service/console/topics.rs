@@ -233,6 +233,7 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
         .map(|topic| {
             let mut value = summary(store, topic)?;
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
+            value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -1005,10 +1006,18 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                     }
                 }
             }
+            // The newest post in any Direct thread with the role, open or
+            // closed: none, and the role has no thread with the owner.
+            let last_at = all
+                .iter()
+                .filter(|thread| thread.direct_with(role))
+                .map(|thread| thread.last().at.0)
+                .max();
             // Until live sessions are recorded, nobody reads.
             Ok(json!({
                 "role": role,
                 "needs_you": owed,
+                "last_at": last_at,
                 "reading": false,
                 "unread": unread,
                 "mark": marks[*role].mark,

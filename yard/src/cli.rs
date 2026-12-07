@@ -684,6 +684,12 @@ pub enum Command {
     Credential {
         /// What git asks: `get`, `store` or `erase`.
         action: String,
+        /// Ask `yardd` on the config's socket, whatever `[client] url` or
+        /// `YARD_URL` say: `yardd`'s own git, which holds no token for the
+        /// network API.
+        #[arg(long)]
+        #[serde(default)]
+        socket: bool,
     },
     /// The pipelines a ticket's steps follow (`docs/design/pipeline.md`).
     Pipeline {
@@ -1995,10 +2001,11 @@ pub struct Env<'a> {
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     // git runs the helper; it reads git's request and asks yardd itself.
-    if let Command::Credential { action } = &cli.command {
+    if let Command::Credential { action, socket } = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
         return credential_helper(
             action,
+            *socket,
             config.as_ref(),
             &env_token,
             &env_git_token,
@@ -2153,6 +2160,7 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
 /// git sends `store` and `erase` to every helper, and other hosts' requests.
 fn credential_helper(
     action: &str,
+    socket: bool,
     config: Option<&Config>,
     env_token: &dyn Fn() -> Option<String>,
     held: &dyn Fn() -> Option<String>,
@@ -2178,6 +2186,12 @@ fn credential_helper(
             stdin: String::new(),
             token: token(config, env_token)?,
         };
+        if socket {
+            let config = config.ok_or_else(|| {
+                CliError::Usage("credential --socket needs the config: --config".to_string())
+            })?;
+            return Ok(server::ask(&config.service.socket, &request)?.text);
+        }
         Ok(send(config, &request)?.text)
     };
     credential(action, &text, config.map(|config| &config.repos), &gh_token)
@@ -2464,7 +2478,8 @@ pub fn live_ports(
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
-    git.credential_config = config.source.clone().or(git.credential_config.take());
+    git.credential_config = config.source.clone();
+    git.credential_socket = true;
     git.yard = Some(crate::ports::git::live::cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
@@ -2495,6 +2510,7 @@ pub fn live_ports(
         credential_config: config.source.clone(),
         url: None,
         token: None,
+        api_url: Some(config.job_api_url()),
         // yardd runs these jobs itself, as their own user: a one-user host.
         own_uid_sends: true,
         send_dir: None,
@@ -9584,6 +9600,7 @@ esac
         ] {
             let output = credential_helper(
                 action,
+                false,
                 Some(&config),
                 &env_token,
                 &|| None,
@@ -9596,6 +9613,7 @@ esac
         let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
         let error = credential_helper(
             "get",
+            false,
             Some(&config),
             &env_token,
             &|| None,
@@ -9621,6 +9639,7 @@ esac
         let request = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
         let output = credential_helper(
             "get",
+            false,
             Some(&config),
             &|| panic!("the helper asked for a `yard` token"),
             &|| Some("ghs_held".to_string()),

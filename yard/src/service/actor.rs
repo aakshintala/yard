@@ -134,9 +134,11 @@ pub fn resolve_bearer(
     let Some(row) = store.token_by_hash(&hash(token))? else {
         return Ok(None);
     };
-    let network = matches!(Kind::of(&row.identity), Some(Kind::Lane | Kind::Worker))
-        && row.bind_uid.is_none()
-        && row.live(store.now());
+    // A lane's, a worker's, or a running activation's, which is what an
+    // activation's job on `yardd`'s own host reaches it with.
+    let job = matches!(Kind::of(&row.identity), Some(Kind::Lane | Kind::Worker))
+        || row.activation_id.is_some();
+    let network = job && row.bind_uid.is_none() && row.live(store.now());
     if !network
         || !claim_holds(store, &row)?
         || !store.token_used(row.id, &format!("net:{from}"))?
