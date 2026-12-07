@@ -104,7 +104,7 @@ a { color: var(--owner); }
 .thread > header.one { flex-wrap: nowrap; align-items: center; padding-top: 12px; padding-bottom: 12px; }
 .thread > header.one > div { flex: 1 1 0; min-width: 8em; }
 .thread > header.one h2 { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
-.thread > header.one .tools { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; }
+.thread > header.one .tools { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }   /* from the start, so every control scrolls into reach */
 .ttl { flex: 1 1 auto; min-width: 0; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 /* The thread's first block: the whole title, wrapped, and the members. It scrolls away with the posts. */
 .intro { margin: 0 0 22px; }

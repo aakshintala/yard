@@ -2641,10 +2641,23 @@ test("the dark text overrides come after the light rules they override", () => {
 
 /* ---------- Console 51: the thread: a one-row header, Reply in a post's menu, every post in full ---------- */
 /* A page with a clipboard; `copied` holds what was copied. */
-async function menuAt(hash, posts, wide) {
+/* A clock the test moves by hand: the page's timers fire only when advance() passes their time. */
+function fakeClock() {
+  let now = 0, next = 1;
+  const due = new Map();
+  return {
+    setTimeout: (f, ms = 0) => { const id = next++; due.set(id, { at: now + ms, f }); return id; },
+    clearTimeout: id => { due.delete(id); },
+    advance(ms) {
+      now += ms;
+      for (const [id, t] of [...due].sort((a, b) => a[1].at - b[1].at)) if (t.at <= now && due.has(id)) { due.delete(id); t.f(); }
+    }
+  };
+}
+async function menuAt(hash, posts, wide, clock) {
   const copied = [];
   const page = boot({ fixtures: false, fetch: live(posts), hash, wide, touch: !wide,
-    globals: { navigator: { credentials: { get: async () => ({ toJSON: () => ({ id: "cred" }) }) }, clipboard: { writeText: async t => { copied.push(t); } } } } });
+    globals: { ...(clock ? { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout } : {}), navigator: { credentials: { get: async () => ({ toJSON: () => ({ id: "cred" }) }) }, clipboard: { writeText: async t => { copied.push(t); } } } } });
   await settle();
   return { page, copied };
 }
@@ -2678,7 +2691,8 @@ test("under 900px a post has no Reply control and a long press opens Reply and C
   assert.match(wideCss, /\.post:hover \.reply, \.post:focus-within \.reply, \.post \.reply\[aria-pressed="true"\] \{ opacity: 1; \}/, "from 900px it shows on hover and focus");
   assert.match(wideCss, /\.post \.reply \{ opacity: 0; \}/);
   const posts = [];
-  const { page, copied } = await menuAt("#needs/topic/10", posts, false);
+  const clock = fakeClock();
+  const { page, copied } = await menuAt("#needs/topic/10", posts, false, clock);
   const el = { dataset: { pid: "12" } };
   const press = (target, move) => {
     page.fire("touchstart", { target, touches: [{ clientX: 100, clientY: 100 }] });
@@ -2686,19 +2700,21 @@ test("under 900px a post has no Reply control and a long press opens Reply and C
   };
   const onPost = { closest: sel => sel === "#posts .post" ? el : null };
   // A press that moves is a scroll; one on a link is the link's: neither opens anything.
-  press(onPost, 30); await new Promise(r => setTimeout(r, 600)); page.fire("touchend", { target: onPost });
-  press({ closest: sel => sel === "#posts .post" ? el : sel.startsWith("a,") ? {} : null }); await new Promise(r => setTimeout(r, 600)); page.fire("touchend", { target: onPost });
+  press(onPost, 30); clock.advance(600); page.fire("touchend", { target: onPost });
+  press({ closest: sel => sel === "#posts .post" ? el : sel.startsWith("a,") ? {} : null }); clock.advance(600); page.fire("touchend", { target: onPost });
   assert.equal(page.el("#sheet").open, false, "a scroll or a press on a link opens no sheet");
   press(onPost);
-  await new Promise(r => setTimeout(r, 600));
-  assert.equal(page.el("#sheet").open, true, "a press held still opens the post's menu");
+  clock.advance(499);
+  assert.equal(page.el("#sheet").open, false, "not before half a second");
+  clock.advance(1);
+  assert.equal(page.el("#sheet").open, true, "a press held still for half a second opens the post's menu");
   assert.ok(page.fire("touchend", { target: onPost }).prevented, "the lifted finger does nothing else");
   assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Cancel"]);
   assert.match(page.el("#sheet-body").innerHTML, /<h3 id="sheet-title">Design, [^<]+<\/h3>/);
   await page.click({ dataset: { copy: "12" } }); await settle();
   assert.deepEqual(copied, [page.run(`data["topics/10"].posts.find(p => p.id === 12).text`)], "Copy text copies the post's text");
   assert.equal(page.el("#sheet").open, false);
-  press(onPost); await new Promise(r => setTimeout(r, 600)); page.fire("touchend", { target: onPost });
+  press(onPost); clock.advance(600); page.fire("touchend", { target: onPost });
   await page.click({ dataset: { replyto: "12" } });
   assert.equal(page.el("#sheet").open, false);
   assert.match(page.el(".ctop").innerHTML, /Replying to Design: The touch only stops an agent/, "the box shows the post quoted");
@@ -2748,4 +2764,21 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   assert.match(postOf(drawn, 53), /<details><summary><span class="more">Show the detail<\/span>[^]*<pre class="detail">seen: socket path 126 bytes<\/pre><\/details>/);
   assert.doesNotMatch(postOf(drawn, 54), /<details|Show the detail/);
   assert.match(postOf(drawn, 54), /<p>First line<br>\nSecond line<\/p>/);
+});
+
+test("a long post cut inside a fenced code block stays code on both sides of Show more", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  const code = Array.from({ length: 80 }, (_, i) => `let line_${i} = ${i}; // a line of code`).join("\n");
+  const text = "The log:\n\n```rust\n" + code + "\n```\n\nThat is all.";
+  const html = page.run(`longText(${JSON.stringify(text)}, new Set())`);
+  const [head, rest] = html.split('<details class="longtext">');
+  assert.ok(rest, "it is cut");
+  assert.match(head, /<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>/, "the shown part is code, closed");
+  assert.match(rest, /^<summary>[^]*?<\/summary><div class="text md"><pre><code class="language-rust">let line_\d+ = \d+;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<p>That is all\.<\/p>/, "the rest opens as code again and ends as prose");
+  assert.doesNotMatch(rest, /<p>let line_/, "no code line is drawn as prose");
+  assert.equal((html.match(/let line_(\d+) =/g) || []).length, 80, "every line once");
+  // A fence closed before the cut, and a ~~~ fence, leave the cut as it was.
+  assert.equal(page.run(`openFence("~~~\\nx\\n~~~\\nprose")`), null);
+  assert.equal(page.run(`openFence("~~~~ sh\\nx\\n~~~")`).line, "~~~~ sh", "a shorter close does not close it");
+  assert.equal(page.run(`openFence("\`\`\`a\`b\\nx")`), null, "a backtick fence's info has no backtick");
 });

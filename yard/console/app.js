@@ -735,15 +735,31 @@ function tickHtml(p) {
   const label = (all ? lines : ["Sent", ...lines]).join("\n");
   return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
 }
-/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more". */
+/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more".
+   A cut inside a fenced code block closes the fence before it and opens it again after, so both halves stay code. */
 const TEXT_CUT = 2000, utf8 = s => new TextEncoder().encode(s).length;
+/* The opening line of a fence still open at the end of the text, or null. CommonMark: a fence of three or more backticks
+   or tildes, indented at most three spaces; it closes on a line of the same character, at least as long, and nothing else. */
+function openFence(text) {
+  let open = null;
+  for (const line of text.split("\n")) {
+    const m = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    if (!m) continue;
+    if (!open) { if (!(m[1][0] === "\x60" && m[2].includes("\x60"))) open = { mark: m[1], line: line.trimStart() }; }
+    else if (m[1][0] === open.mark[0] && m[1].length >= open.mark.length && !m[2].trim()) open = null;
+  }
+  return open;
+}
 function longText(text, ids) {
   text = String(text || "");
   if (utf8(text) <= TEXT_CUT) return mdHtml(text, ids, "text");
   let n = 0;
   while (n < text.length && utf8(text.slice(0, n + 1)) <= TEXT_CUT) n++;
   const nl = text.lastIndexOf("\n", n - 1), cut = nl > 0 && text[n] !== "\n" ? nl : n;
-  const head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\s+/, "");
+  let head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\n+/, "");
+  const fence = openFence(head);
+  if (fence) { head += "\n" + fence.mark; rest = fence.line + "\n" + rest; }
+  else rest = rest.replace(/^\s+/, "");
   return `${mdHtml(head, ids, "text")}<details class="longtext"><summary><span class="more">Show more</span><span class="less">Show less</span></summary>${mdHtml(rest, ids, "text")}</details>`;
 }
 /* Event lines: small, grey and centred. They are not posts, so they also end a run of one writer's posts. */
