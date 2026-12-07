@@ -1973,14 +1973,13 @@ Done when:
 - [ ] The pull request that builds ticket 50 (not the one that adds this amendment) edits contracts.md to carry the settings, the command, the root rule for an alert to a role and the three ways, in place of its lines that send these alerts to the owner and that make only an owner's alert a root; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
 
 
-## Amendment 2026-12-07 (16): a thread's header, reply and role control; threads between roles
+## Amendment 2026-12-07 (16): a thread's header and reply; threads between roles
 
-A day of reading threads on a phone found four things.
+A day of reading threads on a phone found three things. A fourth, the role control in every box, is the composer's, and is a later amendment.
 
 | Seen | Cause |
 |---|---|
 | The title takes a large part of the screen for as long as the thread is open | The header is pinned and holds the whole title, wrapped, and the members under it |
-| A role control sits in every reply box and new-thread box, and stays while the owner types | "Picking roles" put a control there that holds a list of toggles. Typing `@` does the same |
 | Every post carries a Reply control | "Each post has a visible Reply control" |
 | A thread between two roles could not be found, and when found most of each post was hidden | The lists hold only threads the owner is a member of. The "all threads" link went with the three columns. A thread the owner is not a member of shows each post's headline, with the body behind "Show the detail" |
 
@@ -1989,19 +1988,17 @@ A day of reading threads on a phone found four things.
 | Item | Rule |
 |---|---|
 | The header | One row at every width: Back below 900px, the title on one line and cut with an ellipsis, and the controls it has today (More below 900px). It stays pinned. The whole title, wrapped, and the member names are the first block of the thread's own scroll, above the first post, so they leave the screen as the owner reads down. Pressing the title in the header scrolls to that block |
-| The role control | Removed from every box: a reply, a new thread and Direct. A box holds the text, the attach control and Send. Typing `@` opens a panel of roles above the box. Letters typed after the `@` narrow it; a press, or Enter on the marked row, picks one role, writes `@<name>` and a space into the text and closes the panel. Escape, a space straight after the `@`, or deleting the `@` closes it and picks nothing. A second role is a second `@`: the panel picks one role at a time, and that is how several are named. A tag comes from a pick and from nothing else. A pick is a press, Enter on the marked row, or typing a role's whole name and then a space while the panel is open. The box remembers each pick, and on Send a picked role is a tag while its `@<name>` is still whole in the text; editing other text does not lose it, and deleting or changing the name does. A name typed after Escape, or pasted, is plain text and tags nobody. Copying a role in, which shows it the thread and asks nothing of it, stays: each row of the panel ends in a "Copy" control, reachable by Tab from the row, and picking it writes `cc @<name>` and sends that role in `cc` and not in `tags`, by the same rule of picks. The box's empty text reads "Message, or @ a role" |
-| A new thread | Keeps one chip, the piece of work. The role chip is removed. With no piece of work, a new thread that tags one role is addressed to that role, one that tags several follows "Several roles on a new thread" (Amendment 10), and one that tags none goes to the triage role as today. Only tags count here: a role copied in with `cc` is never the addressee, so a new thread that only copies roles goes to the triage role with those roles copied. A Direct conversation is opened from the role's page |
 | Replying to one post | A post carries no visible Reply control below 900px. A long press on a post opens a sheet with Reply and Copy text. Reply selects the post as today: the box shows it quoted and the reply carries `reply_to`. From 900px the Reply control shows on the post when it is hovered or focused, and the post's menu key opens the same two actions, so the keyboard reaches it |
 | A role's post in any open thread | Its body in full, with "Show more" past 2,000 bytes, the owner a member or not. The headline is what a list shows. A card from `yardd` keeps its own "Show the detail" (Amendment 14, "The detail"): that fold holds a command and log names, not the message. This replaces "In a thread the owner is not a member of, a role's post stays headline first" |
 
-Rejected: a header that shrinks as the thread scrolls. One fixed row does the same with no movement and nothing to time. Rejected: keeping the role control and hiding it until the box has focus; it is a second way to do what `@` does. Rejected: a panel that stays open to pick several roles at once. It is the list of toggles again, and it covered the text while the owner typed. Rejected: a swipe on a post for Reply, which a wide table or a code line inside a post already uses to scroll.
+Rejected: a header that shrinks as the thread scrolls. One fixed row does the same with no movement and nothing to time. Rejected: a swipe on a post for Reply, which a wide table or a code line inside a post already uses to scroll.
 
 ### Threads between roles
 
 | Item | Rule |
 |---|---|
 | Which | A thread the owner is not a member of that holds at least one post written by a role, other than an `event`. A park or an alert from `yardd` that no role has written in is not one |
-| The read | `GET /api/topics?between=roles`: those threads, open and done, with the fields the other lists carry. The order is by the id of each thread's latest post that is not an `event`, highest first; post ids only grow, so no two threads tie. A page is 50 threads. `before=<post id>` gives the threads whose latest post has a lower id, and the answer carries `next_before`, the latest post's id of its last thread, or null at the end. A thread that gets a post between two pages moves to the top: it is not given twice, and if it had not been reached yet it is seen when the list is next read from the top, which the screen does on each refresh. It combines with `state`. It takes no search text: search (Amendment 11) finds these threads as it finds any other, the owner a member or not |
+| The read | `GET /api/topics?between=roles`: those threads, with the fields the other lists carry. With no `state` it gives open and done threads together, unlike the other lists, whose default is `open`; `state=open` or `state=closed` narrows it. The order is by the id of each thread's latest post that is not an `event`, highest first; post ids only grow, so no two threads tie. A page is 50 threads. `before=<post id>` gives the threads whose latest post has a lower id, and the answer carries `next_before`, the latest post's id of its last thread, or null at the end. A thread that gets a post between two pages moves to the top: it is not given twice, and if it had not been reached yet it is seen when the list is next read from the top, which the screen does on each refresh. It combines with `state`. It takes no search text: search (Amendment 11) finds these threads as it finds any other, the owner a member or not |
 | Where | "Between roles" is a row at the foot of Channels, above "Hidden channels". It opens a list drawn as a channel is, loading the next page when its end is reached: one entry per thread, the roles in it, its title and its latest post's headline |
 | Counts | It adds to no count, shows no unread mark and sends no notification. A thread in it never appears in Needs you |
 | Opening one | It opens as any thread, with every post in full. The owner's reply makes the owner a member, as today: the thread leaves this list and joins the owner's own |
@@ -2014,17 +2011,16 @@ Rejected: listing these threads in the owner's own lists. They are the roles' wo
 
 - "Screen", "Each post has a visible Reply control": replaced by "Replying to one post" above.
 - Amendment (2) of 2026-12-05, "A post to the owner": its last sentence is replaced by "A role's post in any open thread".
-- Amendment (4) of 2026-12-05, "Thread header" and "Picking roles": the header is one row at every width; "Picking roles" is replaced by "The role control" above. "Screen", "New thread is not a form": one chip, the piece of work.
+- Amendment (4) of 2026-12-05, "Thread header": the header is one row at every width.
 
 ### Tickets
 
-### 51. The thread: a one-row header, roles named by @ alone, Reply in a post's menu, every post in full
+### 51. The thread: a one-row header, Reply in a post's menu, every post in full
 
 Depends on: nothing.
 
 Done when:
 - [ ] The pinned header is one row at 390px and at 1280px, with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and pressing the header's title scrolls to it (tests at both widths with a title of 120 bytes).
-- [ ] No box has a role control or a role chip. Typing `@` opens the panel; letters narrow it; a pick writes `@<name>`, closes the panel and the send carries that role in `tags`; Escape closes it with nothing picked; two roles are named by two `@`; a whole name typed and followed by a space is a pick; `@surveyor` typed after Escape, or pasted, sends no tag; a picked name deleted or changed sends no tag, and one kept through edits elsewhere does (tests of each, by keyboard and by touch). A row's Copy control writes `cc @<name>` and the send carries the role in `cc` and not in `tags`, so it owes nothing and nothing starts for it (test). A new thread with no piece of work that tags one role is addressed to it, one that tags two follows Amendment 10, and one that only copies a role goes to the triage role with the role in `cc` (tests).
 - [ ] Below 900px a post has no visible Reply control and a long press opens a sheet with Reply and Copy text; from 900px Reply shows on hover and focus, and the menu key opens both actions (tests, the keyboard path among them). A reply made this way carries `reply_to` and shows the quoted post.
 - [ ] A role's post is drawn in full in a thread the owner is not a member of, with "Show more" past 2,000 bytes (test); a role's post has no "Show the detail" fold in an open thread, and a card from `yardd` keeps the one Amendment 14 gives it (test for both).
 - [ ] `console/check.sh` and the fixtures are updated.
@@ -2034,7 +2030,7 @@ Done when:
 Depends on: ticket 41 (search), and ticket 51 for the thread it opens.
 
 Done when:
-- [ ] `GET /api/topics?between=roles` returns the threads the owner is not a member of that hold a post by a role, open and done, ordered by latest post, and leaves out a park or alert no role wrote in (tests for each case, and with `state`). `before` and `next_before` page it as the amendment gives: 120 threads read in three pages with none given twice, and a thread that gets a post between two pages is not repeated (tests).
+- [ ] `GET /api/topics?between=roles` returns the threads the owner is not a member of that hold a post by a role, open and done, ordered by latest post, and leaves out a park or alert no role wrote in (tests for each case; a request with no `state` returns an open and a done thread, and `state=open` and `state=closed` each return one). `before` and `next_before` page it as the amendment gives: 120 threads read in three pages with none given twice, and a thread that gets a post between two pages is not repeated (tests).
 - [ ] "Between roles" is a row at the foot of Channels and opens the list; a thread in it adds to no count, has no unread mark and sends no notification (tests). Reaching the end of the list loads the next page with `next_before`, until it is null (test with 120 threads, each listed once).
 - [ ] The owner's reply in one makes the owner a member: the thread leaves the list and is in the owner's own (test).
 - [ ] Search (Amendment 11) returns a thread between roles for a word in its title or in a post (test).

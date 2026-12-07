@@ -154,15 +154,15 @@ Depends on 24 and 26. Done when:
 
 Depends on 24. Done when:
 - [ ] One entry per thread with its reply line, the "needs you" tag and the button for threads with new replies (rendered tests). A done thread is drawn as console ticket 38 gives it.
-- [ ] The box at the foot starts a thread. It has no role control (console-api.md, Amendment 2026-12-07 (16)). Naming a role with `@` is ticket 6's, which adds the panel to this box and the reply box alike; until then a thread started here goes where its page sends it: to the role on a role's page, to the piece of work in its channel, and to the triage role elsewhere.
+- [ ] The box at the foot starts a thread, with the role list as a multi-select.
 
 ### 6. A thread
 
-Depends on 5 and 24. Done when:
+Depends on 24. Done when:
 - [ ] Posts draw in the one layout, with Markdown, day lines, grouping and ticks; a wide table and a long code line scroll inside the post (rendered tests over the fixtures).
 - [ ] The view stays at the newest post while the owner is there, keeps its place while the owner reads back, and loads older posts on reaching the top (tests).
 - [ ] The reply box sends; it grows to eight lines; on iPhone it sits above the keyboard; a draft survives leaving the thread.
-- [ ] The header is one row with the title cut to one line; the whole title and the members are the first block of the thread's scroll (console-api.md, Amendment 2026-12-07 (16)). No box has a role control, the new-thread box of ticket 5 included: typing `@` opens a panel of roles, a pick writes `@<name>`, closes it and is tagged, and a second role is a second `@`; a name typed and not picked is plain text; a row's Copy control copies the role in without tagging it. A role's post is drawn in full in every thread (rendered tests).
+- [ ] The header is one row with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and a role's post is drawn in full in every thread (console-api.md, Amendment 2026-12-07 (16); rendered tests).
 - [ ] On the Mac the thread opens in the rail beside the channel and keeps its place while another channel is picked; under 1100 points wide it covers the main column (rendered tests at 1200 and 1000).
 - [ ] Owner step: typing, autocorrect and dictation in the reply box on the iPhone and the Mac.
 
@@ -200,7 +200,7 @@ Depends on console ticket 36. Done when:
 
 Depends on 6. Done when:
 - [ ] Swipe left marks a thread Done and right mutes on iPhone, with the 8-second Undo; a long press, and a right click on the Mac, offer both.
-- [ ] A post has no visible Reply control: a long press on iPhone, and a right click on the Mac, open Reply and Copy text; Reply quotes the post and the reply carries `reply_to` (tests).
+- [ ] On iPhone a post has no visible Reply control, and a long press opens Reply and Copy text. On the Mac, Reply shows on a post while the pointer is over it or it has focus, and a right click or the menu key opens Reply and Copy text. Reply quotes the post and the reply carries `reply_to` (tests on both).
 - [ ] More holds Rename, Move, Summarise, Mute and Done, as a sheet on iPhone and a menu on the Mac (tests of each write). A done thread is drawn in its channel and reopened by a reply, by console ticket 38.
 
 ### 12. System and hidden channels
