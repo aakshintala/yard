@@ -722,6 +722,11 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// The app identifiers `GET /.well-known/apple-app-site-association`
+    /// lists under `webcredentials`, so a device lets the Yard app use the
+    /// console's passkey (app.md, Sign-in). Empty, that path is 404.
+    #[serde(default)]
+    pub app_ids: Vec<String>,
 }
 
 /// `[console] workflow_diff_max_lines` when none is given.
