@@ -1773,6 +1773,17 @@ test("a picture that failed for want of a session is asked for again after sign-
   assert.match(page.run(`mark("flywheel")`), /v=abc/, "signing in lets the failed picture be asked for again");
 });
 
+test("a picture that failed while yardd was unreachable is asked for again when yardd answers", async () => {
+  const page = boot({ fixtures: false, hash: "#w/fiber-cutover/topic/30", wide: false, fetch: live([]) });
+  await settle();
+  page.run(`data.nav.roles.flywheel.picture = "abc"; renderOpen(true); errors.nav = "network"; renderFoot()`);
+  const parent = { classList: { add() {}, remove() {} } };
+  page.fire("error", { target: { parentNode: parent, classList: { contains: c => c === "pic" }, getAttribute: () => "api/pictures/flywheel?v=abc", remove() {} } });
+  assert.doesNotMatch(page.run(`mark("flywheel")`), /<img/, "the failed picture is not asked for");
+  page.run(`delete errors.nav; renderFoot()`);
+  assert.match(page.run(`mark("flywheel")`), /v=abc/, "yardd answering again lets it be asked for again");
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of cases) {

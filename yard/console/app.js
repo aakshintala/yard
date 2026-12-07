@@ -298,8 +298,8 @@ function markDraw(n) {
 const roleStyle = n => { const d = markDraw(n); return d && d.colour ? ` style="--role:${esc(d.colour)}"` : ""; };
 /* Pictures (Amendment 2026-12-05 (6)): nav gives the content hash of a role's or the owner's picture. It is drawn in a
    circle over the mark, which shows while it loads and stays when it fails: a picture that fails is not asked for again
-   until its hash changes, the owner signs in, or the page comes back to the front (a failure may be only a lost session
-   or a dropped connection). */
+   until its hash changes, the owner signs in, yardd answers again after a failed poll, or the page comes back to the front
+   (a failure may be only a lost session or a dropped connection). */
 const brokenPictures = new Set();
 function retryPictures() {
   if (!brokenPictures.size) return;
@@ -341,7 +341,7 @@ let footErr = false;
 function renderFoot() {
   const f = $("#foot");
   const errs = Object.entries(errors);
-  if (errs.length > 0 !== footErr) { footErr = errs.length > 0; toast(footErr ? "Could not reach yardd" : "yardd is back"); }   // the footer is not a live region
+  if (errs.length > 0 !== footErr) { footErr = errs.length > 0; toast(footErr ? "Could not reach yardd" : "yardd is back"); if (!footErr) retryPictures(); }   // the footer is not a live region
   f.classList.toggle("err", errs.length > 0);
   f.textContent = errs.length
     ? `Could not reach yardd (${errs[0][1]}).${updatedAt ? ` Showing data from ${hm(updatedAt)}.` : ""}`
