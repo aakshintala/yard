@@ -143,6 +143,15 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `review.round` | integer | The newest round: 1 for the first review, one more for each fix round | events |
 | `review.findings_open` | integer | Findings still open, across rounds | findings |
 | `review.findings_closed` | integer | Findings no longer open, across rounds | findings |
+| `rounds` | integer | Fix rounds so far: one per `fix.done` (review-rounds.md, section 1e) | `position()`'s round count |
+| `findings[].id` | integer | Finding id, oldest first | findings.id |
+| `findings[].cause` | `implementation`, `regression`, `spec_gap`, `test_gap`, `environment`, `older`, `disputed` | Current cause; `implementation` for a finding recorded before causes | findings.cause |
+| `findings[].state` | `open`, `closed` | | findings.state |
+| `findings[].text` | string | First line of the finding | findings.body |
+| `findings[].raised` | integer | Round it was raised in: 0 for a finding of a review before any fix, `n` for one the verify of round `n` added | the first `review.done` or `verify.done` that names it |
+| `findings[].closed` | integer or null | Round whose verify closed it, or the round in which a settle closed it; `null` while open | `verify.done`, `findings.settled` |
+| `round_causes[].round` | integer | The fix round, from 1 | `fix.done`, in order |
+| `round_causes[].causes[]` | `{cause, share}` | Each cause of the findings the round's fix was sent, with the fraction of the round it takes: 1/`n` per finding of `n`, by the cause the store holds now. The shares of a round sum to 1; a round sent no findings (a CI fix) has none | `fix.done`.findings, findings.cause |
 | `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a flywheel post today); `null` until it is |
 | `done_when` | string[] | The ticket's done-when list | the `## Done when` list in tickets.body |
 | `steps[].at` | ms or null | When the step happened; `null` for a step still to come | events.at |
@@ -170,7 +179,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `spend.tokens[].total` | integer | Tokens of that kind | jobs.input_tokens, output_tokens, cache_read_tokens, cache_write_tokens |
 | `spend.tokens[].jobs` | integer | How many of `spend.jobs` gave that kind; fewer means the total is partial | that column not NULL |
 
-The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
+The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review, with each finding's first line, its cause and the round it was raised in, and the round it closed in or "open"; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
 
 ### GET /api/roles
 
@@ -339,6 +348,23 @@ Until quota is stored, `quota` is `[]` and the app shows "Not known". System lis
 System states each `unstarted` entry at the top as "<Role> has no daily budget: <count> posts to it since <time> started nothing." It leaves the list when its count reaches zero or the role gets a `max_tokens_per_day`. System states each `untriaged` entry at the top as "<Role> has not placed a thread you started at <time> or brought anyone in.", linking to the thread. It leaves the list once the thread is placed (its `work` is set or a placement `event` exists, so `--general` counts), a role is tagged in it, or it closes (a reply from the triage role alone does not clear it, and a duplicate, which is not placed, stays until the owner closes it); it opens no thread and does not repeat (D-125-1). `system.state` does not change for either.
 
 System shows each passkey with its kind in words: "Built into this kind of device", "Separate key or another device" or "Not recorded". Whenever one is live it offers "Add another passkey", which opens `/enrol`. Enrolling stays an act on the host: no endpoint issues an enrolment code to a session, at any tier, so a stolen session cookie cannot become a passkey (D-104-1).
+
+### GET /api/rounds
+
+Fix rounds and their causes over the tickets whose `merge.done` is in the last `days` days (review-rounds.md, section 1e). Fixture: `fixtures/rounds.json`. `?days=<n>`, a whole number from 1 to 90, default 7; any other `days` answers 400.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `tickets` | integer | Tickets counted | `merge.done` in the window |
+| `per_ticket[].rounds` | `0`, `1`, `2`, `3`, `4+` | Fix-round bucket, as a string | |
+| `per_ticket[].tickets` | integer | Tickets with that many fix rounds | `fix.done` per ticket |
+| `by_cause[].cause` | string | A finding cause | findings.cause, NULL read as `implementation` |
+| `by_cause[].rounds` | number | Fix rounds given to the cause, one decimal place: a round sent `n` findings gives 1/`n` to each one's cause. Most rounds first | `fix.done`.findings |
+| `by_cause[].share` | integer | The cause's share of every fix round in the window, in whole percent. A round sent no findings (a CI fix) counts in the whole and in no cause, so the shares may sum to less than 100 | as above |
+| `description_notes[]` | `{filer, notes}` | Missing-part notes sent in the window, per filer, most first (descriptions.md, section 3); by note time, not by merge | posts |
+| `park_moves[]` | `{reason, from, to, moves}` | `yard park move` per reason and pair of roles in the window, most first (parks.md, section 5) | `park.moved` |
+
+System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window it says "No fix rounds in the last 7 days."
 
 ## Write endpoints
 

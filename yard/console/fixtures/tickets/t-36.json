@@ -63,5 +63,17 @@
     }
   ],
   "title": "Fix flaky resize test on narrow terminals",
-  "tone": "good"
+  "tone": "good",
+  "rounds": 0,
+  "findings": [
+    {
+      "id": 21,
+      "cause": "disputed",
+      "state": "closed",
+      "text": "The flag should be named --all",
+      "raised": 0,
+      "closed": 0
+    }
+  ],
+  "round_causes": []
 }

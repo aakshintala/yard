@@ -4,6 +4,7 @@
 //! the position is the one a pass would derive before it reads the PR.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -11,8 +12,11 @@ use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, St
 use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
-use crate::store::{EventRow, PostFilter, PostKind, Spent, Store, StoreError, Ticket, TicketState};
-use crate::types::{TicketId, Timestamp};
+use crate::store::{
+    Cause, EventRow, FindingState, PostFilter, PostKind, Spent, Store, StoreError, Ticket,
+    TicketState,
+};
+use crate::types::{FindingId, TicketId, Timestamp};
 
 /// The events that close a ticket: a merge's after-merge step, or a close
 /// asked for with no merge.
@@ -288,6 +292,7 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
             })
         })
         .collect();
+    let (findings, round_causes) = rounds(store, read)?;
     let fields = json!({
         "host": host,
         "pr": pr,
@@ -299,6 +304,9 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "intro": intro(&ticket.body),
         "revision": ticket.revision,
         "review": review(store, models, read)?,
+        "rounds": read.facts.fixes,
+        "findings": findings,
+        "round_causes": round_causes,
         "note": null,
         "done_when": done_when(&ticket.body),
         "steps": steps(read),
@@ -364,6 +372,98 @@ fn review(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "findings_open": open,
         "findings_closed": closed,
     }))
+}
+
+/// Each finding with its cause and the rounds it was raised and closed in,
+/// and each fix round's causes (`docs/design/review-rounds.md`, section 1e).
+/// Round `n` is the `n`th `fix.done`: a finding raised by the first review
+/// is raised in round 0, one a verify adds in the round of the fix it
+/// verified. A finding closes in the round of the verify that was sent it
+/// and left it out of `open`, or of the settle that names it; `closed` is
+/// null while the store shows it open. A round sent `n` findings gives
+/// 1/`n` of itself to each one's cause as the store reads now; a round sent
+/// none (a CI fix) has no causes.
+fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
+    let stored = store.findings(read.ticket.id)?;
+    let mut raised: BTreeMap<FindingId, u32> = BTreeMap::new();
+    let mut closed: BTreeMap<FindingId, u32> = BTreeMap::new();
+    let mut sent_by_round: Vec<Vec<FindingId>> = Vec::new();
+    for event in &read.events {
+        let round = sent_by_round.len() as u32;
+        match event {
+            Event::Reviewed { findings, .. } => {
+                for id in findings {
+                    raised.entry(*id).or_insert(round);
+                }
+            }
+            Event::Fixed { findings, .. } => sent_by_round.push(findings.clone()),
+            Event::Verified { open, .. } => {
+                for id in open {
+                    raised.entry(*id).or_insert(round);
+                }
+                // Older records name no findings on `fix.done`: the verify
+                // was sent every finding not closed yet.
+                let sent: Vec<FindingId> = match sent_by_round.last() {
+                    Some(sent) if !sent.is_empty() => sent.clone(),
+                    _ => raised
+                        .keys()
+                        .filter(|id| !closed.contains_key(id))
+                        .copied()
+                        .collect(),
+                };
+                for id in sent.iter().filter(|id| !open.contains(id)) {
+                    closed.entry(*id).or_insert(round);
+                }
+            }
+            Event::FindingsSettled { findings, .. } => {
+                for id in findings {
+                    closed.entry(*id).or_insert(round);
+                }
+            }
+            _ => {}
+        }
+    }
+    let findings: Vec<Value> = stored
+        .iter()
+        .map(|finding| {
+            let open = finding.state == FindingState::Open;
+            json!({
+                "id": finding.id.0,
+                "cause": finding.cause,
+                "state": finding.state,
+                "text": finding.body.lines().next().unwrap_or(""),
+                "raised": raised.get(&finding.id).copied().unwrap_or(0),
+                "closed": if open { None } else { closed.get(&finding.id).copied() },
+            })
+        })
+        .collect();
+    let cause_of = |id: &FindingId| {
+        stored
+            .iter()
+            .find(|finding| finding.id == *id)
+            .map_or(Cause::Implementation, |finding| finding.cause)
+    };
+    let round_causes: Vec<Value> = sent_by_round
+        .iter()
+        .enumerate()
+        .map(|(n, sent)| {
+            let mut causes: Vec<(Cause, f64)> = Vec::new();
+            for id in sent {
+                let cause = cause_of(id);
+                let share = 1.0 / sent.len() as f64;
+                match causes.iter_mut().find(|(seen, _)| *seen == cause) {
+                    Some((_, total)) => *total += share,
+                    None => causes.push((cause, share)),
+                }
+            }
+            let causes: Vec<Value> = causes
+                .iter()
+                .map(|(cause, share)| json!({ "cause": cause, "share": share }))
+                .collect();
+            json!({ "round": n + 1, "causes": causes })
+        })
+        .collect();
+    Ok((Value::Array(findings), Value::Array(round_causes)))
 }
 
 /// The body's text before its `## Done when` heading, all of it without
