@@ -2027,6 +2027,16 @@ impl Store {
         self
     }
 
+    /// The activation whose token is writing as `role`, if one is: what a
+    /// write that is not a post records, so the self-improvement run sees
+    /// which activations wrote nothing (section 4).
+    pub(super) fn activation_of(&self, role: &str) -> Option<i64> {
+        self.activation
+            .as_ref()
+            .filter(|(_, name)| name == role)
+            .map(|(id, _)| *id)
+    }
+
     /// The store with its caller named: set where yardd serves a call, to
     /// the name the actor resolves to, for the pick-ups the call makes.
     pub fn with_caller(mut self, name: &str) -> Store {

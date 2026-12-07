@@ -24,16 +24,27 @@ const MISSED_POST_MAX: usize = 300;
 const FINAL_TEXT_MAX: usize = 600;
 /// Bytes of a decision's text in a pair, and of a question or alert.
 const PAIR_TEXT_MAX: usize = 200;
-/// Activation ids a refusal group lists.
-const GROUP_IDS: usize = 10;
 /// The costliest activations the cost input lists.
 const COSTLIEST: usize = 10;
 /// Two `ticket` decisions recur when they share a run of this many words.
 pub const SHARED_WORDS: usize = 8;
 
-/// An activation's tokens: its reported total, else the sum of its usage.
-const TOKENS: &str = "COALESCE(tokens, COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
-     + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0))";
+/// An activation's tokens: the sum of its four usage fields when it has
+/// any (the live runner's `tokens` leaves the cache out), else its reported
+/// total, which is all a running activation has.
+const TOKENS: &str = "(CASE WHEN tokens_in IS NOT NULL OR cache_read IS NOT NULL
+                          OR cache_write IS NOT NULL OR tokens_out IS NOT NULL
+     THEN COALESCE(tokens_in, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)
+          + COALESCE(tokens_out, 0)
+     ELSE COALESCE(tokens, 0) END)";
+
+/// Whether activation `a` wrote anything a role's token can: a post, a
+/// lesson added or retired, a commitment added or closed, a ticket or a miss.
+const WROTE: &str = "(EXISTS (SELECT 1 FROM posts WHERE activation = a.id)
+     OR EXISTS (SELECT 1 FROM lessons WHERE activation = a.id OR retired_activation = a.id)
+     OR EXISTS (SELECT 1 FROM commitments WHERE activation = a.id OR closed_activation = a.id)
+     OR EXISTS (SELECT 1 FROM tickets WHERE activation = a.id)
+     OR EXISTS (SELECT 1 FROM misses WHERE activation = a.id))";
 
 /// What a run reviews: from `since` to `now`, and the last run's report.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +84,8 @@ impl Store {
     /// Queue an `improve` activation for each activating role whose run is
     /// due: one is due at each hour since the epoch its
     /// `improve_every_hours` divides, and is missed when the role's last
-    /// `improve` was queued before the latest due time. A role with no
+    /// `improve` started before the latest due time (D-173-1, 5): one queued
+    /// before it that started after it is not missed. A role with no
     /// activation yet, or with one `improve` queued or running, gets none.
     /// Nothing is stored: a restart runs a missed one once. Returns the
     /// ids queued.
@@ -94,7 +106,7 @@ impl Store {
             let period = (every as i64).saturating_mul(HOUR_MS);
             let due = now - now.rem_euclid(period);
             let (last, first, live): (Option<i64>, Option<i64>, bool) = self.conn.query_row(
-                "SELECT (SELECT MAX(queued_at) FROM activations
+                "SELECT (SELECT MAX(COALESCE(started_at, queued_at)) FROM activations
                          WHERE role = ?1 AND subject_kind = 'improve'),
                         (SELECT MIN(queued_at) FROM activations WHERE role = ?1),
                         EXISTS (SELECT 1 FROM activations WHERE role = ?1
@@ -294,7 +306,7 @@ impl Store {
 
     /// Each activation of `role` in the period that ended `unsettled`,
     /// `timeout` or `failed`, newest first, with its restart and how that
-    /// ended, and the first 600 bytes of its final text.
+    /// ended, and the first 600 bytes of the final text of each.
     pub fn improve_retries(
         &self,
         role: &str,
@@ -302,7 +314,7 @@ impl Store {
     ) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT a.id, a.subject_kind, a.subject_id, a.end_reason, a.log,
-                    r.id, r.state, r.end_reason
+                    r.id, r.state, r.end_reason, r.log
              FROM activations a
              LEFT JOIN activations r ON r.id =
                  (SELECT MIN(id) FROM activations WHERE retry_of = a.id)
@@ -316,6 +328,7 @@ impl Store {
             let reason: String = row.get(3)?;
             let log: Option<String> = row.get(4)?;
             let restart: Option<i64> = row.get(5)?;
+            let restart_log: Option<String> = row.get(8)?;
             let restarted = match restart {
                 Some(restart) => {
                     let state: String = row.get(6)?;
@@ -324,12 +337,17 @@ impl Store {
                 }
                 None => "no restart".to_string(),
             };
-            let text = log
-                .and_then(|log| std::fs::read_to_string(log).ok())
-                .unwrap_or_default();
             let mut entry = format!("- A-{id} {subject} ended {reason}; {restarted}\n");
-            if !text.trim().is_empty() {
-                entry += &format!("  final: {}\n", one_line(&cut(text.trim(), FINAL_TEXT_MAX)));
+            for (who, log) in [(id, log), (restart.unwrap_or_default(), restart_log)] {
+                let text = log
+                    .and_then(|log| std::fs::read_to_string(log).ok())
+                    .unwrap_or_default();
+                if !text.trim().is_empty() {
+                    entry += &format!(
+                        "  A-{who} final: {}\n",
+                        one_line(&cut(text.trim(), FINAL_TEXT_MAX))
+                    );
+                }
             }
             Ok(entry)
         })?;
@@ -338,7 +356,8 @@ impl Store {
 
     /// The commands yardd refused from `role`'s activations in the period,
     /// grouped by error text, largest count first: each with its count,
-    /// one refusal's id to cite, its commands and up to 10 activations.
+    /// one refusal's id to cite, its commands and every activation: a group
+    /// is kept or left out whole, so the ids are never cut.
     pub fn improve_refusals(
         &self,
         role: &str,
@@ -357,14 +376,7 @@ impl Store {
             let commands: Vec<String> =
                 serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default();
             let ids: Vec<i64> = serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default();
-            let mut names: Vec<String> = ids
-                .iter()
-                .take(GROUP_IDS)
-                .map(|id| format!("A-{id}"))
-                .collect();
-            if ids.len() > GROUP_IDS {
-                names.push(format!("and {} more", ids.len() - GROUP_IDS));
-            }
+            let names: Vec<String> = ids.iter().map(|id| format!("A-{id}")).collect();
             Ok(format!(
                 "- {count}x (R-{first}; {}): {}; {}\n",
                 commands.join(", "),
@@ -472,57 +484,97 @@ impl Store {
     }
 
     /// `role`'s open repeating commitments, most no-write fires first: each
-    /// with its trigger, when added, fires in the period, the tokens of the
-    /// activations they started, and how many of those wrote nothing.
+    /// with its trigger, when added, the fires recorded in the period, the
+    /// tokens of the activations that took them, and how many fires ended
+    /// with no write. A fire is its `due` post; the activations that took it
+    /// are found separately, since fires of an `every:` trigger that come
+    /// while one is queued fold into it, and a failed one is retried.
     pub fn improve_repeating(
         &self,
         role: &str,
         period: &ImprovePeriod,
     ) -> Result<Vec<String>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT c.id, c.trigger, c.created_at,
-                    COUNT(a.id), COALESCE(SUM({TOKENS}), 0),
-                    COALESCE(SUM(a.id IS NOT NULL
-                        AND NOT EXISTS (SELECT 1 FROM posts WHERE activation = a.id)
-                        AND NOT EXISTS (SELECT 1 FROM lessons WHERE activation = a.id)
-                        AND NOT EXISTS (SELECT 1 FROM commitments WHERE activation = a.id)
-                        AND NOT EXISTS (SELECT 1 FROM tickets WHERE activation = a.id)), 0)
-             FROM commitments c
-             LEFT JOIN activations a ON a.role = c.role AND a.subject_kind = 'due'
-                 AND a.queued_at >= ?2
-                 AND (a.subject_id = CAST(c.id AS TEXT)
-                      OR (a.subject_id LIKE 'F-%'
-                          AND (SELECT body FROM posts
-                               WHERE id = CAST(substr(a.subject_id, 3) AS INTEGER))
-                              LIKE 'C-' || c.id || ': %'))
-             WHERE c.role = ?1 AND c.repeat = 1 AND c.state = 'open'
-             GROUP BY c.id
-             ORDER BY 6 DESC, c.id"
+        let mut statement = self.conn.prepare(
+            "SELECT id, trigger, created_at FROM commitments
+             WHERE role = ?1 AND repeat = 1 AND state = 'open' ORDER BY id",
+        )?;
+        let commitments: Vec<(i64, String, i64)> = statement
+            .query_map([role], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut fires = self.conn.prepare(
+            "SELECT id, at FROM posts
+             WHERE kind = 'due' AND addressee = ?1 AND at >= ?2 AND body LIKE ?3
+             ORDER BY id",
+        )?;
+        // The activations that took the fire at `at` on post `post`: those on
+        // its own subject (a match of a repeating trigger), else the first
+        // activation of the commitment's subject that had not yet started
+        // when it fired; each with its restarts.
+        let mut taken = self.conn.prepare(&format!(
+            "WITH RECURSIVE taken(id) AS (
+                 SELECT id FROM activations
+                 WHERE role = ?1 AND subject_kind = 'due' AND subject_id = 'F-' || ?2
+                 UNION
+                 SELECT MIN(id) FROM activations
+                 WHERE role = ?1 AND subject_kind = 'due' AND subject_id = ?3
+                   AND retry_of IS NULL AND COALESCE(started_at, queued_at) >= ?4
+                 UNION
+                 SELECT a.id FROM activations a JOIN taken t ON a.retry_of = t.id)
+             SELECT a.id, a.state IN ('queued', 'running'), {WROTE}, {TOKENS}
+             FROM activations a WHERE a.id IN (SELECT id FROM taken)"
         ))?;
-        let rows = statement.query_map(params![role, period.since.0], |row| {
-            let (id, trigger, created): (i64, String, i64) =
-                (row.get(0)?, row.get(1)?, row.get(2)?);
-            let (fires, tokens, idle): (i64, i64, i64) = (row.get(3)?, row.get(4)?, row.get(5)?);
-            Ok(format!(
-                "- C-{id} {trigger}, added {}: {fires} fires, {tokens} tokens, {idle} with no write\n",
-                when(Timestamp(created))
-            ))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut lines = Vec::new();
+        for (id, trigger, created) in commitments {
+            let posts: Vec<(i64, i64)> = fires
+                .query_map(params![role, period.since.0, format!("C-{id}: %")], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            let mut idle = 0_i64;
+            let mut seen: BTreeMap<i64, i64> = BTreeMap::new();
+            for (post, at) in &posts {
+                let attempts: Vec<(i64, bool, bool, i64)> = taken
+                    .query_map(params![role, post, id.to_string(), at], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                let live = attempts.iter().any(|attempt| attempt.1);
+                let wrote = attempts.iter().any(|attempt| attempt.2);
+                if !attempts.is_empty() && !live && !wrote {
+                    idle += 1;
+                }
+                for (activation, _, _, tokens) in attempts {
+                    seen.insert(activation, tokens);
+                }
+            }
+            let tokens: i64 = seen.values().sum();
+            lines.push((
+                idle,
+                id,
+                format!(
+                    "- C-{id} {trigger}, added {}: {} fires, {tokens} tokens, {idle} with no write\n",
+                    when(Timestamp(created)),
+                    posts.len()
+                ),
+            ));
+        }
+        lines.sort_by_key(|(idle, id, _)| (std::cmp::Reverse(*idle), *id));
+        Ok(lines.into_iter().map(|(_, _, line)| line).collect())
     }
 
-    /// `role`'s commitments added, fired or closed in the period: fired
-    /// but not done first, then newest first.
+    /// `role`'s commitments added, fired or closed in the period, repeating
+    /// ones too, and every one fired and not done whenever it fired: those
+    /// first, then newest first.
     pub fn improve_commitments(
         &self,
         role: &str,
         period: &ImprovePeriod,
     ) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, state, trigger, text, created_at, fired_at, closed_at, closed_by
+            "SELECT id, state, trigger, text, created_at, fired_at, closed_at, closed_by, repeat
              FROM commitments
-             WHERE role = ?1 AND repeat = 0
-               AND (created_at >= ?2 OR fired_at >= ?2 OR closed_at >= ?2)
+             WHERE role = ?1
+               AND (state = 'fired' OR created_at >= ?2 OR fired_at >= ?2 OR closed_at >= ?2)
              ORDER BY state = 'fired' DESC,
                       MAX(created_at, COALESCE(fired_at, 0), COALESCE(closed_at, 0)) DESC, id DESC",
         )?;
@@ -532,9 +584,11 @@ impl Store {
             let created: i64 = row.get(4)?;
             let (fired, closed): (Option<i64>, Option<i64>) = (row.get(5)?, row.get(6)?);
             let by: Option<String> = row.get(7)?;
+            let repeat: bool = row.get(8)?;
             let mut times = format!("added {}", when(Timestamp(created)));
             if let Some(fired) = fired {
-                times += &format!(", fired {}", when(Timestamp(fired)));
+                let word = if repeat { "last fired" } else { "fired" };
+                times += &format!(", {word} {}", when(Timestamp(fired)));
             }
             if let Some(closed) = closed {
                 times += &format!(
@@ -547,8 +601,9 @@ impl Store {
                 "fired" => "fired, not done",
                 state => state,
             };
+            let repeat = if repeat { "repeating " } else { "" };
             Ok(format!(
-                "- C-{id} {state} {trigger} ({times}): {}\n",
+                "- C-{id} {repeat}{state} {trigger} ({times}): {}\n",
                 one_line(&text)
             ))
         })?;
@@ -811,7 +866,7 @@ mod tests {
 
     use super::*;
     use crate::ports::clock::fake::FakeClock;
-    use crate::store::testing::ticket;
+    use crate::store::testing::{execute, ticket};
     use crate::store::{Activating, ParkRouting};
 
     const ROLE: &str = "flywheel";
@@ -1138,29 +1193,298 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_repeating_commitment_counts_its_fires_tokens_and_fires_that_wrote_nothing() {
-        let (store, _) = store(24);
-        let now = 10 * DAY_MS;
+    /// A raw `improve` activation of `ROLE`, queued, started and ended at the
+    /// given times.
+    fn improve_run(store: &Store, (queued, started, ended): (i64, i64, i64), reason: &str) -> i64 {
         store
             .conn
-            .execute(
-                "INSERT INTO commitments (role, trigger, text, state, created_at, created_by,
-                     repeat)
-                 VALUES (?1, 'every:1h', 'check CI', 'open', 0, ?1, 1)",
-                [ROLE],
+            .query_row(
+                "INSERT INTO activations (role, subject_kind, state, end_reason, queued_at,
+                     started_at, ended_at, tokens)
+                 VALUES (?1, 'improve', 'ended', ?2, ?3, ?4, ?5, 0) RETURNING id",
+                params![ROLE, reason, queued, started, ended],
+                |row| row.get(0),
             )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_run_queued_before_a_due_time_and_started_after_it_is_not_missed() {
+        let (store, clock) = store(24);
+        activation(&store, "post:1", (10 * DAY_MS, 10 * DAY_MS), "settled");
+        // Queued at 23:59 on day 10, started and ended after midnight.
+        improve_run(
+            &store,
+            (11 * DAY_MS - 1000, 11 * DAY_MS + 500, 11 * DAY_MS + 900),
+            "settled",
+        );
+        clock.step(Timestamp(11 * DAY_MS + 1000));
+        assert!(store.queue_due_improve().unwrap().is_empty());
+        // One that started before the due time is missed.
+        clock.step(Timestamp(12 * DAY_MS + 1000));
+        assert_eq!(store.queue_due_improve().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn tokens_sum_the_four_usage_fields_not_the_runners_total() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        execute(
+            &store,
+            "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason,
+                 queued_at, started_at, ended_at, tokens, tokens_in, tokens_out, cache_read,
+                 cache_write)
+             VALUES (?1, 'post', '1', 'ended', 'settled', ?2, ?2, ?2, 100, 50, 50, 10000, 500)",
+            params![ROLE, now - 1000],
+        );
+        let period = store.improve_period(ROLE).unwrap();
+        assert_eq!(
+            store.improve_activations(ROLE, &period).unwrap(),
+            vec!["- A-1 post:1 - settled 10600\n".to_string()]
+        );
+        assert!(
+            store
+                .improve_cost(ROLE, &period)
+                .unwrap()
+                .contains("- post settled: 1, 10600\n")
+        );
+    }
+
+    fn fire(store: &Store, at: i64) -> i64 {
+        post(
+            store,
+            ("yardd", ROLE, "due"),
+            at,
+            "C-1: check CI\ntrigger: every:1h\n",
+        )
+    }
+
+    #[test]
+    fn a_repeating_commitment_counts_fires_not_activations_and_every_kind_of_write() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        execute(
+            &store,
+            "INSERT INTO commitments (role, trigger, text, state, created_at, created_by, repeat)
+             VALUES (?1, 'every:1h', 'check CI', 'open', 0, ?1, 1)",
+            [ROLE],
+        );
+        let evidence = post(&store, (ROLE, "owner", "note"), now - 9000, "CI is red");
+        // Five fires. The first activation took the first fire and wrote a
+        // lesson; the second took the next three, folded, and wrote nothing;
+        // the third failed with nothing written, and its restart recorded a
+        // miss.
+        activation(&store, "post:9", (now - 5000, now - 4900), "settled");
+        for at in [3000, 2000, 1500, 1000, 350] {
+            fire(&store, now - at);
+        }
+        let first = activation(&store, "due:1", (now - 2900, now - 2800), "settled");
+        activation(&store, "due:1", (now - 500, now - 400), "settled");
+        let third = activation(&store, "due:1", (now - 300, now - 250), "failed");
+        let restart = activation(&store, "due:1", (now - 200, now - 100), "settled");
+        execute(
+            &store,
+            "UPDATE activations SET retry_of = ?1 WHERE id = ?2",
+            [third, restart],
+        );
+        let store = store.with_activation(first, ROLE);
+        let new = crate::store::NewLesson {
+            role: ROLE.to_string(),
+            kind: crate::store::LessonKind::Fact,
+            scopes: vec!["always".to_string()],
+            evidence: format!("P-{evidence}"),
+            text: "CI is red on Mondays".to_string(),
+            replaces: None,
+        };
+        store.add_lesson(&new, 8000).unwrap();
+        let store = store.with_activation(restart, ROLE);
+        store
+            .add_miss(evidence, "context", ROLE, "missed the note")
             .unwrap();
-        let wrote = activation(&store, "due:1", (now - 300, now - 200), "settled");
-        activation(&store, "due:1", (now - 100, now - 50), "settled");
-        let note = post(&store, (ROLE, "owner", "note"), now - 250, "CI is red");
-        set(&store, note, "activation", wrote.into());
         let period = store.improve_period(ROLE).unwrap();
         let repeating = store.improve_repeating(ROLE, &period).unwrap();
         assert_eq!(repeating.len(), 1);
         assert!(
-            repeating[0].ends_with(": 2 fires, 200 tokens, 1 with no write\n"),
+            repeating[0].ends_with(": 5 fires, 400 tokens, 3 with no write\n"),
             "{repeating:?}"
         );
+    }
+
+    #[test]
+    fn writes_other_than_posts_record_the_activation_that_made_them() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        let a = activation(&store, "improve", (now - 100, now - 50), "settled");
+        let evidence = post(&store, (ROLE, "owner", "note"), now - 200, "x");
+        let store = store.with_activation(a, ROLE);
+        let lesson = |text: &str| crate::store::NewLesson {
+            role: ROLE.to_string(),
+            kind: crate::store::LessonKind::Fact,
+            scopes: vec!["always".to_string()],
+            evidence: format!("P-{evidence}"),
+            text: text.to_string(),
+            replaces: None,
+        };
+        let added = store.add_lesson(&lesson("one"), 8000).unwrap().id;
+        let retired = store.add_lesson(&lesson("two"), 8000).unwrap().id;
+        store
+            .retire_lesson(retired, "stale", Some(&format!("A-{a}")))
+            .unwrap();
+        let open = store
+            .add_commitment(ROLE, "post:note", "answer it", 30)
+            .unwrap()
+            .id;
+        store
+            .close_commitment(open, crate::store::CommitmentState::Dropped, Some("moot"))
+            .unwrap();
+        let miss = store.add_miss(evidence, "context", ROLE, "why").unwrap().id;
+        let one = |sql: &str, id: i64| -> Option<i64> {
+            store.conn.query_row(sql, [id], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(
+            one("SELECT activation FROM lessons WHERE id = ?1", added),
+            Some(a)
+        );
+        assert_eq!(
+            one(
+                "SELECT retired_activation FROM lessons WHERE id = ?1",
+                retired
+            ),
+            Some(a)
+        );
+        assert_eq!(
+            one("SELECT activation FROM commitments WHERE id = ?1", open),
+            Some(a)
+        );
+        assert_eq!(
+            one(
+                "SELECT closed_activation FROM commitments WHERE id = ?1",
+                open
+            ),
+            Some(a)
+        );
+        assert_eq!(
+            one("SELECT activation FROM misses WHERE id = ?1", miss),
+            Some(a)
+        );
+    }
+
+    #[test]
+    fn commitment_history_keeps_old_fired_ones_and_repeating_ones_dropped_in_the_period() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        activation(
+            &store,
+            "post:1",
+            (now - 2 * DAY_MS, now - 2 * DAY_MS),
+            "settled",
+        );
+        let add = |trigger: &str,
+                   state: &str,
+                   repeat: i64,
+                   at: i64,
+                   fired: Option<i64>,
+                   closed: Option<i64>| {
+            execute(
+                &store,
+                "INSERT INTO commitments (role, trigger, text, state, created_at, created_by,
+                     repeat, fired_at, closed_at, closed_by)
+                 VALUES (?1, ?2, 'text', ?3, ?4, ?1, ?5, ?6, ?7, ?1)",
+                params![ROLE, trigger, state, at, repeat, fired, closed],
+            );
+        };
+        // Added and fired days before the period, still not done.
+        add(
+            "post:note",
+            "fired",
+            0,
+            now - 6 * DAY_MS,
+            Some(now - 6 * DAY_MS),
+            None,
+        );
+        // A newer change.
+        add("post:note", "open", 0, now - 1000, None, None);
+        // A repeating commitment added earlier, dropped in the period.
+        add(
+            "every:1h",
+            "dropped",
+            1,
+            now - 6 * DAY_MS,
+            Some(now - 5000),
+            Some(now - 4000),
+        );
+        // Closed before the period: absent.
+        add(
+            "post:note",
+            "done",
+            0,
+            now - 6 * DAY_MS,
+            None,
+            Some(now - 5 * DAY_MS),
+        );
+        let period = store.improve_period(ROLE).unwrap();
+        let entries = store.improve_commitments(ROLE, &period).unwrap();
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        assert!(
+            entries[0].starts_with("- C-1 fired, not done"),
+            "{entries:?}"
+        );
+        assert!(entries[1].starts_with("- C-2 open"), "{entries:?}");
+        assert!(
+            entries[2].starts_with("- C-3 repeating dropped every:1h"),
+            "{entries:?}"
+        );
+    }
+
+    #[test]
+    fn a_retry_reads_the_restarts_final_text_too() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        let dir = std::env::temp_dir().join(format!("yard-improve-retries-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (dir.join("first.log"), dir.join("second.log"));
+        std::fs::write(&first, "the first ran out of time").unwrap();
+        std::fs::write(&second, "the restart finished the job").unwrap();
+        let a = activation(&store, "post:1", (now - 300, now - 200), "unsettled");
+        let r = activation(&store, "post:1", (now - 100, now - 50), "settled");
+        execute(
+            &store,
+            "UPDATE activations SET log = ?3, retry_of = CASE id WHEN ?2 THEN ?1 END
+             WHERE id IN (?1, ?2)",
+            params![a, r, first.to_str().unwrap()],
+        );
+        execute(
+            &store,
+            "UPDATE activations SET log = ?2 WHERE id = ?1",
+            params![r, second.to_str().unwrap()],
+        );
+        let period = store.improve_period(ROLE).unwrap();
+        let retries = store.improve_retries(ROLE, &period).unwrap();
+        assert_eq!(retries.len(), 1, "{retries:?}");
+        assert!(retries[0].contains(&format!("A-{a} final: the first ran out of time")));
+        assert!(retries[0].contains(&format!("A-{r} final: the restart finished the job")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_group_keeps_every_activation_id() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        let ids: Vec<i64> = (0..12)
+            .map(|_| activation(&store, "post:1", (now - 100, now - 50), "settled"))
+            .collect();
+        for id in &ids {
+            store.record_refusal(*id, "close", "refused").unwrap();
+        }
+        let period = store.improve_period(ROLE).unwrap();
+        let [group] = store
+            .improve_refusals(ROLE, &period)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        for id in &ids {
+            assert!(group.contains(&format!("A-{id}")), "{group}");
+        }
+        assert!(!group.contains("more"), "{group}");
     }
 }

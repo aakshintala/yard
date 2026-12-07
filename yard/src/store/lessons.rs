@@ -532,15 +532,17 @@ impl Store {
         };
         let size = always(self)?;
         let id: i64 = self.conn.query_row(
-            "INSERT INTO lessons (role, kind, text, evidence, created_at, created_by, replaces)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?1, ?6) RETURNING id",
+            "INSERT INTO lessons (role, kind, text, evidence, created_at, created_by, replaces,
+                 activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?1, ?6, ?7) RETURNING id",
             params![
                 new.role,
                 text(&new.kind)?,
                 new.text,
                 new.evidence,
                 self.now().0,
-                replaced.map(|old| old.id)
+                replaced.map(|old| old.id),
+                self.activation_of(&new.role)
             ],
             |row| row.get(0),
         )?;
@@ -574,9 +576,15 @@ impl Store {
     fn retire(&self, old: &Lesson, why: &str, evidence: Option<&str>) -> Result<(), StoreError> {
         let changed = self.conn.execute(
             "UPDATE lessons SET retired_at = ?2, retired_by = role, retired_why = ?3,
-                 retired_evidence = ?4
+                 retired_evidence = ?4, retired_activation = ?5
              WHERE id = ?1 AND retired_at IS NULL",
-            params![old.id, self.now().0, why, evidence],
+            params![
+                old.id,
+                self.now().0,
+                why,
+                evidence,
+                self.activation_of(&old.role)
+            ],
         )?;
         match changed {
             1 => Ok(()),

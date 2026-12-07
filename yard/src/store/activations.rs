@@ -1085,10 +1085,14 @@ impl Store {
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).
         // A self-improvement run settles by posting its report, the next
-        // run's input (section 4); a clean exit with none is `unsettled`.
+        // run's input (section 4); a clean exit with none is `unsettled`, and
+        // any other exit is `failed`, whatever it posted first: a failed run
+        // is not the last run (D-173-1, 5).
         if subject.kind == SubjectKind::Improve {
-            let reported = succeeded && self.improve_reported(row.id)?;
-            return Ok(match reported {
+            if !succeeded {
+                return Ok(EndReason::Failed);
+            }
+            return Ok(match self.improve_reported(row.id)? {
                 true => EndReason::Settled,
                 false => EndReason::Unsettled,
             });

@@ -69,6 +69,20 @@ enum Rendered {
     Fixed(String),
 }
 
+/// The last report as one item, so it is kept whole or left out with the
+/// line that names the command that prints it.
+fn report_item(period: &ImprovePeriod) -> String {
+    match &period.report {
+        Some(post) => format!(
+            "P-{}, {}:\n{}\n",
+            post.id,
+            crate::brief::when(post.at),
+            post.body.trim_end()
+        ),
+        None => format!("{NO_REPORT}\n"),
+    }
+}
+
 fn rendered(
     store: &Store,
     role: &str,
@@ -88,15 +102,9 @@ fn rendered(
         "reach" => Rendered::Items(store.improve_reach(role, period)?),
         "lessons" => Rendered::Items(store.improve_lessons(role, period)?),
         "cost" => Rendered::Fixed(store.improve_cost(role, period)?),
-        _ => Rendered::Fixed(match &period.report {
-            Some(post) => format!(
-                "P-{}, {}:\n{}",
-                post.id,
-                crate::brief::when(post.at),
-                post.body
-            ),
-            None => NO_REPORT.to_string(),
-        }),
+        "report" => Rendered::Items(vec![report_item(period)]),
+        // The preamble and the charter are fixed texts, not inputs.
+        _ => Rendered::Fixed(String::new()),
     })
 }
 
@@ -185,9 +193,10 @@ pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, Stri
 }
 
 /// Why an `improve` activation of `role` may not run `command`, if it may
-/// not (section 4): it reads, writes its own lessons, files tickets, keeps
-/// its commitments, marks misses on its own posts, opens a topic to
-/// `owner` and posts its report to itself, and nothing else.
+/// not (section 4): it reads, writes its own lessons (a retire only with
+/// evidence), files tickets, keeps its commitments, marks misses on its own
+/// posts, opens a topic to `owner` and posts its report to itself, and
+/// nothing else.
 pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
     let allowed = match command {
         Command::Events { .. }
@@ -203,7 +212,9 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
                 LessonCommand::List { .. }
                 | LessonCommand::Add { .. }
                 | LessonCommand::Rescope { .. }
-                | LessonCommand::Retire { .. },
+                | LessonCommand::Retire {
+                    evidence: Some(_), ..
+                },
         }
         | Command::Commitment {
             command:
@@ -239,7 +250,9 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
             let to = to.as_deref().unwrap_or_default();
             let only_owner = |names: &[String]| names.iter().all(|name| name == OWNER);
             let report = *kind == PostKind::Report && to == role;
-            let to_owner = to == OWNER && *kind != PostKind::Decision;
+            // A topic opened to `owner` is a question or a note; any other
+            // kind to owner is a standalone post.
+            let to_owner = to == OWNER && matches!(kind, PostKind::Question | PostKind::Note);
             if (report || to_owner) && only_owner(tags) && only_owner(cc) {
                 return None;
             }
@@ -292,6 +305,78 @@ mod tests {
         ] {
             assert!(text.contains(needed), "{needed}");
         }
+    }
+
+    fn refused(args: &[&str]) -> Option<String> {
+        use clap::Parser;
+        let (store, _) = crate::store::testing::store();
+        let args = ["yard", "--config", "unused.toml"]
+            .into_iter()
+            .chain(args.iter().copied());
+        let cli = crate::cli::Cli::try_parse_from(args).unwrap();
+        refusal(&store, ROLE, &cli.command)
+    }
+
+    #[test]
+    fn a_standalone_post_to_owner_and_a_retire_without_evidence_are_refused() {
+        let to_owner = |kind: &str| {
+            refused(&[
+                "post", "--from", ROLE, "--to", "owner", "--kind", kind, "--text", "x",
+            ])
+        };
+        // A topic opened to owner is a question or a note.
+        assert_eq!(to_owner("note"), None);
+        assert_eq!(to_owner("question"), None);
+        for kind in ["report", "alert", "decision", "answer"] {
+            assert!(to_owner(kind).is_some(), "{kind} to owner is standalone");
+        }
+        // The report to itself is allowed.
+        assert_eq!(
+            refused(&[
+                "post", "--from", ROLE, "--to", ROLE, "--kind", "report", "--text", "x"
+            ]),
+            None
+        );
+        let retire = |extra: &[&str]| {
+            let mut args = vec!["lesson", "retire", "1", "--why", "stale"];
+            args.extend(extra);
+            refused(&args)
+        };
+        assert!(retire(&[]).is_some());
+        assert_eq!(retire(&["--evidence", "A-1"]), None);
+    }
+
+    #[test]
+    fn a_report_longer_than_its_budget_is_left_out_with_the_recovery_line() {
+        let (store, clock) = crate::store::testing::store();
+        let now = 10 * DAY_MS;
+        clock.step(Timestamp(now));
+        execute(
+            &store,
+            "INSERT INTO activations (role, subject_kind, state, end_reason, queued_at,
+                 started_at, ended_at, tokens)
+             VALUES (?1, 'improve', 'ended', 'settled', ?2, ?2, ?2, 0)",
+            params![ROLE, now - 1000],
+        );
+        let body = "r".repeat(4000);
+        execute(
+            &store,
+            "INSERT INTO posts (at, sender, addressee, kind, body, activation)
+             VALUES (?1, ?2, ?2, 'report', ?3, ?4)",
+            params![now - 900, ROLE, body, 1],
+        );
+        let brief = build(&store, ROLE, &Role::default(), &preamble(), "# Flywheel\n").unwrap();
+        let part = brief.parts.last().unwrap();
+        assert!(part.text.len() <= 4000, "{}", part.text.len());
+        assert!(
+            part.text.contains(&left_out(1, ROLE, "report")),
+            "{}",
+            part.text
+        );
+        assert!(!part.text.contains("rrrr"), "{}", part.text);
+        // The recovery command prints the report whole.
+        let whole = input_text(&store, ROLE, "report").unwrap();
+        assert!(whole.contains(&body), "{}", whole.len());
     }
 
     #[test]

@@ -832,6 +832,38 @@ mod tests {
         assert_eq!(h.row(next).end_reason, Some(EndReason::Settled));
     }
 
+    /// A run that posts its report and then fails is `failed`, and so is
+    /// not the last run: the next period does not start after it.
+    #[test]
+    fn an_improve_run_that_reports_and_then_fails_ends_failed() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.tick();
+        h.tick();
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.clock.advance(DAY);
+        let [run] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(run).subject, "improve");
+        let report = NewPost {
+            sender: ROLE.to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Report,
+            ticket: None,
+            reply_to: None,
+            body: "Half done.".to_string(),
+        };
+        let id = h.store.new_post(&report).unwrap().id;
+        crate::store::testing::execute(
+            &h.store,
+            "UPDATE posts SET activation = ?1 WHERE id = ?2",
+            [run, id],
+        );
+        h.tick();
+        assert_eq!(h.row(run).end_reason, Some(EndReason::Failed));
+        assert!(h.store.improve_period(ROLE).unwrap().report.is_none());
+    }
+
     #[test]
     fn a_park_starts_one_activation_and_a_reply_in_its_topic_starts_no_second() {
         let h = harness("");
