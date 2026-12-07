@@ -5679,7 +5679,7 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
         let state = JobState::Succeeded;
         world
             .store
-            .finish_job(job.id, state, &empty_report(&world), None)
+            .finish_job(job.id, state, &empty_report(world), None)
             .unwrap();
     }
     for event in [
