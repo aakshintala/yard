@@ -335,7 +335,7 @@ impl Console {
     pub(super) fn admit(&self, request: &super::Request<'_>) -> Result<Admitted, Refusal> {
         let webauthn = self
             .webauthn()
-            .ok_or_else(|| sign_in("the console has no passkey set up, so it takes no writes"))?;
+            .ok_or_else(|| sign_in("Yard has no passkey set up, so it takes no writes"))?;
         let store = self.store()?;
         let session_hash = request.session.map(|value| sha256_hex(value.as_bytes()));
         let session = match &session_hash {
@@ -482,7 +482,7 @@ impl Console {
         let Some(webauthn) = self.webauthn() else {
             return Refusal::new(
                 404,
-                "the console has no passkey set up: [console] rp_id and origin are not set",
+                "Yard has no passkey set up: [console] rp_id and origin are not set",
             )
             .answer();
         };

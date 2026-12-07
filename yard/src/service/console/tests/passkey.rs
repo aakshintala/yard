@@ -293,6 +293,17 @@ fn the_owner_enrols_a_passkey_with_a_code_and_its_public_key_is_stored() {
     assert_eq!(body(&get(world.addr, "/enrol.js")), ENROL_JS);
 }
 
+/// The passkey prompt names the app as everywhere else: "Yard"
+/// (console-cards.md, The name).
+#[test]
+fn the_passkey_prompt_names_the_relying_party_yard() {
+    let world = world_with_signed_writes("rp-name", true);
+    code(&world, "named", "phone");
+    let options = post(world.addr, "/auth/enrol/options", &json!({"code": "named"}));
+    assert_eq!(status(&options), "200", "{options}");
+    assert_eq!(json_body(&options)["publicKey"]["rp"]["name"], "Yard");
+}
+
 #[test]
 fn a_code_enrols_once_and_not_when_wrong_or_expired() {
     let (world, _phone) = enrolled("codes");
@@ -849,6 +860,17 @@ fn a_console_with_no_relying_party_takes_no_writes_and_enrols_nothing() {
     code(&world, "code", "phone");
     let answer = post(world.addr, "/auth/enrol/options", &json!({"code": "code"}));
     assert_eq!(status(&answer), "404", "{answer}");
+    // The enrol page shows this error as it is: it names the app Yard, and
+    // "console" only as the config section to set (console-cards.md, The name).
+    let error = json_body(&answer)["error"].as_str().unwrap().to_string();
+    assert!(error.starts_with("Yard has no passkey set up"), "{error}");
+    assert!(
+        !error.replace("[console]", "").contains("console"),
+        "{error}"
+    );
+    let write = request(world.addr, None, "POST", TEST_WRITE, "{}", None);
+    let error = json_body(&write)["detail"].as_str().unwrap().to_string();
+    assert!(error.starts_with("Yard has no passkey set up"), "{error}");
     let answer = post(world.addr, "/auth/login/options", &json!({}));
     assert_eq!(status(&answer), "404", "{answer}");
 }

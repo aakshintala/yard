@@ -574,6 +574,48 @@ test("Needs you: rows that need the owner first, then yours, then Muted at the f
   assert.equal(page.document.title, "(3) Yard");
 });
 
+/* The app is called Yard wherever a name is shown, and no screen calls it the console (console-cards.md, The name). */
+test("the header, the tab and the home-screen name read Yard, and no screen calls the app the console", async () => {
+  for (const hash of ["#needs", "#needs/topic/10", "#system", "#w/flaky-tests"]) {
+    const page = await at(hash);
+    assert.match(page.el("#nav").innerHTML, /^<h1>Yard<\/h1>/);
+    assert.match(page.document.title, /^(\(\d+\) )?Yard$/);
+    // The thread column holds the roles' own posts, which may speak of the console; the scan of the scripts below covers its frame.
+    for (const sel of ["#nav", "#list"]) assert.doesNotMatch(page.el(sel).innerHTML, /console/i, `${hash} ${sel}`);
+  }
+  for (const file of ["index.html", "enrol.html"]) {
+    const html = fs.readFileSync(path.join(__dirname, file), "utf8");
+    assert.match(html, /<meta name="apple-mobile-web-app-title" content="Yard">/, file);
+    assert.match(html, /<title>Yard(: [^<]+)?<\/title>/, file);
+    assert.doesNotMatch(html.replace(/<!--[\s\S]*?-->/g, ""), /console/i, file);
+  }
+  // Text the scripts put on screen: every string literal, double, single or backtick quoted, read in one pass with the
+  // comments so a quote in a comment or a "//" in a string does not throw it off.
+  const literals = src => (src.match(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) || []).filter(t => !t.startsWith("/"));
+  assert.deepEqual(literals(`// it's "x"\nf('open the console', "a//b", \`c\`) /* 'd' */`), ["'open the console'", '"a//b"', "`c`"]);
+  for (const file of ["app.js", "enrol.js", "origin.js"]) {
+    const strings = literals(fs.readFileSync(path.join(__dirname, file), "utf8"));
+    assert.ok(strings.length > 10 || file !== "app.js", file);
+    for (const lit of strings) assert.doesNotMatch(lit, /\bconsole\b/i, `${file}: ${lit}`);
+  }
+});
+
+/* The enrol page shows yardd's error as it is, so the name in that error is what the owner reads. */
+test("the enrol page shows yardd's refusal as sent, which names the app Yard", async () => {
+  const enrolSrc = fs.readFileSync(path.join(__dirname, "enrol.js"), "utf8");
+  const els = {}, el = sel => els[sel] || (els[sel] = { textContent: "", value: "abc", disabled: false, reset() {}, addEventListener(n, f) { this[n] = f; } });
+  const error = "Yard has no passkey set up: [console] rp_id and origin are not set";
+  const ctx = vm.createContext({
+    document: { querySelector: el }, JSON, Promise, Error,
+    window: { PublicKeyCredential: {} }, PublicKeyCredential: { parseCreationOptionsFromJSON: () => ({}) },
+    fetch: async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error }) })
+  });
+  vm.runInContext(enrolSrc, ctx);
+  await el("#enrol").submit({ preventDefault() {} });
+  assert.equal(el("#status").textContent, `Not registered: ${error}`);
+  assert.doesNotMatch(el("#status").textContent.replace("[console]", ""), /console/i);
+});
+
 test("a row is unread when yardd says so; opening a thread clears its own", async () => {
   const page = await at("#needs");
   page.run(`data[listSource()].topics.find(t => t.id === 70).unread = true; render()`);
@@ -1617,7 +1659,7 @@ test("the origin notice shows only on a loopback page whose origin is another ho
   assert.equal(where("https://box.tail.ts.net/", "https://box.tail.ts.net"), null);
   await tick();
   assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /Passkeys work only at the console's own address/);
+  assert.match(notice.textContent, /Passkeys work only at Yard's own address/);
   assert.equal(notice.children[0].href, "https://box.tail.ts.net/");
   assert.equal(notice.children[0].textContent, "https://box.tail.ts.net");
 });

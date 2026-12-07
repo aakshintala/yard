@@ -175,7 +175,7 @@ async function postJSON(path, body) {
   return [r, await r.json().catch(() => ({}))];
 }
 async function passkey(publicKey) {
-  if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
+  if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open Yard over https");
   return (await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(publicKey) })).toJSON();
 }
 /* Passkeys work only at the console's own address. On a loopback page whose origin is another host, say so in
@@ -184,9 +184,9 @@ async function signIn() {
   const target = typeof originTarget === "undefined" ? null : await originTarget();
   if (target) {
     const s = $("#signin");
-    $("#signin-body").innerHTML = `Passkeys work only at the console's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in. Text you have not sent stays in this page: copy it first.`;
+    $("#signin-body").innerHTML = `Passkeys work only at Yard's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in. Text you have not sent stays in this page: copy it first.`;
     if (!s.open) s.showModal();
-    throw new Error("passkeys work only at the console's own address");
+    throw new Error("passkeys work only at Yard's own address");
   }
   let [r, j] = await postJSON("auth/login/options", {});
   if (!r.ok) throw new Error(why(j, r));
