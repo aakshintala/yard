@@ -254,10 +254,17 @@ fn whole_word(text: &str, word: &str) -> bool {
 /// What a lesson was learned from: a post, an event or a miss.
 fn parse_evidence(written: &str) -> Result<(&'static str, i64), StoreError> {
     let bad = || StoreError::BadEvidence(written.to_string());
-    let (table, id) = [("P-", "posts"), ("E-", "events"), ("M-", "misses")]
-        .iter()
-        .find_map(|(prefix, table)| Some((*table, written.strip_prefix(prefix)?)))
-        .ok_or_else(bad)?;
+    let (table, id) = [
+        ("P-", "posts"),
+        ("E-", "events"),
+        ("M-", "misses"),
+        ("A-", "activations"),
+        ("J-", "journal"),
+        ("R-", "refusals"),
+    ]
+    .iter()
+    .find_map(|(prefix, table)| Some((*table, written.strip_prefix(prefix)?)))
+    .ok_or_else(bad)?;
     let id = id
         .parse::<i64>()
         .ok()
@@ -579,6 +586,16 @@ impl Store {
 
     fn check_evidence(&self, evidence: &str) -> Result<(), StoreError> {
         let (table, id) = parse_evidence(evidence)?;
+        // The journal (roles.md section 10, ticket R14) is not built yet:
+        // no journal line exists to cite.
+        let built: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !built {
+            return Err(StoreError::NoEvidence(evidence.to_string()));
+        }
         let key = match table {
             "events" => "seq",
             _ => "id",

@@ -29,6 +29,8 @@ pub struct Activating {
     pub max_parallel: u32,
     pub max_minutes: u64,
     pub max_tokens_per_day: Option<u64>,
+    /// The self-improvement run's period in hours; 0 for none (section 4).
+    pub improve_every_hours: u64,
 }
 
 /// A `wake_on` trigger (section 3): a commitment trigger form, or one with
@@ -315,7 +317,7 @@ impl Store {
     /// event that came while it ran is not lost (section 5). Returns the new
     /// row's id. A `post` and a `topic` subject with one id are one subject:
     /// a topic's root is both. For the caller's transaction.
-    fn queue_activation(
+    pub(super) fn queue_activation(
         &self,
         role: &str,
         subject: Subject,
@@ -1082,7 +1084,16 @@ impl Store {
         let wake = subject.kind == SubjectKind::Due && subject.wake.is_some();
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).
-        if wake || subject.kind == SubjectKind::Improve {
+        // A self-improvement run settles by posting its report, the next
+        // run's input (section 4); a clean exit with none is `unsettled`.
+        if subject.kind == SubjectKind::Improve {
+            let reported = succeeded && self.improve_reported(row.id)?;
+            return Ok(match reported {
+                true => EndReason::Settled,
+                false => EndReason::Unsettled,
+            });
+        }
+        if wake {
             return Ok(match succeeded {
                 true => EndReason::Settled,
                 false => EndReason::Unsettled,

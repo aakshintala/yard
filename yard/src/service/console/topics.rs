@@ -1061,6 +1061,7 @@ mod tests {
                     max_parallel: 4,
                     max_minutes: 60,
                     max_tokens_per_day: None,
+                    improve_every_hours: 0,
                 },
             );
         }

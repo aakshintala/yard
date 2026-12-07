@@ -581,6 +581,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ActivationCommand,
     },
+    /// The self-improvement run's inputs.
+    Improve {
+        #[command(subcommand)]
+        command: ImproveCommand,
+    },
     /// Stop a ticket's running jobs, move a job to other tools, or show a
     /// job. yardd only.
     Job {
@@ -1522,13 +1527,28 @@ fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ImproveCommand {
+    /// Print one input of the role's self-improvement run for the current
+    /// period, whole, with no budget: what a "left out" line leaves out.
+    Inputs {
+        #[arg(long)]
+        role: String,
+        /// owner, misses, parks, retries, refusals, cost, activations,
+        /// repeating, commitments, cross, reach, lessons or report.
+        #[arg(long)]
+        input: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActivationCommand {
     /// Print the brief an activation of the role would get for the subject,
     /// starting nothing and recording nothing.
     Brief {
         #[arg(long)]
         role: String,
-        /// topic:<root>, post:<id>, park:<event seq> or due:<commitment>.
+        /// topic:<root>, post:<id>, park:<event seq>, due:<commitment> or improve.
         #[arg(long)]
         subject: String,
     },
@@ -1711,9 +1731,23 @@ fn activation_command(
         std::fs::read_to_string(path)
             .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))
     };
-    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = crate::store::Subject::parse(subject)?;
+    if subject.kind == crate::store::SubjectKind::Improve {
+        let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+        let brief = crate::improve::build(store, role, &settings, &preamble, &charter)
+            .map_err(CliError::Usage)?;
+        let text = brief.text();
+        let value = json!({
+            "brief": text,
+            "brief_bytes": text.len(),
+            "stable_bytes": brief.stable_bytes,
+            "lessons_applied": brief.lessons_applied,
+            "lessons_left_out": brief.lessons_left_out,
+        });
+        return Output::raw(value, text);
+    }
+    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &charter, &triage,
@@ -2590,6 +2624,12 @@ pub fn execute_store_on(
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
+        Command::Improve {
+            command: ImproveCommand::Inputs { role, input },
+        } => {
+            let text = crate::improve::input_text(store, role, input).map_err(CliError::Usage)?;
+            Output::raw(json!({ "role": role, "input": input, "text": text }), text)
+        }
         Command::Job {
             command: JobCommand::Stop { .. },
         } => Err(CliError::NeedsService("job stop")),
@@ -4886,10 +4926,19 @@ fn priority_text(ticket: &Ticket, effective: &Effective) -> String {
     text
 }
 
+/// `yard ticket list`: a line per ticket, with its labels when it has any,
+/// so a ticket a self-improvement run filed shows `improve`.
 fn tickets(tickets: Vec<Ticket>) -> Result<Output, CliError> {
     let text = tickets
         .iter()
-        .map(ticket_line)
+        .map(|ticket| match ticket.labels.is_empty() {
+            true => ticket_line(ticket),
+            false => format!(
+                "{}\tlabels: {}",
+                ticket_line(ticket),
+                ticket.labels.join(",")
+            ),
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Output::new(tickets, text)

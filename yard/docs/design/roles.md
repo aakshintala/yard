@@ -324,7 +324,7 @@ Table `lessons`:
 | `role` | Owning role |
 | `kind` | `command`, `quirk` or `fact` |
 | `text` | At most 400 bytes, one paragraph |
-| `evidence` | What it was learned from: a post (`P-<id>`), an event (`E-<seq>`) or a miss (`M-<id>`). Required; `add` checks that it exists |
+| `evidence` | What it was learned from: a post (`P-<id>`), an event (`E-<seq>`), a miss (`M-<id>`), an activation (`A-<id>`), a journal line (`J-<id>`) or a refusal (`R-<id>`). Required; `add` checks that it exists. A finding from a group of refusals cites one refusal of the group; a finding about cost cites an activation (D-173-1, 2) |
 | `created_at`, `created_by`, `activation` | When it was added (ms), actor, activation or NULL |
 | `last_applied_at`, `last_applied_activation` | The last time it was loaded into a brief, and that activation; NULL until then |
 | `replaces` | The lesson this one replaced, or NULL |
@@ -528,20 +528,24 @@ Commands:
 
 ## 4. The self-improvement run
 
-Every `improve_every_hours`, `yardd` starts one `improve` activation per moved role, all at the same tick, and then a stand-up of the roles (below). Its job is to make the role's next day cost less and go wrong less. It also keeps the cross-subject awareness a long session had: it is the one activation that sees all of the role's subjects at once.
+Every `improve_every_hours`, `yardd` starts one `improve` activation per moved role, all at the same tick, and then a stand-up of the roles (below).
+
+Timing is by the clock, with nothing stored (D-173-1, 5). A role's run is due at each hour since the epoch that its `improve_every_hours` divides; `0` turns it off. At start `yardd` runs a missed one: a role whose last `improve` activation was queued before its latest due time gets one, once. A role with no activation yet gets none. The run ends `settled` only when it posted its report; a clean exit with none is `unsettled`. Its job is to make the role's next day cost less and go wrong less. It also keeps the cross-subject awareness a long session had: it is the one activation that sees all of the role's subjects at once.
 
 A role handles 40 to 80 subjects a day (Evidence). The run cannot re-read them, and it does not try. `yardd` aggregates first, and the run reads what went wrong, what the owner said, and what it cost.
 
 ### Inputs
 
-For the period since the last run. Each input has a byte budget. Items are rendered whole in the stated order until the budget is reached; the rest are replaced by the line "<n> left out; `<command>`", where the command lists them all.
+For the period since the last run: from the start of the role's last `improve` activation that ended with a report, to now, at most 7 days. A failed or timed-out run does not count. With no such run the period starts at the role's first activation, at most 7 days back, and the last-report input is "No earlier report." (D-173-1, 5)
+
+Each input has a byte budget. Items are rendered whole in the stated order until the budget is reached; the rest are replaced by the line "<n> left out; `yard improve inputs --role <r> --input <name>`". That read command prints the named input whole for the current period, with no budget. `<n>` counts items as rendered: groups for refusals, pairs for the pair inputs, rows for the rest (D-173-1, 1).
 
 | Input | Order | Budget (bytes) |
 |---|---|---|
 | `briefs/improve.md`: what the run does and may write | Fixed | 6,000 |
 | The charter, so a proposed edit can quote it exactly | Fixed | `charter_max_bytes` |
 | The owner's words: every `note` and `answer` from `owner` to the role in the last 7 days, each cut at 1,000 bytes, those in the period marked new. A thing said twice shows as two entries | Newest first | 16,000 |
-| `misses` rows against the role's posts (section 9), with the post's first 300 bytes | Newest first | 8,000 |
+| `misses` rows against the role's posts (section 9), with the post's first 300 bytes, and its `spec_gap` misses; then the role's `--not-a-gap` rulings of the period, one line each (D-173-1, 4) | Misses newest first, then the rulings | 8,000 |
 | Parks routed to the role: ticket, reason, how each ended, and the activation that took it | Newest first | 8,000 |
 | Retries: each activation that ended `unsettled`, `timeout` or `failed`, its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
 | Refused `yard` commands on the role's subjects, grouped by error text, with a count and the activation ids | Largest count first | 8,000 |
@@ -550,12 +554,12 @@ For the period since the last run. Each input has a byte budget. Items are rende
 | Repeating commitments (section 2a): each with its id, trigger, when added, fires in the period, tokens of the activations those fires started, and how many of them made no write | Most no-write fires first | 2,000 |
 | Commitments added, fired, done, dropped, and fired but not done | Fired but not done first, then newest first | 6,000 |
 | Cross-subject: questions and alerts sent by or to the role; pairs of no-ticket decisions made by activations of the role whose run times overlapped (section 5); pairs of `repo` decisions by the role in the period that name the same `--doc` in the same repo | Overlapping pairs, then same-document pairs, then newest first | 14,000 |
-| Reach: the role's live `repo` decisions (section 2b), each with its document ticket's state; then pairs of the role's `ticket` decisions in the period, on different tickets, whose texts share a run of 8 or more words after lowercasing and dropping punctuation (section 5, "What the guard does not prevent") | `lapsed` first, then oldest first; then pairs, newest first | 4,000 |
+| Reach: the role's live `repo` decisions (section 2b), each with its document ticket's state; then pairs of the role's `ticket` decisions in the period, of both kinds (decision posts, and `decisions` rows written by `answer`, `settle` or an unpark's ruling; a pair may be one of each, D-173-1, 3), on different tickets, whose texts share a run of 8 or more words after lowercasing and dropping punctuation (section 5, "What the guard does not prevent") | `lapsed` first, then oldest first; then pairs, newest first | 4,000 |
 | Live lessons: scope, evidence, created, last applied, and how many activations in the period left each out | Most left out first, then oldest last applied first | 16,000 |
-| The role's journal lines of the period (section 10), so a line that recurs can become a lesson or a commitment | Newest first | 8,000 |
+| The role's journal lines of the period (section 10), so a line that recurs can become a lesson or a commitment. Added by whichever of R8 and R14 lands second; R8 landed first, so it is not built yet | Newest first | 8,000 |
 | The last run's report | Fixed | 4,000 |
 
-With the default `charter_max_bytes`, the budgets sum to 144,000 bytes with the authority file's 6,000 (section 1), within `improve_brief_max_bytes` 147,456. Config load checks the sum (section 1).
+With the default `charter_max_bytes`, the budgets sum to 144,000 bytes with the authority file's 6,000 (section 1), within `improve_brief_max_bytes` 147,456. Config load checks the sum (section 1). As built in R8, with neither the journal nor the authority file, they sum to 130,000; the error names each budget and the sum.
 
 `yardd` records each `yard` command it refuses from an activation in table `refusals` (`id`, `activation`, `command`, `error`, `at`), so the counts need no log reading.
 
@@ -565,7 +569,7 @@ It may write:
 
 | Write | Command | Rule |
 |---|---|---|
-| Lesson changes: add, rescope, retire | `yard lesson add`, `yard lesson rescope`, `yard lesson retire` | Each with `--evidence`: the post, event or miss that shows the need. From this run they are proposed, and take effect at the stand-up's close (below) |
+| Lesson changes: add, rescope, retire | `yard lesson add`, `yard lesson rescope`, `yard lesson retire` | Each with `--evidence`: the post, event, miss, activation, journal line or refusal that shows the need (section 2c). From this run they are proposed, and take effect at the stand-up's close (below) |
 | A ticket against yard or a tool, when the root cause is a defect | `yard ticket new` | `yardd` records the activation on the ticket and labels it `improve`, so the console and `yard ticket list` show it came from this run. A defect is not a lesson (section 2c) |
 | Commitments: add, drop, and close out ones fired and not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` | |
 | A miss on one of the role's own posts | `yard miss` | Recorded with the role as `by` (section 9) |
