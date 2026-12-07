@@ -1251,7 +1251,7 @@ Superseded in part by Amendment 2026-12-05 (6): a role may also set a picture, a
 |---|---|
 | `GET /api/nav` | `works[]` and `general` gain `unread` (threads with unread posts) and `last_at`; `direct[]` gains `unread`, `mark` and `activity`; a new `roles` map of role to `mark` `{glyph, colour}` |
 | `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by the id of the thread's root post, the order threads started (`at` is shown and never sorted on), oldest first within the page, paged by `before` |
-| `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes |
+| `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes; `work`, the slug of the root's piece of work or stream, or null, as `topics[].work` in the thread list, so a row names its channel (D-297-3) |
 | Reads | The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread with no row is unread; the migration seeds a row for each thread that exists at its newest post |
 | `yard role mark` | `--glyph`, `--colour`, `--list`; refused with the holder's name when the pair is taken |
 
@@ -1741,7 +1741,7 @@ Each row opens a screen of its own.
 | Group | Rows |
 |---|---|
 | This device and your others | One row per passkey: its label and when it was last used. "Add a device", the flow "Add another passkey" runs today. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
-| What you see | "Notifications": the sheet of Amendment (9). "Hidden channels": the list of Amendment (10), which also stays reachable where that amendment put it |
+| What you see | "Notifications": the sheet of Amendment (9). "Hidden channels": the list of Amendment (10), which also stays reachable where that amendment put it. "Your picture": the sheet of Amendment (6), which moves here from More (D-305-1) |
 | How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, the kinds and the script hosts. "Roles": each role, opening its sheet |
 | The record | "Answers recorded for you": the list System held, with "Not what I said". "Backups": the last one, the nightly one, and where they go |
 | Stopping things | "Restart a role", "Stop a lane", "Restart the workers", with the sheets they have today. The last two are drawn in red |
