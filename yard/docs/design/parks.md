@@ -299,7 +299,7 @@ Assisted (D-158-1). A merged ticket is assisted when, between its first `claim.d
 | Counts as a hand | Does not count |
 |---|---|
 | `parked`, `spend.stopped` (a stop) | `rounds.acknowledged` |
-| A decision post on the ticket by a role (`yard note`), which the next brief carries: a post, with no event | A decision post by `yardd`, or one whose reach is `repo` |
+| A decision post on the ticket by a role (`yard note`), or a decision recorded on it (`yard decide`), which the next brief carries: a post or a row, with no event | A decision post by `yardd`, or one whose reach is `repo` |
 | `unparked` (`yard unpark`, with or without a note or ruling) | `ticket.marked`, `ticket.not_harness`, `placement.moved` (a mark) |
 | `questions.answered` (`yard answer`) | `ticket.fixes_main`, `role.mark_changed` (labels) |
 | `findings.settled` (`yard settle`) | A priority, a block or unblock: these write no event on the ticket |

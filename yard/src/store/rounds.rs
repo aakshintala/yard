@@ -167,11 +167,14 @@ impl Store {
                 (Some(claim), Some(merge)) => (claim.at.0, merge.at.0),
                 _ => (0, i64::MAX),
             };
-            // `yard note` writes a decision post and no event, and the next
-            // brief carries it: a hand, as a ruling on the ticket is.
+            // `yard note` writes a decision post and `yard decide` a decision
+            // row, neither an event, and the next brief carries both
+            // (`conductor::drive::amendments`): a hand, as a ruling is.
             let noted: bool = self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE kind = 'decision' AND ticket = ?1
                      AND sender <> ?2 AND (reach IS NULL OR reach = 'ticket')
+                     AND at BETWEEN ?3 AND ?4)
+                 OR EXISTS (SELECT 1 FROM decisions WHERE ticket_id = ?1
                      AND at BETWEEN ?3 AND ?4)",
                 params![ticket, super::commitments::YARDD, from, to],
                 |row| row.get(0),
@@ -239,7 +242,7 @@ mod tests {
     use super::*;
     use crate::ports::job_runner::JobKind;
     use crate::store::testing::{store, ticket};
-    use crate::store::{Held, ReviewKind, WaitStat};
+    use crate::store::{DecisionKind, Held, ReviewKind, WaitStat};
     use crate::types::CommitSha;
     use crate::types::TicketId;
     use std::time::Duration;
@@ -472,6 +475,38 @@ mod tests {
         store
             .note(during, "flywheel", "use the cache", None)
             .unwrap();
+        clock.advance(step);
+        for id in [before, during] {
+            store.append_event(id, "merge.done", &json!({})).unwrap();
+        }
+        assert_eq!(store.unassisted(Timestamp(0)).unwrap(), (1, 2));
+    }
+
+    #[test]
+    fn a_decision_recorded_between_claim_and_merge_assists_one_before_the_claim_does_not() {
+        let (store, clock) = store();
+        let step = Duration::from_secs(1);
+        let before = ticket(&store, "before", &[]).id;
+        let during = ticket(&store, "during", &[]).id;
+        let decide = |id| {
+            store
+                .record_decision(
+                    id,
+                    DecisionKind::Role,
+                    "use the cache",
+                    None,
+                    Some("flywheel"),
+                    None,
+                )
+                .unwrap();
+        };
+        decide(before);
+        clock.advance(step);
+        for id in [before, during] {
+            store.append_event(id, "claim.done", &json!({})).unwrap();
+        }
+        clock.advance(step);
+        decide(during);
         clock.advance(step);
         for id in [before, during] {
             store.append_event(id, "merge.done", &json!({})).unwrap();
