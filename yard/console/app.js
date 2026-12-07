@@ -593,16 +593,85 @@ function render() {
 function renderPane() {
   const name = listSource(), d = data[name], col = $("#thread");
   const direct = state.view.startsWith("dm/"), posts = col.querySelector("#dm-posts");
+  const was = direct ? standBefore(`dm:${state.view}`) : null;
   if (d && direct && col.dataset.pane === state.view && posts) {   // a poll redraws the posts and the composer's parts, never the box
     const regions = [posts], key = focusKey(regions);
     posts.innerHTML = directPostsHtml(d);
     syncComposer();
     restoreFocus(key, regions);
+    standAfter(`dm:${state.view}`, dmSnap(d), was);
     return;
   }
   col.dataset.pane = d && direct ? state.view : ""; col.dataset.topic = "";
   col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : directHtml(d);
+  if (d && direct) standAfter(`dm:${state.view}`, dmSnap(d), was);
 }
+/* ---------- where the thread stands ----------
+   A thread, and a Direct page, opens at its newest post. While the newest post is in view a new one is scrolled to; when
+   the owner has scrolled up nothing moves, and "New messages" at the foot goes to the newest (Amendment 2026-12-05 (2)).
+   `stand.key` names what is on screen ("topic:<id>" or "dm:<view>"), `seen` the newest post id drawn in each thread on it,
+   `behind` whether a newer post arrived while the owner was scrolled up. A Direct page's posts are its threads, the newest
+   last; it pages by when a thread started, so a thread "Show older" brings in may hold a post newer than any shown. A post
+   arrived when a thread already seen holds a newer one, or a thread not seen before is on the newest page (it just started),
+   never because an older page was loaded. A snapshot maps a thread's id to { last, first }: its newest post id, and
+   whether it is on the newest page. */
+const stand = { key: null, seen: new Map(), behind: false };
+const topicSnap = t => new Map([[String(t.id), { last: Math.max(Number(t.last_id) || 0, ...t.posts.map(p => Number(p.id) || 0)), first: true }]]);
+const dmSnap = d => new Map([...dmOlder.topics.map(t => [t, false]), ...d.topics.map(t => [t, true])].map(([t, first]) => [String(t.id), { last: Number(t.last_id) || 0, first }]));
+const arrived = (seen, snap) => [...snap].some(([id, r]) => seen.has(id) ? r.last > seen.get(id).last : r.first);
+const standPosts = () => document.querySelector("#thread #posts, #thread #dm-posts");
+const canMeasure = () => typeof window.getComputedStyle === "function" && !!document.scrollingElement;
+/* The element that scrolls the posts: the posts box from 900px, the page under it. */
+function scrollBox(el) {
+  for (let e = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+    const s = window.getComputedStyle(e).overflowY;
+    if ((s === "auto" || s === "scroll") && e.scrollHeight > e.clientHeight) return e;
+  }
+  return document.scrollingElement;
+}
+/* True when the newest post's end shows between the box's top (below a sticky header) and the composer: a long post whose
+   top alone shows is not in view, so a reply that arrives while the owner reads it moves nothing. */
+function newestInView(posts) {
+  const items = posts.querySelectorAll('[id^="post-"], .trow'), last = items[items.length - 1];
+  if (!last) return true;
+  const box = scrollBox(posts), page = box === document.scrollingElement;
+  const r = last.getBoundingClientRect(), foot = document.querySelector("#thread .composer, #thread > .archbar"), head = document.querySelector("#thread > header");
+  let top = page ? 0 : box.getBoundingClientRect().top, bottom = page ? window.innerHeight : box.getBoundingClientRect().bottom;
+  if (page && head) top = Math.max(top, head.getBoundingClientRect().bottom);
+  if (foot) bottom = Math.min(bottom, foot.getBoundingClientRect().top);
+  return r.bottom > top + 1 && r.bottom <= bottom + 2;
+}
+function toNewest() {
+  const posts = standPosts();
+  if (posts && canMeasure()) { const box = scrollBox(posts); box.scrollTop = box.scrollHeight; }
+  stand.behind = false; syncNewButton();
+}
+function syncNewButton() { const b = document.querySelector("#thread [data-newest]"); if (b) b.hidden = !stand.behind; }
+const newButton = () => `<button type="button" class="newmsg" data-newest hidden>New messages</button>`;
+/* Before a redraw: whether the newest post is in view and where the box stands, when the same posts are on screen. */
+function standBefore(key) {
+  const posts = standPosts();
+  if (stand.key !== key || !posts || !canMeasure()) return null;
+  const box = scrollBox(posts);
+  return { inView: newestInView(posts), box, top: box.scrollTop };
+}
+/* After a redraw: a first drawing goes to the newest post; a newer post follows the owner or shows "New messages"; else
+   the box stays where it stood. Nothing is measured while the posts are not shown (the phone's thread before it covers the list). */
+function standAfter(key, snap, was) {
+  const posts = standPosts();
+  if (!posts || !canMeasure() || !posts.getClientRects().length) return;
+  if (stand.key !== key) { stand.key = key; stand.seen = snap; toNewest(); return; }
+  const newer = arrived(stand.seen, snap);
+  for (const [id, r] of snap) { const o = stand.seen.get(id); if (!o || r.last > o.last) stand.seen.set(id, r); }
+  if (newer && (!was || was.inView)) { toNewest(); return; }
+  if (newer) stand.behind = true;
+  if (was) scrollBox(posts).scrollTop = was.top;
+  syncNewButton();
+}
+document.addEventListener("scroll", () => {   // the owner scrolled down to the newest post: the button has done its work
+  const posts = standPosts();
+  if (stand.behind && posts && canMeasure() && newestInView(posts)) { stand.behind = false; syncNewButton(); }
+}, true);
 /* The phone's thread covers the list, so the page must not scroll under it and the covered columns are inert. */
 function syncLock() {
   const covered = !!state.open && !wide();
@@ -810,7 +879,7 @@ const sendLabel = () => state.pick ? "Send answer" : "Send";
 function composerHtml(c) {
   const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
   const label = c.isNew ? "The first message" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : "Write in this thread";
-  return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${notice}<div class="ctop">${composerTop(c)}</div>
+  return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
     <div class="row"><textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Write the first message." : "Write in this thread."} @ brings a role in.">${esc(draft.get(c.id))}</textarea>
     <button type="button" class="send" data-send="${esc(c.id)}">${sendLabel()}</button></div><div class="cfoot" id="cfoot" aria-live="polite">${composerFoot(c)}</div></form>`;
 }
@@ -843,7 +912,7 @@ const threadPosts = t => summaryHtml(t) + postsHtml(threadCtx(t)) + activityFoot
 function topicView(t) {
   const posts = threadPosts(t);
   const foot = t.state === "open" ? composerHtml({ id: String(t.id), thread: t })
-    : `<div class="archbar"><p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
+    : `<div class="archbar">${newButton()}<p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
   return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${foot}`;
 }
 const newWhere = () => `${state.nt.work ? esc((workOf(state.nt.work) || {}).name || state.nt.work) + ". " : ""}${state.nt.roles.length ? `You and ${esc(andList(state.nt.roles.map(nameOf)))}.` : "Only you so far."}`;
@@ -889,7 +958,7 @@ function renderOpen(full) {
   const [name, ...more] = openSources(), v = data[name];
   if (o.kind === "topic") {
     markSeen();
-    const shown = col.querySelector("#posts"), box = col.querySelector("#reply-text");
+    const shown = col.querySelector("#posts"), box = col.querySelector("#reply-text"), skey = `topic:${o.id}`, was = standBefore(skey);
     if (!full && v && shown && box && col.dataset.state === v.state && col.dataset.topic === String(v.id)) {
       const regions = [col.querySelector("header"), shown], key = focusKey(regions);
       col.querySelector("header").outerHTML = threadHead(v, BACK);
@@ -898,12 +967,14 @@ function renderOpen(full) {
       if (bar) bar.innerHTML = parkBar(v);
       syncComposer();
       restoreFocus(key, [col]);
+      standAfter(skey, topicSnap(v), was);
       return;
     }
     const typing = [...document.querySelectorAll("#thread textarea")].some(x => x === document.activeElement);
     if (!full && typing && v && col.dataset.state === v.state) return;
     col.dataset.state = v ? v.state : ""; col.dataset.topic = v ? String(v.id) : "";
     col.innerHTML = v ? topicView(v) : `<header><div><h2>${BACK}Thread</h2></div></header>${failed(name)}`;
+    if (v) standAfter(skey, topicSnap(v), was);
     return;
   }
   const regions = [col], key = focusKey(regions);
@@ -939,6 +1010,7 @@ function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
   if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
+  if (viewChanged || !same) { stand.key = null; stand.behind = false; }
   if (!same) {
     const had = o;
     state.open = open;
@@ -949,7 +1021,9 @@ function applyRoute({ view, open }) {
     syncLock();
     const col = $("#thread");
     if (open) col.scrollTop = 0;
-    if (open && !wide()) { const b = col.querySelector("[data-back]"); if (b) b.focus(); }
+    if (open && !wide()) { const b = col.querySelector("[data-back]"); if (b) b.focus({ preventScroll: true }); }
+    const v = open && open.kind === "topic" ? data[`topics/${open.id}`] : null;
+    if (v) standAfter(`topic:${open.id}`, topicSnap(v), null);   // now that the thread is shown, open it at its newest post
   }
   if (viewChanged || !same) { render(); refresh(); }
   if (!open && pane()) renderPane();
@@ -1394,6 +1468,7 @@ document.addEventListener("click", async e => {
     navigate(d.go, null); return;
   }
   if (d.back !== undefined) { navigate(state.view, null); return; }
+  if (d.newest !== undefined) { toNewest(); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
