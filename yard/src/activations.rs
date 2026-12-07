@@ -174,6 +174,9 @@ fn start(
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
+    // Before the brief reads the decisions: one recorded while it is built is
+    // stamped after `seen_at`, so the activation is refused until it reads it.
+    store.mark_seen(row.id).map_err(|error| error.to_string())?;
     let triage = crate::brief::triage_for(store, config, &row.role, subject)?;
     let brief = crate::brief::build(
         store, &row.role, &role, subject, &preamble, &charter, &triage,
@@ -1255,6 +1258,118 @@ mod tests {
         let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
         assert!(prompt.contains(&format!("P-{reply}")), "{prompt}");
         assert_eq!(h.row(next).resumes, Some(first));
+    }
+
+    /// A park activation on `t1` that opened a topic to `surveyor` and
+    /// ended `waiting` with `text` as its final text: the topic's root.
+    fn waiting_on_surveyor(h: &Harness, t1: TicketId, text: &str) -> (i64, i64) {
+        h.jobs.hold(true);
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            text,
+        );
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let root = h.post_on(ROLE, "surveyor", t1);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        (first, root)
+    }
+
+    #[test]
+    fn a_park_hand_off_whose_session_cannot_be_resumed_starts_fresh_with_the_park_activations_text()
+    {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let (first, root) = waiting_on_surveyor(&h, t1, "asked surveyor about scope");
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        let [next] = h.tick().try_into().unwrap();
+        assert!(h.jobs.resumed().is_empty());
+        assert_eq!(h.row(next).subject, format!("topic:{root}"));
+        let brief = h.jobs.started().last().unwrap().brief.clone();
+        let text = format!("A-{first}'s final text:\nasked surveyor about scope");
+        assert!(brief.contains(&text), "{brief}");
+    }
+
+    #[test]
+    fn a_resume_that_fails_after_it_launched_restarts_fresh_with_the_session_it_tried_to_resume() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let (first, root) = waiting_on_surveyor(&h, t1, "asked surveyor about scope");
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Failed,
+            JobOutput::None,
+            "no such session",
+        );
+        let [resumed] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(resumed).resumes, Some(first));
+        assert_eq!(h.jobs.resumed().len(), 1);
+        let [restart] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(resumed).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.row(restart).retry_of, Some(resumed));
+        assert!(!h.row(restart).resumed);
+        assert_eq!(h.jobs.resumed().len(), 1);
+        let brief = h.jobs.started().last().unwrap().brief.clone();
+        let text = format!("A-{first}'s final text, which A-{resumed} tried to resume:\nasked");
+        assert!(brief.contains(&text), "{brief}");
+    }
+
+    #[test]
+    fn a_resume_prompt_over_its_budget_keeps_the_first_and_the_newest_post_and_counts_the_rest() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        h.clock.advance(Duration::from_secs(60));
+        let big = |n: usize| NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body: format!("reply {n} {}", "x".repeat(6_000)),
+        };
+        let ids: Vec<i64> = (0..9)
+            .map(|n| {
+                let post = h.store.write_post(
+                    &big(n),
+                    &[],
+                    &[],
+                    Some("a long reply"),
+                    (None, None),
+                    None,
+                    false,
+                );
+                post.unwrap().id
+            })
+            .collect();
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        // The heads and notices only: the bodies are long.
+        let digest: Vec<&str> = prompt
+            .lines()
+            .filter(|line| line.starts_with("### P-") || line.contains("left out"))
+            .collect();
+        let shown = crate::brief::shown_posts(&prompt);
+        assert_eq!(shown.first(), Some(&root), "{digest:?}");
+        assert_eq!(shown.last(), ids.last(), "{digest:?}");
+        assert!(!shown.contains(&ids[0]), "{digest:?}");
+        let line = format!("new posts left out; `yard read --topic {root}`");
+        assert!(prompt.contains(&line), "{digest:?}");
     }
 
     #[test]

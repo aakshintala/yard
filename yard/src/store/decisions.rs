@@ -505,7 +505,7 @@ impl Store {
             .as_ref()
             .filter(|(_, role)| Some(role.as_str()) == decided_by)
             .map(|(id, _)| *id);
-        let now = self.now();
+        let now = self.decision_at()?;
         let ratified_at = ratified_by.map(|_| now);
         let n: i64 = self.conn.query_row(
             "INSERT INTO decisions

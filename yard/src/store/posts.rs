@@ -1045,9 +1045,13 @@ impl Store {
             self.guard_decision(&new.sender, new.ticket, repo)?;
         }
 
+        let at = match new.kind {
+            PostKind::Decision => self.decision_at()?,
+            _ => self.now(),
+        };
         let post = self.insert_post(Post {
             id: 0,
-            at: self.now(),
+            at,
             sender: new.sender.clone(),
             addressee,
             kind: new.kind,

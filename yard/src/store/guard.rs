@@ -9,6 +9,11 @@
 //! that repo after `seen_at`. A decision this activation recorded itself
 //! never counts: "own" is by activation id, so two activations of one role
 //! still guard each other.
+//!
+//! Times are milliseconds, so a decision and a `seen_at` can share one. A
+//! decision is therefore stamped after every `seen_at` ([`Store::decision_at`])
+//! and a `seen_at` is never earlier than a decision it covers
+//! ([`Store::horizon`]): `at > seen_at` then means "recorded after the read".
 
 use rusqlite::{OptionalExtension, params};
 
@@ -137,11 +142,51 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The stamp of a decision written now: the clock, or one millisecond
+    /// past the latest `seen_at` of any activation when the clock has not
+    /// moved on, so no decision shares a stamp with a read it follows.
+    pub(super) fn decision_at(&self) -> Result<Timestamp, StoreError> {
+        let latest: Option<i64> =
+            self.conn
+                .query_row("SELECT MAX(seen_at) FROM activations", [], |row| row.get(0))?;
+        Ok(Timestamp(
+            self.now().0.max(latest.map_or(i64::MIN, |at| at + 1)),
+        ))
+    }
+
+    /// What a read made now covers: the clock, or the stamp of the latest
+    /// decision when that is later (see [`Store::decision_at`]).
+    fn horizon(&self) -> Result<i64, StoreError> {
+        let latest: Option<i64> = self.conn.query_row(
+            "SELECT MAX(at) FROM (
+                 SELECT at FROM posts WHERE kind = 'decision'
+                 UNION ALL SELECT at FROM decisions)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(self.now().0.max(latest.unwrap_or(i64::MIN)))
+    }
+
+    /// Set activation `id`'s `seen_at` to what a read made now covers. The
+    /// engine calls it before it builds the brief, so a decision recorded
+    /// while the brief is built is stamped after `seen_at` and is guarded.
+    pub fn mark_seen(&self, id: i64) -> Result<(), StoreError> {
+        let tx = self.join()?;
+        self.conn.execute(
+            "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
+            params![id, self.horizon()?],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     /// What `yard read --decisions` does for an activation, in any form:
-    /// the `repo` decisions recorded in any repo after its `seen_at`,
-    /// oldest first, which the read prints marked new, and `seen_at` moved
-    /// to now. Nothing, and no change, for a caller that is not an
-    /// activation.
+    /// the `repo` decisions recorded in any repo after its `seen_at`, its
+    /// own included, oldest first, which the read prints marked new, and
+    /// `seen_at` moved to what the read covers. Nothing, and no change, for
+    /// a caller that is not an activation.
     pub fn read_new_decisions(&self) -> Result<Vec<RepoDecision>, StoreError> {
         let Some((id, role)) = self.activation.clone() else {
             return Ok(Vec::new());
@@ -153,7 +198,6 @@ impl Store {
         let new: Vec<i64> = self
             .repo_decisions_since(None, seen)?
             .iter()
-            .filter(|(_, by)| *by != Some(id))
             .map(|(post, _)| post.id)
             .collect();
         let decisions = self
@@ -163,7 +207,7 @@ impl Store {
             .collect();
         self.conn.execute(
             "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
-            params![id, self.now().0],
+            params![id, self.horizon()?],
         )?;
         if let Some(tx) = tx {
             tx.commit()?;

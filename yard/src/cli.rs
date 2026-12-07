@@ -2801,34 +2801,47 @@ pub fn execute_store_on(
                 let from = since.map_or(Timestamp(0), |span| {
                     Timestamp(store.now().0.saturating_sub(span))
                 });
-                let new = new_decisions(store)?;
-                let listed = store.decisions_by(role, from)?;
-                let text = new
-                    .into_iter()
-                    .chain(
-                        listed
-                            .iter()
-                            .map(|decision| crate::brief::role_decision_line(role, decision)),
-                    )
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Output::new(listed, text)
+                // The read and the move of `seen_at` stand or fall together.
+                store.atomically(|| {
+                    let listed = store.decisions_by(role, from)?;
+                    let new = new_decisions(store)?;
+                    let text = new
+                        .iter()
+                        .cloned()
+                        .chain(
+                            listed
+                                .iter()
+                                .map(|decision| crate::brief::role_decision_line(role, decision)),
+                        )
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let mut value = serde_json::to_value(&listed)?;
+                    if let Value::Array(items) = &mut value {
+                        items.splice(..0, new.into_iter().map(Value::String));
+                    }
+                    Output::new(value, text)
+                })
             }
             (None, topic, None)
                 if *decisions && (ticket.is_some() || repo.is_some() || topic.is_some()) =>
             {
-                let mut lines = new_decisions(store)?;
-                if let Some(ticket) = ticket {
-                    lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
-                }
-                if let Some(repo) = repo {
-                    lines.extend(crate::brief::repo_decision_lines(store, repo)?);
-                }
-                if let Some(topic) = topic {
-                    lines.extend(crate::brief::topic_decision_lines(store, *topic)?);
-                }
-                let text = lines.join("\n");
-                Output::new(lines, text)
+                // What is asked is read first and the new decisions after, in
+                // one transaction: a read that fails moves nothing.
+                store.atomically(|| {
+                    let mut lines = Vec::new();
+                    if let Some(ticket) = ticket {
+                        lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
+                    }
+                    if let Some(repo) = repo {
+                        lines.extend(crate::brief::repo_decision_lines(store, repo)?);
+                    }
+                    if let Some(topic) = topic {
+                        lines.extend(crate::brief::topic_decision_lines(store, *topic)?);
+                    }
+                    lines.splice(..0, new_decisions(store)?);
+                    let text = lines.join("\n");
+                    Output::new(lines, text)
+                })
             }
             (None, Some(id), _) => {
                 let topic = store.topic(*id)?;
@@ -2840,11 +2853,11 @@ pub fn execute_store_on(
                 let text = topic_lines(&topic);
                 Output::new(topic, text)
             }
-            (None, None, Some(name)) if *decisions => {
-                let new = new_decisions(store)?;
+            (None, None, Some(name)) if *decisions => store.atomically(|| {
                 let answers = store.owner_answers(name)?;
                 let session = store.session_answers(name)?;
-                let lines = new.into_iter().chain(answers.iter().map(|answer| {
+                let new = new_decisions(store)?;
+                let lines = new.iter().cloned().chain(answers.iter().map(|answer| {
                     let signed = answer.how();
                     let passkey = answer.passkey.as_deref().unwrap_or("-");
                     let holds = if answer.holds { "holds" } else { "replaced" };
@@ -2856,10 +2869,11 @@ pub fn execute_store_on(
                     .join("\n");
                 let mut value = serde_json::to_value(&answers)?;
                 if let Value::Array(items) = &mut value {
+                    items.splice(..0, new.into_iter().map(Value::String));
                     items.extend(session.iter().map(|answer| json!(answer)));
                 }
                 Output::new(value, text)
-            }
+            }),
             (None, None, Some(name)) if *open_topics => {
                 let mut topics = store.open_topics(name)?;
                 // The ones the name owes in first.
@@ -5069,6 +5083,14 @@ mod tests {
         /// `seen_at` is now; the clock then moves on a second. Needs
         /// [`World::activate_flywheel`].
         fn activation(&self) -> i64 {
+            let id = self.activation_now();
+            self.clock.advance(std::time::Duration::from_secs(1));
+            id
+        }
+
+        /// [`World::activation`] with the clock left where it is, so what
+        /// follows shares its millisecond.
+        fn activation_now(&self) -> i64 {
             let note = self.value(&[
                 "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
             ]);
@@ -5085,7 +5107,6 @@ mod tests {
                 ..crate::store::Started::default()
             };
             store.mark_running(id, &started).unwrap();
-            self.clock.advance(std::time::Duration::from_secs(1));
             id
         }
 
@@ -11170,10 +11191,206 @@ esac
             "{line}"
         );
         decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "Mine.").unwrap();
+        // The guard skips the activation's own decision; the read prints it
+        // as new all the same, once.
         let again = world
             .yard_in(id, "flywheel", &["read", "--decisions", "--ticket", "t-1"])
             .unwrap();
-        assert!(!again.text.contains("new: "), "{}", again.text);
+        let [line] = again.text.lines().collect::<Vec<_>>().try_into().unwrap();
+        assert!(
+            line.starts_with("new: ") && line.contains("Mine."),
+            "{line}"
+        );
+        let last = world
+            .yard_in(id, "flywheel", &["read", "--decisions", "--ticket", "t-1"])
+            .unwrap();
+        assert!(!last.text.contains("new: "), "{}", last.text);
+    }
+
+    #[test]
+    fn a_decision_in_the_millisecond_of_the_activations_seen_at_is_guarded() {
+        let mut world = parked_on_questions("guard-same-ms");
+        world.activate_flywheel();
+        let answering = world.activation_now();
+        let other = world.activation_now();
+        // No `decide_on_ticket`: it moves the clock on, and this is the same
+        // millisecond for every write below.
+        let decide = |id: i64, text: &str| {
+            world
+                .yard_in(
+                    id,
+                    "flywheel",
+                    &[
+                        "post", "--from", "flywheel", "--to", "owner", "--kind", "decision",
+                        "--ticket", "t-1", "--text", text,
+                    ],
+                )
+                .unwrap();
+        };
+        let answer = || {
+            world.yard_in(
+                answering,
+                "flywheel",
+                &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+            )
+        };
+        let read = || {
+            world
+                .yard_in(
+                    answering,
+                    "flywheel",
+                    &["read", "--decisions", "--ticket", "t-1"],
+                )
+                .unwrap()
+        };
+        decide(other, "Cut it.");
+        assert!(answer().unwrap_err().to_string().contains("Cut it."));
+        read();
+        // Written after the read, in the same millisecond: not covered by it.
+        decide(other, "Cut it twice.");
+        let error = answer().unwrap_err().to_string();
+        assert!(error.contains("Cut it twice."), "{error}");
+        assert!(!error.contains("Cut it."), "{error}");
+        read();
+        answer().unwrap();
+    }
+
+    #[test]
+    fn a_repo_decision_in_the_millisecond_of_the_activations_seen_at_is_guarded() {
+        let mut world = World::new("guard-repo-same-ms");
+        world.activate_flywheel();
+        let id = world.activation_now();
+        let decide = |by: Option<i64>, role: &str, text: &str| {
+            let args = [
+                "post",
+                "--from",
+                role,
+                "--to",
+                "all",
+                "--kind",
+                "decision",
+                "--reach",
+                "repo",
+                "--repo",
+                "example/widgets",
+                "--doc",
+                "d.md",
+                "--text",
+                text,
+            ];
+            match by {
+                Some(id) => world.yard_in(id, role, &args),
+                None => world.yard(&args),
+            }
+        };
+        decide(None, "surveyor", "Their rule.").unwrap();
+        assert!(decide(Some(id), "flywheel", "Mine.").is_err());
+        world
+            .yard_in(
+                id,
+                "flywheel",
+                &["read", "--decisions", "--repo", "example/widgets"],
+            )
+            .unwrap();
+        decide(None, "surveyor", "Their next rule.").unwrap();
+        let error = decide(Some(id), "flywheel", "Mine.")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Their next rule."), "{error}");
+    }
+
+    #[test]
+    fn a_decision_recorded_while_the_brief_is_built_is_guarded_once_the_activation_runs() {
+        let mut world = parked_on_questions("guard-brief-time");
+        world.activate_flywheel();
+        let note = world.value(&[
+            "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+        ]);
+        let subject = crate::store::Subject::parse(&format!("post:{}", note["id"])).unwrap();
+        let store = Store::open(&world.config.database, world.clock.clone())
+            .unwrap()
+            .with_routing(world.config.park_routing());
+        let id = store
+            .start_activation("flywheel", subject, "owner")
+            .unwrap()
+            .id;
+        // The engine marks `seen_at` first, builds the brief, then marks the
+        // row running; a decision lands between, in the same millisecond.
+        store.mark_seen(id).unwrap();
+        world
+            .yard(&[
+                "post", "--from", "flywheel", "--to", "owner", "--kind", "decision", "--ticket",
+                "t-1", "--text", "Cut it.",
+            ])
+            .unwrap();
+        let started = crate::store::Started {
+            key: format!("A-{id}"),
+            ..crate::store::Started::default()
+        };
+        store.mark_running(id, &started).unwrap();
+        let error = world
+            .yard_in(
+                id,
+                "flywheel",
+                &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Cut it."), "{error}");
+    }
+
+    #[test]
+    fn a_read_that_fails_moves_seen_at_nowhere_and_the_refusal_stands() {
+        let mut world = World::new("guard-read-fails");
+        world.activate_flywheel();
+        world.new_ticket("a", &[]);
+        let id = world.activation();
+        decide_in_repo(&world, None, "surveyor", "example/widgets", "Their rule.").unwrap();
+        assert!(decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "Mine.").is_err());
+        for args in [
+            &["read", "--decisions", "--topic", "999"][..],
+            &["read", "--decisions", "--ticket", "t-1", "--topic", "999"][..],
+        ] {
+            assert!(world.yard_in(id, "flywheel", args).is_err(), "{args:?}");
+        }
+        let error = decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "Mine.")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Their rule."), "{error}");
+    }
+
+    #[test]
+    fn read_decisions_by_and_for_give_the_new_repo_decisions_in_json_too() {
+        let mut world = World::new("guard-read-json");
+        world.activate_flywheel();
+        let id = world.activation();
+        decide_in_repo(&world, None, "surveyor", "example/widgets", "Their rule.").unwrap();
+        let by = world
+            .yard_in(id, "flywheel", &["read", "--decisions", "--by", "surveyor"])
+            .unwrap();
+        let new = |value: &Value| {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|item| item.as_str())
+                .filter(|line| line.starts_with("new: ") && line.contains("Their rule."))
+                .count()
+        };
+        assert_eq!((new(&by.value), by.text.matches("new: ").count()), (1, 1));
+        // `seen_at` moved: the other form sees none new, until another lands.
+        decide_in_repo(&world, None, "surveyor", "example/widgets", "Their rule.").unwrap();
+        let which = world
+            .yard_in(
+                id,
+                "flywheel",
+                &["read", "--decisions", "--for", "flywheel"],
+            )
+            .unwrap();
+        assert_eq!(
+            (new(&which.value), which.text.matches("new: ").count()),
+            (1, 1)
+        );
     }
 
     #[test]

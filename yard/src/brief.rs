@@ -302,7 +302,7 @@ pub fn resume_prompt(
     let new_posts = match (subject.kind, subject.id) {
         (SubjectKind::Topic, Some(id)) => {
             let topic = store.topic(id)?;
-            let entries: String = std::iter::once(&topic.root)
+            let entries: Vec<String> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
                 .filter(|post| post.at >= last.ended_at)
                 .map(|post| post_entry(post, Some(last.ended_at)))
@@ -310,7 +310,8 @@ pub fn resume_prompt(
             (!entries.is_empty()).then(|| {
                 let head = heading("What is new");
                 let room = role.subject_max_bytes.saturating_sub(head.len() + 1);
-                format!("{head}{}\n", cut(&entries, room))
+                let left_out = format!("new posts left out; `yard read --topic {}`", topic.root.id);
+                format!("{head}{}\n", first_and_newest(&entries, room, &left_out))
             })
         }
         _ => None,
@@ -323,6 +324,46 @@ pub fn resume_prompt(
         text += part(name);
     }
     Ok(text)
+}
+
+/// `entries`, each ending in a blank line, within `room` bytes: the first
+/// and the newest ones, and in place of the middle a line counting the posts
+/// left out with `left_out` (section 6). The newest is cut before it is left
+/// out, so what came last always shows.
+fn first_and_newest(entries: &[String], room: usize, left_out: &str) -> String {
+    let total: usize = entries.iter().map(String::len).sum();
+    if total <= room {
+        return entries.concat();
+    }
+    let n = entries.len();
+    let line = |left: usize| match left {
+        0 => String::new(),
+        left => format!("{left} {left_out}\n\n"),
+    };
+    let free = room.saturating_sub(if n > 1 { line(n).len() } else { 0 });
+    let first = cut_entry(&entries[0], if n > 1 { free / 2 } else { free });
+    let mut used = first.len();
+    let mut newest: Vec<String> = Vec::new();
+    for entry in entries[1..].iter().rev() {
+        let remaining = free.saturating_sub(used);
+        if entry.len() <= remaining {
+            used += entry.len();
+            newest.push(entry.clone());
+        } else {
+            let piece = cut_entry(entry, remaining);
+            if newest.is_empty() && !piece.is_empty() {
+                newest.push(piece);
+            }
+            break;
+        }
+    }
+    let shown = usize::from(!first.is_empty()) + newest.len();
+    let mut text = first;
+    if n > 1 {
+        text += &line(n - shown);
+    }
+    newest.iter().rev().for_each(|entry| text.push_str(entry));
+    text
 }
 
 /// `text` with each line that opens `### P-` marked with a backslash, so
@@ -676,6 +717,14 @@ fn returning(earlier: &[EarlierActivation]) -> String {
         newest.id,
         cut(&plain(&newest.final_text), FINAL_TEXT_MAX)
     );
+    // A resume that failed shows the text of the session it tried to go on.
+    if let Some((id, final_text)) = &newest.resumed_text {
+        text += &format!(
+            "A-{id}'s final text, which A-{} tried to resume:\n{}\n\n",
+            newest.id,
+            cut(&plain(final_text), FINAL_TEXT_MAX)
+        );
+    }
     text
 }
 
@@ -722,12 +771,10 @@ fn subject_part(
 ) -> Result<Part, BriefError> {
     let budget = role.subject_max_bytes;
     let id = subject.id.unwrap_or_default();
-    let by_ticket = matches!(subject.kind, SubjectKind::Park | SubjectKind::Due);
-    let earlier = store.earlier_activations(
-        name,
-        Some(&subject.to_string()),
-        if by_ticket { about.ticket } else { None },
-    )?;
+    // The earlier activations are the session's: those of the role on the
+    // subject's ticket when it has one, whatever their subject, which is
+    // what `Store::session_before` follows.
+    let earlier = store.earlier_activations(name, Some(&subject.to_string()), about.ticket)?;
     let block = returning(&earlier);
     let since = earlier.first().map(|activation| activation.ended_at);
     let title = "Subject";

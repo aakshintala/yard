@@ -897,7 +897,7 @@ impl Store {
         let tx = self.transaction()?;
         let now = self.now();
         let changed = self.conn.execute(
-            "UPDATE activations SET state = 'running', started_at = ?2, seen_at = ?2, key = ?3,
+            "UPDATE activations SET state = 'running', started_at = ?2, seen_at = COALESCE(seen_at, ?2), key = ?3,
                  model = ?4, family = ?5, brief_bytes = ?6, stable_bytes = ?7, stable_hash = ?8,
                  lessons_applied = ?9, lessons_left_out = ?10, resumes = ?11
              WHERE id = ?1 AND state = 'queued'",
