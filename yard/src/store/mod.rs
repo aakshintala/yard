@@ -14,6 +14,7 @@ mod descriptions;
 mod events;
 mod experiment;
 mod filings;
+mod flakes;
 mod github_calls;
 mod handoffs;
 mod import;
@@ -28,6 +29,7 @@ mod owner_said;
 mod parks;
 mod pause;
 mod pickups;
+mod pictures;
 mod posts;
 mod quota;
 mod reach;
@@ -70,7 +72,7 @@ pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
-    parse_day, stamp_before,
+    format_stamp, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{OpenCondition, condition_roles, harness_condition, harness_host};
 pub use decisions::{
@@ -78,6 +80,7 @@ pub use decisions::{
 };
 pub use events::EventRow;
 pub use experiment::{CostDay, Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
+pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
@@ -101,6 +104,12 @@ pub use parks::{
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
+#[cfg(test)]
+pub use pictures::samples as picture_samples;
+pub use pictures::{
+    PICTURE_CLEARED, PICTURE_MAX_BYTES, PICTURE_SET, Picture, PictureSet, PictureType,
+    check_picture, too_large as picture_too_large,
+};
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Topic, Unstarted,
@@ -241,6 +250,9 @@ pub enum StoreError {
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),
+    /// A picture was refused: `code` is `type`, `size` or `dimensions`.
+    #[error("{reason}")]
+    Picture { code: &'static str, reason: String },
     #[error(
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]

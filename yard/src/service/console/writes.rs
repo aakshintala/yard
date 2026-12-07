@@ -42,6 +42,9 @@ pub enum Target {
     ParkMove(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
+    /// `POST` or `DELETE /api/picture`: the owner's picture. Its body is
+    /// bytes, so `Console::picture_write` answers it, not [`run`].
+    Picture,
 }
 
 impl Target {
@@ -51,6 +54,7 @@ impl Target {
         match rest {
             "topics" => return Some(Target::Open),
             "works" => return Some(Target::Works),
+            "picture" => return Some(Target::Picture),
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
@@ -167,6 +171,8 @@ impl From<StoreError> for Refusal {
             // A board rule refused it: a tag of a name that is no role, say.
             StoreError::Board(_) | StoreError::BadName(_) => 400,
             StoreError::NoTicket(_) => 404,
+            // A picture refused: `type`, `size` or `dimensions`.
+            StoreError::Picture { code, reason } => return Refusal::coded(400, code, reason),
             _ => {
                 eprintln!("yardd: console write: {error}");
                 return Refusal::new(500, "Internal Server Error");
@@ -371,6 +377,10 @@ pub fn run(
     body: &[u8],
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
+        Target::Picture => Err(Refusal::new(
+            415,
+            "send the picture's bytes as Content-Type: application/octet-stream",
+        )),
         Target::Open => {
             let Open {
                 text,

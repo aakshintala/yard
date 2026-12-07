@@ -1,0 +1,132 @@
+//! The address field: the console's address, typed at first launch and from "Change address".
+
+use rune::{El, TextEdit, Tx, col, text};
+use rune_kit::{Button, ButtonVariant, Kit, TextInput};
+
+use super::{Device, ORIGIN, Screen, State, home};
+use crate::address;
+use crate::client::{ReadError, nav};
+
+pub struct Field {
+    pub edit: TextEdit,
+    /// The one line under the field.
+    pub error: Option<String>,
+    /// A typed origin is being checked.
+    pub checking: bool,
+}
+
+impl Field {
+    pub fn new(typed: impl Into<String>) -> Field {
+        Field {
+            edit: TextEdit::new(typed.into()),
+            error: None,
+            checking: false,
+        }
+    }
+}
+
+/// The field's submit: checks the typed address and reads the nav from it.
+pub fn submit(st: &mut State, _: &mut Tx) {
+    let Screen::Field(field) = st.top_mut() else {
+        return;
+    };
+    if field.checking {
+        return;
+    }
+    match address::origin(&field.edit.text) {
+        Err(line) => field.error = Some(line.to_owned()),
+        Ok(origin) => {
+            field.checking = true;
+            field.error = None;
+            super::read(st, origin, nav::get, checked);
+        }
+    }
+}
+
+fn checked(st: &mut State, origin: String, answer: Result<nav::Nav, ReadError>) {
+    let Screen::Field(field) = st.top_mut() else {
+        return;
+    };
+    field.checking = false;
+    match answer {
+        Ok(nav) => {
+            let before: Option<String> = st.prefs.get(ORIGIN);
+            if let Err(e) = st.prefs.set(ORIGIN, &origin) {
+                // Prefs holds a value that failed to save for this run: put the old one back, so
+                // the kept origin is the one that will still be there at the next launch.
+                eprintln!("yard: {e}");
+                let _ = match before {
+                    Some(old) => st.prefs.set(ORIGIN, &old),
+                    None => st.prefs.remove(ORIGIN),
+                };
+                if let Screen::Field(field) = st.top_mut() {
+                    field.error = Some("Could not save the address".into());
+                }
+                return;
+            }
+            super::reset(st, Screen::Home(home::Home::ready(origin, nav)));
+        }
+        Err(ReadError::NoAnswer) => field.error = Some(format!("Could not reach Yard at {origin}")),
+        Err(ReadError::NotYard) => field.error = Some("That address did not answer as Yard".into()),
+    }
+}
+
+/// The field, holding the kept origin. The kept origin changes only when a new one passes.
+pub fn change_address(st: &mut State) {
+    st.attempt += 1;
+    let kept = st.kept().unwrap_or_default();
+    super::reset(st, Screen::Field(Field::new(kept)));
+}
+
+pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
+    let input = TextInput::new(&field.edit)
+        .placeholder("yard.example.ts.net")
+        .label("Console address")
+        .width(None)
+        .invalid(field.error.is_some())
+        .read_only(field.checking)
+        .on_edit(|st: &mut State| match st.top_mut() {
+            Screen::Field(field) => &mut field.edit,
+            _ => unreachable!("the field is drawn only on its screen"),
+        })
+        .on_submit(submit)
+        .build(k)
+        .key("address");
+    let connect = Button::new(if field.checking {
+        "Connecting"
+    } else {
+        "Connect"
+    })
+    .variant(ButtonVariant::Contrast)
+    .disabled(field.checking)
+    .on_press_tx(submit)
+    .build(k)
+    .key("connect");
+    let mut page = col()
+        .w_full()
+        .max_w(420.0)
+        .gap(12.0)
+        .child(text("Yard").font(k.ty.body_medium).color(k.c.text_base))
+        .child(
+            text("The console's address")
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+        )
+        .child(input)
+        .child(connect);
+    if let Some(error) = &field.error {
+        page = page.child(
+            text(error.clone())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .key("field-error"),
+        );
+    }
+    col()
+        .key("field")
+        .w_full()
+        .h_full()
+        .padding(24.0)
+        .center()
+        .child(page)
+}

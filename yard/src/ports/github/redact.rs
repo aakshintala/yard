@@ -488,6 +488,22 @@ impl GitHub for Redacting<'_> {
         self.github.issue_state(repo, issue)
     }
 
+    fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        self.github.issue_labels(repo, issue)
+    }
+
+    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        self.github.reopen_issue(repo, issue)
+    }
+
+    fn base_runs_since(
+        &self,
+        repo: &str,
+        since: crate::types::Timestamp,
+    ) -> Result<u32, PortError> {
+        self.github.base_runs_since(repo, since)
+    }
+
     fn issues_since(
         &self,
         repo: &str,

@@ -229,6 +229,14 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's labels or milestone"),
             },
+            // move.md section 4a: a capture is a role's ruling on a
+            // `cause_not_found` park; identities.md section 1 gives it to
+            // every role.
+            TicketCommand::Capture { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("file a capture ticket"),
+            },
             // move.md section 3: a role can set a hold on any ticket that is
             // not running; switchyard is a role.
             TicketCommand::Hold { .. } => match who {
@@ -426,6 +434,20 @@ pub fn authorize(
                 "set another role's mark",
             ),
             _ => refuse("set a role's mark: only the role itself or admin may"),
+        },
+        // A picture (console-api.md, Amendment 2026-12-05 (6)): a role sets
+        // only its own, by the name its token gives; the owner sets theirs on
+        // the console. `--by` is held to the caller's name before this.
+        Command::Role {
+            command: RoleCommand::Picture { by, .. },
+        } => match who {
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "set another name's picture",
+            ),
+            _ => refuse(
+                "set a picture with `yard role picture`: a role sets its own, the owner theirs on the console",
+            ),
         },
         // Not in the table (console-api.md, "Pieces of work and streams"):
         // a role or the owner opens a piece of work and places a thread; the
@@ -981,6 +1003,20 @@ mod tests {
             "-yyyy----",
         );
         row(&["ticket", "hold", "t-1", "--clear"], &facts, "-yyyy----");
+        // move.md section 4a: every role files a capture; no lane or worker.
+        row(
+            &[
+                "ticket",
+                "capture",
+                "t-1",
+                "--title",
+                "T",
+                "--body-file",
+                "-",
+            ],
+            &facts,
+            "-yyyy----",
+        );
         row(
             &["ticket", "milestone", "t-1", "--clear"],
             &facts,
@@ -1219,6 +1255,25 @@ mod tests {
         assert!(authorize(&Actor::Owner, &set("surveyor"), &facts, &config()).is_err());
         let read = command(&["role", "mark", "--role", "surveyor"]);
         assert_eq!(authorize(&flywheel, &read, &facts, &config()), Ok(()));
+        assert!(always_applied(&set("flywheel")));
+    }
+
+    /// A role sets its own picture and no one else's; the owner and admin
+    /// set none with `yard role picture`.
+    #[test]
+    fn a_role_sets_only_its_own_picture() {
+        let facts = holding();
+        let flywheel = Actor::Identity("role:flywheel".to_string());
+        let set = |by: &str| command(&["role", "picture", "face.png", "--by", by]);
+        assert_eq!(
+            authorize(&flywheel, &set("flywheel"), &facts, &config()),
+            Ok(())
+        );
+        let refused = authorize(&flywheel, &set("surveyor"), &facts, &config()).unwrap_err();
+        assert!(refused.0.contains("another name's picture"), "{refused}");
+        for actor in [Actor::Owner, Actor::Admin] {
+            assert!(authorize(&actor, &set("surveyor"), &facts, &config()).is_err());
+        }
         assert!(always_applied(&set("flywheel")));
     }
 

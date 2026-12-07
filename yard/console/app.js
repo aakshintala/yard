@@ -95,11 +95,13 @@ function openSources() {
   if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`, `roles/${id}/activations?days=7`];
   return [`topics/${id}`];
 }
+/* System's fix rounds by cause over the last 7 days (review-rounds.md section 1e). */
+const ROUNDS = "rounds?days=7";
 /* System's misses table (roles.md section 9): the role list, then each role's last 7 days. */
 const missSource = name => `roles/${encodeURIComponent(name)}/activations?days=7`;
 function systemSources() {
   if (state.view !== "system") return [];
-  return ["roles", ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
+  return ["roles", ROUNDS, ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
 }
 /* The open thread is read as soon as it is on screen: the page tells yardd the newest post it shows, when the
    thread opens and when a post arrives in it (console-api.md, Amendment 5). yardd keeps the highest.
@@ -146,6 +148,7 @@ async function refresh() {
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
       renderFoot();
+      if (![...names].some(n => errors[n])) retryPictures();   // yardd answered every read: a picture that failed may be asked for again
     } while (again);
   } finally { loading = false; }
 }
@@ -156,7 +159,7 @@ setInterval(() => {
   if (document.hidden || $("#sheet").open) return;
   if (tick % 2 === 0 || (state.open && state.open.kind === "topic")) refresh();
 }, POLL_MS / 2);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { retryPictures(); refresh(); } });
 
 /* ---------- writes ---------- */
 /* Writes come in two tiers (identities.md section 4). A reply, a close, a note and an answer to a question without
@@ -189,6 +192,7 @@ async function signIn() {
   if (!r.ok) throw new Error(why(j, r));
   [r, j] = await postJSON("auth/login", { credential: await passkey(j.publicKey) });
   if (!r.ok) throw new Error(why(j, r));
+  retryPictures();   // the pictures that came back 401 before the session can be read now
 }
 const needsSignIn = (r, j) => r.status === 401 && j.error === "sign_in";
 /* The header that makes one write one-use, or null when this browser has no live session. */
@@ -292,14 +296,41 @@ function markDraw(n) {
   const m = markOf(n), f = marksFile;
   if (!m || !f) return null;
   const g = f.glyphs.concat(f.fixed).find(x => x.name === m.glyph), c = m.colour ? f.colours.find(x => x.name === m.colour) : null;
-  return g ? { path: g.path, colour: c ? c.light : null } : null;   // the page has one light theme: the light value
+  return g ? { path: g.path, colour: c ? c.light : null, dark: c ? c.dark : null } : null;
 }
-const roleStyle = n => { const d = markDraw(n); return d && d.colour ? ` style="--role:${esc(d.colour)}"` : ""; };
+/* The light value, and the dark one that app.css swaps in when the device is dark. */
+const roleStyle = n => { const d = markDraw(n); return d && d.colour ? ` style="--role:${esc(d.colour)}${d.dark ? `;--role-dark:${esc(d.dark)}` : ""}"` : ""; };
+/* Pictures (Amendment 2026-12-05 (6)): nav gives the content hash of a role's or the owner's picture. It is drawn in a
+   circle over the mark, which shows while it loads and stays when it fails: a picture that fails is not asked for again
+   until its hash changes, the owner signs in, a refresh succeeds, or the page comes back to the front
+   (a failure may be only a lost session or a dropped connection). */
+const brokenPictures = new Set();
+function retryPictures() {
+  if (!brokenPictures.size) return;
+  brokenPictures.clear();
+  render(); renderOpen(false);
+}
+const ownPicture = () => !!((data.nav || {}).owner || {}).picture;
+function pictureUrl(n) {
+  const nav = data.nav || {}, hash = n === "owner" ? (nav.owner || {}).picture : n === "yardd" ? null : ((nav.roles || {})[n] || {}).picture;
+  const url = hash ? `api/pictures/${encodeURIComponent(n)}?v=${encodeURIComponent(hash)}` : null;
+  return url && !brokenPictures.has(url) ? url : null;
+}
 const mark = (n, sm) => {
-  const d = markDraw(n), cls = `mark${sm ? " sm" : ""}`;
-  if (!d) return `<span class="${cls}" data-role="${esc(n)}" aria-hidden="true">${esc(nameOf(n)[0])}</span>`;
-  return `<span class="${cls} glyph${d.colour ? "" : " fixed"}" data-role="${esc(n)}"${roleStyle(n)} aria-hidden="true"><svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="${esc(d.path)}"/></svg></span>`;
+  const d = markDraw(n), cls = `mark${sm ? " sm" : ""}`, url = pictureUrl(n);
+  const pic = url ? `<img class="pic" src="${esc(url)}" alt="" decoding="async">` : "";
+  if (!d) return `<span class="${cls}" data-role="${esc(n)}" aria-hidden="true">${esc(nameOf(n)[0])}${pic}</span>`;
+  return `<span class="${cls} glyph${d.colour ? "" : " fixed"}" data-role="${esc(n)}"${roleStyle(n)} aria-hidden="true"><svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="${esc(d.path)}"/></svg>${pic}</span>`;
 };
+/* Load and error do not bubble: caught on the way down. A loaded picture hides the mark under it; a failed one goes. */
+document.addEventListener("load", e => { const t = e.target; if (t && t.classList && t.classList.contains("pic")) t.parentNode.classList.add("pic-on"); }, true);
+document.addEventListener("error", e => {
+  const t = e.target;
+  if (!t || !t.classList || !t.classList.contains("pic")) return;
+  brokenPictures.add(t.getAttribute("src"));
+  t.parentNode.classList.remove("pic-on");
+  t.remove();
+}, true);
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
@@ -314,7 +345,7 @@ let footErr = false;
 function renderFoot() {
   const f = $("#foot");
   const errs = Object.entries(errors);
-  if (errs.length > 0 !== footErr) { footErr = errs.length > 0; toast(footErr ? "Could not reach yardd" : "yardd is back"); }   // the footer is not a live region
+  if (errs.length > 0 !== footErr) { footErr = errs.length > 0; toast(footErr ? "Could not reach yardd" : "yardd is back"); if (!footErr) retryPictures(); }   // the footer is not a live region
   f.classList.toggle("err", errs.length > 0);
   f.textContent = errs.length
     ? `Could not reach yardd (${errs[0][1]}).${updatedAt ? ` Showing data from ${hm(updatedAt)}.` : ""}`
@@ -583,25 +614,29 @@ window.addEventListener("resize", syncLock);
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
 
 /* ---------- the open thread ---------- */
+/* A question's card, under the asking post's text: the question, its context and options, the recommendation, then the
+   answer buttons while the owner owes it. Edged in yellow only while owed; answered, the edge goes and the card shows the
+   answer chosen. The writer's mark, name and time are the post's, above the card. */
 function questionHtml(p, t, ctx) {
   const q = p.question, ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
   const toOwner = p.kind === "question" && p.to === "owner", addressee = p.to || "a role";
   const chose = ans ? firstLine(ans.text).split(".")[0].trim() : null;
-  const asked = toOwner ? (ans ? `<b>${esc(nameOf(p.sender))}</b> asked you, ${when(p.at)}. You answered at ${when(ans.at)}.` : `<b>${esc(nameOf(p.sender))}</b> asks you, ${when(p.at)}`)
-    : `<b>${esc(nameOf(p.sender))}</b> asked ${esc(addressee)}, ${when(p.at)}`;
+  const label = ans ? `${ans.sender === "owner" ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
   const opts = q.options.map(o => `<div class="opt${o.key === chose ? " chosen" : ""}"><span class="k">${esc(o.key)}</span><div>
       <p><b>${esc(o.label)}</b>${o.key === chose ? `<span class="chose">${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}</span>` : ""}</p>
       ${o.for.map(x => labelled("For:", x, ctx.ids, "pro")).join("")}${o.against.map(x => labelled("Against:", x, ctx.ids, "con")).join("")}
       ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
   // The answer buttons sit in the card, after its last line, and only on the question the owner owes; an answered card shows the answer there.
   const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = q.options.find(o => o.key === chose);
-  const answer = open && open.id === p.id ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
+  const latest = !!open && open.id === p.id;
+  const owed = toOwner && p.answered == null && p.sender !== "owner" && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes("owner");
+  const answer = latest ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
     : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>` : "";
-  return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
-    <div class="who">${asked}</div><p class="head">${esc(headOf(p))}</p>
+  return `<section class="question${owed ? " owed" : ""}${ans ? " done" : ""}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
+    <div class="qlabel">${label}</div><p class="head">${esc(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
-    ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [])}${answer}${replyButton(p)}</section>`;
+    ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [])}${answer}</section>`;
 }
 /* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
 function wholeChange(diffs) {
@@ -620,31 +655,71 @@ function quotes(p, ctx) {
   if (p.sender !== "owner" || p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
   return ctx.posts.find(x => x.id === p.reply_to) || null;
 }
-/* The owner's post carries one tick: grey once stored, filled blue once every role that owes the next post has picked it up. */
+/* The owner's post carries one tick, beside its time: grey once stored, filled blue once every role that owes the next post has picked it up. */
 function tickHtml(p) {
   if (!Array.isArray(p.picked_up)) return "";
   const all = !!p.picked_up_by_all, lines = p.picked_up.map(x => `Picked up by ${x.role}, ${hm(x.at)}`);
   const label = (all ? lines : ["Sent", ...lines]).join("\n");
   return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
 }
-function postHtml(p, ctx) {
-  const q = quotes(p, ctx);
-  const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
-  const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
+/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more". */
+const TEXT_CUT = 2000, utf8 = s => new TextEncoder().encode(s).length;
+function longText(text, ids) {
+  text = String(text || "");
+  if (utf8(text) <= TEXT_CUT) return mdHtml(text, ids, "text");
+  let n = 0;
+  while (n < text.length && utf8(text.slice(0, n + 1)) <= TEXT_CUT) n++;
+  const nl = text.lastIndexOf("\n", n - 1), cut = nl > 0 && text[n] !== "\n" ? nl : n;
+  const head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\s+/, "");
+  return `${mdHtml(head, ids, "text")}<details class="longtext"><summary><span class="more">Show more</span><span class="less">Show less</span></summary>${mdHtml(rest, ids, "text")}</details>`;
+}
+/* Event lines: small, grey and centred. They are not posts, so they also end a run of one writer's posts. */
+const isLine = p => p.kind === "event" || p.kind === "closed";
+const GROUP_MS = 5 * 60 * 1000;
+/* Whether p continues the run of the post before it: one writer, within five minutes, nothing between. */
+const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender === p.sender && p.at - prev.at >= 0 && p.at - prev.at <= GROUP_MS;
+/* Every post, the owner's and a role's alike: the writer's mark, the name ("You" for the owner), the time, the tick on the
+   owner's own, then the text at full width, and a question's card under it. A post that continues its writer's run
+   shows its time but not the mark and name again. In a thread the owner is not in, a role's post stays headline first
+   with the rest behind "Show the detail"; everywhere else the text is drawn whole. */
+function postHtml(p, ctx, prev) {
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
   if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
-  if (p.question) return questionHtml(p, ctx.thread || { id: null }, ctx);
-  if (p.sender === "owner") {
-    return `<div class="mine" id="post-${esc(p.id)}">${quote}<div class="bubble">${mdHtml(p.text, ctx.ids)}</div>
-      <span class="meta"><time>${when(p.at)}</time>${tickHtml(p)}${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
+  const q = quotes(p, ctx), cont = inRun(p, prev), own = p.sender === "owner";
+  const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
+  const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
+  const name = `${esc(nameOf(p.sender))}${p.kind === "answer" ? " answered" : ""}`;
+  const who = `<div class="who">${cont ? SR(name) : `<b>${name}</b>`} <time>${when(p.at)}</time>${own ? tickHtml(p) : ""}${tagged ? `<span class="tags">, ${tagged}</span>` : ""}</div>`;
+  let text;
+  if (p.question) text = "";   // a question's text is its title, which heads its card
+  else if (own) text = mdHtml(p.text, ctx.ids, "text");
+  else if (ctx.thread && Array.isArray(ctx.thread.members) && ctx.thread.members.includes("owner")) text = longText(p.text, ctx.ids);
+  else {
+    // A post from before the headline column has none: its first line is the headline and the rest is the detail.
+    const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
+    text = `<p class="head">${esc(headOf(p))}</p>${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${mdHtml(detail, ctx.ids)}</div></details>` : ""}`;
   }
-  // A post from before the headline column has none: its first line is the headline and the rest is the detail.
-  const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
-  return `<article class="post" id="post-${esc(p.id)}">${mark(p.sender)}<div>
-    <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${when(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
-    <p class="head">${esc(headOf(p))}</p>
-    ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${mdHtml(detail, ctx.ids)}</div></details>` : ""}
-    ${replyButton(p)}</div></article>`;
+  const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
+  return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
+    ${who}${quote}${text}${card}${replyButton(p)}</div></article>`;
+}
+/* A line for each day: before the first post, and between two posts on different calendar days of the device. */
+const dayKey = ms => { const d = new Date(ms); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+function dayLabel(ms, now = Date.now()) {
+  const d = new Date(ms), n = new Date(now);
+  const days = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return `${WEEKDAY[d.getDay()]} ${d.getDate()} ${MONTH[d.getMonth()]}${d.getFullYear() === n.getFullYear() ? "" : ` ${d.getFullYear()}`}`;
+}
+function postsHtml(ctx) {
+  let h = "", prev = null;
+  for (const p of ctx.posts) {
+    if (!prev || dayKey(p.at) !== dayKey(prev.at)) h += `<p class="day" role="separator">${esc(dayLabel(p.at))}</p>`;
+    h += postHtml(p, ctx, prev);
+    prev = p;
+  }
+  return h;
 }
 /* The question in a thread the owner still owes an answer to, if any. */
 function openQuestion(t) {
@@ -763,7 +838,8 @@ function parkBar(t) {
   return `<div class="archbar"><p>${esc(t.ticket)} is parked. Unpark lets it run again; Move hands the park to a role, with your reason.</p>
     <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Move the park</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Unpark ${esc(t.ticket)}</button></span></div>`;
 }
-const threadPosts = t => { const ctx = threadCtx(t); return summaryHtml(t) + t.posts.map(p => postHtml(p, ctx)).join("") + activityFoot(t.activity); };
+/* The summary when shown, the posts with their day lines, then the activity line after the last post. */
+const threadPosts = t => summaryHtml(t) + postsHtml(threadCtx(t)) + activityFoot(t.activity);
 function topicView(t) {
   const posts = threadPosts(t);
   const foot = t.state === "open" ? composerHtml({ id: String(t.id), thread: t })
@@ -919,6 +995,8 @@ function systemHtml(d) {
   cards.push(`<div><h3>Waits that clear by themselves</h3>${waits.length ? `<ul class="waits">${waits.map(c => `<li>${esc(c.name)}: ${plural(c.tickets.length, "ticket waits", "tickets wait")} since ${hm(c.since)}; ${c.alerted ? `${esc(cap(c.role))} was told` : "no alert yet"}.${c.detail ? ` ${esc(c.detail)}` : ""}</li>`).join("")}</ul>` : "<p>None.</p>"}</div>`);
   const misses = missRows();
   if (misses.length) cards.push(`<div><h3>Misses marked, last 7 days</h3><table><thead><tr><th>Role</th><th>By the role</th><th>By others</th></tr></thead><tbody>${misses.map(m => `<tr><td>${esc(nameOf(m.role))}</td><td>${m.by_role}</td><td>${m.by_others}</td></tr>`).join("")}</tbody></table></div>`);
+  const rounds = data[ROUNDS];
+  if (rounds) cards.push(`<div><h3>Fix rounds by cause, last 7 days</h3>${rounds.by_cause.length ? `<table><thead><tr><th>Cause</th><th>Rounds</th><th>Share</th></tr></thead><tbody>${rounds.by_cause.map(c => `<tr><td>${esc(causeWords(c.cause))}</td><td>${Number(c.rounds).toFixed(1)}</td><td>${Number(c.share)}%</td></tr>`).join("")}</tbody></table>` : `<p>${noCauses(rounds)}</p>`}<p class="note">Over ${plural(rounds.tickets, "ticket", "tickets")} merged.</p></div>`);
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
   cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name in the last 30 days. Nothing here needs you; press "Not what I said" if one is wrong.</p>
@@ -926,6 +1004,8 @@ function systemHtml(d) {
       ${a.retracted ? "" : `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`}</li>`).join("")}</ul>` : "<p>None in the last 30 days.</p>"}</div>`);
   cards.push(`<div><h3>Passkeys</h3>${(d.passkeys || []).length ? `<dl>${d.passkeys.map(k => `<dt>${esc(k.label)}<br><span class="note">${PASSKEY_KIND[k.kind] || PASSKEY_KIND.unknown}</span></dt><dd>${k.last_used_at ? `used ${hm(k.last_used_at)}` : "not used yet"}</dd>`).join("")}</dl>
     <a class="btn" href="enrol">Add another passkey</a>` : `<p>None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</p>`}</div>`);
+  cards.push(`<div><h3>Your picture</h3><p class="picrow">${mark("owner")}<span>${ownPicture() ? "Shown beside your posts in place of your mark." : "None: your mark is shown."}</span></p>
+    <button type="button" class="new" data-picture="sheet">Your picture</button></div>`);
   cards.push(`<div><h3>Controls</h3><p>${on ? "Pause stops new work from starting. Work in flight finishes." : pausedBy(l)}</p><div class="linkrow">${[["pause", "Pause yard"], ["resume", "Resume yard"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, t]) =>
     `<button type="button" class="new${k === "stop-lane" || k === "restart-workers" ? " danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${t}</button>`).join("")}</div></div>`);
   const banner = on ? "" : `<div class="banner" role="status"><div><p><b>Yard is paused.</b> ${pausedBy(l)}</p><p class="q">New work waits. Work already running finishes.</p></div>
@@ -956,6 +1036,18 @@ function reviewSentence(r) {
   const found = n ? `${n} finding${n === 1 ? "" : "s"}, ${r.findings_closed} fixed, ${r.findings_open} open` : "no findings";
   return `Reviewed${who} (${r.tier_words}): ${found}. Round ${r.round}.`;
 }
+/* Why by_cause is empty: no ticket needed a fix round, or each round that ran was sent no finding, so no cause. */
+const noCauses = r => {
+  const n = (r.per_ticket || []).filter(b => b.rounds !== "0").reduce((sum, b) => sum + b.tickets, 0);
+  return n ? `${plural(n, "ticket", "tickets")} needed fix rounds in the last 7 days; none was sent a finding, so none has a cause.` : "No fix rounds in the last 7 days.";
+};
+const causeWords = c => String(c).replace(/_/g, " ");
+/* Each finding's first line, then its cause, the round it was found in and the round it closed in. */
+function findingRow(f) {
+  const found = f.raised === 0 ? "found in the first review" : `found in round ${f.raised}`;
+  const end = f.state === "open" ? "open" : f.closed != null ? `closed in round ${f.closed}` : "closed";
+  return `<li>${esc(f.text)} <span class="meta">${esc(causeWords(f.cause))} · ${found} · ${end}</span></li>`;
+}
 const day = ms => new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
 function decisionRow(d) {
   const by = d.kind === "owner" ? "You" : d.decided_by || d.kind;
@@ -983,7 +1075,8 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.after != null) h += `<div class="card" data-part="after"><h3>After this</h3>${mdHtml(t.after)}</div>`;
   if (t.problem == null && t.after == null) h += `<div class="card" data-part="intro"><h3>What it is for</h3>${t.intro ? mdHtml(t.intro) : `<p class="meta">This ticket does not say what it is for.</p>`}</div>`;
   if (t.done_when.length) h += `<div class="card" data-part="done-when"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${mdHtml(x)}</li>`).join("")}</ul></div>`;
-  h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}</p></div>`;
+  const findings = t.findings || [];
+  h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}${typeof t.rounds === "number" ? ` ${esc(plural(t.rounds, "fix round", "fix rounds"))} so far.` : ""}</p>${findings.length ? `<ul class="findings">${findings.map(findingRow).join("")}</ul>` : ""}</div>`;
   if (t.spend && t.spend.jobs) h += spendCard(t.spend);
   const live = t.decisions.filter(d => !d.replaced_by), replaced = t.decisions.filter(d => d.replaced_by);
   h += `<div class="card" data-part="decisions"><h3>Decisions</h3>${live.length ? `<div class="list">${live.map(decisionRow).join("")}</div>` : `<p class="meta">None recorded.</p>`}
@@ -992,6 +1085,8 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.steps.length) h += `<details class="card" data-part="steps"${t.park ? " open" : ""}><summary>Steps</summary><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></details>`;
   const links = [];
   if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(t.pr)}">PR #${esc(t.pr)}</a>`);
+  /* The pull request's files view (console-cards.md, Changes on a ticket's page); a diff drawn here waits for the app. */
+  if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url.replace(/\/+$/, ""))}/files" target="_blank" rel="noopener noreferrer" data-ext="the changes in PR #${esc(t.pr)}">Changes</a>`);
   if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
   if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
@@ -1077,6 +1172,40 @@ function actionSheet(title, buttons) {
   s._ok = null; s._check = null;
   if (!s.open) s.showModal();
 }
+/* Your picture: a file or the camera roll, sent as its bytes; Remove clears it. yardd reads the type from the bytes. */
+function pictureSheet() {
+  const has = ownPicture();
+  actionSheet("Your picture", `<p class="q">A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. It is shown in a circle wherever your mark is.</p>
+    <p class="picrow">${mark("owner")}<span>${has ? "Your picture now." : "No picture: your mark is shown."}</span></p>
+    <div class="field"><label for="pic-file">Picture</label><input type="file" id="pic-file" accept="image/png,image/jpeg,image/webp"></div>
+    <button type="button" class="send" data-picture="set">Use this picture</button>${has ? `<button type="button" class="new danger" data-picture="clear">Remove your picture</button>` : ""}`);
+}
+async function pictureWrite(how) {
+  if (how === "set") {
+    const i = $("#pic-file"), f = i && i.files && i.files[0];
+    if (!f) { toast("Pick a picture first"); return; }
+    if (await sendBytes("POST", "picture", f, "Your picture is set") && $("#sheet").open) $("#sheet").close();
+    return;
+  }
+  if (await sendBytes("DELETE", "picture", null, "Your picture is cleared") && $("#sheet").open) $("#sheet").close();
+}
+/* A write whose body is bytes, not JSON: the session alone, signing in once when yardd asks, as send does. */
+async function sendBytes(method, path, body, done) {
+  if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
+  try {
+    for (let tried = false; ; tried = true) {
+      const opt = { method, headers: { Accept: "application/json" } };
+      if (body) { opt.headers["Content-Type"] = "application/octet-stream"; opt.body = body; }
+      const r = await fetch(new URL(`api/${path}`, location.href), opt);
+      const j = await r.json().catch(() => ({}));
+      if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+      if (!r.ok || !j.ok) { toast(`Not sent: ${why(j, r)}`); return false; }
+      toast(j.text || done);
+      refresh();
+      return j;
+    }
+  } catch (e) { toast(`Not sent: ${e.message}`); return false; }
+}
 const doneButton = id => `<button type="button" class="new" data-done="${esc(id)}"><span aria-hidden="true">✓</span> Done</button>`;
 const muteLabel = t => `<button type="button" class="new" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button>`;
 function moreSheet(id) {
@@ -1084,9 +1213,10 @@ function moreSheet(id) {
   if (!t) return;
   const s = t.summary, on = state.shown.has(t.id), pending = s && s.pending && !s.text;
   const sum = `<button type="button" class="new" data-sum="${esc(t.id)}" ${pending && on ? "disabled" : ""}>${pending && on ? "Summarising…" : on ? "Hide summary" : "Summarise"}</button>`;
+  const pic = `<button type="button" class="new" data-picture="sheet">Your picture</button>`;
   actionSheet(t.title, t.state === "open"
-    ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${sum}${muteLabel(t)}${doneButton(t.id)}`
-    : sum);
+    ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${sum}${muteLabel(t)}${doneButton(t.id)}${pic}`
+    : sum + pic);
 }
 /* A long press on a row: the two actions a swipe gives. */
 function rowSheet(id) {
@@ -1315,6 +1445,7 @@ document.addEventListener("click", async e => {
     return;
   }
   if (d.retract) { retractSheet(d.retract); return; }
+  if (d.picture) { if (d.picture === "sheet") pictureSheet(); else await pictureWrite(d.picture); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.dmOlder) {
     if (b.disabled) return;

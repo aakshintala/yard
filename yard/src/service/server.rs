@@ -1404,16 +1404,24 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
 /// carries a path is decided here.
 fn names_a_path(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Role {
+            command: crate::cli::RoleCommand::Picture { file, .. },
+        } => file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "file"),
         Command::Ticket { command } => match command {
             TicketCommand::New(new) => new
                 .body_file
                 .as_ref()
                 .filter(|path| path.as_os_str() != "-")
                 .map(|_| "body_file"),
-            TicketCommand::Edit { body_file, .. } => body_file
-                .as_ref()
-                .filter(|path| path.as_os_str() != "-")
-                .map(|_| "body_file"),
+            TicketCommand::Edit { body_file, .. } | TicketCommand::Capture { body_file, .. } => {
+                body_file
+                    .as_ref()
+                    .filter(|path| path.as_os_str() != "-")
+                    .map(|_| "body_file")
+            }
             TicketCommand::Show { .. }
             | TicketCommand::List { .. }
             | TicketCommand::Label { .. }
@@ -1471,7 +1479,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Wait { .. }
         | Command::Work { .. }
         | Command::Topic { .. }
-        | Command::Role { .. }
+        | Command::Role {
+            command: crate::cli::RoleCommand::Mark { .. },
+        }
         | Command::Token { .. }
         | Command::Owner { .. }
         | Command::Commitment { .. }
@@ -1577,6 +1587,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
                 | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
+                | TicketCommand::Capture { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
                 | TicketCommand::Mark { by, .. },
@@ -1603,7 +1614,8 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: ActivationCommand::Start { by, .. },
         }
         | Command::Role {
-            command: crate::cli::RoleCommand::Mark { by, .. },
+            command:
+                crate::cli::RoleCommand::Mark { by, .. } | crate::cli::RoleCommand::Picture { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),
