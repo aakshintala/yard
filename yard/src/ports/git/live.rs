@@ -45,6 +45,10 @@ pub struct LiveGit {
     /// command line. `yardd` sets the config it was started with; `None`
     /// by default, which leaves the helper to its environment.
     pub credential_config: Option<PathBuf>,
+    /// The helper asks `yardd` on the config's socket (`credential
+    /// --socket`), whatever `[client] url` or `YARD_URL` say: set for
+    /// `yardd`'s own git, which holds no token the network API takes.
+    pub credential_socket: bool,
     /// The `yard` binary the helper runs, by absolute path: a check's `PATH`
     /// need not hold yard's directory. `None` runs `yard` by name.
     pub yard: Option<PathBuf>,
@@ -93,6 +97,7 @@ impl LiveGit {
             main: "main".to_string(),
             timeout: Duration::from_secs(600),
             credential_config: None,
+            credential_socket: false,
             yard: None,
             url: None,
             token: None,
@@ -155,7 +160,10 @@ impl LiveGit {
         let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
         let yard = self.yard.as_deref().map_or("yard".to_string(), quote);
         match (&self.url, &self.credential_config) {
-            (None, Some(config)) => format!("!{yard} --config {} credential", quote(config)),
+            (None, Some(config)) => {
+                let socket = if self.credential_socket { " --socket" } else { "" };
+                format!("!{yard} --config {} credential{socket}", quote(config))
+            }
             _ => format!("!{yard} credential"),
         }
     }

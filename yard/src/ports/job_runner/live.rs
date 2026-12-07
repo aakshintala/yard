@@ -615,6 +615,7 @@ impl LiveJobRunner {
         let mut git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
         git.yard = Some(crate::ports::git::live::cli_binary(&config.yard));
         git.credential_config = config.credential_config.clone();
+        git.credential_socket = config.own_uid_sends;
         git.url = config.url.clone();
         git.token = config.token.clone();
         LiveJobRunner {

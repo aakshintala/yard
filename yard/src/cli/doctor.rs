@@ -143,6 +143,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     checks.push(job_api_check(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
+    git.credential_socket = true;
     git.timeout = Duration::from_secs(30);
     let path = jobs_path(config);
     let delegate = executable(&config.jobs.delegate, &path);
