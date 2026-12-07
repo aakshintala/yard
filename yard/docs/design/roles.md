@@ -1130,7 +1130,7 @@ Done when:
 Depends on: R6.
 
 Done when:
-- [ ] `yard activation cost --quality [--role <r>] [--day <d>]` prints, per day: the median review rounds after the role's `answer` or `unpark`; the role's decisions replaced by another role or the owner, by a `replaces` link within 7 days, and beside it those the role replaced itself; owner answers that replace a role's decision. Each row lists the decision ids it counted.
+- [ ] `yard activation cost --quality [--role <r>] [--day <d>]` prints, per day: the median review rounds after the role's `answer` or `unpark`, each counted to the ticket's next park, merge or close, with a span still running left out, listed as open and counted again 7 days later (section 9); the role's decisions replaced by another role or the owner, by a `replaces` link within 7 days, and beside it those the role replaced itself; owner answers that replace a role's decision. Each row lists the decision ids it counted.
 - [ ] The same three figures are computed for a long session's day from the store, so the baseline day and the activation days are read by one command.
 - [ ] The rounds figure leaves out the first round after each answer.
 - [ ] Tests on a fixed store for each figure, including a decision replaced on day 8, which is not counted, and one the role replaced itself, which is counted only as a correction.
