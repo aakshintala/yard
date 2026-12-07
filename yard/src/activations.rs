@@ -1323,6 +1323,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_resume_does_not_use_up_the_fresh_starts_retry() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let (first, root) = waiting_on_surveyor(&h, t1, "asked surveyor about scope");
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        for _ in 0..3 {
+            h.jobs
+                .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        }
+        let [resumed] = h.tick().try_into().unwrap();
+        let [fresh] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(resumed).resumes, Some(first));
+        assert_eq!(h.row(fresh).retry_of, Some(resumed));
+        // The fresh start fails too: it is restarted once, as any first
+        // failure is, and the owner hears of nothing yet.
+        let [again] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(again).retry_of, Some(fresh));
+        assert!(h.alerts().is_empty());
+        assert!(h.tick().is_empty());
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{again}")) && alert.contains("twice"));
+    }
+
+    #[test]
     fn a_resume_prompt_over_its_budget_keeps_the_first_and_the_newest_post_and_counts_the_rest() {
         let h = harness("");
         h.jobs.resumable();

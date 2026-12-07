@@ -478,7 +478,7 @@ Rejected: no delegation, as the first brief text said. One context then reads ev
 
 ### Resume
 
-Every activation after a session's first resumes it when the session's last activation ended `waiting` or `settled`, however long ago that was, and starts fresh after any other end (D-172-1); a resume that fails starts fresh too; section 10 gives the sessions, the prompt a resumed session gets and the cases that start fresh. A new activation row is written each time, with `resumes` set.
+Every activation after a session's first resumes it when the session's last activation ended `waiting` or `settled`, however long ago that was, and starts fresh after any other end (D-172-1); a resume that fails starts fresh too, as the one restart a failed end queues, and that fresh start keeps its own restart before the owner is alerted, since the resume was not a try of the work; section 10 gives the sessions, the prompt a resumed session gets and the cases that start fresh. A new activation row is written each time, with `resumes` set.
 
 A new park on a ticket therefore resumes the session that handled the last one, when that one ended `waiting` or `settled`, whenever it comes. A ticket that parks three times in a quarter of an hour on three refusals is one session's work, not three cold starts. While an activation on the ticket is still running, the new park waits its turn (section 5) and is resumed into the session when that one ends.
 

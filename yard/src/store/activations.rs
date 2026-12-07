@@ -1083,8 +1083,17 @@ impl Store {
         // fresh one (section 5). A stop dropped the ones before it.
         let mut follow_up = row.again;
         if reason.retried() {
-            match row.retry_of {
-                Some(_) => {
+            // A restart of a resume that failed is the activation's first
+            // fresh start, not a second try: it gets its own restart.
+            let second_try = match row.retry_of {
+                Some(earlier) => {
+                    let earlier = self.activation(earlier)?;
+                    !(earlier.resumed && earlier.end_reason == Some(EndReason::Failed))
+                }
+                None => false,
+            };
+            match second_try {
+                true => {
                     self.alert_owner_once(
                         row.ticket,
                         &format!("activation A-{id} "),
@@ -1096,7 +1105,7 @@ impl Store {
                         ),
                     )?;
                 }
-                None => {
+                false => {
                     if !attached {
                         self.insert_activation(
                             &row.role,
