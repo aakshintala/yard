@@ -99,6 +99,16 @@ a { color: var(--owner); }
 .thread .where { color: var(--quiet); font-size: 14px; margin: 3px 0 0; }
 .thread > header > div { flex: 1 1 260px; min-width: 0; }
 .thread .tools { display: flex; gap: 8px; flex: none; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+/* A thread's header is one row at every width (Amendment 2026-12-07 (16)): the title on one line, cut with an ellipsis;
+   the controls never wrap to a second row, and scroll sideways in a column too narrow for them. */
+.thread > header.one { flex-wrap: nowrap; align-items: center; padding-top: 12px; padding-bottom: 12px; }
+.thread > header.one > div { flex: 1 1 0; min-width: 8em; }
+.thread > header.one h2 { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
+.thread > header.one .tools { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; }
+.ttl { flex: 1 1 auto; min-width: 0; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+/* The thread's first block: the whole title, wrapped, and the members. It scrolls away with the posts. */
+.intro { margin: 0 0 22px; }
+.fulltitle { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; overflow-wrap: anywhere; }
 .sum.more, .swipe, .rowmenu { display: none; }   /* phone only: More in a thread's header, and the actions a swipe uncovers on a row */
 .back { display: none; background: none; border: 0; padding: 0 8px 0 0; font-size: 16px; color: var(--owner); font-weight: 700; }
 .sum { background: none; border: 1px solid var(--ink); border-radius: 8px; padding: 6px 12px; font-size: 14px; white-space: nowrap; }
@@ -142,6 +152,10 @@ details:not([open]) summary .less { display: none; }
 .body a { font-weight: 700; }
 .reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .reply[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
+/* From 900px a post's Reply shows while the post is hovered or has focus; under it there is none (a long press, the menu key). */
+.post .reply { opacity: 0; }
+.post:hover .reply, .post:focus-within .reply, .post .reply[aria-pressed="true"] { opacity: 1; }
+.post:focus-visible { outline-offset: 6px; border-radius: 6px; }
 /* The owner's tick: a grey ring once stored, a filled blue disc once every owing role has picked the post up. */
 .tick { display: inline-flex; vertical-align: -3px; margin-left: 4px; }   /* beside the time */
 .tick svg { fill: none; stroke: var(--quiet); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -331,6 +345,11 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .thread > header { flex-wrap: nowrap; align-items: center; }
   .thread > header > div { flex: 1 1 0; }
   .thread > header .tools { display: none; }
+  .thread > header.one > div { min-width: 0; }
+  .fulltitle { font-size: 19px; }
+  .intro { scroll-margin-top: 96px; }   /* below the pinned header */
+  .post .reply { display: none; }
+  .posts .post { -webkit-touch-callout: none; }
   .sum.more { display: inline-flex; align-items: center; flex: none; }
   /* Every post reads at one size, the phone's reading size; code keeps the size it had (.88 of 15px). */
   .post .text, .post .head, .post .body { font-size: 17px; }
