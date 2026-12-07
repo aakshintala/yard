@@ -650,15 +650,25 @@ function toNewest() {
 }
 function syncNewButton() { const b = document.querySelector("#thread [data-newest]"); if (b) b.hidden = !stand.behind; }
 const newButton = () => `<button type="button" class="newmsg" data-newest hidden>New messages</button>`;
+/* The first post (or Direct row) on screen, by its id and where its top sits: a redraw that adds, drops or grows a row above
+   it moves the offset, so the owner's place is kept by putting this row back where it was, as the list does (holdRow). */
+const standItems = posts => [...posts.querySelectorAll('[id^="post-"], .trow')];
+const itemKey = e => e.id || `row-${e.dataset.row}`;
+function firstShown(posts, box) {
+  const top = box === document.scrollingElement ? 0 : box.getBoundingClientRect().top, head = document.querySelector("#thread > header");
+  const edge = box === document.scrollingElement && head ? Math.max(top, head.getBoundingClientRect().bottom) : top;
+  const e = standItems(posts).find(x => x.getBoundingClientRect().bottom > edge + 1);
+  return e ? { key: itemKey(e), at: e.getBoundingClientRect().top } : null;
+}
 /* Before a redraw: whether the newest post is in view and where the box stands, when the same posts are on screen. */
 function standBefore(key) {
   const posts = standPosts();
   if (stand.key !== key || !posts || !canMeasure()) return null;
   const box = scrollBox(posts);
-  return { inView: newestInView(posts), box, top: box.scrollTop };
+  return { inView: newestInView(posts), box, top: box.scrollTop, row: firstShown(posts, box) };
 }
 /* After a redraw: a first drawing goes to the newest post; a newer post follows the owner or shows "New messages"; else
-   the box stays where it stood. Nothing is measured while the posts are not shown (the phone's thread before it covers the list). */
+   the first row on screen stays where it stood. Nothing is measured while the posts are not shown (the phone's thread before it covers the list). */
 function standAfter(key, snap, was) {
   const posts = standPosts();
   if (!posts || !canMeasure() || !posts.getClientRects().length) return;
@@ -667,7 +677,11 @@ function standAfter(key, snap, was) {
   for (const [id, r] of snap) { const o = stand.seen.get(id); if (!o || r.last > o.last) stand.seen.set(id, r); }
   if (newer && (!was || was.inView)) { toNewest(); return; }
   if (newer) stand.behind = true;
-  if (was) scrollBox(posts).scrollTop = was.top;
+  if (was) {
+    const box = scrollBox(posts), row = was.row && standItems(posts).find(e => itemKey(e) === was.row.key);
+    box.scrollTop = was.top;
+    if (row) box.scrollTop += row.getBoundingClientRect().top - was.row.at;
+  }
   syncNewButton();
 }
 document.addEventListener("scroll", () => {   // the owner scrolled down to the newest post: the button has done its work
