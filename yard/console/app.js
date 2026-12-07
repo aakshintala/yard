@@ -322,14 +322,16 @@ function renderFoot() {
 }
 /* Markdown (console-cards.md, Markdown in the page): the vendored parser, HTML off, so raw HTML is drawn as its
    characters. A single newline stays a line break. Only http and https become links, each opening in a new tab with
-   no referrer; an image is drawn as its link and any other link as text, so nothing a post names is loaded.
+   no referrer; a link that starts with # and holds only letters, digits, -, _ and / is a route of this page, drawn as a
+   same-page link with no new tab; an image is drawn as its link and any other link as text, so nothing a post names is loaded.
    #<post id> outside code jumps to that post: in this thread when it is here, else to its thread. */
 const md = markdownit({ html: false, breaks: true, linkify: true });
 md.disable("image");
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
-md.validateLink = url => /^https?:\/\//i.test(url);
+const pageRoute = url => /^#[A-Za-z0-9_\/-]+$/.test(url);
+md.validateLink = url => /^https?:\/\//i.test(url) || pageRoute(url);
 md.renderer.rules.link_open = (tokens, i, opts, env, self) => {
-  if (!tokens[i].attrGet("data-post")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
+  if (!tokens[i].attrGet("data-post") && !pageRoute(tokens[i].attrGet("href") || "")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
   return self.renderToken(tokens, i, opts);
 };
 md.core.ruler.push("post_ref", s => {
@@ -544,7 +546,7 @@ function restoreFocus(sel, regions) {
 }
 const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
 const touch = () => !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
-const pane = () => state.view === "system" || state.view === "settings" || state.view.startsWith("dm/");   // a view with no list spans both right columns
+const pane = () => state.view === "system" || state.view.startsWith("dm/");   // a view with no list spans both right columns
 function render() {
   const regions = [$("#nav"), $("#list")], key = focusKey(regions);
   renderNav();
@@ -558,17 +560,9 @@ function render() {
   } else if (!state.open) renderPane();
   restoreFocus(key, regions);
 }
-/* Settings: the setting a card from yardd links to. The screen that lists every operating setting is console-api.md ticket 47; until it lands this names the one a card points at. */
-function settingsHtml() {
-  return `<h2>Settings</h2><section class="card" id="setting-max_tokens_per_day"><h3 class="sec">max_tokens_per_day</h3>
-    <p>The most tokens a role's activations may use in a UTC day. When a role reaches it, Yard starts nothing for that role until the day turns, and tells you once.</p>
-    <p>It is set in the role's table in Yard's configuration, one value for each role.</p></section>
-    <button type="button" class="btn" data-go="needs">Back to Needs you</button>`;
-}
 /* System and Direct have no list: they take the list and thread columns together. */
 function renderPane() {
   const name = listSource(), d = data[name], col = $("#thread");
-  if (state.view === "settings") { col.dataset.pane = "settings"; col.dataset.topic = ""; col.innerHTML = `<div class="screen">${settingsHtml()}</div>`; return; }
   const direct = state.view.startsWith("dm/"), posts = col.querySelector("#dm-posts");
   if (d && direct && col.dataset.pane === state.view && posts) {   // a poll redraws the posts and the composer's parts, never the box
     const regions = [posts], key = focusKey(regions);
@@ -664,12 +658,11 @@ function postHtml(p, ctx) {
     ${shown}${hidden}
     ${replyButton(p)}${askButton(p)}</div></article>`;
 }
-/* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted, and "Open Settings", a button that opens the Settings screen. */
+/* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
 function askButton(p) {
   if (p.sender !== "yardd") return "";
   const text = String(p.text || ""), m = /^Ask ([a-z0-9_-]+): /m.exec(text);
-  return (m ? ` <button type="button" class="new" data-ask="${esc(m[1])}" data-asked="${esc(headOf(p))}">Ask ${esc(m[1])}</button>` : "")
-    + (/^Open Settings: /m.test(text) ? ` <button type="button" class="new" data-go="settings">Open Settings</button>` : "");
+  return m ? ` <button type="button" class="new" data-ask="${esc(m[1])}" data-asked="${esc(headOf(p))}">Ask ${esc(m[1])}</button>` : "";
 }
 /* The question in a thread the owner still owes an answer to, if any. */
 function openQuestion(t) {
@@ -864,7 +857,7 @@ function renderOpen(full) {
 /* ---------- routing ----------
    The hash names the view and the open item: #needs, #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
    Every change goes through it, so a reload or a pasted link restores the view and Back works. */
-const VIEWS = ["needs", "general", "system", "settings", "all"];
+const VIEWS = ["needs", "general", "system", "all"];
 const KINDS = ["topic", "new", "t", "r"];
 function parseRoute(hash) {
   const parts = String(hash || "").replace(/^#\/?/, "").split("/");

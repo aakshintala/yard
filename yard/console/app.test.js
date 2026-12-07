@@ -684,7 +684,7 @@ test("Markdown keeps a single newline as a break and links a bare URL and #<id>,
   assert.match(code, /<code>#50<\/code>/);
   assert.doesNotMatch(md("a#50 and [x #50](https://example.com/)", [50]), /data-post/, "not inside a word or a link");
   assert.match(md("~~gone~~ **bold**\n\n> quoted\n\n# Head\n\n---"), /<s>gone<\/s> <strong>bold<\/strong>[\s\S]*<blockquote>[\s\S]*<h1>Head<\/h1>\s*<hr>/);
-  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative) [y](#here)"), /<a /, "only http and https are links");
+  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative)"), /<a /, "only http and https and # routes are links");
 });
 
 test("a #<id> inside emphasis links, judged by the visible text before it", async () => {
@@ -1304,20 +1304,25 @@ test("a card with no detail, such as a GitHub outage, shows what it means and th
   assert.doesNotMatch(old, /<div class="body"><div class="md"><p>2 tickets wait/);
 });
 
-test("a card's Open Settings control opens Settings, which names max_tokens_per_day; #settings is a route", async () => {
+test("a card's [max_tokens_per_day](#settings) draws as a same-page link, with no new tab and no button", async () => {
   const page = await at("#needs");
-  const text = "Builder has used its tokens for today\n\nIts work waits until 05:00.\n\nOpen Settings: shows the setting max_tokens_per_day, the most tokens a role may use in a day\n\nAsk builder: starts a thread to builder with this card quoted";
+  const text = "Builder has used its tokens for today\n\nIts work waits until 05:00.\n\nThe cap is the setting [max_tokens_per_day](#settings).\n\nAsk builder: starts a thread to builder with this card quoted";
   const card = post({ sender: "yardd", kind: "alert", card: true, headline: "Builder has used its tokens for today", text, detail: null });
   const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
-  assert.match(html, /<button type="button" class="new" data-go="settings">Open Settings<\/button>/);
+  assert.match(html, /<a href="#settings">max_tokens_per_day<\/a>/);
+  assert.doesNotMatch(html, /\]\(#|data-go="settings"|Open Settings/);
   assert.match(html, /data-ask="builder"/);
-  assert.doesNotMatch(html, /href="#settings"|\]\(#/, "no link the Markdown renderer would draw as text");
-  assert.equal(page.run(`parseRoute("#settings").view`), "settings");
-  await page.click({ dataset: { go: "settings" } });
-  page.go(page.ctx.location.hash); await settle();
-  assert.match(page.ctx.location.hash, /^#?settings$/);
-  assert.equal(page.run("state.view"), "settings");
-  assert.match(page.el("#thread").innerHTML, /<h2>Settings<\/h2>[^]*max_tokens_per_day/);
+});
+
+test("Markdown accepts a # route of letters, digits, - _ and /, and still refuses other # addresses and other schemes", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const md = text => page.run(`mdHtml(${JSON.stringify(text)}, new Set())`);
+  assert.match(md("[a](#settings)"), /<a href="#settings">a<\/a>/);
+  assert.match(md("[a](#w/eval-2_x)"), /<a href="#w\/eval-2_x">a<\/a>/);
+  assert.doesNotMatch(md("[a](#set tings) [b](#a.b) [c](#a?b) [d](#)"), /<a /);
+  assert.doesNotMatch(md("[a](#x\"onclick=1) [b](#a%20b) [c](#a:b)"), /<a /);
+  assert.doesNotMatch(md("[a](javascript:alert(1)) [b](data:text/html,hi) [c](vbscript:x) [d](JaVaScRiPt:alert(1))"), /<a /);
 });
 
 test("a card naming a role to ask offers Ask <role>, which starts a thread to it with the card quoted", async () => {

@@ -7,8 +7,6 @@
 //! A park's `seen`, commands, log names and ids go to the post's `detail`,
 //! which the console draws closed under "Show the detail".
 
-use std::sync::atomic::{AtomicI32, Ordering};
-
 use rusqlite::{OptionalExtension, params};
 
 use super::posts::{CLOSES, HEADLINE_MAX, NewPost, Post, PostKind};
@@ -107,17 +105,46 @@ pub fn duration_words(ms: i64) -> String {
     super::commitments::age_words(ms.max(0))
 }
 
-/// The owner's offset from UTC in minutes, `[console] utc_offset_minutes`;
-/// [`HOST_ZONE`] until `yardd` has read its config.
-static OWNER_OFFSET: AtomicI32 = AtomicI32::new(HOST_ZONE);
+unsafe extern "C" {
+    /// POSIX `tzset`: reread `TZ`. The `libc` crate does not declare it.
+    fn tzset();
+}
 
-/// No offset is set: times are written in the host's own zone.
-const HOST_ZONE: i32 = i32::MIN;
-
-/// Set the zone the times on cards are written in: the owner's offset from
-/// UTC in minutes, or none for the zone of the host `yardd` runs on.
-pub fn set_owner_utc_offset(minutes: Option<i32>) {
-    OWNER_OFFSET.store(minutes.unwrap_or(HOST_ZONE), Ordering::Relaxed);
+/// Set the time zone of this process, which is the zone the times on cards
+/// are written in: `[console] time_zone`, an IANA name such as
+/// `Europe/Berlin`, or none for the zone of the host `yardd` runs on. It
+/// refuses a name the system's zone database does not hold. Call it before
+/// any thread starts: it changes the process's environment.
+pub fn set_process_zone(name: Option<&str>) -> Result<(), String> {
+    let Some(name) = name else {
+        return Ok(());
+    };
+    let shaped = !name.is_empty()
+        && !name.starts_with('/')
+        && !name.split('/').any(|part| part.is_empty() || part == "..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c));
+    let known = shaped
+        && [
+            "/usr/share/zoneinfo",
+            "/usr/share/lib/zoneinfo",
+            "/etc/zoneinfo",
+        ]
+        .iter()
+        .any(|root| std::path::Path::new(root).join(name).is_file());
+    if !known {
+        return Err(format!(
+            "[console] time_zone is {name:?}: the system's zone database holds no such zone"
+        ));
+    }
+    // SAFETY: called from `main` before a thread starts, so nothing else
+    // reads or writes the environment while it changes.
+    unsafe {
+        std::env::set_var("TZ", name);
+        tzset();
+    }
+    Ok(())
 }
 
 /// A time as the wall clock shows it: the day (a number that changes at
@@ -130,41 +157,22 @@ struct Wall {
     mday: i64,
 }
 
-/// `at` on the wall clock `offset` minutes from UTC, or on the host's own
-/// when none is given.
-fn wall(at: Timestamp, offset: Option<i32>) -> Wall {
-    let secs = at.0.div_euclid(1000);
-    let Some(offset) = offset else {
-        let secs = secs as libc::time_t;
-        // SAFETY: `localtime_r` writes only the `tm` it is given, and both
-        // pointers are valid for the call.
-        let tm = unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&secs, &mut tm);
-            tm
-        };
-        return Wall {
-            day: i64::from(tm.tm_year) * 400 + i64::from(tm.tm_yday),
-            hour: i64::from(tm.tm_hour),
-            minute: i64::from(tm.tm_min),
-            month: tm.tm_mon.clamp(0, 11) as usize,
-            mday: i64::from(tm.tm_mday),
-        };
+/// `at` on the wall clock of this process's time zone.
+fn wall(at: Timestamp) -> Wall {
+    let secs = at.0.div_euclid(1000) as libc::time_t;
+    // SAFETY: `localtime_r` writes only the `tm` it is given, and both
+    // pointers are valid for the call.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&secs, &mut tm);
+        tm
     };
-    let local = secs + i64::from(offset) * 60;
-    let (day, rest) = (local.div_euclid(86_400), local.rem_euclid(86_400));
-    // The civil date of a day count (Howard Hinnant's `civil_from_days`).
-    let z = day + 719_468;
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
     Wall {
-        day,
-        hour: rest / 3_600,
-        minute: rest % 3_600 / 60,
-        month: (if mp < 10 { mp + 2 } else { mp - 10 }) as usize,
-        mday: doy - (153 * mp + 2) / 5 + 1,
+        day: i64::from(tm.tm_year) * 400 + i64::from(tm.tm_yday),
+        hour: i64::from(tm.tm_hour),
+        minute: i64::from(tm.tm_min),
+        month: tm.tm_mon.clamp(0, 11) as usize,
+        mday: i64::from(tm.tm_mday),
     }
 }
 
@@ -175,13 +183,7 @@ const MONTHS: [&str; 12] = [
 /// A time as a card shows it: the owner's local time, `14:05`, with the day
 /// before it when it is not today, `5 Dec 14:05`.
 pub fn clock_words(at: Timestamp, now: Timestamp) -> String {
-    let offset = OWNER_OFFSET.load(Ordering::Relaxed);
-    clock_in(at, now, (offset != HOST_ZONE).then_some(offset))
-}
-
-/// [`clock_words`] in the zone `offset` minutes from UTC.
-fn clock_in(at: Timestamp, now: Timestamp, offset: Option<i32>) -> String {
-    let (then, today) = (wall(at, offset), wall(now, offset));
+    let (then, today) = (wall(at), wall(now));
     let hm = format!("{:02}:{:02}", then.hour, then.minute);
     match then.day == today.day {
         true => hm,
@@ -215,13 +217,6 @@ pub fn ask(role: &str) -> String {
         &format!("Ask {role}"),
         &format!("starts a thread to {role} with this card quoted"),
     )
-}
-
-/// The "Open Settings" control: the console's Settings screen, at the
-/// setting `key`. The console draws a line that starts `Open Settings: ` as
-/// a button, as it does "Ask <role>".
-pub fn open_settings(key: &str, what: &str) -> String {
-    control("Open Settings", &format!("shows the setting {key}, {what}"))
 }
 
 /// A card: what `yardd` puts in front of the owner.
@@ -789,14 +784,11 @@ pub fn token_cap_card(role: &str, used: u64, cap: u64, turns: Timestamp, now: Ti
             words(" has used its tokens for today"),
         ]),
         means: format!("Its work waits until {}.", clock_words(turns, now)),
-        act: vec![
-            open_settings(
-                "max_tokens_per_day",
-                "the most tokens a role may use in a day",
-            ),
-            ask(role),
+        act: vec![ask(role)],
+        evidence: vec![
+            format!("Used {} tokens", tokens_words(used, cap)),
+            "The cap is [max_tokens_per_day](#settings)".to_string(),
         ],
-        evidence: vec![format!("Used {} tokens", tokens_words(used, cap))],
         detail: None,
         key: None,
     }
@@ -1251,20 +1243,15 @@ mod tests {
             card.means,
             format!("Its work waits until {}.", clock_words(turns, NOW))
         );
-        assert_eq!(
-            card.act,
-            vec![
-                "Open Settings: shows the setting max_tokens_per_day, the most tokens a role may \
-                 use in a day"
-                    .to_string(),
-                ask("builder"),
-            ]
-        );
-        assert!(!card.body().contains("](#"), "no link the page cannot draw");
+        assert_eq!(card.act, vec![ask("builder")]);
         assert_eq!(
             card.evidence,
-            vec!["Used 12.4 of 12 million tokens".to_string()]
+            vec![
+                "Used 12.4 of 12 million tokens".to_string(),
+                "The cap is [max_tokens_per_day](#settings)".to_string(),
+            ]
         );
+        assert!(!card.body().contains("Open Settings"));
     }
 
     #[test]
@@ -1318,25 +1305,6 @@ mod tests {
                 "\"Yes, install it.\"".to_string(),
                 format!("Said at {}", when_words(said, NOW))
             ]
-        );
-    }
-
-    #[test]
-    fn a_time_is_written_in_the_owners_zone_not_the_hosts() {
-        // 2026-12-06 00:30 UTC.
-        let at = Timestamp(1_796_517_000_000);
-        let later = Timestamp(at.0 + 2 * HOUR);
-        assert_eq!(clock_in(at, later, Some(0)), "00:30");
-        // In Los Angeles it is still the 5th: the day shows.
-        assert_eq!(clock_in(at, later, Some(-480)), "16:30");
-        let next_day = Timestamp(at.0 + 20 * HOUR);
-        assert_eq!(clock_in(at, next_day, Some(-480)), "5 Dec 16:30");
-        // Where it is already the 6th at both times, only the time shows.
-        assert_eq!(clock_in(at, later, Some(330)), "06:00");
-        assert_eq!(clock_in(Timestamp(0), later, Some(-480)), "31 Dec 16:00");
-        assert_eq!(
-            clock_in(Timestamp(951_782_400_000), later, Some(0)),
-            "29 Feb 00:00"
         );
     }
 

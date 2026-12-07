@@ -327,10 +327,10 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
-# The owner's offset from UTC in minutes, east positive (-480 is UTC-8), that
-# the times on a card to the owner are written in. A fixed offset: change it
-# when the clocks change. Absent, the zone of the host yardd runs on.
-# utc_offset_minutes = -480
+# The time zone, an IANA name, that the times on a card to the owner are
+# written in. yardd refuses to start on a name the system's zone database
+# lacks. Absent, the zone of the host yardd runs on.
+# time_zone = "Europe/Berlin"
 
 # Optional: the tools' repo. Each worker with a `tools` directory installs a
 # version per merge to it, and each job keeps the version it started with

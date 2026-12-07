@@ -722,12 +722,12 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
-    /// The owner's offset from UTC in minutes, east positive, that the times
+    /// The time zone, an IANA name such as `Europe/Berlin`, that the times
     /// on a card from `yardd` are written in (console-api.md Amendment 14).
-    /// Absent, the time zone of the host `yardd` runs on. Between -840 and
-    /// 840.
+    /// Absent, the time zone of the host `yardd` runs on. `yardd` refuses to
+    /// start on a name the system's zone database does not hold.
     #[serde(default)]
-    pub utc_offset_minutes: Option<i32>,
+    pub time_zone: Option<String>,
 }
 
 /// `[console] workflow_diff_max_lines` when none is given.
@@ -2371,13 +2371,6 @@ impl Config {
                     "[console] yardd_replies_to = {role:?} names no configured role"
                 )));
             }
-            if let Some(offset) = console.utc_offset_minutes
-                && !(-840..=840).contains(&offset)
-            {
-                return Err(serde::de::Error::custom(format!(
-                    "[console] utc_offset_minutes is {offset}: it is between -840 and 840"
-                )));
-            }
             if console.workflow_diff_max_lines < 20 {
                 return Err(serde::de::Error::custom(format!(
                     "[console] workflow_diff_max_lines is {}: it is at least 20",
@@ -3835,20 +3828,22 @@ mod tests {
     }
 
     #[test]
-    fn the_owners_utc_offset_is_held_to_a_day_either_side() {
+    fn the_owners_time_zone_is_a_name_or_absent() {
         let text = testing::text("yard.db");
         let console =
             |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
-        let offset = |line: &str| {
+        let zone = |line: &str| {
             Config::parse(&console(line), Path::new(""))
-                .map(|config| config.console.unwrap().utc_offset_minutes)
+                .unwrap()
+                .console
+                .unwrap()
+                .time_zone
         };
-        assert_eq!(offset("").unwrap(), None);
-        assert_eq!(offset("utc_offset_minutes = -480\n").unwrap(), Some(-480));
-        let error = offset("utc_offset_minutes = 841\n")
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("utc_offset_minutes"), "{error}");
+        assert_eq!(zone(""), None);
+        assert_eq!(
+            zone("time_zone = \"Europe/Berlin\"\n").as_deref(),
+            Some("Europe/Berlin")
+        );
     }
 
     #[test]
