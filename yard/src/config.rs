@@ -722,6 +722,114 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// The largest file a post may carry, in bytes (console-api.md,
+    /// Amendment 2026-12-06 (12)). Default 10 MB.
+    #[serde(default = "file_max_bytes")]
+    pub file_max_bytes: u64,
+    /// The most `files/` may hold, in bytes. Default 5 GB.
+    #[serde(default = "files_max_total_bytes")]
+    pub files_max_total_bytes: u64,
+    /// The kinds of file a post takes, by word: `png`, `jpeg`, `webp`,
+    /// `gif`, `pdf`, `html`, `svg`, `markdown`, `csv`, `json`, `text`.
+    /// Default all of them.
+    #[serde(default = "file_kinds", deserialize_with = "file_kinds_of")]
+    pub file_kinds: Vec<crate::store::FileKind>,
+    /// The hosts a file shown in the viewer may load scripts, styles and
+    /// fonts from, over https, matched exactly: each a bare host name
+    /// ([`check_host_name`]). Default `cdnjs.cloudflare.com`.
+    #[serde(default = "file_script_hosts", deserialize_with = "script_hosts")]
+    pub file_script_hosts: Vec<String>,
+}
+
+fn file_max_bytes() -> u64 {
+    crate::store::FileLimits::default().max_bytes
+}
+
+fn files_max_total_bytes() -> u64 {
+    crate::store::FileLimits::default().max_total
+}
+
+fn file_kinds() -> Vec<crate::store::FileKind> {
+    crate::store::FileKind::ALL.to_vec()
+}
+
+/// `[console] file_script_hosts` when none is given.
+pub const DEFAULT_FILE_SCRIPT_HOSTS: &[&str] = &["cdnjs.cloudflare.com"];
+
+fn file_script_hosts() -> Vec<String> {
+    DEFAULT_FILE_SCRIPT_HOSTS
+        .iter()
+        .map(|host| host.to_string())
+        .collect()
+}
+
+fn file_kinds_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<crate::store::FileKind>, D::Error> {
+    use serde::de::Error;
+    Vec::<String>::deserialize(deserializer)?
+        .iter()
+        .map(|word| {
+            crate::store::FileKind::from_word(word).ok_or_else(|| {
+                D::Error::custom(format!(
+                    "[console] file_kinds holds {word:?}, not a kind: the kinds are {}",
+                    crate::store::FileKind::ALL
+                        .map(|kind| kind.word())
+                        .join(", ")
+                ))
+            })
+        })
+        .collect()
+}
+
+fn script_hosts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    use serde::de::Error;
+    let hosts = Vec::<String>::deserialize(deserializer)?;
+    for host in &hosts {
+        check_host_name(host).map_err(|why| {
+            D::Error::custom(format!(
+                "[console] file_script_hosts holds {host:?}, not a bare host name: {why}"
+            ))
+        })?;
+    }
+    Ok(hosts)
+}
+
+/// A bare host name (console-api.md, Amendment D-318-1, part 4): ASCII; two
+/// or more labels joined by dots; each label 1 to 63 of `a-z`, `0-9` and
+/// `-`, not starting or ending with `-`; at most 253 in all; the last label
+/// not all digits. Else why not.
+pub fn check_host_name(host: &str) -> Result<(), String> {
+    if host.is_empty() {
+        return Err("it is empty".into());
+    }
+    if host.len() > 253 {
+        return Err("it is longer than 253 characters".into());
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return Err("it is a single label".into());
+    }
+    for label in &labels {
+        if label.is_empty() || label.len() > 63 {
+            return Err("each label is 1 to 63 characters".into());
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("a label holds only a-z, 0-9 and -".into());
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err("a label neither starts nor ends with -".into());
+        }
+    }
+    if labels[labels.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
+        return Err("its last label is all digits, as an address's is".into());
+    }
+    Ok(())
 }
 
 /// `[console] workflow_diff_max_lines` when none is given.
@@ -2112,6 +2220,45 @@ impl Config {
                 )
             })
             .collect()
+    }
+
+    /// What an upload may be: `[console]`'s file settings, or their
+    /// defaults with no console, and the floor of the disk `files/` is on:
+    /// the `[[disks]]` entry of a host whose path holds the database, else
+    /// the lanes disk's floor.
+    pub fn file_limits(&self) -> crate::store::FileLimits {
+        let dir = self.database.parent().unwrap_or(Path::new(""));
+        let floor_gb = self
+            .hosts
+            .values()
+            .flat_map(|host| &host.disks)
+            .filter(|disk| dir.starts_with(&disk.path))
+            .max_by_key(|disk| disk.path.components().count())
+            .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+                disk.min_free_gb
+            });
+        let defaults = crate::store::FileLimits {
+            floor_bytes: floor_gb * 1_000_000_000,
+            ..Default::default()
+        };
+        match &self.console {
+            Some(console) => crate::store::FileLimits {
+                max_bytes: console.file_max_bytes,
+                max_total: console.files_max_total_bytes,
+                kinds: console.file_kinds.iter().copied().collect(),
+                ..defaults
+            },
+            None => defaults,
+        }
+    }
+
+    /// `[console] file_script_hosts`, or its default with no console.
+    pub fn file_script_hosts(&self) -> Vec<String> {
+        self.console
+            .as_ref()
+            .map_or_else(file_script_hosts, |console| {
+                console.file_script_hosts.clone()
+            })
     }
 
     /// `[console] triage`, or `surveyor` with no console.
@@ -3850,6 +3997,66 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn file_settings_default_and_a_host_that_is_not_bare_stops_the_load() {
+        let text = testing::text("yard.db");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let config = Config::parse(&on, Path::new("")).unwrap();
+        let console = config.console.clone().unwrap();
+        assert_eq!(console.file_script_hosts, vec!["cdnjs.cloudflare.com"]);
+        assert_eq!(console.file_kinds.len(), 11);
+        let limits = config.file_limits();
+        assert_eq!(
+            (limits.max_bytes, limits.max_total),
+            (10_000_000, 5_000_000_000)
+        );
+        let set = format!(
+            "{on}file_max_bytes = 5\nfile_kinds = [\"png\", \"html\"]\n\
+             file_script_hosts = [\"cdnjs.cloudflare.com\", \"xn--bcher-kva.example\", \"a-1.b2.io\"]\n"
+        );
+        let limits = Config::parse(&set, Path::new("")).unwrap().file_limits();
+        assert_eq!((limits.max_bytes, limits.kinds.len()), (5, 2));
+        let empty = format!("{on}file_script_hosts = []\n");
+        assert!(
+            Config::parse(&empty, Path::new(""))
+                .unwrap()
+                .file_script_hosts()
+                .is_empty()
+        );
+        let kind = format!("{on}file_kinds = [\"exe\"]\n");
+        let error = Config::parse(&kind, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("not a kind"), "{error}");
+        for bad in [
+            "CDN.example.com",
+            "cdn.example.com.",
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "::1",
+            "bücher.example",
+            "",
+            "cdn .example.com",
+            " cdn.example.com",
+            "*.example.com",
+            "cdn.example.com:443",
+            "https://cdn.example.com",
+            "cdn.example.com/x",
+            "-a.example.com",
+            "a-.example.com",
+            "a..example.com",
+        ] {
+            let hosts = format!("{on}file_script_hosts = [{bad:?}]\n");
+            let error = Config::parse(&hosts, Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("not a bare host name"), "{bad:?}: {error}");
+        }
+        let long = format!("{}.com", "a".repeat(64));
+        assert!(check_host_name(&long).is_err());
+        let longest = vec!["a".repeat(63); 4].join(".");
+        assert!(check_host_name(&longest).is_err(), "255 characters");
     }
 
     #[test]

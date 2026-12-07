@@ -169,6 +169,13 @@ fn world_from(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut config = Config::parse(text, &dir).unwrap();
+    // An upload here takes any disk: a test machine may have little free.
+    for host in config.hosts.values_mut() {
+        host.disks.push(crate::gauges::DiskFloor {
+            path: dir.clone(),
+            min_free_gb: 0,
+        });
+    }
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),
@@ -179,6 +186,10 @@ fn world_from(
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        file_max_bytes: 10_000_000,
+        files_max_total_bytes: 5_000_000_000,
+        file_kinds: crate::store::FileKind::ALL.to_vec(),
+        file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -199,6 +210,10 @@ fn world_from(
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+            file_max_bytes: 10_000_000,
+            files_max_total_bytes: 5_000_000_000,
+            file_kinds: crate::store::FileKind::ALL.to_vec(),
+            file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -938,6 +953,7 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 
 mod activity;
 mod command;
+mod files;
 mod parks;
 mod passkey;
 mod pictures;

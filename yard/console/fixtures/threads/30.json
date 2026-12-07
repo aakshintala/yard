@@ -53,7 +53,8 @@
           "at": 1796205610000
         }
       ],
-      "picked_up_by_all": true
+      "picked_up_by_all": true,
+      "files": []
     },
     {
       "id": 31,
@@ -69,7 +70,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 32,
@@ -85,7 +87,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 33,
@@ -101,7 +104,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 34,
@@ -146,7 +150,8 @@
       "answered": 35,
       "to": "switchyard",
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 35,
@@ -162,7 +167,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 36,
@@ -178,7 +184,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 37,
@@ -196,7 +203,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 38,
@@ -222,7 +230,8 @@
           "at": 1796208730000
         }
       ],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": {

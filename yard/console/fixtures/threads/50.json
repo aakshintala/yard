@@ -41,7 +41,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 51,
@@ -59,7 +60,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 52,
@@ -75,7 +77,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": null,

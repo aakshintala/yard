@@ -82,3 +82,29 @@ fn yardd_started_ends_a_job_its_runner_never_started_as_not_started() {
     assert!(ended.never_started(), "{:?}", ended.log);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A `[console] file_script_hosts` entry that is not a bare host name stops
+/// `yardd` at start, with the reason (console-api.md, Amendment D-318-1,
+/// part 4).
+#[test]
+fn yardd_stops_at_start_on_a_script_host_that_is_not_a_bare_host_name() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-hosts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = include_str!("../yard.example.toml").to_string()
+        + "\n[console]\nlisten = \"127.0.0.1:0\"\nfile_script_hosts = [\"localhost\"]\n";
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("file_script_hosts holds \"localhost\", not a bare host name"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

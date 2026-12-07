@@ -46,7 +46,8 @@
           "at": 1796214060000
         }
       ],
-      "picked_up_by_all": true
+      "picked_up_by_all": true,
+      "files": []
     },
     {
       "id": 91,
@@ -62,7 +63,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": null,

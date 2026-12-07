@@ -882,6 +882,8 @@ fn a_session_that_ends_after_admission_writes_nothing() {
                 assertion: assertion.map(String::as_str),
                 challenge: None,
                 session: Some(&phone.session),
+                fetch: (None, None),
+                file_name: None,
                 body: signed_body.as_bytes(),
             })
             .unwrap();
@@ -926,6 +928,10 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        file_max_bytes: 10_000_000,
+        files_max_total_bytes: 5_000_000_000,
+        file_kinds: crate::store::FileKind::ALL.to_vec(),
+        file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));

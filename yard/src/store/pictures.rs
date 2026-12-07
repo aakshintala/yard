@@ -160,7 +160,7 @@ fn le(bytes: &[u8], at: usize, len: usize) -> Option<u32> {
 }
 
 /// Width and height from the file's own header.
-fn dimensions(kind: PictureType, bytes: &[u8]) -> Option<(u32, u32)> {
+pub(super) fn dimensions(kind: PictureType, bytes: &[u8]) -> Option<(u32, u32)> {
     match kind {
         // The first chunk is IHDR: width and height, 4 bytes each, big-endian.
         PictureType::Png => {
@@ -222,7 +222,7 @@ fn dimensions(kind: PictureType, bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()

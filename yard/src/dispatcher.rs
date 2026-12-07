@@ -970,6 +970,8 @@ impl Dispatcher {
         }
         let written = dir.join(format!("yard-{at}.db"));
         self.store.backup_into(&written)?;
+        // One `files/` beside the copies, synced after each (D-318-1 part 2).
+        crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
         self.last_backup = Some(since);
         let mut kept: Vec<(i64, PathBuf)> = std::fs::read_dir(dir)
             .map_err(error)?

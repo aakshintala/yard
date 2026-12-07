@@ -1,0 +1,404 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::*;
+use crate::ports::clock::fake::FakeClock;
+use crate::store::picture_samples;
+use crate::store::{NewPost, PostKind};
+use crate::types::Timestamp;
+
+struct World {
+    dir: PathBuf,
+    store: Store,
+    clock: Arc<FakeClock>,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn world(name: &str) -> World {
+    let dir = std::env::temp_dir().join(format!("yard-files-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
+    World { dir, store, clock }
+}
+
+/// Limits that take any disk: the test's disk may be nearly full.
+fn limits() -> FileLimits {
+    FileLimits {
+        floor_bytes: 0,
+        ..FileLimits::default()
+    }
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T, StoreError>) -> &'static str {
+    match result {
+        Err(StoreError::File { code, .. }) => code,
+        other => panic!("not a refused file: {other:?}"),
+    }
+}
+
+fn post(store: &Store, sender: &str) -> i64 {
+    store
+        .new_post(&NewPost {
+            sender: sender.to_string(),
+            addressee: Some("all".to_string()),
+            kind: PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: "see the files".to_string(),
+        })
+        .unwrap()
+        .id
+}
+
+const HTML: &[u8] = b"<!doctype html><script>alert(1)</script>";
+
+#[test]
+fn an_image_or_pdf_is_told_by_its_bytes_and_text_by_its_name() {
+    let world = world("kinds");
+    let add = |name: &str, bytes: &[u8]| world.store.add_file(name, bytes, "surveyor", &limits());
+    // A PNG named a.html is a PNG, with its size from its header.
+    let png = add("a.html", &picture_samples::png(300, 200)).unwrap();
+    assert_eq!(
+        (png.kind, png.width, png.height),
+        (FileKind::Png, Some(300), Some(200))
+    );
+    // HTML named a.png is not an image: its name makes it plain text.
+    assert_eq!(add("a.png", HTML).unwrap().kind, FileKind::Text);
+    assert_eq!(add("a.html", HTML).unwrap().kind, FileKind::Html);
+    assert_eq!(add("A.HTM", HTML).unwrap().kind, FileKind::Html);
+    assert_eq!(add("p.pdf.txt", b"%PDF-1.7\n").unwrap().kind, FileKind::Pdf);
+    assert_eq!(
+        add("g", &picture_samples::gif()).unwrap().kind,
+        FileKind::Gif
+    );
+    for (name, kind) in [
+        ("d.svg", FileKind::Svg),
+        ("d.md", FileKind::Markdown),
+        ("d.csv", FileKind::Csv),
+        ("d.json", FileKind::Json),
+        ("README", FileKind::Text),
+    ] {
+        let row = add(name, b"x").unwrap();
+        assert_eq!((row.kind, row.width), (kind, None), "{name}");
+    }
+    // Text with a NUL byte, and bytes that are not UTF-8, are refused.
+    assert_eq!(code(add("a.txt", b"one\0two")), "kind");
+    assert_eq!(code(add("a.txt", &[0xff, 0xfe, 0x00])), "kind");
+    // A kind not listed is refused.
+    let only_png = FileLimits {
+        kinds: [FileKind::Png].into_iter().collect(),
+        ..limits()
+    };
+    assert_eq!(
+        code(world.store.add_file("a.html", HTML, "surveyor", &only_png)),
+        "kind"
+    );
+}
+
+#[test]
+fn a_file_is_stored_once_by_its_hash_and_its_name_is_cleaned() {
+    let world = world("stored");
+    let one = world
+        .store
+        .add_file("../../etc/räksmörgås.html", HTML, "surveyor", &limits())
+        .unwrap();
+    let two = world
+        .store
+        .add_file("C:\\tmp\\b.html", HTML, "surveyor", &limits())
+        .unwrap();
+    assert_eq!(one.name, "räksmörgås.html");
+    assert_eq!(two.name, "b.html");
+    assert_eq!(one.hash, two.hash);
+    let dir = world.store.files_dir().unwrap();
+    assert_eq!(std::fs::read(dir.join(&one.hash)).unwrap(), HTML);
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert_eq!(names.len(), 1);
+    let long = "é".repeat(100) + ".md";
+    let kept = world
+        .store
+        .add_file(&long, b"x", "surveyor", &limits())
+        .unwrap();
+    assert!(kept.name.len() <= FILE_NAME_MAX);
+    assert_eq!(clean_name("dir/"), "file");
+}
+
+#[test]
+fn a_file_over_the_size_the_total_or_the_disk_floor_is_refused() {
+    let world = world("size");
+    let small = FileLimits {
+        max_bytes: 10,
+        ..limits()
+    };
+    assert_eq!(
+        code(world.store.add_file("a.txt", &[b'a'; 11], "r", &small)),
+        "size"
+    );
+    let total = FileLimits {
+        max_total: 15,
+        ..limits()
+    };
+    world
+        .store
+        .add_file("a.txt", &[b'a'; 10], "r", &total)
+        .unwrap();
+    assert_eq!(
+        code(world.store.add_file("b.txt", &[b'b'; 10], "r", &total)),
+        "size"
+    );
+    // The same bytes again take no more room.
+    world
+        .store
+        .add_file("c.txt", &[b'a'; 10], "r", &total)
+        .unwrap();
+    let floor = FileLimits {
+        floor_bytes: u64::MAX,
+        ..limits()
+    };
+    assert_eq!(
+        code(world.store.add_file("d.txt", b"d", "r", &floor)),
+        "size"
+    );
+}
+
+#[test]
+fn a_post_takes_its_own_uploads_and_up_to_ten() {
+    let world = world("attach");
+    let store = &world.store;
+    let ids: Vec<i64> = (0..11)
+        .map(|n| {
+            store
+                .add_file(
+                    &format!("{n}.txt"),
+                    format!("{n}").as_bytes(),
+                    "surveyor",
+                    &limits(),
+                )
+                .unwrap()
+                .id
+        })
+        .collect();
+    let first = post(store, "surveyor");
+    assert_eq!(code(store.attach_files(first, &ids, "surveyor")), "files");
+    assert_eq!(code(store.attach_files(first, &[999], "surveyor")), "files");
+    // Another role's upload is not this one's to attach.
+    assert_eq!(
+        code(store.attach_files(first, &ids[..1], "flywheel")),
+        "files"
+    );
+    store.attach_files(first, &ids[..10], "surveyor").unwrap();
+    let second = post(store, "surveyor");
+    // A used one.
+    assert_eq!(
+        code(store.attach_files(second, &ids[..1], "surveyor")),
+        "files"
+    );
+    let files = store.post_files(&[first, second]).unwrap();
+    assert_eq!(files[&first].len(), 10);
+    assert!(!files.contains_key(&second));
+    let added: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit WHERE action = 'file.added'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(added, 10);
+}
+
+#[test]
+fn an_upload_left_an_hour_is_dropped_and_purge_leaves_a_waiting_one() {
+    let world = world("waiting");
+    let store = &world.store;
+    let old = store
+        .add_file("old.txt", b"old", "surveyor", &limits())
+        .unwrap();
+    world.clock.advance(Duration::from_secs(30 * 60));
+    let waiting = store
+        .add_file("new.txt", b"new", "surveyor", &limits())
+        .unwrap();
+    // Purge counts the waiting upload as used.
+    assert!(store.purge_files(false).unwrap().hashes.is_empty());
+    world.clock.advance(Duration::from_secs(31 * 60));
+    store.sweep_uploads().unwrap();
+    assert!(store.file(old.id).unwrap().is_none());
+    assert!(store.file(waiting.id).unwrap().is_some());
+    let post = post(store, "surveyor");
+    assert_eq!(
+        code(store.attach_files(post, &[old.id], "surveyor")),
+        "files"
+    );
+    let listed = store.purge_files(false).unwrap();
+    assert_eq!(listed.hashes, vec![old.hash.clone()]);
+    let dir = store.files_dir().unwrap();
+    assert!(
+        dir.join(&old.hash).is_file(),
+        "purge deletes only with --yes"
+    );
+    store.purge_files(true).unwrap();
+    assert!(!dir.join(&old.hash).exists());
+    assert!(dir.join(&waiting.hash).is_file());
+}
+
+#[test]
+fn removing_keeps_the_bytes_and_only_the_owner_or_the_sender_may() {
+    let world = world("remove");
+    let store = &world.store;
+    let file = store
+        .add_file("a.md", b"# a", "surveyor", &limits())
+        .unwrap();
+    let post = post(store, "surveyor");
+    store.attach_files(post, &[file.id], "surveyor").unwrap();
+    assert_eq!(code(store.remove_file(file.id, "flywheel")), "files");
+    // Every role reads a file on a post.
+    assert!(store.readable_file(file.id, "flywheel").is_ok());
+    assert!(store.remove_file(file.id, "surveyor").unwrap().removed);
+    assert_eq!(code(store.readable_file(file.id, "surveyor")), "missing");
+    assert_eq!(code(store.remove_file(file.id, "owner")), "missing");
+    let dir = store.files_dir().unwrap();
+    assert!(dir.join(&file.hash).is_file());
+    // A removed row does not keep its bytes from a purge.
+    assert_eq!(
+        store.purge_files(false).unwrap().hashes,
+        vec![file.hash.clone()]
+    );
+    let other = store
+        .add_file("b.md", b"# b", "flywheel", &limits())
+        .unwrap();
+    let theirs = post_of(store, "flywheel", other.id);
+    assert!(store.remove_file(other.id, "owner").unwrap().removed);
+    let _ = theirs;
+}
+
+fn post_of(store: &Store, sender: &str, file: i64) -> i64 {
+    let id = post(store, sender);
+    store.attach_files(id, &[file], sender).unwrap();
+    id
+}
+
+#[test]
+fn a_waiting_upload_is_read_only_by_its_uploader() {
+    let world = world("waiting-read");
+    let store = &world.store;
+    let file = store
+        .add_file("a.md", b"# a", "surveyor", &limits())
+        .unwrap();
+    assert!(store.readable_file(file.id, "surveyor").is_ok());
+    assert_eq!(code(store.readable_file(file.id, "flywheel")), "missing");
+}
+
+#[test]
+fn a_row_whose_bytes_are_gone_reads_missing() {
+    let world = world("missing");
+    let store = &world.store;
+    let file = store
+        .add_file("a.csv", b"a,b", "surveyor", &limits())
+        .unwrap();
+    post_of(store, "surveyor", file.id);
+    std::fs::remove_file(store.files_dir().unwrap().join(&file.hash)).unwrap();
+    assert!(store.file(file.id).unwrap().unwrap().missing);
+    assert_eq!(code(store.readable_file(file.id, "surveyor")), "missing");
+    assert_eq!(store.missing_hashes().unwrap(), vec![file.hash]);
+}
+
+#[test]
+fn a_chunked_upload_is_checked_as_a_whole_upload_is() {
+    let world = world("chunks");
+    let store = &world.store;
+    let bytes = picture_samples::png(100, 100);
+    let id = store
+        .begin_upload("p.html", bytes.len() as u64, "surveyor", &limits())
+        .unwrap();
+    // Out of order, or another's, is refused.
+    assert_eq!(
+        code(store.upload_chunk(id, "surveyor", 5, &bytes[..5])),
+        "files"
+    );
+    assert_eq!(
+        code(store.upload_chunk(id, "flywheel", 0, &bytes[..5])),
+        "files"
+    );
+    store.upload_chunk(id, "surveyor", 0, &bytes[..5]).unwrap();
+    store.upload_chunk(id, "surveyor", 5, &bytes[5..]).unwrap();
+    let wrong = "0".repeat(64);
+    assert_eq!(
+        code(store.end_upload(id, "surveyor", &wrong, &limits())),
+        "files"
+    );
+    let id = store
+        .begin_upload("p.html", bytes.len() as u64, "surveyor", &limits())
+        .unwrap();
+    store.upload_chunk(id, "surveyor", 0, &bytes).unwrap();
+    let row = store
+        .end_upload(id, "surveyor", &sha256_hex(&bytes), &limits())
+        .unwrap();
+    assert_eq!(row.kind, FileKind::Png);
+    let part = store.read_file_part(row.id, "surveyor", 4, 4).unwrap();
+    assert_eq!(part.bytes, &bytes[4..8]);
+    // An upload over the size, and text with a NUL, are refused.
+    let small = FileLimits {
+        max_bytes: 3,
+        ..limits()
+    };
+    assert_eq!(code(store.begin_upload("a", 4, "surveyor", &small)), "size");
+    let id = store
+        .begin_upload("a.txt", 3, "surveyor", &limits())
+        .unwrap();
+    store.upload_chunk(id, "surveyor", 0, b"a\0b").unwrap();
+    assert_eq!(
+        code(store.end_upload(id, "surveyor", &sha256_hex(b"a\0b"), &limits())),
+        "kind"
+    );
+    // One not ended within an hour is dropped.
+    let id = store
+        .begin_upload("late.txt", 1, "surveyor", &limits())
+        .unwrap();
+    world.clock.advance(Duration::from_secs(61 * 60));
+    assert_eq!(code(store.upload_chunk(id, "surveyor", 0, b"x")), "files");
+    assert!(
+        !store
+            .files_dir()
+            .unwrap()
+            .join(".uploads")
+            .join(id.to_string())
+            .exists()
+    );
+}
+
+#[test]
+fn a_blocked_load_is_written_at_most_once_a_minute_for_a_file() {
+    let world = world("blocked");
+    let store = &world.store;
+    let file = store
+        .add_file("a.html", HTML, "surveyor", &limits())
+        .unwrap();
+    assert!(store.file_blocked(file.id, "evil.example").unwrap());
+    assert!(!store.file_blocked(file.id, "other.example").unwrap());
+    assert!(!store.file_blocked(999, "evil.example").unwrap());
+    world.clock.advance(Duration::from_secs(61));
+    assert!(store.file_blocked(file.id, "other.example").unwrap());
+}
+
+#[test]
+fn sync_copies_new_hashes_and_removes_gone_ones() {
+    let world = world("sync");
+    let store = &world.store;
+    let a = store.add_file("a.txt", b"a", "r", &limits()).unwrap();
+    let live = store.files_dir().unwrap();
+    let copy = world.dir.join("backup").join("files");
+    sync_files(&live, &copy).unwrap();
+    assert_eq!(std::fs::read(copy.join(&a.hash)).unwrap(), b"a");
+    let b = store.add_file("b.txt", b"b", "r", &limits()).unwrap();
+    std::fs::remove_file(live.join(&a.hash)).unwrap();
+    sync_files(&live, &copy).unwrap();
+    assert!(!copy.join(&a.hash).exists());
+    assert!(copy.join(&b.hash).is_file());
+}

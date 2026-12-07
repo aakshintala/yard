@@ -101,6 +101,33 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
     checks
 }
 
+/// `files/` against the database (console-api.md, Amendment 2026-12-06
+/// (12)): a row whose bytes are gone fails, as after a move that left
+/// `files/` behind; hashes no row uses are a note, for `yard file purge`.
+fn files_check(database: &Path) -> Check {
+    match crate::store::files_report(database) {
+        Err(error) => Check::new("files", Err(error.to_string())),
+        Ok((missing, _)) if !missing.is_empty() => Check::new(
+            "files",
+            Err(format!(
+                "{} stored files are missing, their posts show them as missing: {}",
+                missing.len(),
+                missing.join(" ")
+            )),
+        ),
+        Ok((_, unused)) if !unused.is_empty() => Check {
+            note: Some(format!(
+                "{} hashes no file uses, {} bytes; `yard file purge` lists them: {}",
+                unused.len(),
+                unused.values().sum::<u64>(),
+                unused.keys().cloned().collect::<Vec<_>>().join(" ")
+            )),
+            ..Check::new("files", Ok(()))
+        },
+        Ok(_) => Check::new("files", Ok(())),
+    }
+}
+
 /// Every check: [`start_checks`], the App key files, each repo's clone and
 /// the programs `delegate` and the check start, looked up on the jobs'
 /// `PATH`.
@@ -125,6 +152,9 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     checks.push(Check::new("[jobs] delegate", delegate));
     for (name, harness) in &config.harness {
         checks.push(harness_check(name, harness, &path));
+    }
+    if config.database.exists() {
+        checks.push(files_check(&config.database));
     }
     for (name, repo) in &config.repos {
         let clone = git.check_clone(name).map_err(|error| error.to_string());
