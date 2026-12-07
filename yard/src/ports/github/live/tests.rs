@@ -45,12 +45,40 @@ fn key() -> &'static (String, Vec<u8>) {
 /// The key written to a file of the test's own, as config names it. The file
 /// goes when the guard drops, pass or fail: hold it while the key is read.
 pub(crate) fn key_file(test: &str) -> KeyFile {
+    key_file_with(test, |file| {
+        std::io::Write::write_all(file, key().0.as_bytes())
+    })
+}
+
+/// [`key_file`] with the write itself handed in, so a test can make it fail
+/// part way.
+fn key_file_with(
+    test: &str,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> KeyFile {
     let path =
         std::env::temp_dir().join(format!("yard-github-key-{}-{test}.pem", std::process::id()));
-    // The guard first: a write that fails part way still leaves nothing.
+    // The guard first, so the path is owned before the write begins; a write
+    // that fails part way removes its partial file before the test fails.
     let file = KeyFile(path);
-    std::fs::write(&file.0, &key().0).unwrap();
+    crate::ports::job_runner::fake::write_or_remove(&file.0, write).unwrap();
     file
+}
+
+/// A key write that fails part way, as on a full disk, fails the test and
+/// leaves no partial key file behind.
+#[test]
+fn a_failed_key_write_leaves_no_partial_file() {
+    let path =
+        std::env::temp_dir().join(format!("yard-github-key-{}-failed.pem", std::process::id()));
+    let failed = std::panic::catch_unwind(|| {
+        key_file_with("failed", |file| {
+            std::io::Write::write_all(file, b"-----BEGIN RSA PRIV")?;
+            Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+        })
+    });
+    assert!(failed.is_err(), "a failed write fails the test");
+    assert!(!path.exists(), "{} was left", path.display());
 }
 
 /// A key file [`key_file`] wrote, removed on drop.
