@@ -2,8 +2,16 @@
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
 :root {
-  --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1;
+  --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff;
   --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --red: #A8201A;
+}
+/* Dark follows the device, with the palette of console-home-sketch-dark.html. A role's mark takes its colour's dark value. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ballast: #111613; --sheet: #161c18; --ink: #EEF1EC; --quiet: #93A097; --rule: #2A332D; --card: #1B221E;
+    --lamp-soft: #3A3115; --owner: #7FC8A4; --owner-ink: #111613; --tick: #6F8FF0; --red: #EF6B6B;
+    color-scheme: dark;
+  }
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -25,6 +33,7 @@ a { color: var(--owner); }
 [data-role] { --role: #66736C; }
 [data-role="surveyor"] { --role: #2F5DA8; } [data-role="flywheel"] { --role: #7A3E7A; } [data-role="switchyard"] { --role: #A8502F; }
 [data-role="coordinator"] { --role: #1F7A72; } [data-role="design"] { --role: #5C6B1E; } [data-role="yardd"] { --role: #66736C; }
+@media (prefers-color-scheme: dark) { [style*="--role-dark"] { --role: var(--role-dark) !important; } }
 
 /* column 1: pieces of work */
 .work { padding: 20px 12px 16px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
@@ -99,8 +108,13 @@ a { color: var(--owner); }
 .summary p { margin: 0 0 6px; } .summary p:last-child { margin: 0; }
 .summary .by { color: var(--quiet); font-size: 13px; }
 .placeholder { margin: auto; color: var(--quiet); padding: 28px; }
+/* Every post, the owner's and a role's: mark, name, time and tick, then the text at full width (Amendment 2026-12-05 (7)). */
 .post { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 12px; margin: 0 0 20px; }
-.post:target, .mine:target { background: var(--ballast); border-radius: 10px; box-shadow: 0 0 0 8px var(--ballast); }
+.post.cont { margin-top: -14px; }   /* the same writer within five minutes: no mark or name again */
+.post .who time { color: var(--quiet); font-size: 13px; margin-left: 4px; }
+.post .text { margin-top: 3px; font-size: 16px; line-height: 1.45; }
+.day { text-align: center; color: var(--quiet); font-size: 13px; margin: 4px 0 16px; }
+.post:target { background: var(--ballast); border-radius: 10px; box-shadow: 0 0 0 8px var(--ballast); }
 .mark { width: 30px; height: 30px; border-radius: 7px; color: #fff; background: var(--role); font-weight: 700; font-size: 15px; display: grid; place-items: center; margin-top: 2px; }
 .mark.glyph { background: none; color: var(--role); }
 .mark.glyph.fixed { color: var(--ink); }
@@ -116,7 +130,7 @@ a { color: var(--owner); }
 .who b { color: var(--ink); }
 .head { margin: 1px 0 0; font-size: 18px; line-height: 1.38; }
 .quote { margin: 4px 0 2px; padding: 2px 0 2px 10px; border-left: 3px solid var(--rule); color: var(--quiet); font-size: 14px; }
-.mine .quote { max-width: 52ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0 0 6px; }
+.post .quote { max-width: 52ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quoting { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 8px; }
 .x { background: none; border: 0; color: var(--quiet); font-size: 18px; min-width: 34px; min-height: 34px; }
 details { margin-top: 4px; }
@@ -125,16 +139,11 @@ summary::-webkit-details-marker { display: none; }
 details[open] summary .more { display: none; }
 details:not([open]) summary .less { display: none; }
 .body { margin-top: 8px; font-size: 15px; color: #33423B; border-left: 3px solid var(--rule); padding-left: 12px; }
-.bubble p:last-child { margin: 0; }
 .body a { font-weight: 700; }
 .reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .reply[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
-.mine { display: flex; flex-direction: column; align-items: flex-end; margin: 0 0 20px 0; max-width: none; }
-.mine .bubble { background: var(--owner); color: var(--owner-ink); border-radius: 14px 14px 3px 14px; padding: 10px 14px; font-size: 17px; line-height: 1.4; max-width: min(52ch, 100%); min-width: 0; }
-.mine .bubble a { color: var(--owner-ink); }
-.mine .meta { font-size: 13px; color: var(--quiet); margin-top: 4px; }
 /* The owner's tick: a grey ring once stored, a filled blue disc once every owing role has picked the post up. */
-.tick { display: inline-flex; vertical-align: -3px; margin-left: 4px; }
+.tick { display: inline-flex; vertical-align: -3px; margin-left: 4px; }   /* beside the time */
 .tick svg { fill: none; stroke: var(--quiet); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .tick.read svg circle { fill: var(--tick); stroke: var(--tick); }
 .tick.read svg path { stroke: #fff; stroke-width: 2; }
@@ -145,16 +154,18 @@ details:not([open]) summary .less { display: none; }
 p.act { margin: 0 0 16px; font-size: 14px; }
 @media (prefers-reduced-motion: no-preference) { .activity.moving .ind { animation: act-pulse 1.4s ease-in-out infinite; } }
 @keyframes act-pulse { 50% { opacity: .35; transform: scale(.7); } }
-.event { color: var(--quiet); font-size: 14px; margin: 0 0 20px 42px; white-space: pre-line; overflow-wrap: anywhere; }
-.event.first { margin-left: 0; }
-.question { background: var(--lamp-soft); border-radius: 12px; padding: 16px 18px 6px; margin: 6px 0 20px; box-shadow: inset 5px 0 0 var(--lamp); }
-.question .who { color: #5E5320; }
-.question .head { font-size: 20px; font-weight: 700; margin-bottom: 12px; }
+/* An event line is small, grey and centred. */
+.event { color: var(--quiet); font-size: 13px; margin: 0 auto 20px; text-align: center; white-space: pre-line; overflow-wrap: anywhere; }
+/* A question's card, under the asking post's text. Yellow edges it only while the owner owes it. */
+.question { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px 4px; margin: 6px 0 4px; }
+.question.owed { border-color: var(--lamp); box-shadow: 0 0 0 1px var(--lamp), inset 5px 0 0 var(--lamp); }
+.qlabel { color: var(--quiet); font-size: 13px; }
+.question .head { font-size: 18px; font-weight: 700; margin-bottom: 10px; }
 .question .ctx { margin: 0 0 12px; padding-left: 20px; font-size: 15px; }
 .opt { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 8px; margin: 0 0 12px; }
 .opt .k { font-weight: 700; }
 .opt p { margin: 0; }
-.opt .pro, .opt .con { font-size: 15px; color: #4A4424; }
+.opt .pro, .opt .con { font-size: 15px; color: #33423B; }
 .opt .rec, .recw { font-size: 14px; font-weight: 700; }
 .recw { margin: 0 0 8px; }
 .question .picks { margin: 4px 0 6px; }
@@ -177,9 +188,8 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 .said { margin: 0 0 6px; padding-left: 10px; border-left: 3px solid var(--rule); }
 .sysgrid li .said p { color: var(--ink); margin: 0 0 6px; }
 .opt .chose { display: inline-block; font-size: 13px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 6px; padding: 0 6px; margin-left: 6px; background: var(--sheet); }
-.question.quiet { background: var(--ballast); box-shadow: inset 5px 0 0 var(--rule); }
-.question.quiet .who, .question.quiet .opt:not(.chosen), .question.quiet .opt:not(.chosen) .pro, .question.quiet .opt:not(.chosen) .con { color: var(--quiet); }
-.question.quiet .opt .pro, .question.quiet .opt .con { color: #4D5A53; }
+/* Answered: the options not chosen are dimmed. */
+.question.done .opt:not(.chosen), .question.done .opt:not(.chosen) .pro, .question.done .opt:not(.chosen) .con { color: var(--quiet); }
 
 .composer { border-top: 1px solid var(--rule); padding: 14px 28px 18px; background: var(--sheet); position: relative; }
 .picks { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; align-items: center; }
@@ -187,7 +197,7 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 .pick { background: var(--sheet); border: 1.5px solid var(--ink); border-radius: 8px; padding: 6px 14px; font-size: 15px; }
 .pick[aria-pressed="true"], .pick.set { background: var(--ink); color: var(--sheet); }
 .composer .row { display: flex; gap: 10px; align-items: flex-end; }
-.composer textarea { flex: 1; min-width: 0; resize: none; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: #fff; min-height: 46px; max-height: 9.5em; line-height: 1.4; }
+.composer textarea { flex: 1; min-width: 0; resize: none; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: var(--card); min-height: 46px; max-height: 9.5em; line-height: 1.4; }
 textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus { border-color: var(--owner); outline: none; }   /* a switch, checkbox or radio has no border to change, so it keeps the global outline */
 .send { background: var(--owner); color: var(--owner-ink); border: 0; border-radius: 10px; padding: 11px 18px; font-weight: 700; }
 .hint { margin: 8px 0 0; font-size: 13px; color: var(--quiet); }
@@ -318,8 +328,8 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .thread > header > div { flex: 1 1 0; }
   .thread > header .tools { display: none; }
   .sum.more { display: inline-flex; align-items: center; flex: none; }
-  /* A role's post reads at the owner's size, the phone's reading size; code keeps the size it had (.88 of 15px). */
-  .post .head, .post .body { font-size: 17px; }
+  /* Every post reads at one size, the phone's reading size; code keeps the size it had (.88 of 15px). */
+  .post .text, .post .head, .post .body { font-size: 17px; }
   .post .body .md code { font-size: 13.2px; }
   .posts { padding: 18px 16px 4px; overflow: visible; }
   .composer { padding: 12px 16px 16px; position: sticky; bottom: 0; }
@@ -349,3 +359,10 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 .btn.danger, .new.danger { color: var(--red); border-color: var(--red); }
 /* Over the columns, not in them: .app is a grid of exactly three. */
 #origin-notice { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 30; margin: 0; max-width: 92%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); }
+/* Dark overrides of rules above, last so they win at equal specificity. */
+@media (prefers-color-scheme: dark) {
+  .threads, .trow .t { background: var(--ballast); }
+  .t:hover, .work button:hover { background: var(--card); }
+  .md code, .md pre { background: rgba(255, 255, 255, .08); }
+  .body, .opt .pro, .opt .con { color: var(--ink); }
+}
