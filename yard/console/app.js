@@ -146,6 +146,7 @@ async function refresh() {
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
       renderFoot();
+      if (![...names].some(n => errors[n])) retryPictures();   // yardd answered every read: a picture that failed may be asked for again
     } while (again);
   } finally { loading = false; }
 }
@@ -298,7 +299,7 @@ function markDraw(n) {
 const roleStyle = n => { const d = markDraw(n); return d && d.colour ? ` style="--role:${esc(d.colour)}"` : ""; };
 /* Pictures (Amendment 2026-12-05 (6)): nav gives the content hash of a role's or the owner's picture. It is drawn in a
    circle over the mark, which shows while it loads and stays when it fails: a picture that fails is not asked for again
-   until its hash changes, the owner signs in, yardd answers again after a failed poll, or the page comes back to the front
+   until its hash changes, the owner signs in, a refresh succeeds, or the page comes back to the front
    (a failure may be only a lost session or a dropped connection). */
 const brokenPictures = new Set();
 function retryPictures() {

@@ -71,9 +71,10 @@ pub const COMMAND: &str = "/v1/command";
 /// The owner's picture: `POST` sets it from the body's bytes, `DELETE`
 /// clears it (console-api.md, Amendment 2026-12-05 (6)).
 const PICTURE: &str = "/api/picture";
-/// The most of a picture write's body that is read to refuse it with the
-/// reason (400 `size`); a body over this gets 413.
-const PICTURE_READ_MAX: usize = 8 << 20;
+/// The most of a picture write's body that is taken: twice the limit. A
+/// body over it is refused with the picture's size refusal (400 `size`)
+/// from its declared length, unread, not as a request too large.
+const PICTURE_READ_MAX: usize = 2 * crate::store::PICTURE_MAX_BYTES;
 /// A name's picture, read by a signed-in session.
 const PICTURES: &str = "/api/pictures/";
 
@@ -221,6 +222,14 @@ enum Incoming {
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
     Refuse(u16, bool),
+    /// A picture write over its body cap: the size refusal, for the
+    /// declared length in bytes, with that much of the body still unread;
+    /// the flag is as for `Refuse`.
+    PictureTooLarge {
+        length: usize,
+        rest: usize,
+        head_only: bool,
+    },
     /// The client sent nothing in time, or went away: close unanswered.
     Drop,
 }
@@ -306,6 +315,21 @@ impl Console {
                 // The path may not be known, so every refusal is `no-store`.
                 let mut answer = Timed::new(stream, self.timeout);
                 let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
+                return;
+            }
+            Incoming::PictureTooLarge {
+                length,
+                rest,
+                head_only,
+            } => {
+                let reason = crate::store::picture_too_large(length);
+                let answer = writes::Refusal::coded(400, "size", &reason).answer();
+                let mut out = Timed::new(stream, self.timeout);
+                let _ = write(&mut out, &answer, head_only, true);
+                // The body is neither kept nor measured, but its bytes are
+                // read away until the deadline: closing on unread bytes
+                // resets the connection and the client never sees the answer.
+                let _ = std::io::copy(&mut (&mut request).take(rest as u64), &mut std::io::sink());
                 return;
             }
             Incoming::Drop => return,
@@ -1146,15 +1170,22 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         }
     }
     // A command carries a ticket body, as large as the socket takes.
-    // A picture is up to 512 KB, but a camera-roll photo is several MB: a
-    // body to `PICTURE_READ_MAX` is read so it is refused with its reason,
-    // not as a request too large.
-    let max = match target.split(['?', '#']).next() {
+    // A picture write is taken to `PICTURE_READ_MAX`; over that it gets the
+    // size refusal a picture over 512 KB gets, the rest of the body unread.
+    let route = target.split(['?', '#']).next();
+    let max = match route {
         Some(COMMAND) => super::server::MAX_REQUEST as usize,
         Some(PICTURE) => PICTURE_READ_MAX,
         _ => MAX_BODY,
     };
     if body > max {
+        if route == Some(PICTURE) {
+            return Incoming::PictureTooLarge {
+                length: body,
+                rest: body.saturating_sub(already),
+                head_only: head.starts_with(b"HEAD "),
+            };
+        }
         return refuse(413, &head);
     }
     let mut start = head[end + 4..].to_vec();

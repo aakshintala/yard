@@ -73,13 +73,17 @@ fn the_owner_sets_and_clears_only_their_own_picture_and_a_bad_file_stores_nothin
     }
     let mut large = png(200, 200);
     large.resize(PICTURE_MAX_BYTES + 100 * 1024, 0);
-    // A camera-roll photo: over the 1 MiB a body used to be cut at.
+    // A 600 KB file is read and measured; 2 MiB is over the route's body
+    // cap and is refused from its declared length: the same refusal.
+    let mut over = png(200, 200);
+    over.resize(600 * 1024, 0);
     let mut photo = png(200, 200);
-    photo.resize(3 << 20, 0);
+    photo.resize(2 << 20, 0);
     for (bytes, why) in [
         (gif(), "type"),
         (SVG.to_vec(), "type"),
         (large, "size"),
+        (over, "size"),
         (photo, "size"),
         (png(2000, 200), "dimensions"),
         (jpeg(32, 32), "dimensions"),
@@ -91,6 +95,10 @@ fn the_owner_sets_and_clears_only_their_own_picture_and_a_bad_file_stores_nothin
             "{refused}"
         );
         assert!(refused["detail"].as_str().is_some_and(|d| !d.is_empty()));
+        if why == "size" {
+            let detail = refused["detail"].as_str().unwrap();
+            assert!(detail.ends_with("the most is 512 KB"), "{detail}");
+        }
     }
     // A header naming an image type does not make the bytes one, and is not
     // taken in place of the bytes.

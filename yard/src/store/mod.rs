@@ -106,7 +106,7 @@ pub use pickups::Pickup;
 pub use pictures::samples as picture_samples;
 pub use pictures::{
     PICTURE_CLEARED, PICTURE_MAX_BYTES, PICTURE_SET, Picture, PictureSet, PictureType,
-    check_picture,
+    check_picture, too_large as picture_too_large,
 };
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,

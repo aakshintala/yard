@@ -1784,6 +1784,18 @@ test("a picture that failed while yardd was unreachable is asked for again when 
   assert.match(page.run(`mark("flywheel")`), /v=abc/, "yardd answering again lets it be asked for again");
 });
 
+test("a picture that failed is asked for again after the next successful refresh, with no poll failure between", async () => {
+  const page = boot({ fixtures: false, hash: "#w/fiber-cutover/topic/30", wide: false, fetch: live([]) });
+  await settle();
+  page.run(`data.nav.roles.flywheel.picture = "abc"; renderOpen(true)`);
+  const parent = { classList: { add() {}, remove() {} } };
+  page.fire("error", { target: { parentNode: parent, classList: { contains: c => c === "pic" }, getAttribute: () => "api/pictures/flywheel?v=abc", remove() {} } });
+  assert.doesNotMatch(page.run(`mark("flywheel")`), /<img/, "the failed picture is not asked for");
+  assert.equal(page.run(`Object.keys(errors).length`), 0, "no poll failed");
+  await page.run(`refresh()`);
+  assert.match(page.run(`mark("flywheel")`), /v=abc/, "a successful refresh lets it be asked for again");
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of cases) {

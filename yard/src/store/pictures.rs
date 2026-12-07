@@ -80,18 +80,20 @@ fn refused(code: &'static str, reason: impl Into<String>) -> StoreError {
     }
 }
 
+/// The reason given for a picture of `len` bytes, over the limit.
+pub fn too_large(len: usize) -> String {
+    format!(
+        "the picture is {} KB; the most is {} KB",
+        len.div_ceil(1024),
+        PICTURE_MAX_BYTES / 1024
+    )
+}
+
 /// Check `bytes` as a picture: its type and its size in pixels, or the
 /// refusal, coded `size`, `type` or `dimensions`.
 pub fn check_picture(bytes: &[u8]) -> Result<(PictureType, u32, u32), StoreError> {
     if bytes.len() > PICTURE_MAX_BYTES {
-        return Err(refused(
-            "size",
-            format!(
-                "the picture is {} KB; the most is {} KB",
-                bytes.len().div_ceil(1024),
-                PICTURE_MAX_BYTES / 1024
-            ),
-        ));
+        return Err(refused("size", too_large(bytes.len())));
     }
     let kind = sniff(bytes).ok_or_else(|| {
         let text = bytes
