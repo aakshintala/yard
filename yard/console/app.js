@@ -1174,57 +1174,88 @@ function actionSheet(title, buttons) {
 }
 /* Your picture: a file or the camera roll, sent as its bytes; Remove clears it. yardd reads the type from the bytes. */
 function pictureSheet() {
+  picTurn++;   // a fit from an earlier sheet is dropped
   const has = ownPicture();
   actionSheet("Your picture", `<p class="q">A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is.</p>
     <p class="picrow">${mark("owner")}<span>${has ? "Your picture now." : "No picture: your mark is shown."}</span></p>
     <div class="field"><label for="pic-file">Picture</label><input type="file" id="pic-file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif"></div>
     <button type="button" class="send" data-picture="set">Use this picture</button>${has ? `<button type="button" class="new danger" data-picture="clear">Remove your picture</button>` : ""}`);
 }
+/* Each picture write takes a turn. A fit still running when the sheet is opened again, cancelled or closed, the file
+   changed, or another write started is dropped and sends nothing; and one write is sent at a time, so a later choice
+   is never overwritten by an earlier one. */
+let picTurn = 0, picSending = false;
 async function pictureWrite(how) {
+  if (picSending) { toast("Your picture is still being sent"); return; }
+  const turn = ++picTurn;
+  let body = null, f = null;
   if (how === "set") {
-    const i = $("#pic-file"), f = i && i.files && i.files[0];
+    const i = $("#pic-file");
+    f = i && i.files && i.files[0];
     if (!f) { toast("Pick a picture first"); return; }
-    const body = await fitPicture(f);
-    if (!body.ok) { toast(body.why); return; }
-    if (await sendBytes("POST", "picture", body.blob, "Your picture is set") && $("#sheet").open) $("#sheet").close();
-    return;
+    const fit = await fitPicture(f);
+    const still = turn === picTurn && $("#sheet").open && (($("#pic-file") || {}).files || [])[0] === f;
+    if (!still) return;   // the owner moved on while it was being fitted
+    if (!fit.ok) { toast(fit.why); return; }
+    body = fit.blob;
   }
-  if (await sendBytes("DELETE", "picture", null, "Your picture is cleared") && $("#sheet").open) $("#sheet").close();
+  picSending = true;
+  try {
+    const done = await sendBytes(how === "set" ? "POST" : "DELETE", "picture", body, how === "set" ? "Your picture is set" : "Your picture is cleared");
+    if (done && turn === picTurn && $("#sheet").open) $("#sheet").close();
+  } finally { picSending = false; }
 }
 /* Fitting a picture to yardd's limits before it is sent (t-367), with the browser's own decoder and canvas. yardd still
    checks every picture: this only saves the owner a refusal. A picture already within every limit goes byte for byte;
    one too big is scaled to PIC.side on its longest side, the right way up, and encoded as WebP (JPEG where the browser
-   cannot encode WebP), the quality stepping down until it fits. */
-const PIC = { side: 1024, min: 64, bytes: 512 * 1024, types: ["image/png", "image/jpeg", "image/webp"], qualities: [0.85, 0.75, 0.65, 0.55, 0.5] };
+   cannot encode WebP), the quality stepping down until it fits. The type is read from the leading bytes, as yardd
+   reads it, not from the browser's label. */
+const PIC = { side: 1024, min: 64, bytes: 512 * 1024, qualities: [0.85, 0.75, 0.65, 0.55, 0.5] };
 const PIC_LIMITS = "A picture must be 64 to 1024 pixels a side";
-const canvasBlob = (canvas, type, q) => new Promise(res => canvas.toBlob(res, type, q));
+const PIC_UNREADABLE = "This picture's format can't be read here; try a JPEG or PNG.";
+const PIC_UNMADE = "Not sent: this browser couldn't make the picture smaller; try a JPEG or PNG under 512 KB and 1024 pixels a side.";
+async function pictureType(f) {
+  let b;
+  try { b = new Uint8Array(await f.slice(0, 12).arrayBuffer()); } catch (e) { return null; }
+  const at = (i, bytes) => bytes.every((x, k) => b[i + k] === x), ascii = t => [...t].map(c => c.charCodeAt(0));
+  if (at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (at(0, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (at(0, ascii("RIFF")) && at(8, ascii("WEBP"))) return "image/webp";
+  return null;
+}
+/* The canvas's encoding, or null when it fails (toBlob gives null, or throws). */
+const canvasBlob = (canvas, type, q) => new Promise(res => { try { canvas.toBlob(res, type, q); } catch (e) { res(null); } });
 async function fitPicture(f) {
   if (typeof createImageBitmap !== "function") return { ok: true, blob: f };   // no decoder here: yardd decides
   let bmp;
   try { bmp = await createImageBitmap(f, { imageOrientation: "from-image" }); }
-  catch (e) { return { ok: false, why: "This picture's format can't be read here; try a JPEG or PNG." }; }
+  catch (e) { return { ok: false, why: PIC_UNREADABLE }; }
   try {
     const w = bmp.width, h = bmp.height, long = Math.max(w, h);
     if (Math.min(w, h) < PIC.min) return { ok: false, why: `Not sent: ${PIC_LIMITS}; this one is ${w}×${h}.` };
-    if (long <= PIC.side && f.size <= PIC.bytes && PIC.types.includes(f.type)) return { ok: true, blob: f };
+    if (long <= PIC.side && f.size <= PIC.bytes && await pictureType(f)) return { ok: true, blob: f };
     const k = Math.min(1, PIC.side / long), cw = Math.round(w * k), ch = Math.round(h * k);
     if (Math.min(cw, ch) < PIC.min) return { ok: false, why: `Not sent: ${PIC_LIMITS}; this one would be ${cw}×${ch} once made smaller.` };
     const canvas = document.createElement("canvas");
     canvas.width = cw; canvas.height = ch;
     const g = canvas.getContext("2d");
+    if (!g) return { ok: false, why: PIC_UNMADE };   // no canvas memory to be had
     const draw = fill => { if (fill) { g.fillStyle = "#fff"; g.fillRect(0, 0, cw, ch); } g.drawImage(bmp, 0, 0, cw, ch); };
     draw(false);
     let type = "image/webp";
     for (const q of PIC.qualities) {
       let blob = await canvasBlob(canvas, type, q);
-      if (blob && type === "image/webp" && blob.type !== "image/webp") {   // the browser gave its PNG instead: no WebP encoder
+      if (type === "image/webp" && (!blob || blob.type !== "image/webp")) {   // no WebP encoder (the browser gave PNG) or it failed
         type = "image/jpeg";
         draw(true);   // JPEG has no transparency: white, not black, under a clear PNG
         blob = await canvasBlob(canvas, type, q);
       }
-      if (blob && blob.size <= PIC.bytes) return { ok: true, blob };
+      if (!blob) return { ok: false, why: PIC_UNMADE };   // nothing was encoded: not a size to report
+      if (blob.size <= PIC.bytes) return { ok: true, blob };
     }
     return { ok: false, why: "Not sent: this picture is still over 512 KB once made smaller; try a smaller one." };
+  } catch (e) {
+    return { ok: false, why: PIC_UNMADE };   // a drawing that failed: the canvas could not be had or used
   } finally { if (bmp.close) bmp.close(); }
 }
 /* A write whose body is bytes, not JSON: the session alone, signing in once when yardd asks, as send does. */

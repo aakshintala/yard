@@ -1806,10 +1806,11 @@ test("the owner's picture sheet at 390px sets a picture from a file as its bytes
 /* A browser's decoder and canvas, stubbed (t-367). A file is { w, h, size, type, orient }: `orient` 6 is a phone photo
    stored on its side, which the decoder stands up only when asked for "from-image". `size(type, q, w, h)` is what the
    canvas's encoder gives; `webp: false` is a browser that gives its PNG when asked for WebP. Records each draw and encode. */
-function pictureBrowser({ size = () => 100 * 1024, webp = true } = {}) {
+function pictureBrowser({ size = () => 100 * 1024, webp = true, gate = null, noContext = false, fails = () => false } = {}) {
   const log = { opts: [], encodes: [], draws: [], fills: 0, closed: 0 };
   const globals = { createImageBitmap: async (f, opt) => {
     log.opts.push(opt);
+    if (gate) await gate;
     if (f.unreadable) throw new Error("The source image could not be decoded.");
     const turn = f.orient === 6 && opt && opt.imageOrientation === "from-image";
     return { width: turn ? f.h : f.w, height: turn ? f.w : f.h, close() { log.closed++; } };
@@ -1817,16 +1818,20 @@ function pictureBrowser({ size = () => 100 * 1024, webp = true } = {}) {
   const createElement = tag => {
     assert.equal(tag, "canvas");
     const canvas = { width: 0, height: 0,
-      getContext: () => ({ fillRect() { log.fills++; }, drawImage: (b, x, y, w, h) => log.draws.push([w, h]) }),
+      getContext: () => (noContext ? null : { fillRect() { log.fills++; }, drawImage: (b, x, y, w, h) => log.draws.push([w, h]) }),
       toBlob(cb, type, q) {
         const got = type === "image/webp" && !webp ? "image/png" : type;
         log.encodes.push([got, q, canvas.width, canvas.height]);
+        if (fails(got, q)) { setTimeout(() => cb(null), 0); return; }
         setTimeout(() => cb({ type: got, size: size(got, q, canvas.width, canvas.height), w: canvas.width, h: canvas.height }), 0);
       } };
     return canvas;
   };
   return { log, globals, createElement };
 }
+/* A picked file as the stub decoder reads it, with the leading bytes of its real format (or none). */
+const MAGIC = { png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], jpeg: [0xff, 0xd8, 0xff, 0xe0], webp: [..."RIFF"].map(c => c.charCodeAt(0)).concat([0, 0, 0, 0], [..."WEBP"].map(c => c.charCodeAt(0))), heic: [0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63] };
+const picked = (kind, props) => ({ ...props, slice: (a, b) => ({ arrayBuffer: async () => new Uint8Array(MAGIC[kind] || []).slice(a, b).buffer }) });
 async function pickPicture(b, file, answer = () => ({ status: 200, j: { ok: true, text: "Your picture is set" } })) {
   const writes = [];
   const page = boot({ fixtures: false, fetch: livePictures(writes, answer), hash: "#system", wide: false, globals: b.globals, createElement: b.createElement });
@@ -1849,7 +1854,7 @@ test("the picture sheet says large photos are made smaller and takes HEIC and HE
 
 test("a 4000×3000 phone photo is sent as a 1024×768 WebP under 512 KB, the right way up", async () => {
   const b = pictureBrowser();
-  const photo = { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB };
+  const photo = picked("jpeg", { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB });
   const { page, writes } = await pickPicture(b, photo);
   assert.equal(writes.length, 1);
   const [method, ct, body] = writes[0];
@@ -1862,22 +1867,22 @@ test("a 4000×3000 phone photo is sent as a 1024×768 WebP under 512 KB, the rig
   assert.equal(page.el("#sheet").open, false);
   // Stored on its side, as a phone keeps a portrait photo: it stands up, 768×1024.
   const b2 = pictureBrowser();
-  const { writes: w2 } = await pickPicture(b2, { ...photo, orient: 6 });
+  const { writes: w2 } = await pickPicture(b2, picked("jpeg", { ...photo, orient: 6 }));
   assert.deepEqual([w2[0][2].w, w2[0][2].h], [768, 1024]);
   assert.deepEqual(b2.log.draws, [[768, 1024]]);
 });
 
 test("a picture within every limit is sent byte for byte; one under 64 pixels a side is refused", async () => {
   const b = pictureBrowser();
-  const small = { name: "face.png", type: "image/png", w: 256, h: 256, size: 40 * KB };
+  const small = picked("png", { name: "face.png", type: "image/png", w: 256, h: 256, size: 40 * KB });
   const { writes } = await pickPicture(b, small);
   assert.equal(writes[0][2], small, "the file itself, not a copy");
   assert.equal(b.log.encodes.length, 0);
-  for (const f of [{ name: "1024.webp", type: "image/webp", w: 1024, h: 64, size: 512 * KB }, { name: "a.jpg", type: "image/jpeg", w: 64, h: 1024, size: 10 * KB }]) {
+  for (const f of [picked("webp", { name: "1024.webp", type: "image/webp", w: 1024, h: 64, size: 512 * KB }), picked("jpeg", { name: "a.jpg", type: "image/jpeg", w: 64, h: 1024, size: 10 * KB }), picked("png", { name: "unlabelled", type: "", w: 300, h: 200, size: 50 * KB })]) {
     const { writes: w } = await pickPicture(pictureBrowser(), f);
     assert.equal(w[0][2], f, `${f.name} is at the limits and is sent as it is`);
   }
-  for (const f of [{ name: "tiny.png", type: "image/png", w: 63, h: 200, size: KB }, { name: "strip.jpg", type: "image/jpeg", w: 4000, h: 200, size: 2 * 1024 * KB }]) {
+  for (const f of [picked("png", { name: "tiny.png", type: "image/png", w: 63, h: 200, size: KB }), picked("jpeg", { name: "strip.jpg", type: "image/jpeg", w: 4000, h: 200, size: 2 * 1024 * KB })]) {
     const t = pictureBrowser();
     const { page, writes: w } = await pickPicture(t, f);
     assert.equal(w.length, 0, `${f.name} is not sent`);
@@ -1890,14 +1895,14 @@ test("a picture within every limit is sent byte for byte; one under 64 pixels a 
 test("a picture's quality steps down from 0.85 to 0.5 until it fits, with JPEG where the browser has no WebP", async () => {
   // Big at every quality above 0.6: the first under 512 KB is sent.
   const b = pictureBrowser({ size: (t, q) => (q > 0.6 ? 600 : 300) * KB });
-  const { writes } = await pickPicture(b, { name: "big.png", type: "image/png", w: 900, h: 900, size: 2 * 1024 * KB });
+  const { writes } = await pickPicture(b, picked("png", { name: "big.png", type: "image/png", w: 900, h: 900, size: 2 * 1024 * KB }));
   const qs = b.log.encodes.map(e => e[1]);
   assert.deepEqual(qs, [0.85, 0.75, 0.65, 0.55]);
   assert.ok(qs.every((q, i) => i === 0 || q < qs[i - 1]));
   assert.deepEqual([writes[0][2].type, writes[0][2].w, writes[0][2].size], ["image/webp", 900, 300 * KB], "within the sides: not scaled, only encoded");
   // No WebP encoder: JPEG, over white, at the same qualities.
   const j = pictureBrowser({ webp: false, size: (t, q) => (t === "image/png" ? 900 : q > 0.8 ? 520 : 500) * KB });
-  const { writes: wj } = await pickPicture(j, { name: "IMG.heic", type: "image/heic", w: 3024, h: 4032, size: 2 * 1024 * KB });
+  const { writes: wj } = await pickPicture(j, picked("heic", { name: "IMG.heic", type: "image/heic", w: 3024, h: 4032, size: 2 * 1024 * KB }));
   assert.deepEqual(j.log.encodes.map(e => e.slice(0, 2)), [["image/png", 0.85], ["image/jpeg", 0.85], ["image/jpeg", 0.75]]);
   assert.deepEqual([wj[0][2].type, wj[0][2].w, wj[0][2].h], ["image/jpeg", 768, 1024]);
   assert.equal(j.log.fills, 1);
@@ -1905,15 +1910,94 @@ test("a picture's quality steps down from 0.85 to 0.5 until it fits, with JPEG w
 
 test("a picture still over 512 KB at quality 0.5 is refused and nothing is sent; one the browser cannot read is refused", async () => {
   const b = pictureBrowser({ size: () => 513 * KB });
-  const { page, writes } = await pickPicture(b, { name: "noise.png", type: "image/png", w: 3000, h: 3000, size: 9 * 1024 * KB });
+  const { page, writes } = await pickPicture(b, picked("png", { name: "noise.png", type: "image/png", w: 3000, h: 3000, size: 9 * 1024 * KB }));
   assert.equal(writes.length, 0);
   assert.deepEqual(b.log.encodes.map(e => e[1]), [0.85, 0.75, 0.65, 0.55, 0.5]);
   assert.match(page.el("#toast").textContent, /Not sent: this picture is still over 512 KB once made smaller/);
   assert.equal(page.el("#sheet").open, true);
   const u = pictureBrowser();
-  const { page: p2, writes: w2 } = await pickPicture(u, { name: "IMG.heic", type: "image/heic", unreadable: true, size: 2 * 1024 * KB });
+  const { page: p2, writes: w2 } = await pickPicture(u, picked("heic", { name: "IMG.heic", type: "image/heic", unreadable: true, size: 2 * 1024 * KB }));
   assert.equal(w2.length, 0);
   assert.equal(p2.el("#toast").textContent, "This picture's format can't be read here; try a JPEG or PNG.");
+});
+
+test("a picture's format is read from its bytes: a small HEIC labelled JPEG is re-encoded, not sent as it is", async () => {
+  const b = pictureBrowser();
+  const heic = picked("heic", { name: "IMG.jpg", type: "image/jpeg", w: 800, h: 600, size: 200 * KB });
+  const { writes } = await pickPicture(b, heic);
+  assert.notEqual(writes[0][2], heic);
+  assert.deepEqual([writes[0][2].type, writes[0][2].w, writes[0][2].h], ["image/webp", 800, 600]);
+});
+
+test("a canvas that cannot be had or cannot encode refuses with a reason, not a size", async () => {
+  const big = () => picked("jpeg", { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB });
+  const unmade = /Not sent: this browser couldn't make the picture smaller/;
+  const n = pictureBrowser({ noContext: true });
+  const { page, writes } = await pickPicture(n, big());
+  assert.equal(writes.length, 0);
+  assert.match(page.el("#toast").textContent, unmade);
+  assert.equal(n.log.closed, 1);
+  // WebP fails to encode: JPEG is tried instead, and sent.
+  const w = pictureBrowser({ fails: t => t === "image/webp" });
+  const { writes: ww } = await pickPicture(w, big());
+  assert.deepEqual(w.log.encodes.map(e => e[0]), ["image/webp", "image/jpeg"]);
+  assert.equal(ww[0][2].type, "image/jpeg");
+  // Nothing encodes: one try of each, then the reason; no quality ladder, no claim about its size.
+  const x = pictureBrowser({ fails: () => true });
+  const { page: px, writes: wx } = await pickPicture(x, big());
+  assert.equal(wx.length, 0);
+  assert.deepEqual(x.log.encodes.map(e => e.slice(0, 2)), [["image/webp", 0.85], ["image/jpeg", 0.85]]);
+  assert.match(px.el("#toast").textContent, unmade);
+});
+
+test("a fit the owner moved on from sends nothing; one picture write at a time", async () => {
+  const big = () => picked("jpeg", { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB });
+  const setUp = async () => {
+    let open; const gate = new Promise(r => { open = r; });
+    const b = pictureBrowser({ gate }), writes = [];
+    const page = boot({ fixtures: false, fetch: livePictures(writes), hash: "#system", wide: false, globals: b.globals, createElement: b.createElement });
+    await settle();
+    await page.click({ dataset: { picture: "sheet" } });
+    page.el("#pic-file").files = [big()];
+    const pending = page.click({ dataset: { picture: "set" } });
+    await tick();
+    return { page, writes, open, pending };
+  };
+  // Cancelled while it was being fitted.
+  let t = await setUp();
+  t.page.el("#sheet").close();
+  t.open(); await t.pending;
+  assert.equal(t.writes.length, 0, "a cancelled sheet sends nothing");
+  // Another file chosen.
+  t = await setUp();
+  t.page.el("#pic-file").files = [big()];
+  t.open(); await t.pending;
+  assert.equal(t.writes.length, 0, "a changed choice sends nothing");
+  // The sheet opened again.
+  t = await setUp();
+  await t.page.click({ dataset: { picture: "sheet" } });
+  t.open(); await t.pending;
+  assert.equal(t.writes.length, 0, "a fit from an earlier sheet sends nothing");
+  // Removed while it was being fitted: only the removal is sent.
+  t = await setUp();
+  await t.page.click({ dataset: { picture: "clear" } });
+  t.open(); await t.pending;
+  assert.deepEqual(t.writes.map(w => w[0]), ["DELETE"]);
+  // A second write while one is being sent is refused.
+  let answer; const held = new Promise(r => { answer = r; });
+  const writes = [], base = livePictures(writes);
+  const page = boot({ fixtures: false, hash: "#system", wide: false, fetch: async (url, opt) => {
+    if (/api\/picture$/.test(String(url))) { await held; }
+    return base(url, opt);
+  } });
+  await settle();
+  await page.click({ dataset: { picture: "sheet" } });
+  const first = page.click({ dataset: { picture: "clear" } });
+  await tick();
+  await page.click({ dataset: { picture: "clear" } });
+  assert.match(page.el("#toast").textContent, /Your picture is still being sent/);
+  answer(); await first;
+  assert.equal(writes.length, 1);
 });
 
 test("a picture that failed for want of a session is asked for again after sign-in; More holds Your picture at 390px", async () => {
