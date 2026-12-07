@@ -6812,6 +6812,35 @@ fn a_second_move_keeps_the_saved_work_given_up_until_a_new_save() {
     );
 }
 
+/// parks.md section 3: the give-up covers the jobs that had ended at the
+/// move. A job that ends after it, with its save failed, is not given up:
+/// the next move is refused unless `--from-branch` is given again.
+#[test]
+fn a_second_move_after_a_failed_save_of_a_later_job_is_refused() {
+    let world = two_hosts("move-twice-failed", |text| text);
+    let a = placed_far(&world, "a");
+    let job = ended_job(&world, a);
+    wip(&world, a, "wip.saved", job);
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host", "--from-branch"]);
+    assert_eq!(
+        last_event(&world, a, "placement.moved")["after_job"],
+        json!(job)
+    );
+
+    let next = ended_job(&world, a);
+    wip(&world, a, "wip.failed", next);
+    let before = world.store.events(a).unwrap().len();
+    let error = refused(&world, &["ticket", "mark", "t-1", "host:far-host"]);
+    assert!(
+        error.contains("failed (refused)") && error.contains("--from-branch"),
+        "{error}"
+    );
+    assert_eq!(world.store.events(a).unwrap().len(), before);
+
+    world.ask(&["ticket", "mark", "t-1", "host:far-host", "--from-branch"]);
+    assert_eq!(last_event(&world, a, "placement.moved")["saved"], "branch");
+}
+
 /// parks.md section 3, "The old host": a ticket moved off a host is one the
 /// host's registration removes the worktree of, until it is placed there
 /// again.

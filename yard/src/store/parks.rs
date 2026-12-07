@@ -776,9 +776,18 @@ impl Store {
             .max();
         // An earlier move gave the saved work up and no save has followed:
         // the old `wip.saved` stays void across this move too.
+        // It is void only for the jobs that had ended by then: a job that
+        // ended since was never given up, so it needs its own save.
+        let given_up = crate::dispatcher::saved_given_up(&events)
+            && events
+                .iter()
+                .rev()
+                .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+                .and_then(|event| event.payload["after_job"].as_i64())
+                .is_none_or(|after| last_job.is_some_and(|job| job <= after));
         let saved = match last_job {
             None => "none".to_string(),
-            Some(_) if crate::dispatcher::saved_given_up(&events) => "branch".to_string(),
+            Some(_) if given_up => "branch".to_string(),
             Some(job) => {
                 let last_wip = events.iter().rev().find(|event| is_wip(&event.name));
                 let commit = last_wip
@@ -809,7 +818,11 @@ impl Store {
         self.set_host_mark(ticket, Some(to), by)?;
         self.conn
             .execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
-        let payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
+        let mut payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
+        if saved == "branch" {
+            // The last job whose work this move gave up.
+            payload["after_job"] = serde_json::json!(last_job);
+        }
         let row = self.append_event(ticket, crate::dispatcher::PLACEMENT_MOVED, &payload)?;
         if open_stop(&events).is_some()
             && let Some(root) = self.open_park(ticket)?
