@@ -272,6 +272,29 @@ fn only_the_console_assets_are_served_with_cache_control_no_cache() {
     assert_eq!(header(&post, "cache-control"), None, "{post}");
 }
 
+/// The app is called Yard wherever a name is shown: the tab, the header and
+/// the home screen, and no screen text calls it the console
+/// (console-cards.md, The name).
+#[test]
+fn the_served_pages_name_the_app_yard() {
+    let world = world("name", Duration::from_secs(5));
+    let index = body(&get(world.addr, "/"));
+    assert!(index.contains("<title>Yard</title>"), "{index}");
+    let enrol = body(&get(world.addr, "/enrol"));
+    assert!(
+        enrol.contains("<title>Yard: register a passkey</title>"),
+        "{enrol}"
+    );
+    for page in [&index, &enrol] {
+        assert!(page.contains(r#"<meta name="apple-mobile-web-app-title" content="Yard">"#));
+        assert!(!page.to_lowercase().contains("console"), "{page}");
+    }
+    // The header is drawn by the script into the nav column.
+    let script = body(&get(world.addr, "/app.js"));
+    assert!(script.contains(r#"$("#nav").innerHTML = `<h1>Yard</h1>"#));
+    assert!(script.contains(r#"document.title = n ? `(${n}) Yard` : "Yard";"#));
+}
+
 #[test]
 fn the_page_and_its_files_are_served_with_their_types() {
     let world = world("files", Duration::from_secs(5));

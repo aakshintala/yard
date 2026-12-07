@@ -293,6 +293,17 @@ fn the_owner_enrols_a_passkey_with_a_code_and_its_public_key_is_stored() {
     assert_eq!(body(&get(world.addr, "/enrol.js")), ENROL_JS);
 }
 
+/// The passkey prompt names the app as everywhere else: "Yard"
+/// (console-cards.md, The name).
+#[test]
+fn the_passkey_prompt_names_the_relying_party_yard() {
+    let world = world_with_signed_writes("rp-name", true);
+    code(&world, "named", "phone");
+    let options = post(world.addr, "/auth/enrol/options", &json!({"code": "named"}));
+    assert_eq!(status(&options), "200", "{options}");
+    assert_eq!(json_body(&options)["publicKey"]["rp"]["name"], "Yard");
+}
+
 #[test]
 fn a_code_enrols_once_and_not_when_wrong_or_expired() {
     let (world, _phone) = enrolled("codes");

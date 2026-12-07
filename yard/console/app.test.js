@@ -574,6 +574,29 @@ test("Needs you: rows that need the owner first, then yours, then Muted at the f
   assert.equal(page.document.title, "(3) Yard");
 });
 
+/* The app is called Yard wherever a name is shown, and no screen calls it the console (console-cards.md, The name). */
+test("the header, the tab and the home-screen name read Yard, and no screen calls the app the console", async () => {
+  for (const hash of ["#needs", "#needs/topic/10", "#system", "#w/flaky-tests"]) {
+    const page = await at(hash);
+    assert.match(page.el("#nav").innerHTML, /^<h1>Yard<\/h1>/);
+    assert.match(page.document.title, /^(\(\d+\) )?Yard$/);
+    // The thread column holds the roles' own posts, which may speak of the console; the scan of the scripts below covers its frame.
+    for (const sel of ["#nav", "#list"]) assert.doesNotMatch(page.el(sel).innerHTML, /console/i, `${hash} ${sel}`);
+  }
+  for (const file of ["index.html", "enrol.html"]) {
+    const html = fs.readFileSync(path.join(__dirname, file), "utf8");
+    assert.match(html, /<meta name="apple-mobile-web-app-title" content="Yard">/, file);
+    assert.match(html, /<title>Yard(: [^<]+)?<\/title>/, file);
+    assert.doesNotMatch(html.replace(/<!--[\s\S]*?-->/g, ""), /console/i, file);
+  }
+  // Text the scripts put on screen: every string literal, with comments and calls on the console object left out.
+  for (const file of ["app.js", "enrol.js", "origin.js"]) {
+    const code = fs.readFileSync(path.join(__dirname, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    const strings = code.match(/"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g) || [];
+    for (const lit of strings) assert.doesNotMatch(lit, /\bconsole\b/i, `${file}: ${lit}`);
+  }
+});
+
 test("a row is unread when yardd says so; opening a thread clears its own", async () => {
   const page = await at("#needs");
   page.run(`data[listSource()].topics.find(t => t.id === 70).unread = true; render()`);
@@ -1605,7 +1628,7 @@ test("the origin notice shows only on a loopback page whose origin is another ho
   assert.equal(where("https://box.tail.ts.net/", "https://box.tail.ts.net"), null);
   await tick();
   assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /Passkeys work only at the console's own address/);
+  assert.match(notice.textContent, /Passkeys work only at Yard's own address/);
   assert.equal(notice.children[0].href, "https://box.tail.ts.net/");
   assert.equal(notice.children[0].textContent, "https://box.tail.ts.net");
 });
