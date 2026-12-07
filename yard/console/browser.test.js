@@ -110,7 +110,7 @@ const grow = (label, then) => { const n = items().length; fetch("/follow-grow?f=
    or 100 ms when no frame comes. */
 const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
 const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
-  if (v === last && same >= 2 || n > 100) return then(); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
+  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
 const scrollTo = (label, top, then) => { box().scrollTop = top; wait(label, () => Math.abs(box().scrollTop - Math.max(0, top)) <= 1, then); };
 /* A post arrives while the owner is scrolled up: record whether anything moved and the button, press it, wait until the
    newest post shows and the button is gone. */
@@ -173,7 +173,7 @@ const height = i => items()[i].getBoundingClientRect().height;
    or 100 ms when no frame comes. */
 const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
 const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
-  if (v === last && same >= 2 || n > 100) return then(); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
+  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
 const steps = [["top", n => items().length === n + 1], ["bottom", n => items().length === n - 1], ["grow", (n, h) => height(1) > h + 50]];
 const step = i => {
   if (i === steps.length) return done();
