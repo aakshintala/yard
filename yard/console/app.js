@@ -416,7 +416,7 @@ function renderNav() {
   const d = data.nav;
   if (!d) { $("#nav").innerHTML = `<h1>Yard</h1>${failed("nav")}`; return; }
   const sys = { running: ["ok", "all running"], paused: ["paused", "paused"], trouble: ["trouble", "needs a look"] }[d.system.state] || ["ok", d.system.state];
-  const ws = d.works.filter(w => w.kind === "work"), ss = d.works.filter(w => w.kind === "stream");
+  const ws = d.works.filter(w => w.kind === "work" && !w.hidden), ss = d.works.filter(w => w.kind === "stream" && !w.hidden);
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
     ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
     <h2>Work</h2>
@@ -940,35 +940,31 @@ function startOf() {
 /* A draft that holds nothing but picked names says nothing of its own. */
 const onlyNames = b => !b.picks.filter(p => whole(b.text, p)).sort((x, y) => y.at - x.at)
   .reduce((t, p) => t.slice(0, p.at) + t.slice(p.at + pickText(p).length), b.text).trim();
-/* Takes the channel picks out of a box, with their #<slug> and the space after it. */
-function dropChans(b) {
-  for (const x of b.picks.filter(isChan).sort((u, v) => v.at - u.at)) {
+/* Takes the picks `which` names out of a box, with their text and the space after it. */
+function dropPicks(b, which) {
+  for (const x of b.picks.filter(which).sort((u, v) => v.at - u.at)) {
     const end = x.at + pickText(x).length, ok = whole(b.text, x);
     b = { text: b.text, picks: b.picks.filter(y => y !== x) };
     if (ok) b = spliceBox(b, x.at, end + (b.text[end] === " " ? 1 : 0), "");
   }
   return b;
 }
-/* Where the new-thread draft was started, kept beside it: a draft of names only is the owner's own picks when it was
-   started here, and is replaced by this place's start when it was started elsewhere. */
-const START = "yard.start.new";
-const startKey = b => b.picks.length ? JSON.stringify(b.picks[0]) : "";
-/* Opening a new thread: a draft of its own words is kept, and so is one of names only started here (after leaving the
-   thread or a reload); an empty one, or one of names only started elsewhere, takes where this thread starts. A card's
-   Ask <role> puts its quote and @<role> in front of what is there and drops any channel: the thread is to that role. */
+/* Opening a new thread: any draft is kept with its picks, one of names only too (after leaving the thread or a reload),
+   wherever it was started; an empty one takes where this thread starts. A card's Ask <role> puts its quote in front and
+   makes the thread to that role: the role is tagged (not copied), any other tag and any channel goes. */
 function startNew() {
   let b = boxOf("new");
-  const here = startOf(), key = startKey(here);
+  const here = startOf();
   if (state.ask) {
     const { role, quote } = state.ask, head = `${quote}@${role} `;
     state.ask = null;
     if (onlyNames(b)) b = { text: head, picks: [{ kind: "tag", name: role, at: quote.length }] };
     else {
-      b = dropChans(b);
-      if (!b.text.startsWith(quote)) { b = spliceBox(b, 0, 0, head); b.picks.push({ kind: "tag", name: role, at: quote.length }); }
+      b = dropPicks(b, x => isChan(x) || x.kind === "tag" || (x.kind === "cc" && x.name === role));
+      b = b.text.startsWith(quote) ? spliceBox(b, quote.length, quote.length, `@${role} `) : spliceBox(b, 0, 0, head);
+      b.picks.push({ kind: "tag", name: role, at: quote.length });
     }
-  } else if (!b.text.trim() || (onlyNames(b) && (store.get(START) || "") !== key)) b = here;
-  store.set(START, key);
+  } else if (!b.text.trim()) b = here;
   saveBox("new", b);
 }
 /* The panel's rows: roles, or channels (pieces of work and streams that are current, then General; once letters are
@@ -1001,13 +997,14 @@ function panelHtml(c) {
 }
 /* The input event (not a key handler, so dictation and paste are untouched): moves the picks with the edit, opens a
    panel on a typed @ (and # in a new thread), narrows it, and picks a whole name typed and followed by a space. */
-function boxInput(ta, data) {
+function boxInput(ta, data, inputType) {
   const k = ta.dataset.draft, c = composerCtx(), was = boxOf(k), caret = caretOf(ta);
   const e = editOf(was.text, ta.value, caret);
   let b = { text: ta.value, picks: shiftPicks(was.picks, e) };
   let p = state.panel;
   if (p) { const at = shiftPos(p.at, 1, e); p = at == null ? null : { ...p, at }; }
-  const ch = data === "@" ? "role" : data === "#" && c.isNew ? "chan" : null;
+  // A paste or a drop is plain text: it opens no panel.
+  const ch = /^insertFrom/.test(inputType || "") ? null : data === "@" ? "role" : data === "#" && c.isNew ? "chan" : null;
   if (ch && caret > 0 && b.text[caret - 1] === data) p = { kind: ch, at: caret - 1, mark: 0 };
   if (p) {
     const q = b.text.slice(p.at + 1, caret);
@@ -1621,7 +1618,7 @@ function moveSheet(id) {
   const t = data[`topics/${id}`];
   if (!t) return;
   const from = t.work ? placeOf(t) : "General";
-  const choices = works().filter(w => w.kind === "work" && w.slug !== t.work).map(w => [w.slug, w.name]).concat(t.work ? [["", "General"]] : []);
+  const choices = works().filter(w => w.kind === "work" && !w.hidden && w.slug !== t.work).map(w => [w.slug, w.name]).concat(t.work ? [["", "General"]] : []);
   openSheet(`<h3 id="sheet-title">Move to a piece of work</h3><p class="q">It leaves ${esc(from)} and shows in the lists of the piece of work you pick.</p>
     <fieldset class="pick"><legend class="q">Move it to</legend>${choices.map(([v, l], i) => `<label class="choice"><input type="radio" name="pick" value="${esc(v)}" ${i === 0 ? "checked" : ""}>${esc(l)}</label>`).join("")}</fieldset>`,
     v => send(`topics/${t.id}/place`, v ? { work: v } : { general: true }, "Moved"), "Move", true);
@@ -1812,7 +1809,7 @@ async function openWork() {
 document.addEventListener("input", e => {
   const ta = e.target, k = ta.dataset && ta.dataset.draft;
   if (!k) return;
-  if (ta.id === "reply-text") boxInput(ta, e.data); else draft.set(k, ta.value);
+  if (ta.id === "reply-text") boxInput(ta, e.data, e.inputType); else draft.set(k, ta.value);
 });
 document.addEventListener("change", e => {
   if (e.target.dataset && e.target.dataset.stream !== undefined) {
@@ -2043,7 +2040,7 @@ const G_VIEWS = { n: "needs", g: "general", s: "system" };
 function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel }) {
   // With the panel open, the box's Enter picks the marked row and the arrows move the mark.
   if (panel && typing && composer && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
-    if (e.key === "Enter") return "panelpick";
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) return "panelpick";
     if (e.key === "ArrowDown") return "panelnext";
     if (e.key === "ArrowUp") return "panelprev";
   }

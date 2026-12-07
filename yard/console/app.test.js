@@ -43,7 +43,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, no
   const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
   const resize = w => { isWide = w; winListeners.resize(); };
   const fire = (name, e) => { const ev = { prevented: false, preventDefault() { this.prevented = true; }, ...e }; listeners[name](ev); return ev; };
-  return { el, run, click, key, go, ctx, resize, timeouts, fire, input: (target, data) => listeners.input({ target, data }), change: target => listeners.change({ target }), document, store };
+  return { el, run, click, key, go, ctx, resize, timeouts, fire, input: (target, data, inputType) => listeners.input({ target, data, inputType }), change: target => listeners.change({ target }), document, store };
 }
 const booted = [];
 const tick = () => new Promise(r => setTimeout(r, 0));
@@ -2554,7 +2554,7 @@ test("a new thread opens with #<slug> picked in a channel, #general in General, 
   assert.equal(page.run(`draft.get("new")`), "#identities ");
   page.go("needs"); await settle();
   page.go("needs/new/thread"); await settle();
-  assert.equal(page.run(`draft.get("new")`), "", "a draft of names only says nothing of its own");
+  assert.equal(page.run(`draft.get("new")`), "#identities ", "a draft of names only is kept, wherever it was started");
 });
 
 test("Continue on a role's page starts with @<role>, not the continued thread's piece of work; elsewhere it takes that work", async () => {
@@ -3242,4 +3242,72 @@ test("from 900px the menu key and a right click on selected text offer Quote; un
     select(page, "", 15);
     assert.ok(!page.fire("contextmenu", { target: inPost(15) }).prevented, "a right click with nothing selected");
   }
+});
+
+/* ---------- review round 3 ---------- */
+test("a draft of picks only is restored when the thread is opened from another starting place", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/new/thread", posts);
+  const ta = typeIn(page, boxNow(page, "new"), "#");
+  await page.click({ dataset: { chan: "identities" } });
+  typeIn(page, ta, "@");
+  await page.click({ dataset: { tag: "design" } });
+  page.go("w/eval"); await settle();
+  page.go("w/eval/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "#identities @design ", "not the channel's own start");
+  typeIn(page, boxNow(page, "new"), "Hi");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.work, b.tags]), [["identities", ["design"]]]);
+});
+
+test("a pasted @ opens no panel and a name typed after it is plain text", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/topic/10", posts);
+  const ta = boxNow(page, 10);
+  ta.value += "@"; ta.selectionStart = ta.value.length; page.input(ta, "@", "insertFromPaste");
+  assert.equal(page.run("state.panel"), null);
+  typeIn(page, ta, "surveyor ");
+  assert.deepEqual((await sentBy(page, posts, 10)).map(b => b.tags), [[]]);
+});
+
+test("Ask <role> makes the role the one tagged, over an old tag, a copy of it, and a quote already there", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/new/thread", posts);
+  const quote = "> A card\n\n";
+  editTo(page, boxNow(page, "new"), quote);
+  typeIn(page, page.el("#reply-text"), "@");
+  await page.click({ dataset: { tag: "flywheel" } });
+  typeIn(page, page.el("#reply-text"), "and @");
+  await page.click({ dataset: { cc: "design" } });
+  page.go("needs"); await settle();
+  await page.click({ dataset: { ask: "design", asked: "A card" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.equal(page.run(`draft.get("new")`), `${quote}@design and `);
+  boxNow(page, "new");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.to, b.tags, b.cc]), [["design", [], []]]);
+});
+
+test("Ctrl+Enter or Cmd+Enter with the panel open sends; plain Enter picks the marked row", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/topic/10", posts);
+  const ta = typeIn(page, boxNow(page, 10), "x @");
+  page.document.activeElement = ta;
+  for (const mods of [{ ctrlKey: true }, { metaKey: true }]) {
+    const act = page.run(`keyAction({ key: "Enter", ctrlKey: ${!!mods.ctrlKey}, metaKey: ${!!mods.metaKey} }, { typing: true, composer: true, panel: true })`);
+    assert.equal(act, "send");
+  }
+  assert.equal(page.run(`keyAction({ key: "Enter" }, { typing: true, composer: true, panel: true })`), "panelpick");
+});
+
+test("a finished (hidden) channel is in the # panel only once letters are typed, resolves by slug, and is not in the left column", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/new/thread", posts);
+  page.run(`data.nav.works.push({ slug: "old-thing", name: "Old thing", kind: "work", hidden: true, unread: 0, open: 0, needs_you: 0, waiting: false })`);
+  page.run("renderNav()");
+  assert.doesNotMatch(page.el("#nav").innerHTML, /old-thing/, "the left column draws only rows that are not hidden");
+  const ta = typeIn(page, boxNow(page, "new"), "#");
+  assert.ok(!rowsOf(page).includes("old-thing"));
+  typeIn(page, ta, "old-thing ");
+  assert.equal(ta.value, "#old-thing ");
+  typeIn(page, ta, "x");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), ["old-thing"]);
 });

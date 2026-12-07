@@ -933,7 +933,6 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     let works: Vec<Value> = store
         .works()?
         .iter()
-        .filter(|work| work.current)
         .map(|work| {
             let held: Vec<&&Thread> = open.iter().filter(|thread| in_work(thread, work)).collect();
             // Waiting: it holds open threads and each waits on the owner or
@@ -961,7 +960,10 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "open": held.iter().filter(|thread| thread.counted()).count(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
-                "unread": unread,
+                // A finished piece of work is a hidden channel (Amendment 2026-12-06 (10)): its row is
+                // here, with no unread, for the box's # panel and for a slug to resolve against.
+                "unread": if work.current { unread } else { 0 },
+                "hidden": !work.current,
                 "last_at": last_at,
             })
         })
