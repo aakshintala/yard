@@ -7,6 +7,7 @@ use super::tickets::{append, at, json_of};
 use super::*;
 use crate::conductor::Event;
 use crate::ports::job_runner::Description;
+use crate::service::holder;
 use crate::store::{NewTicket, TicketKind};
 use crate::types::{JobId, TicketId};
 
@@ -101,4 +102,321 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
         let answer = get(world.addr, &format!("/api/rounds?{bad}"));
         assert_eq!(status(&answer), "400", "{bad}");
     }
+}
+
+/// A review on `id` that records one finding per cause, under a claim the
+/// helper takes; the finding ids, in order.
+pub(super) fn reviewed(
+    world: &World,
+    id: TicketId,
+    causes: &[crate::store::Cause],
+) -> Vec<crate::types::FindingId> {
+    use super::tickets::{LEASE, sha};
+    let holder = holder("box");
+    if !world.store.is_claimed(id).unwrap() {
+        world.store.claim(id, &holder, LEASE).unwrap();
+    }
+    let run = world.store.start_run(id, "box").unwrap();
+    let job = world
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Review)
+        .unwrap();
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &holder,
+        lease: LEASE,
+    };
+    let bodies: Vec<(String, crate::store::Cause)> = causes
+        .iter()
+        .enumerate()
+        .map(|(n, cause)| (format!("src/a.rs:{n}: wrong\nmore"), *cause))
+        .collect();
+    let (_, ids) = world
+        .store
+        .record_review(
+            held,
+            crate::store::ReviewKind::Code,
+            &sha("a"),
+            job.id,
+            &bodies,
+            |review, ids| {
+                Event::Reviewed {
+                    node: None,
+                    job: job.id,
+                    review,
+                    commit: sha("a"),
+                    findings: ids.to_vec(),
+                    kind: crate::store::ReviewKind::Code,
+                    causes: causes.to_vec(),
+                }
+                .to_row()
+            },
+        )
+        .unwrap();
+    ids
+}
+
+/// review-rounds.md RR6: three merged tickets of 0, 1 and 3 fix rounds fill
+/// their buckets; a round sent two `implementation` findings and one
+/// `test_gap` finding adds 0.7 and 0.3 to those rows; a ticket merged 8 days
+/// ago is outside the default window; `days` above 90 is refused.
+#[test]
+fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes() {
+    use crate::store::Cause;
+
+    let world = world("rounds-causes", Duration::from_secs(5));
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let fix = |id: TicketId, findings: &[crate::types::FindingId]| {
+        world
+            .store
+            .append_event(id, "fix.done", &json!({ "findings": findings }))
+            .unwrap();
+    };
+    let merge = |id: TicketId| {
+        world
+            .store
+            .append_event(id, "merge.done", &json!({}))
+            .unwrap();
+    };
+    // Merged 8 days before the read, with one `environment` round.
+    let old = filed(&world, "surveyor", "Old");
+    let found = reviewed(&world, old, &[Cause::Environment]);
+    fix(old, &found);
+    merge(old);
+    at(&world, 1_000_000 + 8 * DAY);
+
+    let none = filed(&world, "surveyor", "No rounds");
+    merge(none);
+    let one = filed(&world, "surveyor", "One round");
+    let found = reviewed(
+        &world,
+        one,
+        &[Cause::Implementation, Cause::Implementation, Cause::TestGap],
+    );
+    fix(one, &found);
+    merge(one);
+    let three = filed(&world, "surveyor", "Three rounds");
+    let found = reviewed(
+        &world,
+        three,
+        &[Cause::SpecGap, Cause::SpecGap, Cause::Regression],
+    );
+    for id in &found {
+        fix(three, &[*id]);
+    }
+    merge(three);
+
+    let report = json_of(&world, "/api/rounds");
+    super::tickets::rebuilt("rounds.json", &report);
+    assert_eq!(report["tickets"], 3);
+    assert_eq!(
+        report["per_ticket"],
+        json!([
+            {"rounds": "0", "tickets": 1}, {"rounds": "1", "tickets": 1},
+            {"rounds": "2", "tickets": 0}, {"rounds": "3", "tickets": 1},
+            {"rounds": "4+", "tickets": 0},
+        ])
+    );
+    // Four rounds: spec_gap 2, regression 1, implementation 2/3, test_gap 1/3.
+    assert_eq!(
+        report["by_cause"],
+        json!([
+            {"cause": "spec_gap", "rounds": 2.0, "share": 50},
+            {"cause": "regression", "rounds": 1.0, "share": 25},
+            {"cause": "implementation", "rounds": 0.7, "share": 17},
+            {"cause": "test_gap", "rounds": 0.3, "share": 8},
+        ])
+    );
+    // A wider window takes in the old ticket and its round.
+    let wide = json_of(&world, "/api/rounds?days=9");
+    assert_eq!(wide["tickets"], 4);
+    // Five rounds; `environment` ties `regression` and sorts first by name.
+    assert_eq!(
+        wide["by_cause"][1],
+        json!({"cause": "environment", "rounds": 1.0, "share": 20})
+    );
+    let answer = get(world.addr, "/api/rounds?days=91");
+    assert_eq!(status(&answer), "400");
+}
+
+/// review-rounds.md section 1e on `GET /api/tickets/{id}`: the fix rounds,
+/// each finding's cause and the rounds it was raised and closed in, and each
+/// round's causes split per finding sent.
+#[test]
+fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
+    use super::tickets::{LEASE, sha};
+    use crate::store::{Cause, Verdict};
+
+    let world = world("ticket-rounds", Duration::from_secs(5));
+    let id = filed(&world, "surveyor", "Rounds");
+    let found = reviewed(
+        &world,
+        id,
+        &[Cause::Implementation, Cause::Implementation, Cause::TestGap],
+    );
+    let fix = |round: u32, sent: &[crate::types::FindingId]| {
+        let fixed = Event::Fixed {
+            job: JobId(1),
+            commit: sha("b"),
+            round,
+            report: None,
+            findings: sent.to_vec(),
+            unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
+        };
+        append(&world, id, &[fixed]);
+    };
+    fix(1, &found);
+    // The verify closes the first two, keeps the third and adds a P1 in the
+    // fix diff, a `regression`.
+    let holder = holder("box");
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &holder,
+        lease: LEASE,
+    };
+    let run = world.store.start_run(id, "box").unwrap();
+    let job = world
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Verify)
+        .unwrap()
+        .id;
+    let verdict = Verdict {
+        commit: &sha("b"),
+        job,
+        sent: &found,
+        open: &found[2..],
+        surveyor: &[],
+        new: &["src/a.rs:9: the fix leaks a handle".to_string()],
+        preexisting: &[],
+        causes: &[],
+        elsewhere: &[],
+    };
+    let added = world
+        .store
+        .record_verify(held, verdict, |open, _, causes| {
+            Event::Verified {
+                job,
+                commit: sha("b"),
+                open: open.to_vec(),
+                surveyor: Vec::new(),
+                causes: causes.clone(),
+                reading: None,
+                unquoted: Vec::new(),
+                node: None,
+            }
+            .to_row()
+        })
+        .unwrap();
+    fix(2, &[found[2], added[0]]);
+
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["rounds"], 2);
+    let finding = |n: usize, cause: &str, state: &str, raised: u32, closed: Value| {
+        let id = if n < 3 { found[n] } else { added[0] };
+        let text = if n < 3 {
+            format!("src/a.rs:{n}: wrong")
+        } else {
+            "src/a.rs:9: the fix leaks a handle".to_string()
+        };
+        json!({"id": id.0, "cause": cause, "state": state, "text": text,
+               "raised": raised, "closed": closed})
+    };
+    assert_eq!(
+        one["findings"],
+        json!([
+            finding(0, "implementation", "closed", 0, json!(1)),
+            finding(1, "implementation", "closed", 0, json!(1)),
+            finding(2, "test_gap", "open", 0, Value::Null),
+            finding(3, "regression", "open", 1, Value::Null),
+        ])
+    );
+    let causes = &one["round_causes"];
+    assert_eq!(causes[0]["round"], 1);
+    assert_eq!(causes[0]["causes"][0]["cause"], "implementation");
+    assert!((causes[0]["causes"][0]["share"].as_f64().unwrap() - 2.0 / 3.0).abs() < 1e-9);
+    assert_eq!(causes[0]["causes"][1]["cause"], "test_gap");
+    assert!((causes[0]["causes"][1]["share"].as_f64().unwrap() - 1.0 / 3.0).abs() < 1e-9);
+    assert_eq!(
+        causes[1],
+        json!({"round": 2, "causes": [
+            {"cause": "test_gap", "share": 0.5},
+            {"cause": "regression", "share": 0.5},
+        ]})
+    );
+}
+
+/// A verify is sent every finding open when it starts, not only the ones the
+/// last fix named: a retried verify closes the regression the first one added,
+/// and that closure shows in the round it happened in (1336, 1339).
+#[test]
+fn a_retried_verify_closes_the_regression_the_first_one_added() {
+    use super::tickets::{LEASE, sha};
+    use crate::store::{Cause, Verdict};
+
+    let world = world("ticket-retried-verify", Duration::from_secs(5));
+    let id = filed(&world, "surveyor", "Retried");
+    let found = reviewed(&world, id, &[Cause::Implementation]);
+    let fixed = Event::Fixed {
+        job: JobId(1),
+        commit: sha("b"),
+        round: 1,
+        report: None,
+        findings: found.clone(),
+        unclaimed: Vec::new(),
+        evidence_notes: Vec::new(),
+    };
+    append(&world, id, &[fixed]);
+    let holder = holder("box");
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &holder,
+        lease: LEASE,
+    };
+    let run = world.store.start_run(id, "box").unwrap();
+    let verify =
+        |sent: &[crate::types::FindingId], open: &[crate::types::FindingId], new: &[String]| {
+            let job = world
+                .store
+                .new_job(run, id, crate::ports::job_runner::JobKind::Verify)
+                .unwrap()
+                .id;
+            let verdict = Verdict {
+                commit: &sha("b"),
+                job,
+                sent,
+                open,
+                surveyor: &[],
+                new,
+                preexisting: &[],
+                causes: &[],
+                elsewhere: &[],
+            };
+            world
+                .store
+                .record_verify(held, verdict, |open, _, causes| {
+                    Event::Verified {
+                        job,
+                        commit: sha("b"),
+                        open: open.to_vec(),
+                        surveyor: Vec::new(),
+                        causes: causes.clone(),
+                        reading: None,
+                        unquoted: Vec::new(),
+                        node: None,
+                    }
+                    .to_row()
+                })
+                .unwrap()
+        };
+    // The first verify keeps the finding and adds a regression; the retry,
+    // sent both, closes the regression and keeps the finding.
+    let added = verify(&found, &found, &["src/a.rs:9: a leak".to_string()]);
+    verify(&[found[0], added[0]], &found, &[]);
+
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["findings"][1]["id"], added[0].0);
+    assert_eq!(one["findings"][1]["state"], "closed");
+    assert_eq!(one["findings"][1]["closed"], 1);
+    assert_eq!(one["findings"][0]["closed"], Value::Null);
 }

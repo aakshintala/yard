@@ -82,6 +82,7 @@ impl Setup {
         let root =
             std::env::temp_dir().join(format!("yard-live-{}-{n}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
+        crate::testing::remove_at_exit(&root);
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::create_dir_all(root.join("worktree")).unwrap();
         let delegate = root.join("bin/delegate");

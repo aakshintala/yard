@@ -2252,12 +2252,12 @@ fn median(spends: &[BrakeSpend]) -> Option<BrakeSpend> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Mutex;
 
     use super::*;
     use crate::ports::PortError;
     use crate::store::testing::{new_ticket, ticket};
+    use crate::testing::TempDir;
 
     /// Every pass ends in an error before reaching the conductor.
     struct Failing;
@@ -2300,18 +2300,19 @@ mod tests {
         }
     }
 
-    fn config(name: &str) -> Config {
-        let dir = std::env::temp_dir().join(format!("yard-disp-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A config whose files live in a dir of the test's own, and the guard
+    /// that removes that dir when the test ends, pass or fail: hold it for
+    /// as long as the config is in use.
+    fn config(name: &str) -> (Config, TempDir) {
+        let dir = TempDir::new("disp", name);
         let mut config =
-            Config::parse(&crate::config::testing::text("yard.db"), Path::new(&dir)).unwrap();
+            Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
         // No repo names its checks: any failed check on main makes it red.
         for repo in config.repos.values_mut() {
             repo.required_checks.clear();
             repo.main_checks.clear();
         }
-        config
+        (config, dir)
     }
 
     /// With a cap of one, ticket A finishing and ticket B starting never
@@ -2319,7 +2320,7 @@ mod tests {
     /// together.
     #[test]
     fn lanes_in_use_never_counts_a_finished_ticket_and_the_one_that_replaced_it() {
-        let config = config("lanes-handover");
+        let (config, _dir) = config("lanes-handover");
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -2367,7 +2368,7 @@ mod tests {
 
     #[test]
     fn a_ticket_counts_as_running_until_its_pass_failed_park_is_written() {
-        let config = config("running");
+        let (config, _dir) = config("running");
         let shared = Arc::new(Shared::new(1));
         let watching = Arc::new(Watching {
             shared: shared.clone(),
@@ -2395,7 +2396,7 @@ mod tests {
 
     #[test]
     fn a_pass_failed_park_gets_the_hints_its_text_matches() {
-        let mut config = config("pass-failed-hint");
+        let (mut config, _dir) = config("pass-failed-hint");
         config
             .repos
             .get_mut("example/widgets")
@@ -2431,7 +2432,7 @@ mod tests {
 
     #[test]
     fn a_park_that_fails_keeps_the_count_so_the_next_error_parks_again() {
-        let config = config("park-fails");
+        let (config, _dir) = config("park-fails");
         let shared = Shared::new(1);
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
@@ -2500,7 +2501,7 @@ mod tests {
             },
         ];
         for (n, lost) in lost.into_iter().enumerate() {
-            let config = config(&format!("claim-lost-{n}"));
+            let (config, _dir) = config(&format!("claim-lost-{n}"));
             let shared = Shared::new(1);
             let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(
                 Timestamp(1_000_000),
@@ -2523,7 +2524,7 @@ mod tests {
 
     #[test]
     fn pass_running_errors_neither_count_nor_park() {
-        let config = config("pass-running");
+        let (config, _dir) = config("pass-running");
         let shared = Shared::new(1);
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
@@ -2550,7 +2551,7 @@ mod tests {
 
     #[test]
     fn admission_refuses_a_ticket_whose_pass_is_running() {
-        let config = config("admit-running");
+        let (config, _dir) = config("admit-running");
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -2606,7 +2607,7 @@ mod tests {
 
     #[test]
     fn a_rate_limited_ticket_waits_as_long_as_github_asked() {
-        let config = config("rate-limited");
+        let (config, _dir) = config("rate-limited");
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let id = ticket(
@@ -2677,7 +2678,8 @@ mod tests {
     /// one alert to flywheel, and no pass runs.
     #[test]
     fn twenty_ready_tickets_and_no_passing_build_entry_give_one_alert_and_no_pass() {
-        let config = one_build_entry(config("quota-twenty"), 20);
+        let (config, _dir) = config("quota-twenty");
+        let config = one_build_entry(config, 20);
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -2730,7 +2732,7 @@ mod tests {
     /// condition with no pass run.
     #[test]
     fn a_marked_off_entry_with_a_depleted_one_leaves_no_entry_and_no_pass_runs() {
-        let mut config = config("quota-marked");
+        let (mut config, _dir) = config("quota-marked");
         let entry = |model: &str, provider: &str, harness: Option<&str>| crate::config::Model {
             model: model.to_string(),
             effort: None,
@@ -2848,7 +2850,7 @@ mod tests {
     /// ticket with no entry, and it waits on quota with no pass run.
     #[test]
     fn an_entry_the_host_refuses_does_not_count_as_one_that_may_run() {
-        let mut config = config("quota-host-refuses");
+        let (mut config, _dir) = config("quota-host-refuses");
         let entry = |model: &str, provider: &str| crate::config::Model {
             model: model.to_string(),
             effort: None,
@@ -2887,7 +2889,7 @@ mod tests {
     /// replace the reasons a pass left for a ticket in flight.
     #[test]
     fn keeping_quota_names_the_reasons_of_in_flight_and_ready_holders_together() {
-        let config = config("quota-reasons");
+        let (config, _dir) = config("quota-reasons");
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -2923,7 +2925,8 @@ mod tests {
     /// condition closes with a note.
     #[test]
     fn with_one_entry_twenty_tickets_wait_without_parking_and_run_after_the_backoff() {
-        let config = one_build_entry(config("quota-backoff"), 20);
+        let (config, _dir) = config("quota-backoff");
+        let config = one_build_entry(config, 20);
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -2971,7 +2974,8 @@ mod tests {
     /// it takes a lane through admission again.
     #[test]
     fn a_ticket_waiting_on_quota_holds_no_lane_against_the_cap() {
-        let config = one_build_entry(config("quota-lane"), 1);
+        let (config, _dir) = config("quota-lane");
+        let config = one_build_entry(config, 1);
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -3004,7 +3008,8 @@ mod tests {
     /// ticket runs its questions, and no `quota:build` opens.
     #[test]
     fn a_ready_ticket_whose_questions_have_quota_runs_though_its_build_has_none() {
-        let config = one_build_entry(config("quota-first"), 4);
+        let (config, _dir) = config("quota-first");
+        let config = one_build_entry(config, 4);
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -3026,7 +3031,8 @@ mod tests {
     /// not have it, and drops one with no pass and no claim.
     #[test]
     fn keeping_quota_does_not_drop_a_holder_a_pass_added_after_the_snapshot() {
-        let config = one_build_entry(config("quota-keep"), 4);
+        let (config, _dir) = config("quota-keep");
+        let config = one_build_entry(config, 4);
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -3079,7 +3085,7 @@ mod tests {
     /// notes the reason it told the operator, and retries after the wait.
     #[test]
     fn a_pass_that_waits_on_no_model_is_told_to_the_operator_and_retried_later() {
-        let config = config("no-model-pass");
+        let (config, _dir) = config("no-model-pass");
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -3144,7 +3150,7 @@ mod tests {
     /// on once the blocker closes; a close request runs past its blocker.
     #[test]
     fn a_held_unparked_ticket_waits_on_its_open_blocker() {
-        let config = config("held-blocked");
+        let (config, _dir) = config("held-blocked");
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -3207,7 +3213,7 @@ mod tests {
     /// neither.
     #[test]
     fn an_unparked_failed_close_is_ordinary_work_to_admission() {
-        let config = config("failed-close-unparked");
+        let (config, _dir) = config("failed-close-unparked");
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&config.database, clock).unwrap();
@@ -3318,7 +3324,7 @@ mod tests {
     /// while closing: two errors, so no park, and the close can run again.
     #[test]
     fn a_lost_claim_between_errors_does_not_count_toward_a_park_across_a_restart() {
-        let config = config("claim-lost-restart");
+        let (config, _dir) = config("claim-lost-restart");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -3418,7 +3424,7 @@ mod tests {
 
     #[test]
     fn errors_before_a_restart_count_toward_the_pass_failed_park() {
-        let config = config("restart");
+        let (config, _dir) = config("restart");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -3443,7 +3449,7 @@ mod tests {
 
     #[test]
     fn an_unpark_starts_the_count_again_after_a_restart() {
-        let config = config("unpark");
+        let (config, _dir) = config("unpark");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -3474,7 +3480,7 @@ mod tests {
 
     #[test]
     fn an_unpark_starts_the_count_again_without_a_restart() {
-        let config = config("unpark-memory");
+        let (config, _dir) = config("unpark-memory");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -3504,7 +3510,7 @@ mod tests {
 
     #[test]
     fn runs_and_an_unpark_in_one_millisecond_are_ordered_by_the_record() {
-        let config = config("unpark-same-ms");
+        let (config, _dir) = config("unpark-same-ms");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -3607,7 +3613,7 @@ mod tests {
     /// must not poll, or the poll makes the tickets the import then skips.
     #[test]
     fn no_issue_is_polled_while_launching_is_paused() {
-        let config = config("paused-poll");
+        let (config, _dir) = config("paused-poll");
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let lanes = Arc::new(Syncing {
@@ -3648,7 +3654,7 @@ mod tests {
 
     #[test]
     fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
-        let config = config("red-main");
+        let (config, _dir) = config("red-main");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3685,7 +3691,7 @@ mod tests {
     fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it() {
         use crate::store::{PostFilter, PostKind};
 
-        let config = config("red-main-wait");
+        let (config, _dir) = config("red-main-wait");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3863,7 +3869,8 @@ mod tests {
     /// its run.
     #[test]
     fn a_failed_check_outside_main_checks_is_not_red_and_alerts_once_a_day() {
-        let config = with_main_checks(config("main-outside"), &["test"]);
+        let (config, _dir) = config("main-outside");
+        let config = with_main_checks(config, &["test"]);
         let (red, alerts) = main_failing(&config, vec!["nightly", "nightly"]);
         assert_eq!(red, [false, false, false]);
         assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
@@ -3877,7 +3884,8 @@ mod tests {
     /// red, and one outside the list beside it still alerts.
     #[test]
     fn a_failed_check_inside_main_checks_is_red() {
-        let config = with_main_checks(config("main-inside"), &["test"]);
+        let (config, _dir) = config("main-inside");
+        let config = with_main_checks(config, &["test"]);
         let (red, alerts) = main_failing(&config, vec!["test", "nightly"]);
         assert_eq!(red, [true, true, true]);
         assert_eq!(alerts.len(), 2, "{alerts:?}");
@@ -3918,7 +3926,8 @@ mod tests {
     /// is red already (a check that is running is not, #164).
     #[test]
     fn an_outside_failure_on_a_main_whose_checks_still_run_alerts() {
-        let config = with_main_checks(config("main-pending-outside"), &["test"]);
+        let (config, _dir) = config("main-pending-outside");
+        let config = with_main_checks(config, &["test"]);
         let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["nightly"])]);
         assert_eq!(red, [false, false, false]);
         assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
@@ -3927,7 +3936,8 @@ mod tests {
 
     #[test]
     fn a_counted_failure_on_a_main_whose_checks_still_run_is_red() {
-        let config = with_main_checks(config("main-pending-inside"), &["test"]);
+        let (config, _dir) = config("main-pending-inside");
+        let config = with_main_checks(config, &["test"]);
         let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["test", "nightly"])]);
         assert_eq!(red, [true, true, true]);
         assert_eq!(alerts.len(), 2, "{alerts:?}");
@@ -3939,7 +3949,8 @@ mod tests {
     /// what it had.
     #[test]
     fn a_red_main_whose_only_failure_is_now_outside_is_released_while_checks_run() {
-        let config = with_main_checks(config("main-pending-release"), &["test"]);
+        let (config, _dir) = config("main-pending-release");
+        let config = with_main_checks(config, &["test"]);
         let (red, _) = main_over(
             &config,
             vec![
@@ -3954,7 +3965,7 @@ mod tests {
     /// With neither list set a pending main keeps what it had, as before.
     #[test]
     fn with_no_repo_settings_a_pending_main_keeps_what_it_had() {
-        let config = config("main-pending-unset");
+        let (config, _dir) = config("main-pending-unset");
         let (red, alerts) = main_over(
             &config,
             vec![
@@ -3970,7 +3981,7 @@ mod tests {
     /// `main_checks` falls back to `required_checks`.
     #[test]
     fn main_checks_default_to_the_required_checks() {
-        let mut config = config("main-required");
+        let (mut config, _dir) = config("main-required");
         for repo in config.repos.values_mut() {
             repo.required_checks = vec!["test".to_string()];
         }
@@ -3984,7 +3995,7 @@ mod tests {
     /// and none alerts as outside the list.
     #[test]
     fn with_no_repo_settings_a_failed_check_on_main_is_red() {
-        let config = config("main-unset");
+        let (config, _dir) = config("main-unset");
         let (red, alerts) = main_failing(&config, vec!["nightly"]);
         assert_eq!(red, [true, true, true]);
         assert_eq!(alerts, Vec::<String>::new());
@@ -3995,7 +4006,7 @@ mod tests {
     /// condition; one stopped by hand, with no pass to follow, lets go.
     #[test]
     fn a_red_main_counts_only_the_tickets_it_holds() {
-        let config = config("red-main-holders");
+        let (config, _dir) = config("red-main-holders");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4042,7 +4053,7 @@ mod tests {
     /// holder is no longer marked for that host, with no pass to follow.
     #[test]
     fn a_harness_wait_ends_on_the_tick_its_ticket_loses_the_host_mark() {
-        let config = config("harness-unmarked");
+        let (config, _dir) = config("harness-unmarked");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4115,8 +4126,9 @@ mod tests {
         Arc<crate::ports::clock::fake::FakeClock>,
         TicketId,
         String,
+        TempDir,
     ) {
-        let config = config(name);
+        let (config, dir) = config(name);
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4133,7 +4145,7 @@ mod tests {
         store
             .harness_hold(&name, id, "build", crate::types::Tier::Normal, &[])
             .unwrap();
-        (dispatcher, shared, store, fake, id, name)
+        (dispatcher, shared, store, fake, id, name, dir)
     }
 
     /// D-164-1: a harness wait ends on the tick where the host reads a
@@ -4143,7 +4155,7 @@ mod tests {
     #[test]
     fn a_harness_wait_ends_on_the_tick_its_gap_goes_though_no_pass_starts() {
         let lanes = Arc::new(Gap(Mutex::new(None)));
-        let (mut dispatcher, shared, store, fake, id, _) =
+        let (mut dispatcher, shared, store, fake, id, _, _dir) =
             harness_waiter("harness-gap", lanes.clone());
         dispatcher.tick().unwrap();
         assert_eq!(store.open_conditions().unwrap().len(), 1);
@@ -4186,8 +4198,9 @@ mod tests {
         Arc<crate::ports::clock::fake::FakeClock>,
         TicketId,
         String,
+        TempDir,
     ) {
-        let mut config = config(name);
+        let (mut config, dir) = config(name);
         let repo = config.repos.keys().next().unwrap().clone();
         let host = config.hosts.keys().next().unwrap().clone();
         config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
@@ -4215,7 +4228,7 @@ mod tests {
                 &["claude".to_string()],
             )
             .unwrap();
-        (dispatcher, shared, store, fake, id, name)
+        (dispatcher, shared, store, fake, id, name, dir)
     }
 
     fn harness_alerts(store: &Store) -> usize {
@@ -4237,7 +4250,8 @@ mod tests {
     /// alert goes out while the entries cannot be read.
     #[test]
     fn a_harness_wait_ends_when_the_not_harness_mark_clears_with_the_worker_gone() {
-        let (mut dispatcher, shared, store, fake, id, name) = disconnected_waiter("harness-gone");
+        let (mut dispatcher, shared, store, fake, id, name, _dir) =
+            disconnected_waiter("harness-gone");
         fake.advance(Duration::from_secs(3600 * 24));
         dispatcher.tick().unwrap();
         assert!(
@@ -4268,7 +4282,8 @@ mod tests {
     /// the wait on the next tick too.
     #[test]
     fn a_harness_wait_ends_when_the_host_mark_goes_with_the_worker_gone() {
-        let (mut dispatcher, _, store, _, id, name) = disconnected_waiter("harness-gone-host");
+        let (mut dispatcher, _, store, _, id, name, _dir) =
+            disconnected_waiter("harness-gone-host");
         dispatcher.tick().unwrap();
         store.set_host_mark(id, None, "surveyor").unwrap();
         dispatcher.tick().unwrap();
@@ -4287,7 +4302,7 @@ mod tests {
     #[test]
     fn a_ticket_that_waits_for_a_harness_takes_no_lane() {
         let lanes = Arc::new(Gap(Mutex::new(None)));
-        let (_, _, store, _, id, name) = harness_waiter("harness-lane", lanes);
+        let (_, _, store, _, id, name, _dir) = harness_waiter("harness-lane", lanes);
         let running = BTreeSet::new();
         let used = lanes_in_use(&store, &[id], &running, None).unwrap();
         assert!(used.taking.is_empty(), "{used:?}");
@@ -4314,7 +4329,7 @@ mod tests {
     #[test]
     fn two_tickets_let_go_of_a_harness_wait_together_do_not_block_each_other() {
         let lanes = Arc::new(Gap(Mutex::new(Some(false))));
-        let (mut dispatcher, shared, store, _, first, name) =
+        let (mut dispatcher, shared, store, _, first, name, _dir) =
             harness_waiter("harness-resumed-pair", lanes);
         let host = crate::store::harness_host(&name).unwrap().to_string();
         let config = dispatcher.config.clone();
@@ -4364,7 +4379,7 @@ mod tests {
     #[test]
     fn a_ticket_that_loses_its_host_mark_needs_a_lane_to_start() {
         let lanes = Arc::new(Gap(Mutex::new(None)));
-        let (mut dispatcher, shared, store, _, id, name) =
+        let (mut dispatcher, shared, store, _, id, name, _dir) =
             harness_waiter("harness-unmarked-lane", lanes);
         let host = crate::store::harness_host(&name).unwrap().to_string();
         let config = dispatcher.config.clone();
@@ -4396,7 +4411,7 @@ mod tests {
     /// alert does, whether or not a ticket waits on it and a condition is open.
     #[test]
     fn a_red_main_with_no_waiting_ticket_still_names_its_failed_checks_in_a_brief() {
-        let config = config("red-main-no-waiter");
+        let (config, _dir) = config("red-main-no-waiter");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4429,7 +4444,7 @@ mod tests {
     fn the_red_main_alert_waits_for_a_read_of_its_failed_checks() {
         use crate::store::{PostFilter, PostKind};
 
-        let config = config("red-main-read-fails");
+        let (config, _dir) = config("red-main-read-fails");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4480,7 +4495,7 @@ mod tests {
     fn a_ticket_that_gains_a_blocker_or_a_hold_lets_go_of_the_red_main() {
         use crate::store::Hold;
 
-        let config = config("red-main-blocked-holder");
+        let (config, _dir) = config("red-main-blocked-holder");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4528,7 +4543,7 @@ mod tests {
     fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
         use crate::store::{PostFilter, PostKind};
 
-        let config = config("stopped-ci-holder");
+        let (config, _dir) = config("stopped-ci-holder");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4567,7 +4582,7 @@ mod tests {
 
     #[test]
     fn a_pending_main_keeps_the_state_it_had_and_records_nothing() {
-        let config = config("pending-main");
+        let (config, _dir) = config("pending-main");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4608,7 +4623,7 @@ mod tests {
 
     #[test]
     fn a_failed_red_main_close_is_retried_with_the_count_of_held_merges() {
-        let config = config("red-main-retry");
+        let (config, _dir) = config("red-main-retry");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4667,7 +4682,7 @@ mod tests {
 
     #[test]
     fn the_green_report_counts_each_ticket_that_waited_on_main_not_only_held_merges() {
-        let config = config("red-main-waiters");
+        let (config, _dir) = config("red-main-waiters");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -4735,7 +4750,7 @@ mod tests {
 
     #[test]
     fn a_pass_that_panics_stops_counting_its_ticket_as_running() {
-        let config = config("pass-panics");
+        let (config, _dir) = config("pass-panics");
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let id = ticket(
@@ -4759,7 +4774,7 @@ mod tests {
 
     #[test]
     fn a_pass_that_panics_every_time_parks_after_three() {
-        let config = config("panics-park");
+        let (config, _dir) = config("panics-park");
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -4804,7 +4819,7 @@ mod tests {
     /// registered since yardd started.
     #[test]
     fn a_forgotten_ticket_is_admitted_with_its_service_host_worker_gone() {
-        let mut config = config("forgotten-admit");
+        let (mut config, _dir) = config("forgotten-admit");
         let host = config.service.host.clone();
         config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
         let clock: Arc<dyn Clock> =
@@ -4842,7 +4857,7 @@ mod tests {
 
     #[test]
     fn admit_leaves_the_state_lock_free_while_it_waits_on_the_store() {
-        let config = config("admit-lock");
+        let (config, _dir) = config("admit-lock");
         let (entered, stalled) = std::sync::mpsc::channel();
         let (go, wait) = std::sync::mpsc::channel();
         let stalling = Arc::new(Stalling {
@@ -4891,7 +4906,7 @@ mod tests {
 
     #[test]
     fn a_held_ticket_is_not_admitted_unless_it_is_being_closed() {
-        let config = config("admit-held");
+        let (config, _dir) = config("admit-held");
         let clock: Arc<dyn Clock> = Arc::new(Watching {
             shared: Arc::new(Shared::new(1)),
             ticket: TicketId(1),
@@ -4926,7 +4941,7 @@ mod tests {
     /// Order O6: a red main holds merges only; admission starts the ticket.
     #[test]
     fn a_red_main_refuses_no_start() {
-        let config = config("admit-red");
+        let (config, _dir) = config("admit-red");
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&config.database, clock).unwrap();
@@ -4986,7 +5001,7 @@ mod tests {
 
     #[test]
     fn a_tick_that_panics_does_not_end_the_dispatcher() {
-        let mut config = config("tick-panics");
+        let (mut config, _dir) = config("tick-panics");
         config.service.tick_secs = 0;
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));

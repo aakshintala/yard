@@ -416,6 +416,14 @@ impl Store {
     /// nothing.
     pub fn hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         let tx = self.transaction()?;
+        self.put_hold(id, hold)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The writes of [`Store::hold`], for a caller's transaction. A hold set
+    /// again starts over: its `set_at` is now and no runs were asked for.
+    pub(super) fn put_hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         self.open_ticket(id)?;
         let live = self
             .conn
@@ -432,14 +440,20 @@ impl Store {
                 expires_at,
             });
         }
+        self.insert_hold(id, hold)
+    }
+
+    /// The insert of [`Store::put_hold`], with no claim checked: for a caller
+    /// that knows no job runs, as a parked ticket keeps its claim and runs
+    /// none.
+    pub(super) fn insert_hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         let (kind, issue, until) = hold_row(hold);
         self.conn.execute(
             "INSERT INTO holds (ticket_id, kind, issue, until, set_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (ticket_id, kind, issue) DO UPDATE SET until = excluded.until,
-                 set_at = excluded.set_at",
+                 set_at = excluded.set_at, runs_asked_at = NULL",
             params![id.0, kind, issue, until, self.now().0],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -1301,7 +1315,8 @@ impl Store {
         Ok(tickets)
     }
 
-    /// Open tickets with a `close.requested` and no `after_merge.done`,
+    /// Open tickets with a `close.requested` and no `after_merge.done`
+    /// after it (a ticket reopened after a `quiet` close has one before),
     /// blocked or not: the dispatcher launches these to run the close. A
     /// close that parked after the last request (its work could not be
     /// saved) waits for another request: an unpark ends the request.
@@ -1311,8 +1326,10 @@ impl Store {
              WHERE state = ?1
                AND EXISTS (SELECT 1 FROM events
                    WHERE ticket_id = tickets.id AND name = 'close.requested')
-               AND NOT EXISTS (SELECT 1 FROM events
-                   WHERE ticket_id = tickets.id AND name = 'after_merge.done')
+               AND NOT EXISTS (SELECT 1 FROM events d
+                   WHERE d.ticket_id = tickets.id AND d.name = 'after_merge.done'
+                     AND d.seq > (SELECT MAX(seq) FROM events
+                         WHERE ticket_id = tickets.id AND name = 'close.requested'))
                AND NOT EXISTS (SELECT 1 FROM events p
                    WHERE p.ticket_id = tickets.id AND p.name = 'parked'
                      AND p.seq > (SELECT MAX(seq) FROM events
@@ -1327,17 +1344,21 @@ impl Store {
         Ok(ids)
     }
 
-    /// Closed tickets whose work a close saved to a ref, and whose close
-    /// (`after_merge.done`) was before `before`, with the ref not deleted
-    /// since its last save: yardd deletes these. The 30 days run from the
-    /// close, not from the save, which can come days earlier.
+    /// Closed tickets whose work a close saved to a ref, and whose latest
+    /// close (`after_merge.done`) was before `before`, with the ref not
+    /// deleted since its last save: yardd deletes these. The 30 days run
+    /// from the close, not from the save, which can come days earlier, and
+    /// from the latest close: a ticket reopened and closed again has the
+    /// whole time again for the work it saved the second time.
     pub fn closed_saves_before(&self, before: Timestamp) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id FROM tickets
              WHERE tickets.state = ?1
                AND EXISTS (SELECT 1 FROM events c
                    WHERE c.ticket_id = tickets.id AND c.name = 'after_merge.done'
-                     AND c.at < ?2)
+                     AND c.at < ?2
+                     AND c.seq = (SELECT MAX(seq) FROM events
+                         WHERE ticket_id = tickets.id AND name = 'after_merge.done'))
                AND (SELECT MAX(seq) FROM events s
                     WHERE s.ticket_id = tickets.id AND s.name = 'close.saved')
                    > COALESCE((SELECT MAX(seq) FROM events d

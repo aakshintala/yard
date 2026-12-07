@@ -229,6 +229,10 @@ def selftest(root, doc):
         ("repo_decisions[].doc missing", "roles/flywheel.json", lambda d: d["repo_decisions"][0].pop("doc"), "repo_decisions[].doc"),
         ("lessons_changed_7d missing", "roles/flywheel.json", lambda d: d.pop("lessons_changed_7d"), "lessons_changed_7d"),
         ("home dir /home/bob", "topics/1.json", lambda d: d["question"]["context"].append("see /home/bob"), "home directory"),
+        ("findings[].cause missing", "tickets/t-44.json", lambda d: d["findings"][0].pop("cause"), "findings[].cause"),
+        ("findings[].raised null", "tickets/t-44.json", lambda d: d["findings"][0].update(raised=None), "findings[].raised"),
+        ("round_causes[].causes not a list", "tickets/t-44.json", lambda d: d["round_causes"][0].update(causes=None), "round_causes[].causes"),
+        ("by_cause[].share missing", "rounds.json", lambda d: d["by_cause"][0].pop("share"), "by_cause[].share"),
     ]
     for label, fix, mutate, want in cases:
         errs = set_at(fix, mutate)

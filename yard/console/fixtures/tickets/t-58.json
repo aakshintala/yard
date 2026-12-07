@@ -48,5 +48,8 @@
   },
   "steps": [],
   "title": "Status bar shows the git branch of the focused pane",
-  "tone": "normal"
+  "tone": "normal",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": []
 }

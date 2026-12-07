@@ -287,6 +287,8 @@ mod tests {
         clock: Arc<FakeClock>,
         config: Config,
         jobs: FakeJobRunner,
+        /// Holds the role's charter; removed when the harness drops.
+        _dir: crate::testing::TempDir,
     }
 
     impl Harness {
@@ -382,11 +384,8 @@ mod tests {
     /// [`harness`] with the role's table as written: no budget unless it
     /// sets one.
     fn build(role: &str) -> Harness {
-        let charter = std::env::temp_dir().join(format!(
-            "yard-activation-charter-{}-{:?}.md",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let dir = crate::testing::TempDir::new("activation-charter", "build");
+        let charter = dir.join("charter.md");
         std::fs::write(&charter, "# Flywheel\n\nLand tickets.\n").unwrap();
         let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         let text = crate::config::testing::text("yard.db").replacen(
@@ -408,6 +407,7 @@ mod tests {
             clock,
             config,
             jobs: FakeJobRunner::new(),
+            _dir: dir,
         }
     }
 
@@ -1456,11 +1456,9 @@ mod tests {
 
     #[test]
     fn a_note_tagging_another_role_starts_it_too_and_the_addressee_only_once() {
-        let other = std::env::temp_dir().join(format!(
-            "yard-activation-charter-{}-{:?}.md",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let other_dir = crate::testing::TempDir::new("activation-charter", "other");
+        let other = other_dir.join("charter.md");
+        std::fs::write(&other, "# Switchyard\n\nLand tickets.\n").unwrap();
         let h = build(&format!(
             "max_tokens_per_day = 100\n[roles.switchyard]\ncharter = {:?}\n\
              model = {{ model = \"model-b\", family = \"family-b\" }}\n",
