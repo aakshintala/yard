@@ -598,6 +598,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yard-listen-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let config = config(&dir, &addr, token);
@@ -745,6 +746,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yard-listen-{}-review", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+
+        crate::testing::remove_at_exit(&dir);
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
@@ -775,6 +778,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yard-listen-{}-revoked", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
@@ -855,6 +859,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yard-listen-{}-slots", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
@@ -911,6 +916,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yard-listen-{}-fifo", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let mut config = config(&dir, &addr, TOKEN);

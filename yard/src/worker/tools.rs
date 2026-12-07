@@ -760,16 +760,15 @@ mod tests {
         }
     }
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("yard-tools-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A dir of the test's own, removed when the guard drops, pass or fail.
+    fn temp(name: &str) -> crate::testing::TempDir {
+        crate::testing::TempDir::new("tools", name)
     }
 
     #[test]
     fn install_keeps_modes_and_adds_delegate() {
-        let tools = Tools::new(&temp("modes"));
+        let scratch = temp("modes");
+        let tools = Tools::new(&scratch);
         let entries = [
             entry("bin/run", "100755", "#!/bin/sh\necho one\n"),
             entry("skills/a.md", "100644", "skill\n"),
@@ -832,7 +831,8 @@ mod tests {
         // this test alone.
         unsafe { libc::umask(umask as libc::mode_t) };
         // A root that does not exist yet, so the install makes it.
-        let root = temp("umask").join("tools");
+        let scratch = temp("umask");
+        let root = scratch.join("tools");
         let tools = Tools::new(&root);
         let entries = [
             entry("bin/run", "100755", "x"),
@@ -868,7 +868,8 @@ mod tests {
 
     #[test]
     fn an_abbreviation_shorter_than_a_version_name_is_refused() {
-        let tools = Tools::new(&temp("short-sha"));
+        let scratch = temp("short-sha");
+        let tools = Tools::new(&scratch);
         let entries = [entry("bin/x", "100755", "x")];
         let refused = tools
             .install("o/t", "abc1234", Some(1), &entries, b"d", &[])
@@ -885,7 +886,8 @@ mod tests {
 
     #[test]
     fn a_version_is_never_rewritten() {
-        let tools = Tools::new(&temp("rewrite"));
+        let scratch = temp("rewrite");
+        let tools = Tools::new(&scratch);
         let sha = "b".repeat(40);
         let first = [entry("bin/x", "100755", "one")];
         let version = tools
@@ -904,7 +906,8 @@ mod tests {
 
     #[test]
     fn a_forbidden_string_under_bin_refuses_the_tree() {
-        let tools = Tools::new(&temp("forbid"));
+        let scratch = temp("forbid");
+        let tools = Tools::new(&scratch);
         let forbid = vec!["/home/".to_string()];
         let bad = [entry("bin/x", "100755", "cd /home/someone")];
         let refused = tools.install("o/t", &"c".repeat(40), Some(1), &bad, b"d", &forbid);
@@ -940,7 +943,8 @@ mod tests {
     /// tree is written and before it is renamed into place.
     #[test]
     fn a_killed_install_leaves_no_version_dir() {
-        let tools = Tools::new(&temp("killed"));
+        let scratch = temp("killed");
+        let tools = Tools::new(&scratch);
         let entries = [entry("bin/x", "100755", "whole")];
         let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
         let at = seen.clone();
@@ -985,7 +989,8 @@ mod tests {
     /// would send the copy of `delegate` into that version.
     #[test]
     fn a_tree_cannot_reach_an_installed_version_through_a_link() {
-        let tools = Tools::new(&temp("links"));
+        let scratch = temp("links");
+        let tools = Tools::new(&scratch);
         let first = [entry("bin/x", "100755", "first")];
         let installed = tools
             .install(
@@ -1067,7 +1072,8 @@ mod tests {
     /// The program copied in is under `bin/` too.
     #[test]
     fn a_forbidden_string_in_the_delegate_refuses_the_tree() {
-        let tools = Tools::new(&temp("forbid-delegate"));
+        let scratch = temp("forbid-delegate");
+        let tools = Tools::new(&scratch);
         let forbid = vec!["/home/".to_string()];
         let entries = [entry("bin/x", "100755", "fine")];
         let refused = tools
@@ -1124,7 +1130,8 @@ mod tests {
             ),
         ];
         for (n, (what, entries)) in cases.iter().enumerate() {
-            let tools = Tools::new(&temp(&format!("forbid-link-{n}")));
+            let scratch = temp(&format!("forbid-link-{n}"));
+            let tools = Tools::new(&scratch);
             let refused = tools
                 .install("o/t", &"c".repeat(40), Some(1), entries, b"d", &forbid)
                 .expect_err(what);
@@ -1133,7 +1140,8 @@ mod tests {
         }
         // The same links to a clean file, and a bad file `bin/` reaches
         // nothing of, are fine.
-        let tools = Tools::new(&temp("forbid-link-fine"));
+        let scratch = temp("forbid-link-fine");
+        let tools = Tools::new(&scratch);
         let fine = [
             entry("bin/run", "120000", "../lib/run"),
             entry("lib/run", "100755", "echo hi"),
@@ -1150,7 +1158,8 @@ mod tests {
     /// the deploy that names it again.
     #[test]
     fn an_installed_version_is_held_to_a_forbid_list_that_grew() {
-        let tools = Tools::new(&temp("forbid-grew"));
+        let scratch = temp("forbid-grew");
+        let tools = Tools::new(&scratch);
         let sha = "c".repeat(40);
         let entries = [entry("bin/x", "100755", "cd /home/someone")];
         let version = tools
@@ -1167,7 +1176,8 @@ mod tests {
 
     #[test]
     fn deploys_answered_out_of_order_leave_current_at_the_later() {
-        let tools = Tools::new(&temp("order"));
+        let scratch = temp("order");
+        let tools = Tools::new(&scratch);
         let later = [entry("bin/x", "100755", "later")];
         let earlier = [entry("bin/x", "100755", "earlier")];
         let v2 = tools
@@ -1231,7 +1241,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn current_resolves_at_every_moment_during_a_move() {
-        let tools = Tools::new(&temp("resolves"));
+        let scratch = temp("resolves");
+        let tools = Tools::new(&scratch);
         let a = [entry("bin/x", "100755", "a")];
         let b = [entry("bin/x", "100755", "b")];
         let va = tools
@@ -1252,7 +1263,8 @@ mod tests {
 
     #[test]
     fn current_reads_through_a_move() {
-        let tools = Tools::new(&temp("reads"));
+        let scratch = temp("reads");
+        let tools = Tools::new(&scratch);
         let a = [entry("bin/x", "100755", "a")];
         let b = [entry("bin/x", "100755", "b")];
         let va = tools
@@ -1272,7 +1284,8 @@ mod tests {
 
     #[test]
     fn gc_keeps_current_the_newest_and_any_in_use() {
-        let tools = Tools::new(&temp("gc"));
+        let scratch = temp("gc");
+        let tools = Tools::new(&scratch);
         let mut versions = Vec::new();
         for n in 1..=6u64 {
             let entries = [entry("bin/x", "100755", &n.to_string())];
@@ -1300,7 +1313,8 @@ mod tests {
 
     #[test]
     fn writable_by_names_what_a_user_can_write() {
-        let tools = Tools::new(&temp("writable"));
+        let scratch = temp("writable");
+        let tools = Tools::new(&scratch);
         let entries = [entry("bin/x", "100755", "x")];
         tools
             .install("o/t", &"e".repeat(40), Some(1), &entries, b"d", &[])
@@ -1318,7 +1332,8 @@ mod tests {
     /// another that can.
     #[test]
     fn writable_by_counts_a_supplementary_group() {
-        let tools = Tools::new(&temp("groups"));
+        let scratch = temp("groups");
+        let tools = Tools::new(&scratch);
         let entries = [entry("bin/x", "100755", "x")];
         tools
             .install("o/t", &"e".repeat(40), Some(1), &entries, b"d", &[])
@@ -1354,7 +1369,8 @@ mod tests {
     #[test]
     fn writable_by_resolves_a_root_that_is_a_link() {
         let real = temp("root-real");
-        let link = temp("root-link").join("tools");
+        let scratch = temp("root-link");
+        let link = scratch.join("tools");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let tools = Tools::new(&link);
         // SAFETY: neither call can fail.
@@ -1362,7 +1378,8 @@ mod tests {
         let found = tools.writable_by(uid, &[gid]).unwrap();
         assert_eq!(found, Some(fs::canonicalize(&real).unwrap()));
         // A link under the root to a dir the user can write is found too.
-        let tools = Tools::new(&temp("root-inner"));
+        let scratch = temp("root-inner");
+        let tools = Tools::new(&scratch);
         let outside = temp("root-outside");
         std::os::unix::fs::symlink(&outside, tools.root().join("x")).unwrap();
         fs::set_permissions(tools.root(), fs::Permissions::from_mode(0o555)).unwrap();

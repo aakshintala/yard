@@ -26,5 +26,7 @@ pub mod ports;
 pub mod service;
 pub mod store;
 pub mod sync;
+#[cfg(test)]
+pub(crate) mod testing;
 pub mod types;
 pub mod worker;

@@ -11,33 +11,35 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
-use crate::ui::{self, Read, Screen, State};
+use crate::ui::home::Read;
+use crate::ui::stub::Stub;
+use crate::ui::{self, Screen, State};
 
-const PHONE: (f32, f32) = (390.0, 844.0);
-const MAC: (f32, f32) = (1100.0, 720.0);
-const KEPT: &str = "https://yard.example.ts.net";
+pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
+pub(crate) const MAC: (f32, f32) = (1100.0, 720.0);
+pub(crate) const KEPT: &str = "https://yard.example.ts.net";
 
-fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
     let mut rt = ui::app(Arc::clone(fake) as _, prefs).headless_runtime(size, Env::new(false, 2.0));
     rt.frame(0.0);
     rt
 }
 
-fn kept(origin: &str) -> Prefs {
+pub(crate) fn kept(origin: &str) -> Prefs {
     let mut prefs = Prefs::memory();
     prefs.set("origin", origin).unwrap();
     prefs
 }
 
 /// Reads the state.
-fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -> T) -> T {
+pub(crate) fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -> T) -> T {
     let mut out = None;
     rt.update(|st, _| out = Some(f(st)));
     out.unwrap()
 }
 
 /// Draws frames until `done` holds: a read runs off the UI thread and lands on a frame.
-fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
     let start = Instant::now();
     loop {
         rt.frame(1.0 / 60.0);
@@ -53,15 +55,15 @@ fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
     }
 }
 
-fn field_settled(st: &State) -> bool {
-    !matches!(&st.screen, Screen::Field(f) if f.checking)
+pub(crate) fn field_settled(st: &State) -> bool {
+    !matches!(st.top(), Screen::Field(f) if f.checking)
 }
 
-fn home_settled(st: &State) -> bool {
-    !matches!(&st.screen, Screen::Home(h) if matches!(h.read, Read::Loading))
+pub(crate) fn home_settled(st: &State) -> bool {
+    !matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Loading))
 }
 
-fn press(rt: &mut Runtime<State>, key: Key) {
+pub(crate) fn press(rt: &mut Runtime<State>, key: Key) {
     rt.key(KeyEvent {
         key,
         mods: Mods::default(),
@@ -71,12 +73,12 @@ fn press(rt: &mut Runtime<State>, key: Key) {
 
 /// Types into the address field as a person does: presses it, deletes what it holds, and
 /// sends each character as a key.
-fn type_address(rt: &mut Runtime<State>, typed: &str) {
+pub(crate) fn type_address(rt: &mut Runtime<State>, typed: &str) {
     rt.click("address");
     rt.frame(1.0 / 60.0);
-    let held = read(rt, |st| match &st.screen {
+    let held = read(rt, |st| match st.top() {
         Screen::Field(f) => f.edit.text.chars().count(),
-        Screen::Home(_) => 0,
+        _ => 0,
     });
     press(rt, Key::End);
     for _ in 0..held {
@@ -87,7 +89,7 @@ fn type_address(rt: &mut Runtime<State>, typed: &str) {
     }
 }
 
-fn texts(rt: &Runtime<State>) -> Vec<String> {
+pub(crate) fn texts(rt: &Runtime<State>) -> Vec<String> {
     rt.elements()
         .into_iter()
         .filter(|e| !e.exiting)
@@ -96,7 +98,7 @@ fn texts(rt: &Runtime<State>) -> Vec<String> {
         .collect()
 }
 
-fn has(rt: &Runtime<State>, key: &str) -> bool {
+pub(crate) fn has(rt: &Runtime<State>, key: &str) -> bool {
     rt.find(key).is_some()
 }
 
@@ -145,6 +147,9 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "home-error",
         "try-again",
         "change-address",
+        "stub",
+        "back",
+        "stub-name",
     ];
     let screen = rt
         .elements()
@@ -180,7 +185,7 @@ fn drawing(rt: &mut Runtime<State>) -> String {
     out
 }
 
-fn compare(rt: &mut Runtime<State>, name: &str) {
+pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
         .join(format!("{name}.txt"));
@@ -287,7 +292,7 @@ fn a_later_launch_goes_straight_to_home() {
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     assert!(has(&rt, "home") && has(&rt, "home-loading"));
     assert!(fake.asked().is_empty(), "no check before Home");
-    rt.update(|st, _| ui::refresh(st));
+    rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     assert!(has(&rt, "needs-you"));
 }
@@ -296,7 +301,7 @@ fn a_later_launch_goes_straight_to_home() {
 fn home_that_cannot_read_offers_try_again_and_change_address() {
     let fake = Arc::new(Fake::silent());
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
-    rt.update(|st, _| ui::refresh(st));
+    rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     assert!(texts(&rt).contains(&format!("Could not reach Yard at {KEPT}")));
     compare(&mut rt, "home-failed-phone");
@@ -311,7 +316,7 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
 fn a_changed_origin_that_fails_leaves_the_kept_one() {
     let fake = Arc::new(Fake::silent());
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
-    rt.update(|st, _| ui::refresh(st));
+    rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     rt.click("change-address");
     rt.frame(1.0 / 60.0);
@@ -387,8 +392,8 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
         ui::app(Arc::clone(&gate) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
     rt.frame(0.0);
     // The first read is held at the gate; the second is answered at once.
-    rt.update(|st, _| ui::refresh(st));
-    rt.update(|st, _| ui::refresh(st));
+    rt.update(|st, _| ui::home::refresh(st));
+    rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, |st| st.landed == 1);
     assert!(has(&rt, "needs-you"), "the newer read is shown");
     // Let the older read, which found no answer, land after it.
@@ -405,8 +410,8 @@ fn an_answer_to_a_read_made_before_the_field_opened_changes_nothing() {
     let mut rt =
         ui::app(Arc::clone(&gate) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
     rt.frame(0.0);
-    rt.update(|st, _| ui::refresh(st));
-    rt.update(|st, _| ui::change_address(st));
+    rt.update(|st, _| ui::home::refresh(st));
+    rt.update(|st, _| ui::field::change_address(st));
     rt.frame(1.0 / 60.0);
     gate.let_through();
     until(&mut rt, |st| st.landed == 1);
@@ -462,7 +467,7 @@ fn a_changed_address_that_cannot_be_saved_leaves_the_kept_one() {
     // Prefs holds a value that failed to save for the run: this stands for the kept origin.
     prefs.set("origin", KEPT).unwrap_err();
     let mut rt = runtime(&Arc::new(Fake::console()), prefs, PHONE);
-    rt.update(|st, _| ui::change_address(st));
+    rt.update(|st, _| ui::field::change_address(st));
     rt.frame(1.0 / 60.0);
     type_address(&mut rt, "other.example.ts.net");
     rt.click("connect");
@@ -470,4 +475,77 @@ fn a_changed_address_that_cannot_be_saved_leaves_the_kept_one() {
     assert!(texts(&rt).contains(&"Could not save the address".to_owned()));
     assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// Home, read from the fixtures, at the bottom of the stack.
+fn home_ready(size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+fn open_stub(rt: &mut Runtime<State>, name: &'static str) {
+    rt.update(move |st, _| ui::push(st, Screen::Stub(Stub::new(name))));
+    rt.frame(1.0 / 60.0);
+}
+
+fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
+    read(rt, |st| match st.top() {
+        Screen::Stub(s) => Some(s.name.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn back_returns_to_the_screen_that_opened_the_stub() {
+    let mut rt = home_ready(PHONE);
+    open_stub(&mut rt, "Settings");
+    assert!(has(&rt, "stub") && !has(&rt, "home"));
+    assert!(texts(&rt).contains(&"Settings".to_owned()));
+    assert!(texts(&rt).contains(&"Not built yet".to_owned()));
+    rt.click("back");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "home") && !has(&rt, "stub"));
+    assert!(has(&rt, "needs-you"), "Home keeps its read");
+    assert_eq!(read(&mut rt, State::depth), 1);
+}
+
+#[test]
+fn two_stubs_deep_back_goes_one_step_at_a_time() {
+    let mut rt = home_ready(PHONE);
+    open_stub(&mut rt, "A channel");
+    open_stub(&mut rt, "A thread");
+    assert_eq!(shown_stub(&mut rt).as_deref(), Some("A thread"));
+    assert_eq!(read(&mut rt, State::depth), 3);
+    rt.click("back");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(shown_stub(&mut rt).as_deref(), Some("A channel"));
+    assert!(has(&rt, "back"), "Home is under it");
+    rt.click("back");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "home") && !has(&rt, "stub"));
+    // At the bottom, back does nothing.
+    rt.update(|st, _| ui::back(st));
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "home"));
+    assert_eq!(read(&mut rt, State::depth), 1);
+}
+
+#[test]
+fn a_stub_draws_its_name_and_a_way_back() {
+    let mut rt = home_ready(PHONE);
+    open_stub(&mut rt, "Settings");
+    assert!(has(&rt, "back"));
+    compare(&mut rt, "stub-phone");
+}
+
+#[test]
+fn a_stub_with_nothing_under_it_has_no_back() {
+    let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
+    rt.update(|st, _| ui::reset(st, Screen::Stub(Stub::new("Settings"))));
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "stub") && !has(&rt, "back"));
+    assert!(texts(&rt).contains(&"Settings".to_owned()));
+    assert!(texts(&rt).contains(&"Not built yet".to_owned()));
 }

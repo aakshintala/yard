@@ -246,7 +246,7 @@ impl Console {
                                 &store,
                                 id,
                                 OWNER,
-                                format!("the owner pressed Stop on the console: {why}"),
+                                format!("the owner pressed Stop in Yard: {why}"),
                             )?;
                             let post =
                                 store.action_post(OWNER, Some(id), &format!("Stopped {id}"))?;
