@@ -881,7 +881,7 @@ test("a question card answers with one press and a confirm; the selected option 
 test("a question inside a thread is answered by its own id", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/10", posts);
-  assert.match(page.el("#thread").innerHTML, /<b>Design<\/b> <time>[^<]*<\/time><\/div><section class="question owed"[^>]*>\s*<div class="qlabel">Asks you<\/div>/);
+  assert.match(page.el("#thread").innerHTML, /<b>Design<\/b> <time>[^<]*<\/time><\/div><\/div><section class="question owed"[^>]*>\s*<div class="qlabel">Asks you<\/div>/);
   await page.click({ dataset: { pick: "A", q: "18" } });
   box(page, 10, "");
   await page.click({ dataset: { send: "10" }, disabled: false });
@@ -2923,7 +2923,7 @@ test("the tick sits beside the time on the owner's posts, grey when stored and b
 test("a question's card sits under the asking post, edged in yellow while owed, and shows the answer chosen after", async () => {
   const owed = await at("#needs/topic/10");
   const q = postOf(owed.el("#thread").innerHTML, 18);
-  assert.match(q, /^id="post-18" data-sender="design"[^>]*><span class="mark[^]*?<div class="who"><b>Design<\/b> <time>[^<]+<\/time><\/div><section class="question owed"/, "the post's mark, name and time, then the card");
+  assert.match(q, /^id="post-18" data-sender="design"[^>]*><span class="mark[^]*?<div class="who"><b>Design<\/b> <time>[^<]+<\/time><\/div><\/div><section class="question owed"/, "the post's mark, name and time, then the card, outside the text's cell so it can span the column");
   assert.match(q, /<div class="qlabel">Asks you<\/div><p class="head">Keep the touch off, given the browser gap\?<\/p>/);
   assert.match(q, /<div class="recw md">[^]*<div class="picks" role="group" aria-label="Your answer">[^]*data-pick="A"[^]*<\/section>/, "the recommendation, then the answers as buttons");
   const answered = postOf((await at("#w/fiber-cutover/topic/30")).el("#thread").innerHTML, 34);

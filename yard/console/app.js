@@ -788,7 +788,8 @@ const GROUP_MS = 5 * 60 * 1000;
 /* Whether p continues the run of the post before it: one writer, within five minutes, nothing between. */
 const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender === p.sender && p.at - prev.at >= 0 && p.at - prev.at <= GROUP_MS;
 /* Every post, the owner's and a role's alike: the writer's mark, the name ("You" for the owner), the time, the tick on the
-   owner's own, then the text at full width, and a question's card under it. A post that continues its writer's run
+   owner's own, then the text at full width, and a question's card under it, as wide as the
+   thread's column from 900px. A post that continues its writer's run
    shows its time but not the mark and name again. A role's post is drawn whole, with "Show more" past 2,000 bytes, the
    owner a member of the thread or not; only a card from yardd keeps its detail behind "Show the detail" (Amendment
    2026-12-07 (16)). A post takes focus, so a keyboard reaches its menu at every width. */
@@ -811,7 +812,7 @@ function postHtml(p, ctx, prev) {
   else text = longText(p.text, ctx.ids);
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
   return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for Reply and Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
-    ${who}${quote}${text}${card}${replyButton(p)}${askButton(p)}</div></article>`;
+    ${who}${quote}${text}${card ? `</div>${card}<div class="after">` : ""}${replyButton(p)}${askButton(p)}</div></article>`;
 }
 /* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
 function askButton(p) {
