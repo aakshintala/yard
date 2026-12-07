@@ -2166,7 +2166,7 @@ Rejected: filling the pane with no cap. On a 4K monitor a line would run past 20
 Depends on: nothing.
 
 Done when:
-- [ ] At a pane 2,400 px wide, the posts, the header's title and controls, the event lines and the box each span the same 1,000 px, with equal space at the left and right of the column. At 1,280 px they fill the pane less 28 px at each side (rendered tests at both widths).
+- [ ] At a pane 2,400 px wide, the posts, the header's title and controls, the event lines and the box each span the same 1,000 px, with equal space at the left and right of the column. In a window 1,280 px wide, whose pane is narrower than 1,000 px plus padding, they fill the pane less 28 px at each side (rendered tests at both widths).
 - [ ] An owed question card is as wide as the column at both widths (test).
 - [ ] An event line's left edge is the posts' text's left edge (test).
 - [ ] The 390px layout, the System tab and the ticket screen render as before (existing tests pass unchanged).
