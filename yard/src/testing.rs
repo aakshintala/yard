@@ -1,7 +1,39 @@
 //! Helpers the crate's own tests share.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Every path a guard made, or a test named, in this process, removed again as the process
+/// exits: a thread a test left running can write into its dir after the
+/// guard dropped, and the dir must not outlive the test binary either.
+static MADE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Remove `path`, a dir or a file, as the process exits, if it is still
+/// there: for a test whose path a guard cannot hold, as when a helper hands
+/// back only the path, or a file a store writes beside its database.
+pub(crate) fn remove_at_exit(path: &Path) {
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if made.is_empty() {
+        // SAFETY: `remove_made` is an `extern "C" fn()` that does not unwind.
+        unsafe { libc::atexit(remove_made) };
+    }
+    made.push(path.to_path_buf());
+}
+
+extern "C" fn remove_made() {
+    let made = match MADE.try_lock() {
+        Ok(made) => made,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        // A thread holds the list as the process exits: leave it.
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    for path in made.iter() {
+        if std::fs::remove_dir_all(path).is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 
 /// A test's scratch directory under the temp dir, removed with all it holds
 /// when the guard drops: when the test ends, whether it passed or panicked.
@@ -17,6 +49,7 @@ impl TempDir {
         let dir =
             std::env::temp_dir().join(format!("yard-{prefix}-{}-{n}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        remove_at_exit(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
     }
@@ -36,6 +69,12 @@ impl std::ops::Deref for TempDir {
 impl AsRef<Path> for TempDir {
     fn as_ref(&self) -> &Path {
         &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TempDir {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
     }
 }
 

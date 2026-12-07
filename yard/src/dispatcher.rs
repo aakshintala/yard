@@ -4195,8 +4195,9 @@ mod tests {
         Arc<crate::ports::clock::fake::FakeClock>,
         TicketId,
         String,
+        TempDir,
     ) {
-        let (mut config, _dir) = config(name);
+        let (mut config, dir) = config(name);
         let repo = config.repos.keys().next().unwrap().clone();
         let host = config.hosts.keys().next().unwrap().clone();
         config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
@@ -4224,7 +4225,7 @@ mod tests {
                 &["claude".to_string()],
             )
             .unwrap();
-        (dispatcher, shared, store, fake, id, name)
+        (dispatcher, shared, store, fake, id, name, dir)
     }
 
     fn harness_alerts(store: &Store) -> usize {
@@ -4246,7 +4247,8 @@ mod tests {
     /// alert goes out while the entries cannot be read.
     #[test]
     fn a_harness_wait_ends_when_the_not_harness_mark_clears_with_the_worker_gone() {
-        let (mut dispatcher, shared, store, fake, id, name) = disconnected_waiter("harness-gone");
+        let (mut dispatcher, shared, store, fake, id, name, _dir) =
+            disconnected_waiter("harness-gone");
         fake.advance(Duration::from_secs(3600 * 24));
         dispatcher.tick().unwrap();
         assert!(
@@ -4277,7 +4279,8 @@ mod tests {
     /// the wait on the next tick too.
     #[test]
     fn a_harness_wait_ends_when_the_host_mark_goes_with_the_worker_gone() {
-        let (mut dispatcher, _, store, _, id, name) = disconnected_waiter("harness-gone-host");
+        let (mut dispatcher, _, store, _, id, name, _dir) =
+            disconnected_waiter("harness-gone-host");
         dispatcher.tick().unwrap();
         store.set_host_mark(id, None, "surveyor").unwrap();
         dispatcher.tick().unwrap();
