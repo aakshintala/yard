@@ -98,6 +98,12 @@ impl Connection {
         }
     }
 
+    /// The address the worker connected from, without its port.
+    pub fn peer_ip(&self) -> Option<String> {
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer.peer_addr().ok().map(|addr| addr.ip().to_string())
+    }
+
     fn lock_tools(&self) -> MutexGuard<'_, HostTools> {
         self.tools.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -327,6 +333,9 @@ pub struct Workers {
     pinning: AtomicBool,
     /// The tools each job started through a worker runs with, by key.
     job_tools: Mutex<HashMap<String, JobTools>>,
+    /// The address each host's worker last connected from, kept after it
+    /// drops: a `yard wait` from there is on that host.
+    addrs: Mutex<HashMap<String, String>>,
 }
 
 impl Default for Workers {
@@ -338,6 +347,7 @@ impl Default for Workers {
             acked: Mutex::default(),
             started: now_ms(),
             registration: Mutex::new(()),
+            addrs: Mutex::default(),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
         }
@@ -422,6 +432,16 @@ impl Workers {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The address `host`'s worker last connected from, if one has in
+    /// this run.
+    pub fn addr(&self, host: &str) -> Option<String> {
+        self.addrs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+            .cloned()
+    }
+
     pub fn get(&self, host: &str) -> Option<Arc<Connection>> {
         self.lock().get(host).filter(|c| c.alive()).cloned()
     }
@@ -433,6 +453,12 @@ impl Workers {
             return false;
         }
         self.lock_down().remove(&connection.host);
+        if let Some(addr) = connection.peer_ip() {
+            self.addrs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(connection.host.clone(), addr);
+        }
         by_host.insert(connection.host.clone(), connection);
         self.connected.notify_all();
         true

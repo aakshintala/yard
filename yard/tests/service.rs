@@ -6024,8 +6024,9 @@ fn placed_on(world: &World, ticket: TicketId) -> Option<String> {
 }
 
 /// parks.md P2: a host whose worker drops holds the tickets placed there in
-/// one `host:<name>` condition, which `yard status` lists, alerts switchyard
-/// once after `alert_after_minutes`, and clears with one note on reconnect.
+/// one `host:<name>` condition, which `yard status` lists and which clears on
+/// reconnect. It raises no alert of its own: worker.md's host alert is the
+/// one (D-341-1).
 #[test]
 fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
     use yard::store::{PostFilter, PostKind};
@@ -6074,17 +6075,24 @@ fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
     world.clock.advance(Duration::from_secs(2 * 60));
     world.tick();
     world.tick();
-    let alerts = posts(&world, PostKind::Alert);
-    assert_eq!(alerts.len(), 1, "{alerts:?}");
-    // The board redacts host names: the alert says which condition, and
-    // `yard status` names the host.
-    assert!(alerts[0].starts_with("Wait host:"), "{alerts:?}");
-    assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
+    let waits = |world: &World, kind| {
+        posts(world, kind)
+            .into_iter()
+            .filter(|body| body.starts_with("Wait host:"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(waits(&world, PostKind::Alert), Vec::<String>::new());
+    assert_eq!(
+        world.ask(&["status"]).value["conditions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let _again = fake_worker(&world.shared, "far-host", &["example/widgets"]);
     world.tick();
-    let notes = posts(&world, PostKind::Note);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(waits(&world, PostKind::Note), Vec::<String>::new());
     let status = world.ask(&["status"]).value;
     assert_eq!(status["conditions"], json!([]));
 }
@@ -8503,7 +8511,7 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
     slots.set_gauges(Some(reading(40)));
     assert_eq!(world.tick(), [a]);
     assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
-    let notes = posts(&world, PostKind::Note);
+    let notes = posts(&world, PostKind::Closed);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(world.ask(&["status"]).value["conditions"], json!([]));
 }

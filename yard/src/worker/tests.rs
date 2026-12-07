@@ -5199,6 +5199,14 @@ fn the_host_card_closes_when_a_worker_for_the_host_registers() {
         card.body
     );
     assert!(card.body.contains("1 ticket waits on it."), "{}", card.body);
+    // Switchyard has no waiter and no activation: the owner has it at once
+    // (console-api.md Amendment 15).
+    assert!(
+        card.body
+            .contains("Switchyard would have had this and is not running."),
+        "{}",
+        card.body
+    );
     assert!(card.body.contains("Ask switchyard: "), "{}", card.body);
     assert!(!card.body.contains("yard host forget"), "{}", card.body);
 
@@ -5220,6 +5228,99 @@ fn the_host_card_closes_when_a_worker_for_the_host_registers() {
         "Lane-host is reachable again"
     );
     assert_eq!(store.open_card("host lane-host").unwrap(), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// console-api.md Amendment 15: a `yard wait` from the host that is down
+/// does not make its role reachable, so with no activation to start the
+/// owner gets the card at once; a waiter elsewhere gets the role the alert.
+#[test]
+fn a_host_alert_goes_to_the_owner_when_the_roles_only_waiter_is_on_that_host() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-alert-away");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let alert_ms = config.service.host_alert_secs as i64 * 1000;
+    let registered = |shared: &Shared| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while shared.workers.get("lane-host").is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker registered"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let drop_worker = |shared: &Shared| {
+        let connection = shared.workers.get("lane-host").unwrap();
+        shared.workers.remove(&connection);
+        shared.workers.down_since("lane-host").unwrap()
+    };
+    let alerts_to = |to: &str| {
+        store
+            .read_posts(&crate::store::PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.sender == "yardd" && post.addressee == to)
+            .collect::<Vec<_>>()
+    };
+
+    let (_first, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    registered(&shared);
+    assert_eq!(
+        shared.workers.addr("lane-host").as_deref(),
+        Some("127.0.0.1")
+    );
+    let since = drop_worker(&shared);
+    let on_host = store
+        .waiter_opened("switchyard", Some("127.0.0.1"))
+        .unwrap();
+    alert_down(&store, &config, &shared, since + alert_ms);
+    let [card] = alerts_to("owner").try_into().unwrap();
+    assert!(
+        card.body
+            .starts_with("Lane-host has been unreachable since "),
+        "{}",
+        card.body
+    );
+    assert!(
+        card.body
+            .contains("Switchyard would have had this and is not running."),
+        "{}",
+        card.body
+    );
+    assert!(alerts_to("switchyard").is_empty());
+    store.waiter_closed(on_host).unwrap();
+
+    // Back, and down again, with switchyard waiting from elsewhere.
+    let (_second, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    registered(&shared);
+    alert_down(&store, &config, &shared, since + alert_ms + 1);
+    assert!(
+        !store.topic(card.id).unwrap().open,
+        "the owner's card closed"
+    );
+    let since = drop_worker(&shared);
+    store.waiter_opened("switchyard", Some("10.0.0.9")).unwrap();
+    alert_down(&store, &config, &shared, since + alert_ms);
+    let [alert] = alerts_to("switchyard").try_into().unwrap();
+    assert!(
+        alert
+            .body
+            .starts_with("Lane-host has been unreachable since "),
+        "{}",
+        alert.body
+    );
+    assert!(!alert.body.contains("would have had"), "{}", alert.body);
+    assert_eq!(alerts_to("owner").len(), 1);
     let _ = fs::remove_dir_all(&dir);
 }
 

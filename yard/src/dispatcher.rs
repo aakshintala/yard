@@ -195,6 +195,12 @@ impl Dispatcher {
         }
         let down_now = crate::ports::job_runner::remote::now_ms();
         crate::service::hosts::alert_down(&self.store, &self.config, &self.shared, down_now);
+        if let Err(error) = self
+            .store
+            .alert_owner_quiet(self.config.alerts.owner_after_minutes)
+        {
+            eprintln!("yardd: sending the owner alerts their role left: {error}");
+        }
         self.delete_old_saves(now);
         self.stop_again();
         self.read_local_gauges();
@@ -2964,7 +2970,7 @@ mod tests {
         assert!(store.open_conditions().unwrap().is_empty());
         let posts = quota_posts(&store);
         assert_eq!(posts.len(), 2, "{posts:?}");
-        assert_eq!(posts[1].kind, crate::store::PostKind::Note);
+        assert_eq!(posts[1].kind, crate::store::PostKind::Closed);
         assert_eq!(posts[1].reply_to, Some(posts[0].id));
     }
 
@@ -3752,9 +3758,11 @@ mod tests {
         assert!(alerts[0].contains(failed), "{alerts:?}");
         assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
 
+        // The alert is a topic root flywheel can reply on, closed when main
+        // goes green (console-api.md Amendment 15).
         *main.ci.lock().unwrap() = BaseCi::Green;
         dispatcher.tick().unwrap();
-        let notes = posts(PostKind::Note);
+        let notes = posts(PostKind::Closed);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(store.open_conditions().unwrap().is_empty());
     }
@@ -4573,7 +4581,7 @@ mod tests {
             .read_posts(&PostFilter {
                 addressee: "switchyard",
                 after: 0,
-                kind: Some(PostKind::Note),
+                kind: Some(PostKind::Closed),
                 open_questions: false,
             })
             .unwrap();

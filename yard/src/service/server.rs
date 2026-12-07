@@ -162,7 +162,7 @@ impl Server {
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
         let caller = self.caller(request, peer);
-        self.respond_as(request, caller, gone)
+        self.respond_as(request, caller, None, gone)
     }
 
     /// Answer `POST /v1/command`: `request` carries no token, `bearer` is
@@ -191,13 +191,15 @@ impl Server {
             "yardd: {word} from {} over the network",
             caller.actor.name()
         );
-        (true, self.respond_as(request, Ok(caller), gone))
+        (true, self.respond_as(request, Ok(caller), Some(from), gone))
     }
 
+    /// `from` is the network peer's address; `None` for the socket.
     fn respond_as(
         &self,
         request: &Request,
         caller: Result<Caller, CliError>,
+        from: Option<&str>,
         gone: &mut dyn FnMut() -> bool,
     ) -> Response {
         // The activation whose token sent the command: a refusal is
@@ -237,7 +239,7 @@ impl Server {
             {
                 *holder = authz::claim_holder(&caller.actor);
             }
-            self.execute(&request, &caller, gone)
+            self.execute(&request, &caller, from, gone)
         });
         match result {
             Ok(output) => Response::Ok(output),
@@ -375,6 +377,7 @@ impl Server {
         &self,
         request: &Request,
         caller: &Caller,
+        from: Option<&str>,
         gone: &mut dyn FnMut() -> bool,
     ) -> Result<Output, CliError> {
         if let Some(field) = names_a_path(&request.command) {
@@ -827,7 +830,18 @@ impl Server {
                     clock: self.clock.as_ref(),
                     sleep: &std::thread::sleep,
                 };
-                wait_output(&store, &pace, for_name, *after, *timeout, gone)
+                // While it is open, and a minute after, `for_name` is
+                // connected (parks.md section 4); from a host, it is on it.
+                let addr = from.map(|from| {
+                    from.parse::<std::net::SocketAddr>()
+                        .map_or_else(|_| from.to_string(), |addr| addr.ip().to_string())
+                });
+                let waiter = store.waiter_opened(for_name, addr.as_deref())?;
+                let output = wait_output(&store, &pace, for_name, *after, *timeout, gone);
+                if let Err(error) = store.waiter_closed(waiter) {
+                    eprintln!("yardd: recording that a wait for {for_name} returned: {error}");
+                }
+                output
             }
             command => {
                 // A claim is held to the host marks inside its own
@@ -1532,6 +1546,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Job { .. }
         | Command::Tools { .. }
         | Command::Host { .. }
+        | Command::Alert { .. }
         | Command::Review { .. }
         | Command::Restart { .. }
         | Command::Lane { .. }
@@ -1645,6 +1660,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Host {
             command: HostCommand::Forget { by, .. },
+        }
+        | Command::Alert {
+            command: crate::cli::AlertCommand::Hand { by, .. },
         }
         | Command::Lane {
             command: LaneCommand::Stop { by, .. },

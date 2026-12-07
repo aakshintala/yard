@@ -602,6 +602,11 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
+    /// An alert from yardd that a role acts on (console-api.md Amendment 15).
+    Alert {
+        #[command(subcommand)]
+        command: AlertCommand,
+    },
     /// The review worker's switch (identities.md ticket 6). yardd only.
     Review {
         #[command(subcommand)]
@@ -877,6 +882,26 @@ pub enum ReviewCommand {
     /// runs jobs as its own children, or while the store holds any
     /// `worker:review` token or record. It is never turned off. Admin only.
     TrustOn,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertCommand {
+    /// Hand yardd's alert to the owner: their card opens with your words,
+    /// and you join its thread, so their reply reaches you. Only for the
+    /// host, GitHub, queued-check, token-cap and failed-activation alerts,
+    /// while the cause is open and the owner does not have it yet.
+    Hand {
+        /// The alert yardd posted to a role.
+        post: i64,
+        /// Why the owner should have it, one line: what you need of them.
+        #[arg(long)]
+        why: String,
+        /// The role handing it on. Checked against the caller's token: it must be the caller's own
+        /// name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -2921,6 +2946,16 @@ pub fn execute_store_on(
             let text = post.id.to_string();
             Output::new(post, text)
         }
+        Command::Alert {
+            command: AlertCommand::Hand { post, why, by },
+        } => {
+            let by = by
+                .as_deref()
+                .ok_or_else(|| CliError::Usage("--by names the role handing it on".into()))?;
+            let card = store.hand_alert(*post, by, why)?;
+            let text = card.id.to_string();
+            Output::new(card, text)
+        }
         Command::Work {
             command:
                 WorkCommand::Open {
@@ -3690,6 +3725,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Host {
             command: HostCommand::Forget { by, .. },
+        }
+        | Command::Alert {
+            command: AlertCommand::Hand { by, .. },
         }
         | Command::Lane {
             command: LaneCommand::Stop { by, .. },
@@ -9892,6 +9930,59 @@ esac
             yard(&["work", "list"]).unwrap(),
             "console\twork\tcurrent\t2\t-\tConsole\nflakes\tstream\tcurrent\t0\tflywheel\tFlaky tests"
         );
+    }
+
+    #[test]
+    fn alert_hand_gives_the_owner_the_card_with_the_roles_words() {
+        use crate::store::alerts::{AlertKind, Raise};
+        let world = World::new("alert-hand");
+        world.store.waiter_opened("switchyard", None).unwrap();
+        let alert = world
+            .store
+            .raise_alert(Raise {
+                kind: AlertKind::Host,
+                key: "host box".to_string(),
+                card: crate::store::cards::host_card(
+                    "box",
+                    false,
+                    crate::types::Timestamp(1),
+                    crate::types::Timestamp(2),
+                    1,
+                    "switchyard",
+                ),
+                ticket: None,
+                subject: None,
+                away: None,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(alert.addressee, "switchyard");
+        let id = alert.id.to_string();
+        let card = world
+            .yard(&[
+                "alert",
+                "hand",
+                &id,
+                "--why",
+                "it needs hands",
+                "--by",
+                "switchyard",
+            ])
+            .unwrap();
+        let card = world.store.post(card.text.parse().unwrap()).unwrap();
+        assert_eq!(card.addressee, "owner");
+        assert!(
+            card.body.contains("Switchyard: it needs hands"),
+            "{}",
+            card.body
+        );
+        let again = world
+            .yard(&["alert", "hand", &id, "--why", "again", "--by", "switchyard"])
+            .unwrap_err();
+        assert!(again.to_string().contains("already has"), "{again}");
+        // `--why` is required by the parser.
+        let args = ["yard", "--config", "c", "alert", "hand", "1"];
+        assert!(Cli::try_parse_from(args).is_err());
     }
 
     #[test]

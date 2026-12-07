@@ -1241,9 +1241,14 @@ impl Store {
     }
 
     /// The role that reads the owner's reply in a thread `yardd` started:
-    /// the taker of the open park of the thread's ticket when that is a
-    /// role, else `[console] yardd_replies_to`, else `unknown_filer`.
+    /// the role that handed the card on when one did (console-api.md
+    /// Amendment 15); else the taker of the open park of the thread's
+    /// ticket when that is a role; else `[console] yardd_replies_to`, else
+    /// `unknown_filer`.
     fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
+        if let Some(role) = self.handed_by(root.id)? {
+            return Ok(role);
+        }
         if let Some(ticket) = root.ticket
             && let Some(park) = self.open_park(ticket)?
             && self.routing.roles.contains(&park.addressee)
@@ -1474,7 +1479,7 @@ impl Store {
         })
     }
 
-    fn is_member(&self, root: i64, name: &str) -> Result<bool, StoreError> {
+    pub(super) fn is_member(&self, root: i64, name: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM topic_members WHERE topic = ?1 AND name = ?2)",
             params![root, name],
@@ -1482,7 +1487,7 @@ impl Store {
         )?)
     }
 
-    fn add_member(&self, root: i64, name: &str, by: &str) -> Result<(), StoreError> {
+    pub(super) fn add_member(&self, root: i64, name: &str, by: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO topic_members (topic, name, since, added_by)
              VALUES (?1, ?2, ?3, ?4)",
@@ -1492,12 +1497,15 @@ impl Store {
     }
 
     /// Whether `post`, in no topic, is a root: a question, a note or a
-    /// park, or an alert to the owner written since topics had members.
+    /// park, an alert to the owner written since topics had members, or an
+    /// alert from `yardd` to a role written since Amendment 15.
     pub(super) fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.topic.is_none()
             && match post.kind {
                 kind if kind.opens_topic() => true,
-                PostKind::Alert if post.addressee == OWNER => {
+                PostKind::Alert
+                    if post.addressee == OWNER || post.sender == super::commitments::YARDD =>
+                {
                     self.is_member(post.id, &post.sender)?
                 }
                 _ => false,
@@ -1522,6 +1530,7 @@ impl Store {
             return Err(StoreError::ParkClosedByHand(root.id));
         }
         self.check_may_close(&root, by)?;
+        self.check_alert_close(&root, by)?;
         let addressee = self
             .addressee_in(&root, by, &[])
             .unwrap_or_else(|_| root.sender.clone());
@@ -1543,6 +1552,7 @@ impl Store {
             detail: None,
         })?;
         self.detach_closed(root.id)?;
+        self.alert_closed(&root, by, text)?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -1872,6 +1882,8 @@ impl Store {
                         OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = 'owner'))
                    AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+                   AND NOT EXISTS (SELECT 1 FROM role_alerts a
+                                   WHERE (a.owner = r.id OR a.post = r.id) AND a.ended_at IS NULL)
                    AND (SELECT MAX(p.at) FROM posts p
                         WHERE (p.id = r.id OR p.topic = r.id)
                           AND (p.kind <> 'event' OR (EXISTS
@@ -2184,10 +2196,13 @@ impl Store {
             }
         }
         // A root's first members are its author and addressee; an alert
-        // to the owner is a root.
+        // to the owner is a root, and so is one from `yardd` to a role
+        // (console-api.md Amendment 15).
         let root = post.topic.is_none()
             && (post.kind.opens_topic()
-                || (post.kind == PostKind::Alert && post.addressee == OWNER));
+                || (post.kind == PostKind::Alert
+                    && (post.addressee == OWNER
+                        || (post.sender == super::commitments::YARDD && post.addressee != "all"))));
         if root {
             for name in [&post.sender, &post.addressee] {
                 if name != "all" {

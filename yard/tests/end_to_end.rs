@@ -3139,13 +3139,15 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
 }
 
 /// yardd's notes to the owner, oldest first.
+/// The clearing lines `yardd` closed the owner's alerts with: each closes
+/// the alert's topic (console-api.md Amendment 15).
 fn owner_notes(world: &World) -> Vec<String> {
     world
         .store
         .read_posts(&yard::store::PostFilter {
             addressee: "owner",
             after: 0,
-            kind: Some(yard::store::PostKind::Note),
+            kind: Some(yard::store::PostKind::Closed),
             open_questions: false,
         })
         .unwrap()
@@ -3696,10 +3698,10 @@ fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<Stri
 
 /// Every post `yardd` wrote to a role or the owner about a wait condition.
 fn condition_posts(world: &World) -> Vec<String> {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed, Note};
     ["switchyard", "flywheel", "owner"]
         .into_iter()
-        .flat_map(|to| [Alert, Note].map(|kind| yardd_posts(world, to, kind)))
+        .flat_map(|to| [Alert, Note, Closed].map(|kind| yardd_posts(world, to, kind)))
         .flatten()
         .filter(|body| body.starts_with("Wait "))
         .collect()
@@ -3710,7 +3712,7 @@ fn condition_posts(world: &World) -> Vec<String> {
 /// `github:<repo>` alert, and park none; the outage's end gives one note.
 #[test]
 fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed};
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -3774,7 +3776,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
         conductor.run(*ticket).unwrap();
     }
     for role in ["switchyard", "flywheel", "owner"] {
-        let notes = to(role, Note);
+        let notes = to(role, Closed);
         assert_eq!(notes.len(), 1, "{role}: {notes:?}");
         let cleared = match role {
             "owner" => "GitHub answers again for",
@@ -3791,7 +3793,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
 /// clearing note.
 #[test]
 fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
-    use yard::store::PostKind::Note;
+    use yard::store::PostKind::Closed;
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -3824,7 +3826,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
     conductor.run(tickets[0]).unwrap();
     assert!(world.store.open_conditions().unwrap().is_empty());
     for role in ["switchyard", "flywheel", "owner"] {
-        assert_eq!(yardd_posts(&world, role, Note).len(), 1, "{role}");
+        assert_eq!(yardd_posts(&world, role, Closed).len(), 1, "{role}");
     }
 }
 
@@ -3860,7 +3862,7 @@ fn an_outage_of_ten_minutes_posts_nothing() {
 /// one note.
 #[test]
 fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert() {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed};
 
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -3906,7 +3908,7 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
         )
         .unwrap();
     world.run(ticket);
-    let notes = yardd_posts(&world, "switchyard", Note);
+    let notes = yardd_posts(&world, "switchyard", Closed);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("CI wait"), "{notes:?}");
     assert!(world.store.open_conditions().unwrap().is_empty());

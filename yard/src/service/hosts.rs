@@ -6,8 +6,9 @@ use crate::conductor::ParkReason;
 use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::job_runner::Usage;
+use crate::store::alerts::{AlertKind, Raise};
 use crate::store::cards::{host_back, host_card, host_legacy_prefix};
-use crate::store::{EventRow, OWNER, PostKind, REVIEW_WORKER, Store, StoreError, TicketState};
+use crate::store::{EventRow, REVIEW_WORKER, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
 use super::{Shared, holder};
@@ -142,14 +143,18 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         // after a restart a host with no worker and no ticket placed on it
         // shows `None` too, and nothing has registered.
         let connected = !(is_review || config.remote(host)) || shared.workers.get(host).is_some();
-        if connected
-            && let Err(error) = store.close_card(
-                &down_key(host),
-                Some(&host_legacy_prefix(host, is_review)),
-                &host_back(host, is_review),
-            )
-        {
-            eprintln!("yardd: closing the alert for {host}: {error}");
+        if connected {
+            let back = host_back(host, is_review);
+            let ended = store.end_alerts(&down_key(host), &back).and_then(|_| {
+                store.close_card(
+                    &down_key(host),
+                    Some(&host_legacy_prefix(host, is_review)),
+                    &back,
+                )
+            });
+            if let Err(error) = ended {
+                eprintln!("yardd: closing the alert for {host}: {error}");
+            }
         }
         if !alerting(config, since, now) {
             continue;
@@ -164,24 +169,31 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
                 .map(|tickets| tickets.len())
                 .unwrap_or(0),
         };
-        let forgetter = crate::store::condition_roles(&format!("host:{host}")).0;
+        let forgetter = config.alerts.host.clone();
         let card = host_card(
             host,
             is_review,
             Timestamp(since),
             Timestamp(now),
             waiting,
-            forgetter,
-        )
-        .keyed(&down_key(host));
+            &forgetter,
+        );
         eprintln!("yardd: alert: {}", card.first);
-        // A card already open for this host, from before a restart, stands.
+        // An alert or a card already open for this host, from before a
+        // restart, stands.
         let posted = match store
             .open_card_or_legacy(&down_key(host), Some(&host_legacy_prefix(host, is_review)))
         {
             Ok(Some(_)) => Ok(()),
             Ok(None) => store
-                .write_card(PostKind::Alert, OWNER, None, None, &card)
+                .raise_alert(Raise {
+                    kind: AlertKind::Host,
+                    key: down_key(host),
+                    card,
+                    ticket: None,
+                    subject: None,
+                    away: shared.workers.addr(host),
+                })
                 .map(|_| ()),
             Err(error) => Err(error),
         };

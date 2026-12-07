@@ -4,6 +4,7 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod activations;
+pub mod alerts;
 mod archive;
 mod brief_facts;
 pub mod cards;

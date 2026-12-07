@@ -26,6 +26,12 @@ fn token_cap_key(role: &str, day: &str) -> String {
     format!("{TOKEN_CAP}{role} {day}")
 }
 
+/// The key of the failed-activation alert of `role` on `subject`: the
+/// next activation that starts on it ends the alert.
+fn failed_key(role: &str, subject: Subject) -> String {
+    format!("activation-failed {role} {subject}")
+}
+
 /// The default `attach_stale_secs` (section 8).
 pub const ATTACH_STALE_SECS: u64 = 900;
 
@@ -893,8 +899,14 @@ impl Store {
                 "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
                 row.role
             ));
-            let card = card.keyed(&token_cap_key(&row.role, day));
-            self.write_card(PostKind::Alert, OWNER, None, None, &card)?;
+            self.raise_alert(super::alerts::Raise {
+                kind: super::alerts::AlertKind::TokenCap,
+                key: token_cap_key(&row.role, day),
+                card,
+                ticket: None,
+                subject: Some(row.role.clone()),
+                away: None,
+            })?;
         }
         Ok(Verdict::Capped)
     }
@@ -937,6 +949,18 @@ impl Store {
             let back = super::cards::tokens_back(role);
             self.close_topic(root, YARDD, Some(&back))?;
         }
+        for key in self.open_alert_keys(super::alerts::AlertKind::TokenCap)? {
+            let Some((role, day)) = key
+                .strip_prefix(TOKEN_CAP)
+                .and_then(|rest| rest.rsplit_once(' '))
+            else {
+                continue;
+            };
+            if day == &today[..10] {
+                continue;
+            }
+            self.end_alerts(&key, &super::cards::tokens_back(role))?;
+        }
         Ok(())
     }
 
@@ -974,6 +998,9 @@ impl Store {
             )?;
         }
         let row = self.activation(id)?;
+        // A start on the subject a failed-activation alert is about ends it.
+        let back = format!("{} started again on this", super::cards::cap(&row.role));
+        self.end_alerts(&failed_key(&row.role, row.subject()?), &back)?;
         tx.commit()?;
         Ok(row)
     }
@@ -1102,13 +1129,14 @@ impl Store {
                         "activation A-{id} of {} on {subject} ended {reason} twice in a row",
                         row.role
                     ));
-                    self.card_once(
-                        PostKind::Alert,
-                        OWNER,
-                        row.ticket,
-                        &format!("activation A-{id} "),
+                    self.raise_alert(super::alerts::Raise {
+                        kind: super::alerts::AlertKind::ActivationFailed,
+                        key: failed_key(&row.role, subject),
                         card,
-                    )?;
+                        ticket: row.ticket,
+                        subject: Some(row.role.clone()),
+                        away: None,
+                    })?;
                 }
                 None => {
                     if !attached {
