@@ -755,8 +755,8 @@ Measures:
 | Unprompted status messages | 171 in 23 hours; ~40% only restated console state | `note` posts stamped with an activation (`posts.activation`, section 6) and with no `reply_to`, per day | Under 10 a day |
 | Questions answered wrongly for lack of context | Step 1's day | `misses` with kind `context` | At most the baseline |
 | Commitments missed | Step 1's day | `misses` with kind `commitment`, plus commitments `fired` more than 24 hours without `done` or `drop` | At most the baseline |
-| Review rounds after a ruling | Step 1's day | For each `answer` or `unpark` by the role on a parked ticket, the review rounds the ticket ran afterwards, leaving out the first, which the answer itself starts; the median | At most the baseline |
-| Rulings replaced or refuted | Step 1's day | The role's decisions of each day that another role or the owner replaced, or a later review finding settled against, within 7 days. A decision the role itself replaced is a correction: it is reported beside this count and is not a pass mark; counted at the end of day 3 and again 7 days later | At most the baseline at each count |
+| Review rounds after a ruling | Step 1's day | For each `answer` or `unpark` by the role on a parked ticket, the review rounds the ticket ran afterwards, up to its next park, its merge or its close, whichever is first, leaving out the first round, which the answer itself starts; the median. A span still running when the count is taken is left out of the median and listed as open, and the count is taken again 7 days later (D-198-4) | At most the baseline |
+| Rulings replaced | Step 1's day | The role's decision posts of each day that another role or the owner replaced, by a later decision post's `replaces` link, within 7 days. No record ties a finding to a ruling, and a `decisions` row (`D-<ticket>-<n>`) has no replace path, so neither is counted, and the report says so (D-198-4). A decision the role itself replaced is a correction: it is reported beside this count and is not a pass mark; counted at the end of day 3 and again 7 days later | At most the baseline at each count |
 | Rulings the owner overrode | Step 1's day | Owner answers that replace a decision the role recorded | At most the baseline |
 | Time from a post to the role's reply | Step 1's day | Posts | Median not more than double the baseline |
 | Lesson churn | None | Lessons added, rescoped plus retired per day | Day 3 at most day 2 |
@@ -1132,7 +1132,7 @@ Done when:
 Depends on: R6.
 
 Done when:
-- [ ] `yard activation cost --quality [--role <r>] [--day <d>]` prints, per day: the median review rounds after the role's `answer` or `unpark`; the role's decisions replaced by another role or the owner, or settled against, within 7 days, and beside it those the role replaced itself; owner answers that replace a role's decision. Each row lists the decision ids it counted.
+- [ ] `yard activation cost --quality [--role <r>] [--day <d>]` prints, per day: the median review rounds after the role's `answer` or `unpark`, each counted to the ticket's next park, merge or close, with a span still running left out, listed as open and counted again 7 days later (section 9); the role's decisions replaced by another role or the owner, by a `replaces` link within 7 days, and beside it those the role replaced itself; owner answers that replace a role's decision. Each row lists the decision ids it counted.
 - [ ] The same three figures are computed for a long session's day from the store, so the baseline day and the activation days are read by one command.
 - [ ] The rounds figure leaves out the first round after each answer.
 - [ ] Tests on a fixed store for each figure, including a decision replaced on day 8, which is not counted, and one the role replaced itself, which is counted only as a correction.

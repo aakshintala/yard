@@ -260,10 +260,12 @@ Depends on 6. Done when:
 
 ### 21. Files on a post
 
-Depends on 13. Done when:
-- [ ] An image on a post draws within the bounds of Amendment 2026-12-06 (12) of `console-api.md`, reserves its space, and opens at full size with pinch to zoom on iPhone (rendered tests).
+Depends on 5, 6 and 13. Done when:
+- [ ] An image on a post draws within the bounds of Amendment 2026-12-06 (12) of `console-api.md`, reserves its space, and opens at full size: a screen pushed on the navigation stack, the image fitted, closed by Back and the back swipe; pinch zooms and a drag pans on iPhone, a trackpad pinch zooms on the Mac (rendered tests of opening and going back on both).
 - [ ] Another kind draws as a row; a press opens the viewer's address in the system's browser (test of the address; the opening behind `platform`).
-- [ ] The reply box and the new-thread box attach a photo, a file and a pasted image, on iPhone from the photo library and the Files picker and on the Mac by a picker, paste and a drop on the window (tests of the upload; the pickers behind `platform`).
+- [ ] The reply box and the new-thread box attach a photo, a file and a pasted image, on iPhone from the photo library and the Files picker and on the Mac by a picker, paste (image data and copied files) and a drop on the window. The iPhone's system paste control in the box takes an image too; a pasted image is named `pasted-<n>.png` (tests of the upload; the pickers behind `platform`).
+- [ ] A drop on the Mac goes to the box under the pointer; elsewhere in the window to the open thread's reply box, else the new-thread box, when one is on screen; with neither, nothing is attached and a notice reads "Open a thread or a channel to attach files." for 4 seconds (tests).
+- [ ] Attached files belong to the draft: kept on the device with its text and picks through leaving the thread and a restart, and uploaded only on Send, each chip showing progress; the post is written once every upload succeeds, and a failed upload keeps the post unsent with retry on its chip (tests, a draft restored after a day included).
 
 ### 22. Settings
 

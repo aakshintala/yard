@@ -7927,3 +7927,5 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
     );
     let _ = fs::remove_file(&socket);
 }
+
+mod park_bundle;

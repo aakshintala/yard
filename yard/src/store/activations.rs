@@ -178,6 +178,8 @@ pub struct Activation {
     /// harness session was resumed (section 10).
     pub resumes: Option<i64>,
     pub resumed: bool,
+    /// The session it belongs to (section 10), shown as `S-<id>`.
+    pub session_id: Option<i64>,
     /// What the job's record gives, each NULL when it lacks it (section 6).
     pub tokens_in: Option<i64>,
     pub cache_read: Option<i64>,
@@ -216,7 +218,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
      model, family, brief_bytes, stable_bytes, stable_hash, lessons_applied, lessons_left_out, \
      queued_at, started_at, ended_at, tokens, usage_unknown, log, retry_of, again, uncapped, \
      started_by, stop_requested_at, resumes, resumed, tokens_in, cache_read, cache_write, \
-     tokens_out, wall_ms, cost_usd, cost_per_session";
+     tokens_out, wall_ms, cost_usd, cost_per_session, session_id";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -277,6 +279,7 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         wall_ms: row.get(33)?,
         cost_usd: row.get(34)?,
         cost_per_session: row.get(35)?,
+        session_id: row.get(36)?,
     })
 }
 
@@ -396,7 +399,7 @@ impl Store {
         started_by: &str,
         retry_of: Option<i64>,
     ) -> Result<i64, StoreError> {
-        Ok(self.conn.query_row(
+        let id: i64 = self.conn.query_row(
             "INSERT INTO activations
                  (role, subject_kind, subject_id, ticket, state, queued_at, uncapped, started_by, retry_of)
              VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?7, ?8) RETURNING id",
@@ -411,7 +414,10 @@ impl Store {
                 retry_of
             ],
             |row| row.get(0),
-        )?)
+        )?;
+        // Its session, by the table of section 10, in the same transaction.
+        self.assign_session(id, role, subject, ticket)?;
+        Ok(id)
     }
 
     /// Queue the activations `post` starts (section 3): a `post` subject
@@ -839,20 +845,26 @@ impl Store {
         drop(statement);
         let mut busy_subjects = BTreeSet::new();
         let mut busy_tickets = BTreeSet::new();
+        // Activations of one session share a conversation: one at a time.
+        let mut busy_sessions = BTreeSet::new();
         let mut running = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
             let subject = (row.role.clone(), row.subject.clone());
             let ticket = row.ticket.map(|ticket| (row.role.clone(), ticket));
-            let free = |busy_subjects: &BTreeSet<_>, busy_tickets: &BTreeSet<_>| {
+            let session = row.session_id;
+            let free = |busy_subjects: &BTreeSet<_>,
+                        busy_tickets: &BTreeSet<_>,
+                        busy_sessions: &BTreeSet<i64>| {
                 !busy_subjects.contains(&subject)
                     && ticket
                         .as_ref()
                         .is_none_or(|ticket| !busy_tickets.contains(ticket))
+                    && session.is_none_or(|session| !busy_sessions.contains(&session))
             };
             let verdict = match row.state {
                 ActivationState::Running => Verdict::Start,
-                _ if !free(&busy_subjects, &busy_tickets) => Verdict::Held,
+                _ if !free(&busy_subjects, &busy_tickets, &busy_sessions) => Verdict::Held,
                 _ => self.may_start(&row, &running)?,
             };
             let starts = verdict == Verdict::Start;
@@ -861,6 +873,7 @@ impl Store {
             // note on it starts past the cap (D-169-1, 2).
             if verdict != Verdict::Capped {
                 busy_tickets.extend(ticket);
+                busy_sessions.extend(session);
             }
             if starts {
                 *running.entry(row.role.clone()).or_default() += 1;
@@ -1030,39 +1043,22 @@ impl Store {
     }
 
     /// The ended activation of `row`'s session that `row` follows (section
-    /// 10, "Sessions"): the role's newest on the same ticket when the
-    /// subject has one, else on the same subject, a topic and its root post
-    /// being one. None for an `improve` run and a firing of a commitment or
-    /// `wake_on` match with no ticket, each its own session.
+    /// 10, "Sessions"): the newest ended one of the same session. None for
+    /// the first of a session, which an `improve` run and a firing of a
+    /// commitment or `wake_on` match with no ticket always are.
     pub fn session_before(&self, row: &Activation) -> Result<Option<Activation>, StoreError> {
-        let subject = row.subject()?;
-        if subject.kind == SubjectKind::Improve
-            || (row.ticket.is_none() && subject.kind == SubjectKind::Due)
-        {
+        let Some(session) = row.session_id else {
             return Ok(None);
-        }
-        let (kind, id) = (text(&subject.kind)?, subject.written_id());
+        };
         Ok(self
             .conn
             .query_row(
                 &format!(
                     "SELECT {COLUMNS} FROM activations
-                     WHERE role = ?1 AND state = 'ended' AND id != ?2
-                       AND CASE WHEN ?3 IS NOT NULL THEN ticket = ?3
-                           ELSE ticket IS NULL AND subject_id IS ?5
-                                AND (subject_kind = ?4
-                                     OR (subject_kind IN ('post', 'topic')
-                                         AND ?4 IN ('post', 'topic')))
-                           END
+                     WHERE session_id = ?1 AND state = 'ended' AND id != ?2
                      ORDER BY ended_at DESC, id DESC LIMIT 1"
                 ),
-                params![
-                    row.role,
-                    row.id,
-                    row.ticket.map(|ticket| ticket.0),
-                    kind,
-                    id
-                ],
+                params![session, row.id],
                 row_activation,
             )
             .optional()?)
@@ -1176,6 +1172,7 @@ impl Store {
             ],
         )?;
         self.revoke_activation_tokens(id)?;
+        self.session_ended(row.session_id, now)?;
         let subject = row.subject()?;
         // While a live session is attached to its thread, nothing starts
         // for it: no restart and no follow-up (section 8).

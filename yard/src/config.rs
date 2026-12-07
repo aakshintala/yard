@@ -362,6 +362,10 @@ pub struct Role {
     /// Budget for the decisions, brief part 7.
     #[serde(default = "default_decisions_max_bytes")]
     pub decisions_max_bytes: usize,
+    /// Budget for the headlines of what the role's other sessions wrote
+    /// (section 10, Headlines).
+    #[serde(default = "default_headlines_max_bytes")]
+    pub headlines_max_bytes: usize,
     /// Budget for the role's newest journal lines in a brief (section 10).
     #[serde(default = "default_journal_max_bytes")]
     pub journal_max_bytes: usize,
@@ -470,6 +474,7 @@ impl Default for Role {
             commitments_max_bytes: default_part_max_bytes(),
             subject_max_bytes: default_subject_max_bytes(),
             decisions_max_bytes: default_decisions_max_bytes(),
+            headlines_max_bytes: default_headlines_max_bytes(),
             journal_max_bytes: default_journal_max_bytes(),
             journal_session_max_bytes: default_journal_session_max_bytes(),
             factory_max_bytes: default_factory_max_bytes(),
@@ -568,7 +573,7 @@ pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
     /// Each part budget of a brief, by name, in brief order.
-    pub fn part_budgets(&self) -> [(&'static str, usize); 11] {
+    pub fn part_budgets(&self) -> [(&'static str, usize); 12] {
         [
             ("briefs/activation.md", PREAMBLE_MAX_BYTES),
             ("charter_max_bytes", self.charter_max_bytes),
@@ -577,6 +582,7 @@ impl Role {
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("headlines_max_bytes", self.headlines_max_bytes),
             ("journal_max_bytes", self.journal_max_bytes),
             ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
@@ -608,6 +614,7 @@ impl Role {
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("headlines_max_bytes", self.headlines_max_bytes),
             ("journal_max_bytes", self.journal_max_bytes),
             ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
@@ -692,6 +699,10 @@ fn default_decisions_max_bytes() -> usize {
 
 fn default_factory_max_bytes() -> usize {
     4000
+}
+
+fn default_headlines_max_bytes() -> usize {
+    3000
 }
 
 fn default_journal_max_bytes() -> usize {
@@ -3666,6 +3677,7 @@ mod tests {
             "commitments_max_bytes",
             "decisions_max_bytes",
             "factory_max_bytes",
+            "headlines_max_bytes",
             "journal_max_bytes",
             "journal_session_max_bytes",
             "lessons_matched_max_bytes",
@@ -3677,16 +3689,17 @@ mod tests {
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 39400\n"), dir.path()).unwrap_err();
+        let error = Config::parse(&table("subject_max_bytes = 36400\n"), dir.path()).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 39400"), "{error}");
+        assert!(error.contains("subject_max_bytes 36400"), "{error}");
+        assert!(error.contains("headlines_max_bytes 3000"), "{error}");
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
         assert!(error.contains("journal_max_bytes 4000"), "{error}");
         assert!(
             error.contains("sum to 98400, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 39400\nbrief_max_bytes = 98400\n");
+        let raised = table("subject_max_bytes = 36400\nbrief_max_bytes = 98400\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).

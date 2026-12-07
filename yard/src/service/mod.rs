@@ -457,6 +457,22 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// `yard park bundle`: the commit `outgoing` names in the ticket's
+    /// worktree, as a bundle the runner on the ticket's host writes
+    /// ([`Git::park_bundle`]). A remote host's comes back over its worker's
+    /// connection.
+    fn park_bundle(
+        &self,
+        ticket: TicketId,
+        outgoing: crate::ports::git::live::bundle::Outgoing,
+    ) -> Result<Option<crate::ports::git::live::bundle::Bundled>, ConductorError> {
+        let _ = outgoing;
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no git, so cannot bundle {ticket}'s commit"),
+        }))
+    }
+
     /// Whether `path` is a file on `repo`'s base branch, read in this box's
     /// own clone after a fetch (`yard unpark --not-a-gap`).
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
@@ -1078,6 +1094,24 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = ticket_host(&store, &self.config, ticket)?;
         Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
+    }
+
+    fn park_bundle(
+        &self,
+        ticket: TicketId,
+        outgoing: crate::ports::git::live::bundle::Outgoing,
+    ) -> Result<Option<crate::ports::git::live::bundle::Bundled>, ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        // As `adopt` reads it: on the ticket's host, through its worker when
+        // it has one; a ticket `yard host forget` took is on this box.
+        let host = ticket_host(&store, &self.config, ticket)?;
+        let git: Box<dyn Git> = match dispatcher::forgotten(&store.events(ticket)?) {
+            Some(_) => Box::new(live.git),
+            None => self.git(&host, live.git)?,
+        };
+        Ok(git.park_bundle(&repo, ticket, outgoing)?)
     }
 
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {

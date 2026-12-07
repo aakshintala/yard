@@ -268,7 +268,7 @@ Rejected: dropping the workflow paths from the saved commit, always or by a flag
 
 Rejected: keeping the save in `yardd`'s clone only. A ref on one host is lost with the host, which is what the save is for.
 
-Where roles share `yardd`'s account. A role's session that runs under `yardd`'s own uid is `admin` to `yardd`, and `admin` never carries `workflows` (identities.md section 5). On such an install no role is given the grant, every `workflow_edit` park goes to the owner, and the pushes above that need a `workflows` token are the owner's. The grant is configured once each role runs under its own user.
+Where roles share `yardd`'s account. A role's session that runs under `yardd`'s own uid is `admin` to `yardd`, and `admin` never carries `workflows` (identities.md section 5). On such an install, a role given the grant in config (`may = ["workflows"]`) takes `workflow_edit` parks and makes the pushes above by hand with its own GitHub credential, as identities.md section 5 gives (D-WFP-1). With no role given it, every `workflow_edit` park goes to the owner, and those pushes are the owner's. Once each role runs under its own user, `gh-token --workflows` serves the grant and the hand route ends.
 
 ## 4. A park nobody acts on
 

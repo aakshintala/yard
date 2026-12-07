@@ -9,8 +9,8 @@ const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
-function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null, globals = {}, createElement = () => ({}) }) {
-  const els = {}, listeners = {}, winListeners = {}, store = new Map(), timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
+function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null, globals = {}, createElement = () => ({}), store = new Map() }) {
+  const els = {}, listeners = {}, winListeners = {}, timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
   let isWide = wide;
   const classes = () => { const set = new Set(); return { set, toggle(c, on) { (on === undefined ? !set.has(c) : on) ? set.add(c) : set.delete(c); }, contains: c => set.has(c) }; };
   const el = sel => els[sel] || (els[sel] = {
@@ -43,7 +43,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, no
   const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
   const resize = w => { isWide = w; winListeners.resize(); };
   const fire = (name, e) => { const ev = { prevented: false, preventDefault() { this.prevented = true; }, ...e }; listeners[name](ev); return ev; };
-  return { el, run, click, key, go, ctx, resize, timeouts, fire, input: (target, data) => listeners.input({ target, data }), change: target => listeners.change({ target }), document, store };
+  return { el, run, click, key, go, ctx, resize, timeouts, fire, input: (target, data, inputType) => listeners.input({ target, data, inputType }), change: target => listeners.change({ target }), document, store };
 }
 const booted = [];
 const tick = () => new Promise(r => setTimeout(r, 0));
@@ -535,12 +535,21 @@ function live(posts, reply = () => ({ ok: true, text: "done", topic: 99 })) {
     try { const text = fs.readFileSync(path.join(__dirname, "fixtures", apiFixture(u.replace(/^api\//, ""))), "utf8"); return { ok: true, status: 200, text: async () => text }; } catch { return down(); }
   };
 }
-async function liveAt(hash, posts, reply) {
-  const page = boot({ fixtures: false, fetch: live(posts, reply), hash, wide: true });
+async function liveAt(hash, posts, reply, opts = {}) {
+  const page = boot({ fixtures: false, fetch: live(posts, reply), hash, wide: true, ...opts });
   await settle();
   return page;
 }
 const box = (page, id, value = "") => Object.assign(page.el("#reply-text"), { tagName: "TEXTAREA", id: "reply-text", value, dataset: { draft: String(id) } });
+/* The box as the page drew it: holding its draft. */
+const boxNow = (page, id) => box(page, id, page.run(`draft.get(${JSON.stringify(String(id))})`));
+/* Typing, as a keyboard does: each character is an input event that carries it. */
+const typeIn = (page, ta, s) => { for (const ch of s) { ta.value += ch; ta.selectionStart = ta.value.length; page.input(ta, ch); } return ta; };
+/* A paste, a deletion or an edit by dictation: the text changes and the event carries no typed character. The caret ends
+   where the edit ends, as a browser leaves it; by default at the end of the text. */
+const editTo = (page, ta, text, caret = text.length) => { ta.value = text; ta.selectionStart = caret; page.input(ta, null); return ta; };
+const panelOf = page => page.el(".ctop").innerHTML;
+const rowsOf = page => [...panelOf(page).matchAll(/data-(?:tag|chan)="([^"]*)"/g)].map(m => m[1]);
 const order = (html, ids) => ids.map(id => html.indexOf(`data-row="${id}"`));
 
 test("the fixtures cover every case the screen draws", () => {
@@ -652,6 +661,17 @@ test("a thread draws each kind of post: whole text, events, a quote, tags and co
   assert.match(html, /class="opt chosen"><span class="k">A<\/span>[\s\S]*?Switchyard's answer/);
   assert.match(html, /Flywheel is reading now\./);
   assert.match(html, /<a href="#w\/fiber-cutover\/topic\/50" data-post="50">#50<\/a>/);
+});
+
+test("a thread draws no Summarise until yardd has its route (t-120), open or archived, in the header and in More", async () => {
+  for (const id of ["10", "80"]) {
+    const page = await at(`#needs/topic/${id}`);
+    const html = page.el("#thread").innerHTML;
+    assert.match(html, /<header class="one">/, id);
+    assert.doesNotMatch(html, /data-sum=|Summarise/, id);
+    await page.click({ dataset: { more: id } });
+    assert.doesNotMatch(page.el("#sheet-body").innerHTML, /data-sum=|Summarise/, id);
+  }
 });
 
 test("a post body holding <img> and <script> renders as those characters and causes no request", async () => {
@@ -882,24 +902,29 @@ test("Reply on a post quotes it, and the reply carries reply_to", async () => {
   assert.doesNotMatch(page.el(".ctop").innerHTML, /Replying to/, "the quote clears once sent");
 });
 
-test("typing @ opens the picker; tags show who will start before Send and go out as tags", async () => {
+test("typing @ opens the panel; a pick writes @name and is a tag; the line says who will start; Copy writes cc @name", async () => {
   const posts = [];
   const page = await liveAt("#w/fiber-cutover/topic/30", posts);
-  const ta = box(page, 30, "@");
-  page.input(ta, "@");
-  assert.match(page.el(".ctop").innerHTML, /<ul class="picker" aria-label="Bring a role in">[\s\S]*data-tag="design"[\s\S]*data-cc="design"/);
+  const ta = boxNow(page, 30);
+  typeIn(page, ta, "@");
+  assert.match(panelOf(page), /<ul class="picker" aria-label="Roles">[\s\S]*data-tag="design"[\s\S]*data-cc="design" aria-label="Copy Design in">Copy</);
   await page.click({ dataset: { tag: "design" } });
   assert.equal(ta.value, "@design ");
-  assert.match(page.el(".ctop").innerHTML, /class="picker"[\s\S]*data-tag="design" aria-pressed="true"/, "the list stays open: each row is a toggle");
+  assert.equal(page.run("state.panel"), null, "a pick closes the panel");
+  assert.doesNotMatch(panelOf(page), /class="picker"/);
   assert.match(page.el(".cfoot").innerHTML, /Sending starts a session for Design\./);
+  typeIn(page, ta, "and @");
   await page.click({ dataset: { tag: "flywheel" } });
+  typeIn(page, ta, "@");
   await page.click({ dataset: { cc: "switchyard" } });
+  assert.equal(ta.value, "@design and @flywheel cc @switchyard ");
   const line = page.el(".cfoot").innerHTML;
   assert.match(line, /Flywheel is already reading, so nothing new starts\./);
   assert.match(line, /Switchyard is copied in and starts nothing\./);
-  ta.value = "@design have a look";
+  typeIn(page, ta, "have a look");
   await page.click({ dataset: { send: "30" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics/30/reply", { text: "@design have a look", reply_to: null, tags: ["design", "flywheel"], cc: ["switchyard"] }, false]]);
+  assert.deepEqual(posts, [["api/topics/30/reply", { text: "@design and @flywheel cc @switchyard have a look", reply_to: null, tags: ["design", "flywheel"], cc: ["switchyard"] }, false]]);
+  assert.equal(page.run(`store.get(PICKS("30"))`), null, "a sent draft's picks go with it");
 });
 
 test("Enter sends and Shift+Enter makes a new line; Enter while composing or on a touch keyboard does not send", async () => {
@@ -944,24 +969,17 @@ test("Mute and Unmute are one control on each row and in the header", async () =
   assert.deepEqual(posts, [["api/topics/75/mute", { muted: false }, false], ["api/topics/10/mute", { muted: true }, false]]);
 });
 
-test("New thread is an empty thread with two chips, a piece of work or roles, and sends what was picked", async () => {
+test("New thread is an empty thread with the box only, opens with its channel picked, and sends where the picks say", async () => {
   const posts = [];
   const page = await liveAt("#w/eval/new/thread", posts);
-  let html = page.el("#thread").innerHTML;
+  const html = page.el("#thread").innerHTML;
   assert.match(html, /New thread/);
-  assert.match(page.el(".ctop").innerHTML, /data-menu="work"[^>]*>Piece of work: Eval</);   // nav named it after the form was drawn: a poll updates the chip, not the form
-  assert.match(html, /data-menu="role"[^>]*>Role</);
-  await page.click({ dataset: { ntrole: "design" } });
-  assert.match(page.el(".ctop").innerHTML, /data-menu="work" aria-haspopup="true" aria-expanded="false" disabled>Piece of work</);
-  assert.match(page.el(".cfoot").innerHTML, /Sending starts a session for Design\. A thread to one role has no piece of work\./);
-  await page.click({ dataset: { ntwork: "identities" } });
-  html = page.el("#thread").innerHTML;
-  assert.match(html, />Piece of work: Identities</);
-  assert.match(html, /data-menu="role"[^>]*>Role</);
-  assert.match(html, /Surveyor will place this and bring in who should answer\./);
-  box(page, "new", "Can passkeys sync?");
+  assert.doesNotMatch(html, /data-menu=|class="chips?"|class="pick|Piece of work|will place this/);
+  assert.match(html, /placeholder="Message, # a channel, or @ a role"/);
+  assert.equal(page.run(`draft.get("new")`), "#eval ");
+  typeIn(page, boxNow(page, "new"), "Can passkeys sync?");
   await page.click({ dataset: { send: "new" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics", { text: "Can passkeys sync?", work: "identities", to: null, tags: [], cc: [], continues: null }, false]]);
+  assert.deepEqual(posts, [["api/topics", { text: "#eval Can passkeys sync?", work: "eval", to: null, tags: [], cc: [], continues: null }, false]]);
   assert.equal(page.ctx.location.hash, "w/eval/topic/99");
 });
 
@@ -978,9 +996,9 @@ test("an archived thread and the one continuing it link to each other; Continue 
   await page.click({ dataset: { continue: "80" } });
   page.go(page.ctx.location.hash); await settle();
   assert.match(page.el("#thread").innerHTML, /Continues “Sign-in page wording”/);
-  box(page, "new", "Second pass");
+  typeIn(page, boxNow(page, "new"), "Second pass");
   await page.click({ dataset: { send: "new" }, disabled: false });
-  assert.deepEqual(posts[0], ["api/topics", { text: "Second pass", work: "identities", to: null, tags: [], cc: [], continues: 80 }, false]);
+  assert.deepEqual(posts[0], ["api/topics", { text: "#identities Second pass", work: "identities", to: null, tags: [], cc: [], continues: 80 }, false]);
 });
 
 test("Move places a thread in a piece of work after a confirm", async () => {
@@ -1377,8 +1395,8 @@ test("a card naming a role to ask offers Ask <role>, which starts a thread to it
   assert.doesNotMatch(page.run(`postHtml(${JSON.stringify({ ...card, sender: "surveyor" })}, { posts: [], ids: new Set() })`), /data-ask=/);
   await page.click({ dataset: { ask: "flywheel", asked: "Builder failed twice" } });
   page.go(page.ctx.location.hash); await settle();
-  assert.deepEqual([...page.run("state.nt.roles")], ["flywheel"]);
-  assert.equal(page.run(`draft.get("new")`), "> Builder failed twice\n\n");
+  assert.equal(page.run(`draft.get("new")`), "> Builder failed twice\n\n@flywheel ");
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(newThreadTo(boxOf("new")))`)), { work: null, to: "flywheel", tags: [], cc: [] }, "@flywheel is picked: the thread is to it");
   assert.match(page.ctx.location.hash, /new\/thread$/);
 });
 
@@ -1392,9 +1410,9 @@ test("Ask <role> shows for every configured role name, and keeps an unfinished n
   page.run(`draft.set("new", "half a thought")`);
   await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
   page.go(page.ctx.location.hash); await settle();
-  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought");
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\n@flywheel half a thought");
   await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
-  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought", "a second press does not quote twice");
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\n@flywheel half a thought", "a second press does not quote twice");
 });
 
 test("opening a thread tells yardd the newest post seen, once per post, and again when a post arrives", async () => {
@@ -1514,10 +1532,24 @@ test("a question not put to the owner is not an owner card, and is labelled with
   assert.match(html, /<section class="question" /, "no yellow edge: the owner does not owe it");
 });
 
-test("Direct lists the threads with the role as rows, and writing there starts a thread with it", async () => {
+test("Direct with an open thread and no standing topic replies in the newest open thread", async () => {
   const posts = [];
   const page = await liveAt("#dm/coordinator", posts);
   assert.match(page.el("#dm-posts").innerHTML, /data-open="topic" data-id="90"/);
+  box(page, "dm.coordinator", "hello");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text: "hello", reply_to: null, tags: [], cc: [] }, false]);
+  // Of several open threads, the one started last; a closed thread started later is passed over.
+  page.run(`const t0 = data["direct/coordinator"].topics[0]; data["direct/coordinator"] = { ...data["direct/coordinator"], topics: [{ ...t0, id: 120, state: "closed" }, { ...t0, id: 95 }, t0] }`);
+  box(page, "dm.coordinator", "again");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/95/reply", { text: "again", reply_to: null, tags: [], cc: [] }, false]);
+});
+
+test("Direct with no open thread starts a note with the role", async () => {
+  const posts = [];
+  const page = await liveAt("#dm/coordinator", posts);
+  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.map(t => ({ ...t, state: "closed" })) }`);
   box(page, "dm.coordinator", "hello");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
   assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: null, to: "coordinator", tags: [], cc: [], continues: null }, false]);
@@ -1529,6 +1561,26 @@ test("a Direct poll redraws the rows and leaves the composer alone", async () =>
   page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.concat([{ ...data["direct/coordinator"].topics[0], id: 99, title: "Newest" }]) }; renderPane()`);
   assert.equal(writes(), 0);
   assert.match(page.el("#dm-posts").innerHTML, /Newest/);
+});
+
+test("Direct with only closed threads on its newest page replies in an open thread on an older page, loaded or not", async () => {
+  const posts = [], base = live(posts), t0 = fixture("direct/coordinator.json").topics[0];
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const mk = (id, state) => ({ ...t0, id, state });
+  const mount = () => boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) =>
+    /direct\/coordinator\?before=90$/.test(u) ? reply({ role: "coordinator", topics: [mk(40, "closed"), mk(41, "open")], next_before: 30 })
+      : /direct\/coordinator\?before=30$/.test(u) ? reply({ role: "coordinator", topics: [mk(10, "open")], next_before: null })
+      : /direct\/coordinator$/.test(u) ? reply({ role: "coordinator", topics: [mk(95, "closed"), mk(96, "closed")], next_before: 90 }) : base(u, o) });
+  let page = mount(); await settle();
+  box(page, "dm.coordinator", "hello");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page not loaded");
+  page = mount(); await settle();
+  await page.click({ dataset: { dmOlder: "90" } });
+  page.run(`dmOlder.topics = dmOlder.topics.map(t => ({ ...t, state: "open" }))`);
+  box(page, "dm.coordinator", "again");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page loaded");
 });
 
 test("Direct shows Show older when a page has next_before, and prepends what it fetches", async () => {
@@ -1557,16 +1609,18 @@ test("finishing a send clears only the composer it came from", async () => {
   const base = live([]);
   const page = boot({ fixtures: false, wide: true, hash: "#needs/topic/10", fetch: async (u, o) => o && o.method === "POST" ? gate : base(u, o) });
   await settle();
+  typeIn(page, boxNow(page, 10), "@");
   await page.click({ dataset: { tag: "design" } });
-  box(page, 10, "first");
+  typeIn(page, page.el("#reply-text"), "first");
   const sending = page.click({ dataset: { send: "10" }, disabled: false });
   await tick();
   page.go("needs/topic/30"); await settle();
+  typeIn(page, boxNow(page, 30), "@");
   await page.click({ dataset: { tag: "flywheel" } });
   await page.click({ dataset: { sel: "32" } });
   release({ ok: true, status: 200, json: async () => ({ ok: true }) });
   await sending;
-  assert.equal(page.run("JSON.stringify(state.tags)"), '["flywheel"]');
+  assert.equal(page.run(`JSON.stringify(namesOf(boxOf("30")).tags)`), '["flywheel"]');
   assert.equal(page.run("state.sel"), 32);
 });
 
@@ -2258,7 +2312,7 @@ async function phoneAt(hash, posts) {
 }
 const phoneCss = () => { const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8"); return [css.slice(0, css.indexOf("@media (max-width: 899px)")), css.slice(css.indexOf("@media (max-width: 899px)"))]; };
 
-test("at 390px a thread's header holds Back, the title and More; More's sheet holds the five actions and each works", async () => {
+test("at 390px a thread's header holds Back, the title and More; More's sheet holds the four actions and each works", async () => {
   const [, phone] = phoneCss();
   assert.match(phone, /\.thread > header \.tools \{ display: none; \}/, "the header's controls are hidden under 900px");
   assert.match(phone, /\.sum\.more \{ display: inline-flex;/, "More shows under 900px");
@@ -2272,7 +2326,7 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
   const more = async () => { await page.click({ dataset: { more: "10" } }); assert.equal(page.el("#sheet").open, true); return page.el("#sheet-body").innerHTML; };
   const sheet = await more();
   const actions = [...sheet.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").replace("✓", "").trim());
-  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Mute", "Done", "Your picture", "Cancel"]);   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
+  assert.deepEqual(actions, ["Rename", "Move", "Mute", "Done", "Your picture", "Cancel"]);   // no Summarise until t-120 builds its route   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
   // Rename: a sheet with the title, sent as one line.
   await page.click({ dataset: { rename: "10" } });
   assert.match(page.el("#sheet-body").innerHTML, /<label for="rn-title">Title<\/label><input type="text" id="rn-title" value="Touch ID/);
@@ -2292,8 +2346,8 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
   page.el('input[name="pick"]:checked').value = "eval";
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   assert.deepEqual(posts.splice(0), [["api/topics/10/place", { work: "eval" }, false]]);
-  // Summarise, Mute and Done: one press each, and the sheet closes.
-  for (const [ds, want] of [[{ sum: "10" }, ["api/topics/10/summary", {}, false]], [{ mute: "10", muted: "false" }, ["api/topics/10/mute", { muted: true }, false]], [{ done: "10" }, ["api/topics/10/close", {}, false]]]) {
+  // Mute and Done: one press each, and the sheet closes.
+  for (const [ds, want] of [[{ mute: "10", muted: "false" }, ["api/topics/10/mute", { muted: true }, false]], [{ done: "10" }, ["api/topics/10/close", {}, false]]]) {
     await more();
     await page.click({ dataset: ds });
     assert.equal(page.el("#sheet").open, false, JSON.stringify(ds));
@@ -2394,63 +2448,351 @@ test("under 900px a row has no buttons of its own: it swipes left to Done and ri
   assert.deepEqual(posts.splice(0), [["api/topics/10/mute", { muted: true }, false]]);
 });
 
-test("the role control toggles rows, reads the roles picked and sends each of them", async () => {
+/* ---------- the box: @ and # name where a message goes (Amendment 2026-12-07 (17), ticket 53) ---------- */
+test("no box has a role control or a chip: a reply, a new thread and Direct hold the text and Send", async () => {
+  for (const [hash, holder] of [["#needs/topic/10", "Message, or @ a role"], ["#general/new/thread", "Message, # a channel, or @ a role"], ["#dm/coordinator", "Message, or @ a role"]]) {
+    const page = await liveAt(hash, []);
+    const html = page.el("#thread").innerHTML, form = html.slice(html.indexOf('<form class="composer"'));
+    assert.ok(form.startsWith("<form"), hash);
+    assert.doesNotMatch(form, /data-menu=|class="chips?|class="pick|aria-haspopup|data-ntrole|data-ntwork|data-untag/, hash);
+    assert.deepEqual([...form.matchAll(/<button[^>]*>([^<]*)</g)].map(m => m[1]).filter(Boolean), ["New messages", "Send"].slice(hash.includes("new") ? 1 : 0), hash);
+    assert.match(form, new RegExp(`placeholder="${holder}"`), hash);
+  }
+  assert.doesNotMatch(src, /roleChip|data-menu|data-ntrole|data-ntwork|class="chip/);
+});
+
+/* Each way of reaching the panel's rows: Enter on the marked row from the keyboard, or a press on a phone. */
+const picker = {
+  async keyboard(page, ta, kind, name) {
+    const at = rowsOf(page).indexOf(kind === "general" ? "" : name);
+    assert.ok(at >= 0, `${name} is listed: ${rowsOf(page)}`);
+    page.document.activeElement = ta;
+    for (let i = 0; i < at; i++) assert.ok(page.key("ArrowDown").prevented);
+    assert.match(panelOf(page), new RegExp(`class="tagit marked" data-(tag|chan)="${kind === "general" ? "" : name}"`));
+    const e = page.key("Enter");
+    assert.ok(e.prevented, "Enter picks; it does not send");
+  },
+  async touch(page, ta, kind, name) {
+    await page.click({ dataset: kind === "tag" ? { tag: name } : kind === "cc" ? { cc: name } : { chan: kind === "general" ? "" : name } });
+  }
+};
+const sentBy = async (page, posts, id) => { await page.click({ dataset: { send: String(id) }, disabled: false }); return posts.splice(0).map(p => p[1]); };
+
+for (const how of ["keyboard", "touch"]) {
+  const open = async (hash, id) => {
+    const posts = [];
+    const page = await liveAt(hash, posts, undefined, { touch: how === "touch" });
+    return { page, posts, ta: boxNow(page, id) };
+  };
+  test(`@ by ${how}: letters narrow the panel, a pick writes @name and closes it, and the reply tags that role`, async () => {
+    const { page, posts, ta } = await open("#needs/topic/10", 10);
+    typeIn(page, ta, "Over to ");
+    assert.equal(page.run("state.panel"), null);
+    typeIn(page, ta, "@");
+    assert.deepEqual(rowsOf(page), ["surveyor", "flywheel", "switchyard", "coordinator", "design"], "every role, at once");
+    typeIn(page, ta, "s");
+    assert.deepEqual(rowsOf(page), ["surveyor", "switchyard", "design"]);
+    typeIn(page, ta, "w");
+    assert.deepEqual(rowsOf(page), ["switchyard"]);
+    editTo(page, ta, "Over to @d");
+    assert.deepEqual(rowsOf(page), ["switchyard", "coordinator", "design"], "deleting a letter widens it again");
+    await picker[how](page, ta, "tag", "design");
+    assert.equal(ta.value, "Over to @design ");
+    assert.equal(page.run("state.panel"), null);
+    typeIn(page, ta, "please");
+    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "Over to @design please", reply_to: null, tags: ["design"], cc: [] }]);
+  });
+
+  test(`@ by ${how}: Escape picks nothing; two @ name two roles; a whole name and a space is a pick`, async () => {
+    const { page, posts, ta } = await open("#needs/topic/10", 10);
+    typeIn(page, ta, "@");
+    page.document.activeElement = ta;
+    page.key("Escape");
+    assert.equal(page.run("state.panel"), null, "Escape closes the panel");
+    assert.equal(page.run("state.open.id"), "10", "and only the panel");
+    typeIn(page, ta, "surveyor and ");
+    typeIn(page, ta, "@");
+    await picker[how](page, ta, "tag", "design");
+    typeIn(page, ta, "and @");
+    assert.match(panelOf(page), /aria-label="Roles"/, "a second @ opens the panel again");
+    await picker[how](page, ta, "tag", "flywheel");
+    typeIn(page, ta, "and @coordinator ");
+    assert.equal(page.run("state.panel"), null, "the whole name and a space pick it and close the panel");
+    typeIn(page, ta, "and @ ");
+    assert.equal(page.run("state.panel"), null, "a space straight after the @ closes it");
+    typeIn(page, ta, "x");
+    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "@surveyor and @design and @flywheel and @coordinator and @ x", reply_to: null, tags: ["design", "flywheel", "coordinator"], cc: [] }],
+      "@surveyor typed after Escape is plain text");
+  });
+
+  test(`@ by ${how}: a pasted name tags nobody; a picked name deleted or changed tags nobody, and one kept through other edits does`, async () => {
+    const { page, posts, ta } = await open("#needs/topic/10", 10);
+    editTo(page, ta, "Ask @surveyor ");
+    assert.equal(page.run("state.panel"), null, "a paste opens nothing");
+    typeIn(page, ta, "and @");
+    await picker[how](page, ta, "tag", "design");
+    typeIn(page, ta, "now");
+    editTo(page, ta, "Please ask " + ta.value.slice(4), "Please ask ".length);   // an edit before the name
+    editTo(page, ta, ta.value + ", today");               // and one after it
+    assert.equal(ta.value, "Please ask @surveyor and @design now, today");
+    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "Please ask @surveyor and @design now, today", reply_to: null, tags: ["design"], cc: [] }]);
+    // Each edit leaves the caret where it ends, as a browser does, so only the edit itself can take the pick away.
+    const at = (v, from, to) => [v.replace(from, to), v.indexOf(from) + to.length];
+    for (const [what, edit] of [["deleted", v => at(v, "@design ", "")], ["changed", v => at(v, "@design", "@designer")], ["cut short", v => at(v, "@design", "@desig")]]) {
+      typeIn(page, boxNow(page, 10), "Hi @");
+      await picker[how](page, page.el("#reply-text"), "tag", "design");
+      typeIn(page, page.el("#reply-text"), "there");
+      editTo(page, page.el("#reply-text"), ...edit(page.el("#reply-text").value));
+      assert.deepEqual((await sentBy(page, posts, 10)).map(b => b.tags), [[]], what);
+    }
+  });
+
+  test(`Copy by ${how}: a row's Copy writes cc @name and sends the role in cc, not tags; picking it the other way replaces the first`, async () => {
+    const { page, posts, ta } = await open("#needs/topic/10", 10);
+    typeIn(page, ta, "@");
+    if (how === "keyboard") page.key("ArrowDown");
+    await page.click({ dataset: { cc: "design" } });   // Copy is a button of its own, reached by Tab from the row
+    assert.equal(ta.value, "cc @design ");
+    assert.equal(page.run("state.panel"), null);
+    typeIn(page, ta, "fyi");
+    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "cc @design fyi", reply_to: null, tags: [], cc: ["design"] }]);
+    // Tagged, then copied: copied only, and the @design goes.
+    typeIn(page, boxNow(page, 10), "@");
+    await picker[how](page, page.el("#reply-text"), "tag", "design");
+    typeIn(page, page.el("#reply-text"), "look, @");
+    await page.click({ dataset: { cc: "design" } });
+    assert.equal(page.el("#reply-text").value, "look, cc @design ");
+    assert.deepEqual((await sentBy(page, posts, 10)).map(b => [b.tags, b.cc]), [[[], ["design"]]]);
+    // Copied, then tagged: tagged only.
+    typeIn(page, boxNow(page, 10), "@");
+    await page.click({ dataset: { cc: "flywheel" } });
+    typeIn(page, page.el("#reply-text"), "and @");
+    await picker[how](page, page.el("#reply-text"), "tag", "flywheel");
+    assert.equal(page.el("#reply-text").value, "and @flywheel ");
+    assert.deepEqual((await sentBy(page, posts, 10)).map(b => [b.tags, b.cc]), [[["flywheel"], []]]);
+  });
+
+  test(`# by ${how}: a new thread's # opens the channels; a hidden one shows only once letters are typed; a second pick replaces the first; # in a reply opens nothing`, async () => {
+    const { page, posts, ta } = await open("#needs/new/thread", "new");
+    assert.equal(ta.value, "", "from home a new thread opens empty");
+    page.run(`data.nav.works.push({ slug: "old-thing", name: "Old thing", kind: "work", hidden: true })`);
+    typeIn(page, ta, "#");
+    assert.match(panelOf(page), /aria-label="Channels"/);
+    assert.deepEqual(rowsOf(page), ["eval", "identities", "fiber-cutover", "release-notes", "flaky-tests", ""], "current pieces of work and streams, then General");
+    typeIn(page, ta, "o");
+    assert.deepEqual(rowsOf(page), ["fiber-cutover", "release-notes", "old-thing"], "letters match hidden channels too, after the rest");
+    assert.match(panelOf(page), /Old thing, hidden/);
+    typeIn(page, ta, "ld");
+    await picker[how](page, ta, "work", "old-thing");
+    assert.equal(ta.value, "#old-thing ");
+    typeIn(page, ta, "Two places? #");
+    await picker[how](page, ta, "work", "eval");
+    assert.equal(ta.value, "Two places? #eval ", "one channel: the second pick replaces the first and its text");
+    typeIn(page, ta, "No.");
+    assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "Two places? #eval No.", work: "eval", to: null, tags: [], cc: [], continues: null }]);
+    page.go("needs/topic/10"); await settle();
+    typeIn(page, boxNow(page, 10), "see #");
+    assert.equal(page.run("state.panel"), null, "# in a reply is plain text");
+    assert.doesNotMatch(panelOf(page), /picker/);
+  });
+}
+
+test("a new thread opens with #<slug> picked in a channel, #general in General, @<role> on a role's page, and empty from home", async () => {
+  const cases = [["#w/flaky-tests/new/thread", "#flaky-tests ", { work: "flaky-tests", to: null, tags: [], cc: [] }],
+    ["#general/new/thread", "#general ", { work: null, to: null, tags: [], cc: [] }],
+    ["#dm/design/new/thread", "@design ", { work: null, to: "design", tags: [], cc: [] }],
+    ["#needs/new/thread", "", { work: null, to: null, tags: [], cc: [] }],
+    ["#system/new/thread", "", { work: null, to: null, tags: [], cc: [] }]];
+  for (const [hash, text, to] of cases) {
+    const posts = [];
+    const page = await liveAt(hash, posts);
+    assert.equal(page.run(`draft.get("new")`), text, hash);
+    assert.match(page.el("#thread").innerHTML, new RegExp(`<textarea[^>]*>${text}</textarea>`), hash);
+    typeIn(page, boxNow(page, "new"), "Hello");
+    assert.deepEqual(await sentBy(page, posts, "new"), [{ text: text + "Hello", ...to, continues: null }], hash);
+  }
+  // The picked name is ordinary text: deleting it unpicks it, and a draft of names only takes the new start.
   const posts = [];
-  const page = await liveAt("#general/new/thread", posts);
-  await page.click({ dataset: { menu: "role" } });
-  const picker = () => page.el(".ctop").innerHTML;
-  const chip = () => picker().match(/data-menu="role"[^>]*>([^<]*)</)[1];
-  assert.match(picker(), /data-ntrole="design" aria-pressed="false"/);
-  await page.click({ dataset: { ntrole: "design" } });
-  await page.click({ dataset: { ntrole: "flywheel" } });
-  assert.match(picker(), /<ul class="picker" aria-label="Roles">/, "the list stays open while roles are picked");
-  assert.match(picker(), /data-ntrole="flywheel" aria-pressed="true"[\s\S]*data-ntrole="design" aria-pressed="true"/);
-  assert.equal(chip(), "Roles: Design and Flywheel");
-  await page.click({ dataset: { ntrole: "surveyor" } });
-  assert.equal(chip(), "3 roles");
-  await page.click({ dataset: { ntrole: "surveyor" } });
-  assert.match(picker(), /data-ntrole="surveyor" aria-pressed="false"/, "a second press unselects");
-  assert.match(page.el(".cfoot").innerHTML, /Sending starts a session for Design and Flywheel\./);
-  box(page, "new", "Both of you, please");
-  await page.click({ dataset: { send: "new" }, disabled: false });
-  assert.deepEqual(posts.splice(0), [["api/topics", { text: "Both of you, please", work: null, to: ["design", "flywheel"], tags: [], cc: [], continues: null }, false]]);
-  // One role goes as its name; "Nobody yet" clears the list.
-  assert.equal(page.ctx.location.hash, "general/topic/99");
-  page.go("general"); await settle();
-  page.go("general/new/thread"); await settle();
-  await page.click({ dataset: { ntrole: "design" } });
-  assert.equal(chip(), "Role: Design");
-  await page.click({ dataset: { ntrole: "" } });
-  assert.equal(chip(), "Role");
-  await page.click({ dataset: { ntrole: "coordinator" } });
-  box(page, "new", "Just you");
-  await page.click({ dataset: { send: "new" }, disabled: false });
-  assert.deepEqual(posts.splice(0).map(p => p[1].to), ["coordinator"]);
-  // On a reply, the same control opens the list, its rows are toggles that stay open, and it reads the names picked.
-  page.go("needs/topic/10"); await settle();
-  assert.match(page.el("#thread").innerHTML, /<button type="button" class="pick" data-menu="tag" aria-haspopup="true" aria-expanded="false">Role<\/button>/);
-  await page.click({ dataset: { menu: "tag" } });
-  assert.match(picker(), /<ul class="picker" aria-label="Bring a role in">/);
-  const tagChip = () => picker().match(/data-menu="tag"[^>]*>([^<]*)</)[1];
+  const page = await liveAt("#w/eval/new/thread", posts);
+  editTo(page, boxNow(page, "new"), "Hello");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), [null]);
+  page.go("w/identities"); await settle();
+  page.go("w/identities/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "#identities ");
+  page.go("needs"); await settle();
+  page.go("needs/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "#identities ", "a draft of names only is kept, wherever it was started");
+});
+
+test("Continue on a role's page starts with @<role>, not the continued thread's piece of work; elsewhere it takes that work", async () => {
+  const posts = [];
+  const page = await liveAt("#dm/design", posts);
+  page.run(`state.continues = { id: 80, title: "Sign-in page wording", work: "eval" }`);
+  page.go("dm/design/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "@design ");
+  typeIn(page, boxNow(page, "new"), "Again");
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "@design Again", work: null, to: "design", tags: [], cc: [], continues: 80 }]);
+  page.go("needs"); await settle();
+  page.run(`state.continues = { id: 80, title: "Sign-in page wording", work: "eval" }`);
+  page.go("needs/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "#eval ", "from home, the continued thread's piece of work");
+});
+
+test("a draft keeps its picked role and channel after leaving the thread and after a reload; the same names pasted do neither", async () => {
+  const store = new Map(), posts = [];
+  let page = await liveAt("#needs/new/thread", posts, undefined, { store });
+  let ta = typeIn(page, boxNow(page, "new"), "#");
+  await page.click({ dataset: { chan: "identities" } });
+  typeIn(page, ta, "Can @");
   await page.click({ dataset: { tag: "design" } });
+  typeIn(page, ta, "look?");
+  page.go("needs/topic/10"); await settle();
+  page.go("needs/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "#identities Can @design look?", "left and back");
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(newThreadTo(boxOf("new")))`)), { work: "identities", to: null, tags: ["design"], cc: [] });
+  page = await liveAt("#needs/new/thread", posts, undefined, { store });   // a reload: a new page over the same storage
+  assert.match(page.el("#thread").innerHTML, /<textarea[^>]*>#identities Can @design look\?<\/textarea>/);
+  typeIn(page, boxNow(page, "new"), " Thanks");
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "#identities Can @design look? Thanks", work: "identities", to: null, tags: ["design"], cc: [], continues: null }]);
+  // In a thread too: the reply's draft keeps its pick.
+  page.go("needs/topic/10"); await settle();
+  typeIn(page, boxNow(page, 10), "@");
   await page.click({ dataset: { tag: "flywheel" } });
-  assert.match(picker(), /<ul class="picker"/, "the list stays open while roles are picked");
-  assert.match(picker(), /data-tag="flywheel" aria-pressed="true"[\s\S]*data-tag="design" aria-pressed="true"/);
-  assert.equal(tagChip(), "Roles: Design and Flywheel");
-  await page.click({ dataset: { tag: "surveyor" } });
-  assert.equal(tagChip(), "3 roles");
-  await page.click({ dataset: { tag: "surveyor" } });
-  assert.match(picker(), /data-tag="surveyor" aria-pressed="false"/, "a second press unselects");
-  box(page, 10, "Both of you");
-  await page.click({ dataset: { send: "10" }, disabled: false });
-  assert.deepEqual(posts.splice(0).map(p => p[1].tags), [["design", "flywheel"]], "every role picked is sent");
-  // Typing @ still opens the list.
+  page = await liveAt("#needs/topic/10", posts, undefined, { store });
+  typeIn(page, boxNow(page, 10), "go");
+  assert.deepEqual((await sentBy(page, posts, 10)).map(b => [b.text, b.tags]), [["@flywheel go", ["flywheel"]]]);
+  // Pasted, the same names are text.
+  page = await liveAt("#needs/new/thread", posts, undefined, { store });
+  editTo(page, boxNow(page, "new"), "#identities Can @design look?");
+  page = await liveAt("#needs/new/thread", posts, undefined, { store });
+  assert.equal(page.run(`draft.get("new")`), "#identities Can @design look?");
+  boxNow(page, "new");
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "#identities Can @design look?", work: null, to: null, tags: [], cc: [], continues: null }]);
+});
+
+test("General sends no work; a piece of work whose slug is general sends its work; a tag and a copy send to and cc", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/new/thread", posts);
+  page.run(`data.nav.works.push({ slug: "general", name: "General ledger", kind: "work" })`);
+  const pickChan = async chan => { typeIn(page, boxNow(page, "new"), "#"); await page.click({ dataset: { chan } }); typeIn(page, page.el("#reply-text"), "x"); };
+  await pickChan("");
+  assert.equal(page.el("#reply-text").value, "#general x");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), [null], "the General row");
+  page.go("needs"); await settle(); page.go("needs/new/thread"); await settle();
+  await pickChan("general");
+  assert.equal(page.el("#reply-text").value, "#general x", "the same text");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), ["general"], "the pick, not the text, gives the piece of work");
+  page.go("needs"); await settle(); page.go("needs/new/thread"); await settle();
+  typeIn(page, boxNow(page, "new"), "@");
+  await page.click({ dataset: { tag: "design" } });
+  typeIn(page, page.el("#reply-text"), "@");
+  await page.click({ dataset: { cc: "flywheel" } });
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.to, b.tags, b.cc]), [["design", [], ["flywheel"]]]);
+  page.go("needs"); await settle(); page.go("needs/new/thread"); await settle();
+  typeIn(page, boxNow(page, "new"), "@");
+  await page.click({ dataset: { tag: "design" } });
+  typeIn(page, page.el("#reply-text"), "@");
+  await page.click({ dataset: { cc: "design" } });
+  assert.equal(page.el("#reply-text").value, "cc @design ");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.to, b.tags, b.cc]), [[null, [], ["design"]]], "copying a tagged role makes it copied only");
+});
+
+test("a new-thread draft of picks only keeps them after leaving the thread and after a reload", async () => {
+  const store = new Map(), posts = [];
+  let page = await liveAt("#needs/new/thread", posts, undefined, { store });
+  const ta = typeIn(page, boxNow(page, "new"), "#");
+  await page.click({ dataset: { chan: "identities" } });
+  typeIn(page, ta, "@");
+  await page.click({ dataset: { tag: "design" } });
+  assert.equal(ta.value, "#identities @design ");
   page.go("needs/topic/10"); await settle();
-  page.input(box(page, 10, "@"), "@");
+  page.go("needs/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "#identities @design ", "left and back");
+  page = await liveAt("#needs/new/thread", posts, undefined, { store });   // a reload
+  assert.match(page.el("#thread").innerHTML, /<textarea[^>]*>#identities @design <\/textarea>/);
+  typeIn(page, boxNow(page, "new"), "Look?");
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "#identities @design Look?", work: "identities", to: null, tags: ["design"], cc: [], continues: null }]);
+  // Started in a channel, the same picks are kept there too.
+  page = await liveAt("#w/eval/new/thread", posts, undefined, { store });
+  const tb = boxNow(page, "new");
+  editTo(page, tb, "");
+  typeIn(page, tb, "@");
   await page.click({ dataset: { tag: "design" } });
-  assert.match(picker(), /data-tag="design" aria-pressed="true"/);
-  await page.click({ dataset: { tag: "design" } });
-  assert.equal(page.run("state.tags.length"), 0);
+  page = await liveAt("#w/eval/new/thread", posts, undefined, { store });
+  assert.equal(page.run(`draft.get("new")`), "@design ", "the owner's picks, not the channel's start");
+});
+
+test("Ask <role> drops a channel pick and its #slug from a draft with words, so the thread is to that role", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/new/thread", posts);
+  const ta = typeIn(page, boxNow(page, "new"), "#");
+  await page.click({ dataset: { chan: "eval" } });
+  typeIn(page, ta, "half a thought");
+  assert.equal(ta.value, "#eval half a thought");
+  page.go("needs"); await settle();
+  await page.click({ dataset: { ask: "design", asked: "A card" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\n@design half a thought");
+  boxNow(page, "new");
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "> A card\n\n@design half a thought", work: null, to: "design", tags: [], cc: [], continues: null }]);
+});
+
+test("#general and a space picks the marked row when its slug is general: a piece of work, or General marked by ↓", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/new/thread", posts);
+  page.run(`data.nav.works.push({ slug: "general", name: "General ledger", kind: "work" })`);
+  let ta = typeIn(page, boxNow(page, "new"), "#general");
+  assert.deepEqual(rowsOf(page), ["general", ""], "the piece of work, then General");
+  typeIn(page, ta, " x");
+  assert.equal(ta.value, "#general x");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), ["general"], "the marked piece of work");
+  page.go("needs"); await settle(); page.go("needs/new/thread"); await settle();
+  ta = typeIn(page, boxNow(page, "new"), "#general");
+  page.document.activeElement = ta;
+  assert.ok(page.key("ArrowDown").prevented);
+  assert.match(panelOf(page), /class="tagit marked" data-chan=""/);
+  typeIn(page, ta, " x");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), [null], "the marked General row");
+});
+
+test("each row of Where a new thread goes sends its work, to, tags and cc", async () => {
+  const rows = [
+    ["a piece of work, a tag and a copy", [["chan", "eval"], ["tag", "design"], ["cc", "flywheel"]], { work: "eval", to: null, tags: ["design"], cc: ["flywheel"] }],
+    ["no channel and no tag, a copy only", [["cc", "flywheel"]], { work: null, to: null, tags: [], cc: ["flywheel"] }],
+    ["General, a copy of the triage role only", [["chan", ""], ["cc", "surveyor"]], { work: null, to: null, tags: [], cc: ["surveyor"] }],
+    ["no channel, one tag, nothing copied", [["tag", "design"]], { work: null, to: "design", tags: [], cc: [] }],
+    ["General, one tag, nothing copied", [["chan", ""], ["tag", "design"]], { work: null, to: "design", tags: [], cc: [] }],
+    ["no channel, one tag and copies", [["tag", "design"], ["cc", "flywheel"], ["cc", "switchyard"]], { work: null, to: "design", tags: [], cc: ["flywheel", "switchyard"] }],
+    ["no channel, several tags", [["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [], cc: [] }],
+  ];
+  for (const [what, picks, want] of rows) {
+    const posts = [];
+    const page = await liveAt("#needs/new/thread", posts);
+    for (const [k, v] of picks) {
+      typeIn(page, boxNow(page, "new"), k === "chan" ? "#" : "@");
+      await page.click({ dataset: { [k]: v } });
+      typeIn(page, boxNow(page, "new"), "x ");
+    }
+    const [b] = await sentBy(page, posts, "new");
+    assert.deepEqual({ work: b.work, to: b.to, tags: b.tags, cc: b.cc }, want, what);
+  }
+});
+
+test("the box's picks follow edits: an edit before a name moves it, one over it drops it", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const run = (text, picks, to, caret) => JSON.parse(page.run(`JSON.stringify((() => { const e = editOf(${JSON.stringify(text)}, ${JSON.stringify(to)}, ${caret ?? "null"}); return shiftPicks(${JSON.stringify(picks)}, e); })())`));
+  const p = [{ kind: "tag", name: "design", at: 3 }];
+  assert.deepEqual(run("hi @design x", p, "oh hi @design x"), [{ kind: "tag", name: "design", at: 6 }]);
+  assert.deepEqual(run("hi @design x", p, "hi @design xy"), p);
+  assert.deepEqual(run("hi @design x", p, "hi @desgn x"), []);
+  assert.deepEqual(run("hi @design x", p, "hi  x"), []);
+  assert.deepEqual(run("aa @design", [{ kind: "tag", name: "design", at: 3 }], "aaa @design", 1), [{ kind: "tag", name: "design", at: 4 }], "the caret places a letter typed beside the same letter");
+  const at0 = [{ kind: "tag", name: "design", at: 0 }];
+  for (const ch of ["@", "#", "x"])
+    assert.deepEqual(run("@design thanks", at0, ch + "@design thanks", 1), [{ kind: "tag", name: "design", at: 1 }], `${ch} typed just before a pick at 0 moves it`);
+  assert.deepEqual(run("#eval hi", [{ kind: "work", name: "eval", at: 0 }], "##eval hi", 1), [{ kind: "work", name: "eval", at: 1 }], "and a channel's pick too");
+  assert.equal(page.run(`whole("@designer", { kind: "tag", name: "design", at: 0 })`), false);
+  assert.equal(page.run(`whole("@design, hi", { kind: "tag", name: "design", at: 0 })`), true);
 });
 
 test("wording: You're next, and no line saying replies take minutes", async () => {
@@ -2967,4 +3309,72 @@ test("from 900px the menu key and a right click on selected text offer Quote; un
     select(page, "", 15);
     assert.ok(!page.fire("contextmenu", { target: inPost(15) }).prevented, "a right click with nothing selected");
   }
+});
+
+/* ---------- review round 3 ---------- */
+test("a draft of picks only is restored when the thread is opened from another starting place", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/new/thread", posts);
+  const ta = typeIn(page, boxNow(page, "new"), "#");
+  await page.click({ dataset: { chan: "identities" } });
+  typeIn(page, ta, "@");
+  await page.click({ dataset: { tag: "design" } });
+  page.go("w/eval"); await settle();
+  page.go("w/eval/new/thread"); await settle();
+  assert.equal(page.run(`draft.get("new")`), "#identities @design ", "not the channel's own start");
+  typeIn(page, boxNow(page, "new"), "Hi");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.work, b.tags]), [["identities", ["design"]]]);
+});
+
+test("a pasted @ opens no panel and a name typed after it is plain text", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/topic/10", posts);
+  const ta = boxNow(page, 10);
+  ta.value += "@"; ta.selectionStart = ta.value.length; page.input(ta, "@", "insertFromPaste");
+  assert.equal(page.run("state.panel"), null);
+  typeIn(page, ta, "surveyor ");
+  assert.deepEqual((await sentBy(page, posts, 10)).map(b => b.tags), [[]]);
+});
+
+test("Ask <role> makes the role the one tagged, over an old tag, a copy of it, and a quote already there", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/new/thread", posts);
+  const quote = "> A card\n\n";
+  editTo(page, boxNow(page, "new"), quote);
+  typeIn(page, page.el("#reply-text"), "@");
+  await page.click({ dataset: { tag: "flywheel" } });
+  typeIn(page, page.el("#reply-text"), "and @");
+  await page.click({ dataset: { cc: "design" } });
+  page.go("needs"); await settle();
+  await page.click({ dataset: { ask: "design", asked: "A card" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.equal(page.run(`draft.get("new")`), `${quote}@design and `);
+  boxNow(page, "new");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.to, b.tags, b.cc]), [["design", [], []]]);
+});
+
+test("Ctrl+Enter or Cmd+Enter with the panel open sends; plain Enter picks the marked row", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/topic/10", posts);
+  const ta = typeIn(page, boxNow(page, 10), "x @");
+  page.document.activeElement = ta;
+  for (const mods of [{ ctrlKey: true }, { metaKey: true }]) {
+    const act = page.run(`keyAction({ key: "Enter", ctrlKey: ${!!mods.ctrlKey}, metaKey: ${!!mods.metaKey} }, { typing: true, composer: true, panel: true })`);
+    assert.equal(act, "send");
+  }
+  assert.equal(page.run(`keyAction({ key: "Enter" }, { typing: true, composer: true, panel: true })`), "panelpick");
+});
+
+test("a finished (hidden) channel is in the # panel only once letters are typed, resolves by slug, and is not in the left column", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/new/thread", posts);
+  page.run(`data.nav.works.push({ slug: "old-thing", name: "Old thing", kind: "work", hidden: true, unread: 0, open: 0, needs_you: 0, waiting: false })`);
+  page.run("renderNav()");
+  assert.doesNotMatch(page.el("#nav").innerHTML, /old-thing/, "the left column draws only rows that are not hidden");
+  const ta = typeIn(page, boxNow(page, "new"), "#");
+  assert.ok(!rowsOf(page).includes("old-thing"));
+  typeIn(page, ta, "old-thing ");
+  assert.equal(ta.value, "#old-thing ");
+  typeIn(page, ta, "x");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), ["old-thing"]);
 });
