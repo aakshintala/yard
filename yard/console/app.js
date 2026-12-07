@@ -1792,8 +1792,18 @@ async function sendComposer(b) {
       path = "topics"; done = "Thread started";
       body = { text, ...newThreadTo(named), continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
-      // Writing on a role's page starts a thread with it; a reply goes in the thread itself.
-      path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started";
+      // Until the role has a standing topic (roles.md R17), writing on its page replies in the newest open thread with it,
+      // by when it started, and starts a note with it only when none is open (console-api.md, the Direct composer).
+      const first = data[`direct/${c.direct}`] || {}, newestOf = ts => ts.filter(t => t.state === "open").reduce((a, t) => !a || Number(t.id) > Number(a.id) ? t : a, null);
+      let newest = newestOf((state.view === `dm/${c.direct}` ? dmTopics(first) : first.topics || []));
+      // Pages are by when a thread started, newest first: the first page holding an open thread holds the newest one, so
+      // read on past the pages held until one does, without keeping them.
+      let next = state.view === `dm/${c.direct}` && dmOlder.topics.length ? dmOlder.next : first.next_before;
+      try {
+        while (!newest && next != null) { const j = await directPage(c.direct, next); newest = newestOf(j.topics || []); next = j.next_before; }
+      } catch (err) { toast(`Could not look for an open thread: ${err.message}`); return; }
+      if (newest) { path = `topics/${newest.id}/reply`; body = { text, reply_to: null, tags, cc }; done = "Sent"; }
+      else { path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started"; }
     } else if (c.thread) {
       path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags, cc }; done = "Sent";
     } else return;
