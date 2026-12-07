@@ -156,7 +156,7 @@ setInterval(() => {
   if (document.hidden || $("#sheet").open) return;
   if (tick % 2 === 0 || (state.open && state.open.kind === "topic")) refresh();
 }, POLL_MS / 2);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { retryPictures(); refresh(); } });
 
 /* ---------- writes ---------- */
 /* Writes come in two tiers (identities.md section 4). A reply, a close, a note and an answer to a question without
@@ -189,6 +189,7 @@ async function signIn() {
   if (!r.ok) throw new Error(why(j, r));
   [r, j] = await postJSON("auth/login", { credential: await passkey(j.publicKey) });
   if (!r.ok) throw new Error(why(j, r));
+  retryPictures();   // the pictures that came back 401 before the session can be read now
 }
 const needsSignIn = (r, j) => r.status === 401 && j.error === "sign_in";
 /* The header that makes one write one-use, or null when this browser has no live session. */
@@ -297,8 +298,14 @@ function markDraw(n) {
 const roleStyle = n => { const d = markDraw(n); return d && d.colour ? ` style="--role:${esc(d.colour)}"` : ""; };
 /* Pictures (Amendment 2026-12-05 (6)): nav gives the content hash of a role's or the owner's picture. It is drawn in a
    circle over the mark, which shows while it loads and stays when it fails: a picture that fails is not asked for again
-   until its hash changes. */
+   until its hash changes, the owner signs in, or the page comes back to the front (a failure may be only a lost session
+   or a dropped connection). */
 const brokenPictures = new Set();
+function retryPictures() {
+  if (!brokenPictures.size) return;
+  brokenPictures.clear();
+  render(); renderOpen(false);
+}
 const ownPicture = () => !!((data.nav || {}).owner || {}).picture;
 function pictureUrl(n) {
   const nav = data.nav || {}, hash = n === "owner" ? (nav.owner || {}).picture : n === "yardd" ? null : ((nav.roles || {})[n] || {}).picture;
@@ -1140,9 +1147,10 @@ function moreSheet(id) {
   if (!t) return;
   const s = t.summary, on = state.shown.has(t.id), pending = s && s.pending && !s.text;
   const sum = `<button type="button" class="new" data-sum="${esc(t.id)}" ${pending && on ? "disabled" : ""}>${pending && on ? "Summarising…" : on ? "Hide summary" : "Summarise"}</button>`;
+  const pic = `<button type="button" class="new" data-picture="sheet">Your picture</button>`;
   actionSheet(t.title, t.state === "open"
-    ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${sum}${muteLabel(t)}${doneButton(t.id)}`
-    : sum);
+    ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${sum}${muteLabel(t)}${doneButton(t.id)}${pic}`
+    : sum + pic);
 }
 /* A long press on a row: the two actions a swipe gives. */
 function rowSheet(id) {

@@ -71,6 +71,9 @@ pub const COMMAND: &str = "/v1/command";
 /// The owner's picture: `POST` sets it from the body's bytes, `DELETE`
 /// clears it (console-api.md, Amendment 2026-12-05 (6)).
 const PICTURE: &str = "/api/picture";
+/// The most of a picture write's body that is read to refuse it with the
+/// reason (400 `size`); a body over this gets 413.
+const PICTURE_READ_MAX: usize = 8 << 20;
 /// A name's picture, read by a signed-in session.
 const PICTURES: &str = "/api/pictures/";
 
@@ -1143,11 +1146,12 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         }
     }
     // A command carries a ticket body, as large as the socket takes.
-    // A picture is up to 512 KB: taken up to twice that, so one over the
-    // limit is refused with its reason, not as a request too large.
+    // A picture is up to 512 KB, but a camera-roll photo is several MB: a
+    // body to `PICTURE_READ_MAX` is read so it is refused with its reason,
+    // not as a request too large.
     let max = match target.split(['?', '#']).next() {
         Some(COMMAND) => super::server::MAX_REQUEST as usize,
-        Some(PICTURE) => 2 * crate::store::PICTURE_MAX_BYTES,
+        Some(PICTURE) => PICTURE_READ_MAX,
         _ => MAX_BODY,
     };
     if body > max {

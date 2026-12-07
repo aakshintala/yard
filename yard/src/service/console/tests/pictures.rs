@@ -73,10 +73,14 @@ fn the_owner_sets_and_clears_only_their_own_picture_and_a_bad_file_stores_nothin
     }
     let mut large = png(200, 200);
     large.resize(PICTURE_MAX_BYTES + 100 * 1024, 0);
+    // A camera-roll photo: over the 1 MiB a body used to be cut at.
+    let mut photo = png(200, 200);
+    photo.resize(3 << 20, 0);
     for (bytes, why) in [
         (gif(), "type"),
         (SVG.to_vec(), "type"),
         (large, "size"),
+        (photo, "size"),
         (png(2000, 200), "dimensions"),
         (jpeg(32, 32), "dimensions"),
     ] {

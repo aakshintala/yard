@@ -1748,6 +1748,31 @@ test("the owner's picture sheet at 390px sets a picture from a file as its bytes
   assert.match(page.el("#toast").textContent, /Your picture is cleared/);
 });
 
+test("a picture that failed for want of a session is asked for again after sign-in; More holds Your picture at 390px", async () => {
+  let session = false;
+  const base = live([]);
+  const page = boot({ fixtures: false, hash: "#w/fiber-cutover/topic/30", wide: false, fetch: async (url, opt) => {
+    const u = String(url);
+    if (/auth\/login\/options$/.test(u)) return { ok: true, status: 200, json: async () => ({ publicKey: {} }) };
+    if (/auth\/login$/.test(u)) { session = true; return { ok: true, status: 200, json: async () => ({ ok: true }) }; }
+    if (/api\/picture$/.test(u)) return session ? { ok: true, status: 200, json: async () => ({ ok: true, text: "Your picture is set" }) } : { ok: false, status: 401, json: async () => ({ ok: false, error: "sign_in" }) };
+    return base(url, opt);
+  } });
+  await settle();
+  page.run(`data.nav.roles.flywheel.picture = "abc"; renderOpen(true)`);
+  const parent = { classList: { add() {}, remove() {} } };
+  page.fire("error", { target: { parentNode: parent, classList: { contains: c => c === "pic" }, getAttribute: () => "api/pictures/flywheel?v=abc", remove() {} } });
+  assert.doesNotMatch(page.run(`mark("flywheel")`), /<img/, "the failed picture is not asked for");
+  // More, the sheet of a thread at 390px, holds the owner's picture control; a write that needs the session signs in.
+  await page.click({ dataset: { more: "30" } });
+  assert.match(page.el("#sheet-body").innerHTML, /data-picture="sheet">Your picture<\/button>/);
+  await page.click({ dataset: { picture: "sheet" } });
+  page.el("#pic-file").files = [{ name: "a.png" }];
+  await page.click({ dataset: { picture: "set" } });
+  assert.equal(session, true);
+  assert.match(page.run(`mark("flywheel")`), /v=abc/, "signing in lets the failed picture be asked for again");
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of cases) {
@@ -1841,7 +1866,7 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
   const more = async () => { await page.click({ dataset: { more: "10" } }); assert.equal(page.el("#sheet").open, true); return page.el("#sheet-body").innerHTML; };
   const sheet = await more();
   const actions = [...sheet.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").replace("✓", "").trim());
-  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Mute", "Done", "Cancel"]);
+  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Mute", "Done", "Your picture", "Cancel"]);   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
   // Rename: a sheet with the title, sent as one line.
   await page.click({ dataset: { rename: "10" } });
   assert.match(page.el("#sheet-body").innerHTML, /<label for="rn-title">Title<\/label><input type="text" id="rn-title" value="Touch ID/);
