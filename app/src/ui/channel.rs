@@ -71,6 +71,7 @@ enum Check {
 
 /// A send that got no answer: what was sent, when it started, and what the read after it found
 /// (D-298-1).
+#[derive(Clone)]
 struct Unsure {
     text: String,
     /// When the send started, in milliseconds since 1970 UTC.
@@ -81,12 +82,47 @@ struct Unsure {
 }
 
 impl Unsure {
-    /// `r` is the thread this send started: the owner's, at or after the send, with its text.
-    fn sent(&self, r: &Row) -> bool {
-        r.from.as_deref().is_none_or(|f| f == "owner")
-            && r.at >= self.since
-            && (r.root_text == self.text || r.root_more && self.text.starts_with(&r.root_text))
+    /// `r` may be the thread this send started: the owner's, at or after the send.
+    fn mine(&self, r: &Row) -> bool {
+        r.from.as_deref().is_none_or(|f| f == "owner") && r.at >= self.since
     }
+
+    /// `r` is the thread this send started: the owner's, at or after the send, with its text. A
+    /// row whose text was cut holds only the first 600 bytes, so it counts once `full` has read
+    /// its thread and found the whole text equal.
+    fn sent(&self, r: &Row, full: &[u64]) -> bool {
+        self.mine(r)
+            && if r.root_more {
+                full.contains(&r.id)
+            } else {
+                r.root_text == self.text
+            }
+    }
+}
+
+/// What reading the threads of a cut row found: the ids whose whole root text is the draft's, and
+/// whether some such read failed.
+#[derive(Default)]
+struct Proof {
+    full: Vec<u64>,
+    failed: bool,
+}
+
+/// Reads the thread of each row of `page` that may be the send `u` and whose text was cut.
+fn prove(fetch: &dyn crate::client::Fetch, origin: &str, page: &Page, u: &Unsure) -> Proof {
+    let mut proof = Proof::default();
+    for r in page
+        .topics
+        .iter()
+        .filter(|r| r.root_more && u.mine(r) && u.text.starts_with(&r.root_text))
+    {
+        match crate::client::thread::get(fetch, origin, r.id) {
+            Ok(t) if t.posts.first().is_some_and(|p| p.text == u.text) => proof.full.push(r.id),
+            Ok(_) => {}
+            Err(_) => proof.failed = true,
+        }
+    }
+    proof
 }
 
 /// Now, in milliseconds since 1970 UTC.
@@ -255,6 +291,11 @@ fn load(st: &mut State, before: Option<i64>) {
         }
     }
     let round = c.round;
+    // The send this read checks, when there is one.
+    let probe = c
+        .unsure
+        .clone()
+        .filter(|u| before.is_none() && u.check != Check::Missing);
     let fetch = Arc::clone(&st.fetch);
     let asked = place.clone();
     let spawned = rune::task::spawn("channel", move || {
@@ -262,10 +303,14 @@ fn load(st: &mut State, before: Option<i64>) {
             Place::Channel(channel, _) => topics::get(&*fetch, &origin, channel, before),
             Place::Role(role) => direct::get(&*fetch, &origin, role, before),
         };
-        handle.update(move |st, _| landed(st, &asked, before, round, answer));
+        let proof = match (&answer, &probe) {
+            (Ok(page), Some(u)) => prove(&*fetch, &origin, page, u),
+            _ => Proof::default(),
+        };
+        handle.update(move |st, _| landed(st, &asked, before, round, answer, proof));
     });
     if spawned.is_err() {
-        landed(st, &place, before, round, Err(ReadError::NoAnswer));
+        landed(st, &place, before, round, Err(ReadError::NoAnswer), Proof::default());
     }
 }
 
@@ -275,6 +320,7 @@ fn landed(
     before: Option<i64>,
     round: u64,
     answer: Result<Page, ReadError>,
+    proof: Proof,
 ) {
     #[cfg(test)]
     {
@@ -294,7 +340,9 @@ fn landed(
             u.read = None;
             match &answer {
                 Err(_) => u.check = Check::Failed,
-                Ok(page) if page.topics.iter().any(|r| u.sent(r)) => sent = true,
+                Ok(page) if page.topics.iter().any(|r| u.sent(r, &proof.full)) => sent = true,
+                // A thread that may be it could not be read: the answer is not known.
+                Ok(_) if proof.failed => u.check = Check::Failed,
                 Ok(_) => u.check = Check::Missing,
             }
         }
@@ -1233,8 +1281,8 @@ mod tests {
             next_before: None,
         };
         rt.update(|st, _| {
-            landed(st, &place, None, new, Ok(sent.clone()));
-            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None }));
+            landed(st, &place, None, new, Ok(sent.clone()), Proof::default());
+            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None }), Proof::default());
         });
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
         assert_eq!(ids, [500]);
@@ -1496,6 +1544,45 @@ mod tests {
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+    }
+
+    /// A lost send of `long` (over 600 bytes), stored or not, whose list row is cut at 600 bytes
+    /// and whose thread's root says `root`.
+    fn lost_long(long: &str, root: &str) -> Runtime<State> {
+        let fake = Arc::new(Fake::console());
+        let mut rt = eval_page(&fake);
+        fake.lose_writes(true);
+        let full = format!("#eval {long}");
+        let mut row = started(500, &full, now_ms() + 60_000);
+        row["root_text"] = full[..600].into();
+        row["root_more"] = true.into();
+        let body = json!({ "topics": [row] }).to_string();
+        fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let mut thread: Value = serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+        thread["id"] = 500.into();
+        thread["posts"][0]["text"] = format!("#eval {root}").into();
+        fake.serve("/api/topics/500", thread.to_string());
+        compose_and_send(&mut rt, long);
+        rt
+    }
+
+    #[test]
+    fn a_cut_row_whose_whole_text_is_the_drafts_counts_as_sent() {
+        let long = "a".repeat(700);
+        let mut rt = lost_long(&long, &long);
+        until(&mut rt, settled);
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+    }
+
+    #[test]
+    fn a_post_with_the_same_first_600_bytes_but_another_end_is_not_the_send() {
+        let long = "a".repeat(700);
+        let other = format!("{}b", "a".repeat(699));
+        let mut rt = lost_long(&long, &other);
+        until(&mut rt, settled);
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), format!("#eval {long}"));
     }
 
     #[test]
