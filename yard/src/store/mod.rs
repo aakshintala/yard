@@ -23,6 +23,7 @@ mod import;
 mod improve;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod issue_sync;
+mod journal;
 mod lessons;
 mod marks;
 #[cfg(test)]
@@ -75,8 +76,8 @@ pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
-    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
-    format_stamp, parse_day, parse_stamp, stamp_before,
+    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
+    format_at, format_stamp, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{OpenCondition, condition_roles, harness_condition, harness_host};
 pub use decisions::{
@@ -89,6 +90,9 @@ pub use github_calls::GithubCall;
 pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
+#[cfg(test)]
+pub(crate) use journal::tests as journal_tests;
+pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
@@ -333,6 +337,11 @@ pub enum StoreError {
     NoParkEvent(i64),
     #[error("no activation A-{0}")]
     NoActivation(i64),
+    #[error("journal line J-{0} does not exist")]
+    NoJournalLine(i64),
+    /// A journal rule refused the call (roles.md, section 10).
+    #[error("{0}")]
+    Journal(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),

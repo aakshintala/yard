@@ -1590,6 +1590,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Archive { .. }
         | Command::Miss { .. }
         | Command::Session { .. }
+        | Command::Journal { .. }
         | Command::Activation { .. }
         | Command::Improve { .. }
         | Command::Job { .. }
