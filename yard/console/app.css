@@ -226,19 +226,12 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 /* "New messages": shown when a post arrives while the owner is scrolled up; it floats just above the composer, at the foot. */
 .newmsg { position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); z-index: 3; background: var(--ink); color: var(--sheet); border: 0; border-radius: 999px; padding: 8px 16px; min-height: 44px; font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); white-space: nowrap; }
 .newmsg[hidden] { display: none; }
-.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
-.chips:empty { display: none; }
-.chip { display: inline-flex; align-items: center; gap: 2px; border: 1.5px solid var(--ink); border-radius: 8px; padding: 1px 2px 1px 10px; font-size: 14px; }
-.chip.cc { border-style: dashed; }
-.chip button { background: none; border: 0; border-radius: 6px; padding: 2px 8px; color: var(--quiet); font-size: 15px; line-height: 1; }
 .picker { position: absolute; left: 28px; bottom: calc(100% - 8px); width: min(380px, calc(100% - 56px)); margin: 0; padding: 6px 0; list-style: none; background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 10px 30px rgba(28, 42, 36, .18); z-index: 5; }
 .picker .ph { padding: 4px 14px 8px; font-size: 13px; color: var(--quiet); border-bottom: 1px solid var(--rule); margin-bottom: 4px; }
 .picker li { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .picker .tagit { flex: 1; display: flex; align-items: center; gap: 10px; background: none; border: 0; border-radius: 8px; padding: 6px 8px; text-align: left; }
-.picker .tagit:hover, .picker .ccit:hover { background: var(--ballast); }
-.picker .tagit .on { margin-left: auto; visibility: hidden; font-weight: 700; }
-.picker .tagit[aria-pressed="true"] { font-weight: 700; }
-.picker .tagit[aria-pressed="true"] .on { visibility: visible; }
+.picker .tagit:hover, .picker .ccit:hover, .picker .tagit.marked { background: var(--ballast); }
+.picker .tagit .lbl { color: var(--quiet); font-size: 14px; }
 .picker .ccit { background: none; border: 1px solid var(--rule); border-radius: 8px; padding: 4px 10px; font-size: 14px; color: var(--quiet); }
 
 /* forms */
@@ -363,7 +356,7 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .formbody, .screen { padding: 18px 16px; }
   .archbar { padding: 12px 16px 16px; position: sticky; bottom: 0; background: var(--sheet); }
   .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice, .reply { min-height: 44px; }
-  .chip button, .x { min-width: 44px; min-height: 44px; }
+  .x { min-width: 44px; min-height: 44px; }
   .ico { min-width: 44px; height: 44px; }
   /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left and Done on the right. */
   .rowacts { display: none; }

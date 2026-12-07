@@ -11,9 +11,8 @@ const state = {
   view: "needs", open: null,   // open: { kind: "topic" | "new" | "t" | "r", id }
   sel: null,                   // the post a reply quotes
   pick: null,                  // { post, key }: the answer option selected
-  tags: [], cc: [],            // names the next post tags and copies
-  picker: null,                // "tag", "work" or "role": the open menu
-  nt: { work: null, roles: [] }, continues: null,   // roles: the roles a new thread is to, any number
+  panel: null,                 // the open panel above the box: { kind: "role" | "chan", at: where its @ or # stands, mark: the marked row }
+  ask: null, continues: null,  // ask: { role, quote } a card's Ask <role> starts a thread with
   shown: new Set()             // topics whose summary is shown
 };
 const data = {};   // endpoint name -> parsed JSON
@@ -265,7 +264,9 @@ const store = {
   get: k => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch { /* storage off */ } }
 };
-const draft = { get: k => store.get(DRAFT(k)) || "", set: (k, v) => store.set(DRAFT(k), v) };
+/* A draft keeps its picks (Amendment 2026-12-07 (17)): saved with its text, cleared with it. */
+const PICKS = k => `yard.picks.${k}`;
+const draft = { get: k => store.get(DRAFT(k)) || "", set: (k, v) => { store.set(DRAFT(k), v); if (!v) store.set(PICKS(k), ""); } };
 /* Unread is yardd's, from the owner's last look; the open thread's row shows none while the page tells yardd. */
 const unread = t => t.unread && !(state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id) && seenOk[t.id] >= (t.last_id || 0));
 const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : null;
@@ -415,7 +416,7 @@ function renderNav() {
   const d = data.nav;
   if (!d) { $("#nav").innerHTML = `<h1>Yard</h1>${failed("nav")}`; return; }
   const sys = { running: ["ok", "all running"], paused: ["paused", "paused"], trouble: ["trouble", "needs a look"] }[d.system.state] || ["ok", d.system.state];
-  const ws = d.works.filter(w => w.kind === "work"), ss = d.works.filter(w => w.kind === "stream");
+  const ws = d.works.filter(w => w.kind === "work" && !w.hidden), ss = d.works.filter(w => w.kind === "stream" && !w.hidden);
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
     ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
     <h2>Work</h2>
@@ -880,42 +881,217 @@ function startsLine(reading, tags, cc) {
   if (cc.length) p.push(`${andList(cc.map(nameOf))} ${cc.length > 1 ? "are copied in and start" : "is copied in and starts"} nothing.`);
   return p.join(" ");
 }
-function newLine() {
-  const nt = state.nt, tl = startsLine([], state.tags, state.cc);
-  if (nt.roles.length) return `Sending starts a session for ${andList(nt.roles.map(nameOf))}. A thread to ${nt.roles.length > 1 ? "named roles" : "one role"} has no piece of work.${state.tags.length ? " " + tl : ""}`;
-  if (nt.work && state.tags.length) return tl;
-  return `${nameOf(TRIAGE)} will place this and bring in who should answer.${tl ? " " + tl : ""}`;
+
+/* ---------- the box: @ and # name where a message goes (Amendment 2026-12-07 (17)) ----------
+   A pick is { kind: "tag" | "cc" | "work" | "general", name, at }: what was picked and where its name stands in the text.
+   A tag, a copy or a channel comes from a pick and from nothing else: the box remembers each pick and moves it with edits
+   made elsewhere, and on Send a pick counts while its name is still whole in the text. The text is never read for names,
+   so a name typed after Escape, or pasted, is plain text. */
+const pickText = p => p.kind === "tag" ? `@${p.name}` : p.kind === "cc" ? `cc @${p.name}` : p.kind === "general" ? "#general" : `#${p.name}`;
+const isChan = p => p.kind === "work" || p.kind === "general";
+const whole = (text, p) => text.startsWith(pickText(p), p.at) && !/[\w-]/.test(text.charAt(p.at + pickText(p).length));
+function picksOf(k) {
+  let ps;
+  try { ps = JSON.parse(store.get(PICKS(k)) || "[]"); } catch { ps = []; }
+  return Array.isArray(ps) ? ps.filter(p => p && typeof p.name === "string" && Number.isInteger(p.at) && ["tag", "cc", "work", "general"].includes(p.kind)) : [];
 }
-/* The composer's parts that change while the owner types: answer options, the quoted post, the chips, the lines under the box.
+const boxOf = k => ({ text: draft.get(k), picks: picksOf(k) });
+function saveBox(k, b) {
+  draft.set(k, b.text);
+  if (b.text) store.set(PICKS(k), b.picks.length ? JSON.stringify(b.picks) : "");
+}
+/* The one edit that turns `from` into `to`: [at, at + del) replaced by `ins` characters. The caret, where known, places
+   it when the text alone cannot say (a letter typed beside the same letter). */
+function editOf(from, to, caret) {
+  // Where the caret says it: the text after the caret is what the edit left, and the common start comes only before it.
+  if (caret != null && caret <= to.length && to.length - caret <= from.length && from.endsWith(to.slice(caret))) {
+    const b = to.length - caret, max = Math.min(caret, from.length - b);
+    let a = 0;
+    while (a < max && from[a] === to[a]) a++;
+    return { at: a, del: from.length - a - b, ins: to.length - a - b };
+  }
+  let a = 0;
+  while (a < Math.min(from.length, to.length) && from[a] === to[a]) a++;
+  let b = 0;
+  while (b < Math.min(from.length, to.length) - a && from[from.length - 1 - b] === to[to.length - 1 - b]) b++;
+  return { at: a, del: from.length - a - b, ins: to.length - a - b };
+}
+/* A position after an edit, or null when the edit took it away. */
+const shiftPos = (pos, len, e) => pos + len <= e.at ? pos : pos >= e.at + e.del ? pos + e.ins - e.del : null;
+const shiftPicks = (picks, e) => picks.flatMap(p => { const at = shiftPos(p.at, pickText(p).length, e); return at == null ? [] : [{ ...p, at }]; });
+/* Replaces [from, to) of a box's text with `str`, moving its picks. */
+function spliceBox(b, from, to, str) {
+  const e = { at: from, del: to - from, ins: str.length };
+  return { text: b.text.slice(0, from) + str + b.text.slice(to), picks: shiftPicks(b.picks, e) };
+}
+/* What the picks still whole in the text name: tagged roles, copied roles and the one channel. */
+function namesOf(b) {
+  const ps = b.picks.filter(p => whole(b.text, p)).sort((x, y) => x.at - y.at);
+  const uniq = a => [...new Set(a)];
+  const cc = uniq(ps.filter(p => p.kind === "cc").map(p => p.name));
+  return { tags: uniq(ps.filter(p => p.kind === "tag").map(p => p.name)).filter(n => !cc.includes(n)), cc, chan: ps.filter(isChan).pop() || null };
+}
+/* Where a new thread goes, by its picks ("Where a new thread goes"). */
+function newThreadTo(b) {
+  const { tags, cc, chan } = namesOf(b);
+  if (chan && chan.kind === "work") return { work: chan.name, to: null, tags, cc };
+  if (!tags.length) return { work: null, to: null, tags: [], cc };
+  return { work: null, to: tags.length > 1 ? tags : tags[0], tags: [], cc };
+}
+/* Where a new thread starts: in a channel with its #<slug> picked, on a role's page with @<role> picked, else empty. A
+   thread that continues another takes that one's piece of work only where the page has no start of its own. */
+function startOf() {
+  const v = state.view, c = state.continues;
+  const p = v.startsWith("w/") ? { kind: "work", name: v.slice(2) } : v === "general" ? { kind: "general", name: "general" }
+    : v.startsWith("dm/") ? { kind: "tag", name: v.slice(3) } : c && c.work ? { kind: "work", name: c.work } : null;
+  return p ? { text: pickText(p) + " ", picks: [{ ...p, at: 0 }] } : { text: "", picks: [] };
+}
+/* A draft that holds nothing but picked names says nothing of its own. */
+const onlyNames = b => !b.picks.filter(p => whole(b.text, p)).sort((x, y) => y.at - x.at)
+  .reduce((t, p) => t.slice(0, p.at) + t.slice(p.at + pickText(p).length), b.text).trim();
+/* Takes the picks `which` names out of a box, with their text and the space after it. */
+function dropPicks(b, which) {
+  for (const x of b.picks.filter(which).sort((u, v) => v.at - u.at)) {
+    const end = x.at + pickText(x).length, ok = whole(b.text, x);
+    b = { text: b.text, picks: b.picks.filter(y => y !== x) };
+    if (ok) b = spliceBox(b, x.at, end + (b.text[end] === " " ? 1 : 0), "");
+  }
+  return b;
+}
+/* Opening a new thread: any draft is kept with its picks, one of names only too (after leaving the thread or a reload),
+   wherever it was started; an empty one takes where this thread starts. A card's Ask <role> puts its quote in front and
+   makes the thread to that role: the role is tagged (not copied), any other tag and any channel goes. */
+function startNew() {
+  let b = boxOf("new");
+  const here = startOf();
+  if (state.ask) {
+    const { role, quote } = state.ask, head = `${quote}@${role} `;
+    state.ask = null;
+    if (onlyNames(b)) b = { text: head, picks: [{ kind: "tag", name: role, at: quote.length }] };
+    else {
+      b = dropPicks(b, x => isChan(x) || x.kind === "tag" || (x.kind === "cc" && x.name === role));
+      b = b.text.startsWith(quote) ? spliceBox(b, quote.length, quote.length, `@${role} `) : spliceBox(b, 0, 0, head);
+      b.picks.push({ kind: "tag", name: role, at: quote.length });
+    }
+  } else if (!b.text.trim()) b = here;
+  saveBox("new", b);
+}
+/* The panel's rows: roles, or channels (pieces of work and streams that are current, then General; once letters are
+   typed, hidden channels too, after the rest). */
+function panelRows(c) {
+  const p = state.panel, ta = $("#reply-text");
+  return p ? rowsFor(c, p.kind, ta ? ta.value.slice(p.at + 1, caretOf(ta)) : "") : [];
+}
+function rowsFor(c, kind, typed) {
+  const q = typed.toLowerCase();
+  const m = (slug, name) => !q || slug.toLowerCase().includes(q) || name.toLowerCase().includes(q);
+  if (kind === "role") return roles().filter(r => m(r, nameOf(r))).map(r => ({ kind: "tag", name: r, label: nameOf(r) }));
+  if (!c.isNew) return [];
+  const ws = works(), row = w => ({ kind: "work", name: w.slug, label: w.name });
+  return ws.filter(w => !w.hidden && m(w.slug, w.name)).map(row)
+    .concat(m("general", "General") ? [{ kind: "general", name: "general", label: "General" }] : [])
+    .concat(q ? ws.filter(w => w.hidden && m(w.slug, w.name)).map(w => ({ ...row(w), hidden: true })) : []);
+}
+const caretOf = ta => ta.selectionStart ?? ta.value.length;
+function panelHtml(c) {
+  const p = state.panel;
+  if (!p) return "";
+  const rows = panelRows(c), mk = Math.min(p.mark, rows.length - 1);
+  if (p.kind === "role") return `<ul class="picker" aria-label="Roles">${rows.map((r, i) =>
+    `<li><button type="button" class="tagit${i === mk ? " marked" : ""}" data-tag="${esc(r.name)}"${i === mk ? ' aria-current="true"' : ""}>${mark(r.name, true)}${esc(r.label)}</button><button type="button" class="ccit" data-cc="${esc(r.name)}" aria-label="Copy ${esc(r.label)} in">Copy</button></li>`).join("")
+    || `<li class="ph">No role by that name</li>`}</ul>`;
+  return `<ul class="picker" aria-label="Channels">${rows.map((r, i) =>
+    `<li><button type="button" class="tagit${i === mk ? " marked" : ""}" data-chan="${esc(r.kind === "general" ? "" : r.name)}"${i === mk ? ' aria-current="true"' : ""}>#${esc(r.kind === "general" ? "general" : r.name)} <span class="lbl">${esc(r.label)}${r.hidden ? ", hidden" : ""}</span></button></li>`).join("")
+    || `<li class="ph">No channel by that name</li>`}</ul>`;
+}
+/* The input event (not a key handler, so dictation and paste are untouched): moves the picks with the edit, opens a
+   panel on a typed @ (and # in a new thread), narrows it, and picks a whole name typed and followed by a space. */
+function boxInput(ta, data, inputType) {
+  const k = ta.dataset.draft, c = composerCtx(), was = boxOf(k), caret = caretOf(ta);
+  const e = editOf(was.text, ta.value, caret);
+  let b = { text: ta.value, picks: shiftPicks(was.picks, e) };
+  let p = state.panel;
+  if (p) { const at = shiftPos(p.at, 1, e); p = at == null ? null : { ...p, at }; }
+  // A paste or a drop is plain text: it opens no panel.
+  const ch = /^insertFrom/.test(inputType || "") ? null : data === "@" ? "role" : data === "#" && c.isNew ? "chan" : null;
+  if (ch && caret > 0 && b.text[caret - 1] === data) p = { kind: ch, at: caret - 1, mark: 0 };
+  if (p) {
+    const q = b.text.slice(p.at + 1, caret);
+    if (b.text[p.at] !== (p.kind === "role" ? "@" : "#") || caret <= p.at) p = null;
+    else if (/\s/.test(q)) {
+      const m = /^(\S+) $/.exec(q), name = m && m[1];
+      // A channel: the marked row when its slug is the name typed (a piece of work whose slug is general, marked, is
+      // that piece of work), else the channel of that slug.
+      const rows = m && p.kind === "chan" ? rowsFor(c, "chan", name) : [], marked = rows[Math.min(p.mark, rows.length - 1)];
+      const hit = !m ? null : p.kind === "role" ? (roles().includes(name) ? { kind: "tag", name } : null)
+        : marked && marked.name === name ? { kind: marked.kind, name }
+        : name === "general" ? { kind: "general", name } : workOf(name) ? { kind: "work", name } : null;
+      if (hit) {
+        const r = addPick(b, hit, p.at, null, true);
+        b = r.box;
+        if (b.text !== ta.value) { ta.value = b.text; if (ta.setSelectionRange) ta.setSelectionRange(r.caret, r.caret); }
+      }
+      p = null;
+    } else if (p.mark && q !== state.panelQ) p = { ...p, mark: 0 };
+    state.panelQ = q;
+  }
+  state.panel = p;
+  saveBox(k, b);
+  syncComposer();
+}
+/* Writes a pick over [from, to) of the text, then takes out what it replaces: the same role picked the other way, or
+   another channel, with the space after it. `typed`: the name and its space are in the text already. Gives the box and
+   where the cursor goes, after the pick and its space. */
+function addPick(b, p, from, to, typed) {
+  if (!typed) b = spliceBox(b, from, to, pickText(p) + " ");
+  b = { text: b.text, picks: b.picks.filter(x => x.at !== from).concat({ ...p, at: from, me: true }) };
+  const clash = x => !x.me && (isChan(p) ? isChan(x) : !isChan(x) && x.name === p.name && x.kind !== p.kind);
+  for (let x; (x = b.picks.filter(clash).sort((u, v) => v.at - u.at)[0]);) {
+    const end = x.at + pickText(x).length, ok = whole(b.text, x);
+    b = { text: b.text, picks: b.picks.filter(y => y !== x) };
+    if (ok) b = spliceBox(b, x.at, end + (b.text[end] === " " ? 1 : 0), "");
+  }
+  const me = b.picks.find(x => x.me);
+  return { box: { text: b.text, picks: b.picks.map(({ me: _, ...x }) => x) }, caret: me.at + pickText(p).length + 1 };
+}
+/* A press on a row, or Enter on the marked one: the pick replaces the @ or # and the letters after it. */
+function pickRow(p) {
+  const ta = $("#reply-text");
+  if (!ta) return;
+  const k = ta.dataset.draft, caret = caretOf(ta), pan = state.panel;
+  const b = { text: ta.value, picks: boxOf(k).picks };
+  const from = pan && pan.at < caret && b.text[pan.at] === (pan.kind === "role" ? "@" : "#") ? pan.at : caret;
+  const r = addPick(b, p, from, caret, false);
+  ta.value = r.box.text;
+  if (ta.setSelectionRange) ta.setSelectionRange(r.caret, r.caret);
+  state.panel = null;
+  saveBox(k, r.box);
+  syncComposer();
+  ta.focus();
+}
+function panelKey(act) {
+  const c = composerCtx(), rows = panelRows(c), p = state.panel;
+  if (!p) return;
+  if (act === "panelpick") { const r = rows[Math.min(p.mark, rows.length - 1)]; if (r) pickRow({ kind: r.kind, name: r.name }); else { state.panel = null; syncComposer(); } return; }
+  if (!rows.length) return;
+  state.panel = { ...p, mark: (Math.min(p.mark, rows.length - 1) + (act === "panelnext" ? 1 : rows.length - 1)) % rows.length };
+  syncComposer();
+}
+/* The composer's parts that change while the owner types: the quoted post, the panel, the line under the box.
    The box itself is drawn once per thread, so a redraw never touches what is being typed. */
 function composerTop(c) {
   const t = c.thread;
   let h = "";
-  if (c.isNew) h += `<div class="picks" role="group" aria-label="Where it goes, both optional">
-      <button type="button" class="pick${state.nt.work ? " set" : ""}" data-menu="work" aria-haspopup="true" aria-expanded="${state.picker === "work"}" ${state.nt.roles.length ? "disabled" : ""}>${state.nt.work ? `Piece of work: ${esc(workOf(state.nt.work) ? workOf(state.nt.work).name : state.nt.work)}` : "Piece of work"}</button>
-      <button type="button" class="pick${state.nt.roles.length ? " set" : ""}" data-menu="role" aria-haspopup="true" aria-expanded="${state.picker === "role"}">${esc(roleChip(state.nt.roles))}</button></div>`;
   const sel = state.sel != null && (t ? t.posts : []).find(p => p.id === state.sel);
   if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
-  if (!c.isNew) h += `<div class="picks" role="group" aria-label="Roles this post brings in">
-      <button type="button" class="pick${state.tags.length ? " set" : ""}" data-menu="tag" aria-haspopup="true" aria-expanded="${state.picker === "tag"}">${esc(roleChip(state.tags))}</button></div>`;
-  h += `<div class="chips" role="group" aria-label="${c.isNew ? "Roles this post brings in" : "Roles copied in"}">${c.isNew ? state.tags.map(n => `<span class="chip">@${esc(n)}<button type="button" data-untag="${esc(n)}" aria-label="Don't tag ${esc(n)}">×</button></span>`).join("") : ""}${state.cc.map(n => `<span class="chip cc">${esc(n)}, copied<button type="button" data-untag="${esc(n)}" aria-label="Don't copy ${esc(n)}">×</button></span>`).join("")}</div>`;
-  return h + pickerHtml();
-}
-/* The role control reads the roles picked: "Role: Design", "Roles: Design and Flywheel", past two "3 roles". */
-const roleChip = rs => !rs.length ? "Role" : rs.length === 1 ? `Role: ${nameOf(rs[0])}` : rs.length === 2 ? `Roles: ${andList(rs.map(nameOf))}` : `${rs.length} roles`;
-function pickerHtml() {
-  if (state.picker === "tag") return `<ul class="picker" aria-label="Bring a role in"><li class="ph">Tag a role to ask it to answer. Copy one in to let it read.</li>${roles().map(r =>
-    `<li><button type="button" class="tagit" data-tag="${esc(r)}" aria-pressed="${state.tags.includes(r)}">${mark(r, true)}${esc(nameOf(r))}<span class="on" aria-hidden="true">✓</span></button><button type="button" class="ccit" data-cc="${esc(r)}" aria-label="Copy in ${esc(nameOf(r))}">Copy in</button></li>`).join("")}</ul>`;
-  if (state.picker === "work") return `<ul class="picker" aria-label="Piece of work"><li class="ph">Optional. Without one, ${TRIAGE} places it.</li>
-    <li><button type="button" class="tagit" data-ntwork="">Let ${TRIAGE} choose</button></li>${works().filter(w => w.kind === "work").map(w => `<li><button type="button" class="tagit" data-ntwork="${esc(w.slug)}">${esc(w.name)}</button></li>`).join("")}</ul>`;
-  if (state.picker === "role") return `<ul class="picker" aria-label="Roles"><li class="ph">Optional. Pick any number to write to them directly; press again to take one off.</li>
-    <li><button type="button" class="tagit" data-ntrole="">Nobody yet</button></li>${roles().map(r => `<li><button type="button" class="tagit" data-ntrole="${esc(r)}" aria-pressed="${state.nt.roles.includes(r)}">${mark(r, true)}${esc(nameOf(r))}<span class="on" aria-hidden="true">✓</span></button></li>`).join("")}</ul>`;
-  return "";
+  return h + panelHtml(c);
 }
 function composerFoot(c) {
   const t = c.thread;
-  const line = c.isNew ? newLine() : startsLine(t ? t.reading : [], state.tags, state.cc);
-  const hint = !c.isNew && t && t.reading.length ? `${andList(t.reading.map(r => nameOf(r.role)))} ${t.reading.length > 1 ? "are" : "is"} reading now.` : "";
+  if (c.isNew) return `<p class="starts" hidden></p>`;
+  const { tags, cc } = namesOf(boxOf(c.id));
+  const line = startsLine(t ? t.reading : [], tags, cc);
+  const hint = t && t.reading.length ? `${andList(t.reading.map(r => nameOf(r.role)))} ${t.reading.length > 1 ? "are" : "is"} reading now.` : "";
   return `<p class="starts"${line ? "" : " hidden"}>${esc(line)}</p>${hint ? `<p class="hint">${esc(hint)}</p>` : ""}`;
 }
 const sendLabel = () => state.pick ? "Send answer" : "Send";
@@ -923,7 +1099,7 @@ function composerHtml(c) {
   const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
   const label = c.isNew ? "The first message" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : "Write in this thread";
   return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
-    <div class="row"><textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Write the first message." : "Write in this thread."} @ brings a role in.">${esc(draft.get(c.id))}</textarea>
+    <div class="row"><textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Message, # a channel, or @ a role" : "Message, or @ a role"}">${esc(draft.get(c.id))}</textarea>
     <button type="button" class="send" data-send="${esc(c.id)}">${sendLabel()}</button></div><div class="cfoot" id="cfoot" aria-live="polite">${composerFoot(c)}</div></form>`;
 }
 /* Redraws the composer's changing parts, leaving the box and what is typed in it alone. */
@@ -960,10 +1136,9 @@ function topicView(t) {
     : `<div class="archbar">${newButton()}<p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
   return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${foot}`;
 }
-const newWhere = () => `${state.nt.work ? esc((workOf(state.nt.work) || {}).name || state.nt.work) + ". " : ""}${state.nt.roles.length ? `You and ${esc(andList(state.nt.roles.map(nameOf)))}.` : "Only you so far."}`;
 function newThreadView() {
   const c = state.continues;
-  return `<header><div><h2>${BACK}New thread</h2><p class="where">${newWhere()}</p></div></header>
+  return `<header><div><h2>${BACK}New thread</h2></div></header>
     <div class="posts">${c ? `<div class="quote">Continues “${esc(c.title)}”</div>` : ""}<p class="event first">Write the first message.</p></div>${composerHtml({ id: "new", isNew: true })}`;
 }
 /* Roles arrive with nav, which may be after the form is drawn: fill the keeper menu without touching its value or the fields. */
@@ -997,7 +1172,7 @@ function renderOpen(full) {
   if (o.kind === "new") {   // only a navigation redraws it; a poll fills in the keeper list and leaves the fields as typed
     if (full) col.innerHTML = o.id === "work" ? newWorkView() : newThreadView();
     else if (o.id === "work") fillKeepers();
-    else { col.querySelector("header .where").innerHTML = newWhere(); syncComposer(); }   // nav may have just named the piece of work
+    else syncComposer();   // nav may have just brought the roles and channels the panel lists
     return;
   }
   const [name, ...more] = openSources(), v = data[name];
@@ -1073,15 +1248,11 @@ function applyRoute({ view, open }) {
   if (viewChanged || !same) { render(); refresh(); }
   if (!open && pane()) renderPane();
 }
-/* A new open item starts with nothing quoted, picked or tagged; a new thread takes its chip from where it was opened. */
+/* A new open item starts with nothing quoted or answered and no panel open; its box keeps its draft and the draft's picks.
+   A new thread starts where it was opened (startNew). */
 function resetComposer(open) {
-  state.sel = null; state.pick = null; state.tags = []; state.cc = []; state.picker = null;
-  if (open && open.kind === "new") {
-    state.nt = { work: state.view.startsWith("w/") && (workOf(state.view.slice(2)) || {}).kind !== "stream" ? state.view.slice(2) : (state.continues && state.continues.work) || null,
-      roles: state.view.startsWith("dm/") ? [state.view.slice(3)] : [] };
-    if (state.ask) { state.nt.roles = [state.ask]; state.ask = null; }
-    if (state.nt.roles.length) state.nt.work = null;
-  } else state.continues = null;
+  state.sel = null; state.pick = null; state.panel = null;
+  if (open && open.kind === "new") { if (open.id !== "work") startNew(); } else state.continues = null;
 }
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
 
@@ -1466,7 +1637,7 @@ function moveSheet(id) {
   const t = data[`topics/${id}`];
   if (!t) return;
   const from = t.work ? placeOf(t) : "General";
-  const choices = works().filter(w => w.kind === "work" && w.slug !== t.work).map(w => [w.slug, w.name]).concat(t.work ? [["", "General"]] : []);
+  const choices = works().filter(w => w.kind === "work" && !w.hidden && w.slug !== t.work).map(w => [w.slug, w.name]).concat(t.work ? [["", "General"]] : []);
   openSheet(`<h3 id="sheet-title">Move to a piece of work</h3><p class="q">It leaves ${esc(from)} and shows in the lists of the piece of work you pick.</p>
     <fieldset class="pick"><legend class="q">Move it to</legend>${choices.map(([v, l], i) => `<label class="choice"><input type="radio" name="pick" value="${esc(v)}" ${i === 0 ? "checked" : ""}>${esc(l)}</label>`).join("")}</fieldset>`,
     v => send(`topics/${t.id}/place`, v ? { work: v } : { general: true }, "Moved"), "Move", true);
@@ -1614,19 +1785,30 @@ async function sendComposer(b) {
     signed = q && q.id === c.thread.id && !!c.thread.keep_list;   // a keep-list answer is signed: the challenge is fetched on this press
   } else {
     if (!text) { ta.focus(); toast("Write something first"); return; }
+    // The picks still whole in the box say where it goes; the box's own text is what was typed (a pick lives in it).
+    const named = { text: ta.value, picks: boxOf(c.id).picks }, { tags, cc } = namesOf(named);
     if (c.isNew) {
       path = "topics"; done = "Thread started";
-      const rs = state.nt.roles;   // one role is sent as its name, several as a list
-      body = { text, work: rs.length ? null : state.nt.work, to: rs.length > 1 ? rs.slice() : rs[0] || null, tags: state.tags, cc: state.cc, continues: state.continues ? state.continues.id : null };
+      body = { text, ...newThreadTo(named), continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
-      // Writing on a role's page starts a thread with it; a reply goes in the thread itself.
-      path = "topics"; body = { text, work: null, to: c.direct, tags: state.tags, cc: state.cc, continues: null }; done = "Thread started";
+      // Until the role has a standing topic (roles.md R17), writing on its page replies in the newest open thread with it,
+      // by when it started, and starts a note with it only when none is open (console-api.md, the Direct composer).
+      const first = data[`direct/${c.direct}`] || {}, newestOf = ts => ts.filter(t => t.state === "open").reduce((a, t) => !a || Number(t.id) > Number(a.id) ? t : a, null);
+      let newest = newestOf((state.view === `dm/${c.direct}` ? dmTopics(first) : first.topics || []));
+      // Pages are by when a thread started, newest first: the first page holding an open thread holds the newest one, so
+      // read on past the pages held until one does, without keeping them.
+      let next = state.view === `dm/${c.direct}` && dmOlder.topics.length ? dmOlder.next : first.next_before;
+      try {
+        while (!newest && next != null) { const j = await directPage(c.direct, next); newest = newestOf(j.topics || []); next = j.next_before; }
+      } catch (err) { toast(`Could not look for an open thread: ${err.message}`); return; }
+      if (newest) { path = `topics/${newest.id}/reply`; body = { text, reply_to: null, tags, cc }; done = "Sent"; }
+      else { path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started"; }
     } else if (c.thread) {
-      path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags: state.tags, cc: state.cc }; done = "Sent";
+      path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags, cc }; done = "Sent";
     } else return;
   }
   b.disabled = true;
-  const mine = { sel: state.sel, pick: state.pick && state.pick.key, tags: state.tags.slice(), cc: state.cc.slice() };
+  const mine = { sel: state.sel, pick: state.pick && state.pick.key };
   const sent = await send(path, body, done, signed).finally(() => { b.disabled = false; });
   if (!sent) return;
   // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
@@ -1636,7 +1818,6 @@ async function sendComposer(b) {
   if (composerCtx().id === c.id) {
     if (state.sel === mine.sel) state.sel = null;
     if (state.pick && state.pick.key === mine.pick) state.pick = null;
-    state.tags = state.tags.filter(n => !mine.tags.includes(n)); state.cc = state.cc.filter(n => !mine.cc.includes(n));
   }
   if (c.isNew && sent.topic != null) { state.continues = null; navigate(state.view, { kind: "topic", id: String(sent.topic) }); }
   else if (composerCtx().id === c.id) syncComposer();
@@ -1653,11 +1834,11 @@ async function openWork() {
 }
 
 /* ---------- events ---------- */
-/* Typing @ opens the role picker at once. An input event, not a key handler, so dictation and paste are untouched. */
+/* Typing @ (or # in a new thread) opens the panel at once: boxInput. */
 document.addEventListener("input", e => {
   const ta = e.target, k = ta.dataset && ta.dataset.draft;
-  if (k) draft.set(k, ta.value);
-  if (ta.id === "reply-text" && e.data === "@" && state.picker !== "tag") { state.picker = "tag"; syncComposer(); }
+  if (!k) return;
+  if (ta.id === "reply-text") boxInput(ta, e.data, e.inputType); else draft.set(k, ta.value);
 });
 document.addEventListener("change", e => {
   if (e.target.dataset && e.target.dataset.stream !== undefined) {
@@ -1667,19 +1848,6 @@ document.addEventListener("change", e => {
     const l = $("#nw-line"); l.hidden = !s; l.textContent = s ? "Opening it asks you to confirm. A stream is never removed." : "";
   }
 });
-function addName(list, other, n) {
-  state[other] = state[other].filter(x => x !== n);
-  if (!state[list].includes(n)) state[list].push(n);
-  if (list !== "tags") state.picker = null;   // the tag list is a set of toggles and stays open
-  const ta = $("#reply-text");
-  if (ta && /@$/.test(ta.value.slice(0, ta.selectionStart ?? ta.value.length))) {   // the @ that opened the picker becomes @name
-    const at = ta.selectionStart ?? ta.value.length;
-    ta.value = ta.value.slice(0, at) + n + " " + ta.value.slice(at);
-    draft.set(ta.dataset.draft, ta.value);
-  }
-  syncComposer();
-  if (ta) ta.focus();
-}
 document.addEventListener("click", async e => {
   const b = e.target.closest("button, a");
   if (!b) return;
@@ -1714,10 +1882,10 @@ document.addEventListener("click", async e => {
     renderOpen(false); return;
   }
   if (d.ask) {
-    // The quote goes in front of an unfinished draft; it does not replace it.
-    const quote = `> ${d.asked}\n\n`, kept = draft.get("new");
-    draft.set("new", kept.startsWith(quote) ? kept : quote + kept);
-    state.ask = d.ask; state.continues = null;
+    // The quote and @<role> go in front of an unfinished draft; they do not replace it (startNew).
+    state.ask = { role: d.ask, quote: `> ${d.asked}\n\n` }; state.continues = null;
+    startNew();
+    if (state.open && state.open.kind === "new" && state.open.id !== "work") renderOpen(true);
     navigate(state.view, { kind: "new", id: "thread" }); return;
   }
   if (d.continue) {
@@ -1732,20 +1900,9 @@ document.addEventListener("click", async e => {
   if (d.sel) { const id = Number(d.sel); state.sel = state.sel === id ? null : id; renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta && state.sel != null) ta.focus(); return; }
   if (d.unsel !== undefined) { state.sel = null; renderOpen(false); syncComposer(); return; }
   if (d.pick) { const on = state.pick && state.pick.key === d.pick; state.pick = on ? null : { post: Number(d.q), key: d.pick }; renderOpen(false); syncComposer(); return; }
-  if (d.tag) {   // a second press on a tagged role takes the tag off
-    if (state.tags.includes(d.tag)) { state.tags = state.tags.filter(x => x !== d.tag); syncComposer(); } else addName("tags", "cc", d.tag);
-    return;
-  }
-  if (d.cc) { addName("cc", "tags", d.cc); return; }
-  if (d.untag) { state.tags = state.tags.filter(x => x !== d.untag); state.cc = state.cc.filter(x => x !== d.untag); syncComposer(); return; }
-  if (d.menu) { state.picker = state.picker === d.menu ? null : d.menu; syncComposer(); return; }
-  if (d.ntwork !== undefined) { state.nt = { work: d.ntwork || null, roles: [] }; state.picker = null; renderOpen(true); return; }
-  if (d.ntrole !== undefined) {   // each row is a toggle and the list stays open; "Nobody yet" clears it and closes
-    const rs = state.nt.roles, r = d.ntrole;
-    state.nt = { work: null, roles: !r ? [] : rs.includes(r) ? rs.filter(x => x !== r) : rs.concat(r) };
-    if (!r) state.picker = null;
-    renderOpen(false); return;
-  }
+  if (d.tag) { pickRow({ kind: "tag", name: d.tag }); return; }
+  if (d.cc) { pickRow({ kind: "cc", name: d.cc }); return; }
+  if (d.chan !== undefined) { pickRow(d.chan ? { kind: "work", name: d.chan } : { kind: "general", name: "general" }); return; }
   if (d.send) { await sendComposer(b); return; }
   if (d.openWork !== undefined) { await openWork(); return; }
   if (d.action === "pause") { if (!b.disabled) pauseSheet(); return; }
@@ -1907,9 +2064,15 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
    dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
    does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
 const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
-  ["Esc", "Close a menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: Reply and Copy text; with text selected in it, Quote"], ["?", "This list"]];
+  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: Reply and Copy text; with text selected in it, Quote"], ["?", "This list"]];
 const G_VIEWS = { n: "needs", g: "general", s: "system" };
-function keyAction(e, { typing, composer, sheet, g, touch: coarse, post }) {
+function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel }) {
+  // With the panel open, the box's Enter picks the marked row and the arrows move the mark.
+  if (panel && typing && composer && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) return "panelpick";
+    if (e.key === "ArrowDown") return "panelnext";
+    if (e.key === "ArrowUp") return "panelprev";
+  }
   // The menu key, or Shift+F10, on a focused post opens its menu, at every width.
   if (post && !sheet && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey))) return "postmenu";
   if (e.key === "Enter") {
@@ -1935,14 +2098,15 @@ let gAt = 0;
 document.addEventListener("keydown", e => {
   const a = document.activeElement;
   const post = focusedPost(a);
-  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post });
+  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel });
   gAt = 0;
   if (!act) return;
   if (act === "postmenu") { if (postSheet(post)) e.preventDefault(); return; }
   if (act === "g") { gAt = Date.now(); return; }
+  if (act.startsWith("panel")) { e.preventDefault(); panelKey(act); return; }
   if (act === "send") { e.preventDefault(); const b = $("#thread [data-send]"); if (b) b.click(); return; }
   if (act === "clear") {
-    if (state.picker) { state.picker = null; syncComposer(); return; }
+    if (state.panel) { state.panel = null; syncComposer(); return; }
     if (state.open) navigate(state.view, null);
     return;
   }

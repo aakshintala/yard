@@ -4,7 +4,7 @@
 //! `SELECT` over the tables [`QUERY_TABLES`] lists.
 //!
 //! The index, `search_text`, is kept by triggers in the transaction of each
-//! write (migration `202612071500_search`). A query runs on a connection of
+//! write (migration `202612071600_search`). A query runs on a connection of
 //! its own, opened read-only, under an authorizer that allows a `SELECT` and
 //! reads of the listed tables and refuses everything else. A role's journal
 //! lines are its own: a role's search shows only its own, and its query
@@ -619,7 +619,7 @@ mod tests {
         let a = running(&store, "flywheel", "due:1", None);
         let store = writing(store, a, "flywheel");
         store.add_journal("older words", None).unwrap();
-        let sql = include_str!("migrations/202612071500_search.sql");
+        let sql = include_str!("migrations/202612071600_search.sql");
         let rebuild = &sql[sql.find("\nINSERT INTO search_text").unwrap()
             ..sql.find("CREATE TABLE lookups").unwrap()];
         store
