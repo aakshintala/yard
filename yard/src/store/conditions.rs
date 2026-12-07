@@ -755,9 +755,10 @@ impl Store {
     /// window from `since` to now, and where the record starts for it: the
     /// later of `since` and the time `condition_spans` was added, before
     /// which nothing was recorded. Per condition: the spans that opened in
-    /// the window, the seconds its spans were open in it (an open span to
-    /// now) and the most tickets one of them held at once. Longest open
-    /// first.
+    /// the window, counted whole (D-158-4): the seconds each was open, to its
+    /// close or now, and the most tickets one of them held at once. A span
+    /// that opened before the window is not counted and nothing is clipped.
+    /// Longest open first.
     pub fn wait_report(&self, since: Timestamp) -> Result<(Vec<WaitStat>, Timestamp), StoreError> {
         let added: i64 = self.conn.query_row(
             "SELECT applied_at FROM migrations WHERE name = ?1",
@@ -772,10 +773,9 @@ impl Store {
             .unwrap_or(0);
         let from = since.0.max(added).max(cut);
         let now = self.now().0;
-        let held_now = self.open_conditions()?;
         let mut statement = self.conn.prepare(
             "SELECT condition, opened_at, closed_at, peak_tickets FROM condition_spans
-             WHERE closed_at IS NULL OR closed_at > ?1 ORDER BY id",
+             WHERE opened_at >= ?1 ORDER BY id",
         )?;
         let rows: Vec<(String, i64, Option<i64>, u32)> = statement
             .query_map([from], |row| {
@@ -784,7 +784,7 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut waits: Vec<(WaitStat, i64)> = Vec::new();
         for (condition, opened, closed, peak) in rows {
-            let open_ms = (closed.unwrap_or(now).min(now) - opened.max(from)).max(0);
+            let open_ms = (closed.unwrap_or(now).min(now) - opened).max(0);
             let index = match waits.iter().position(|(w, _)| w.condition == condition) {
                 Some(index) => index,
                 None => {
@@ -801,19 +801,7 @@ impl Store {
                 }
             };
             let (wait, ms) = &mut waits[index];
-            wait.opened += u32::from(opened >= from);
-            // The record keeps one peak for a whole span, so a span cut by
-            // the window's start gives no peak but the tickets it holds now.
-            let peak = if opened >= from {
-                peak
-            } else if closed.is_none() {
-                held_now
-                    .iter()
-                    .find(|open| open.name == wait.condition)
-                    .map_or(0, |open| open.tickets.len() as u32)
-            } else {
-                0
-            };
+            wait.opened += 1;
             wait.peak_tickets = wait.peak_tickets.max(peak);
             *ms += open_ms;
         }

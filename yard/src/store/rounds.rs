@@ -515,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_span_cut_by_the_window_reports_only_the_tickets_it_holds_now() {
+    fn a_wait_span_opened_before_the_window_is_not_counted_and_one_inside_keeps_its_peak() {
         let (store, clock) = store();
         let minute = Duration::from_secs(60);
         let a = ticket(&store, "a", &[]).id;
@@ -533,14 +533,17 @@ mod tests {
         store.condition_release("github", b).unwrap();
         store.condition_release("github", c).unwrap();
         store.condition_close("host:box").unwrap();
+        // `ci` opened inside the window, held by three at once, then closed.
+        for id in [a, b, c] {
+            store.condition_hold("ci", id).unwrap();
+        }
+        clock.advance(minute);
+        store.condition_close("ci").unwrap();
         let (waits, _) = store.wait_report(since).unwrap();
-        let peak = |name: &str| {
-            waits
-                .iter()
-                .find(|wait| wait.condition == name)
-                .map(|wait| wait.peak_tickets)
-        };
-        assert_eq!((peak("github"), peak("host:box")), (Some(1), Some(0)));
+        let names: Vec<_> = waits.iter().map(|w| w.condition.as_str()).collect();
+        assert_eq!(names, ["ci"]);
+        assert_eq!((waits[0].opened, waits[0].peak_tickets), (1, 3));
+        assert_eq!(waits[0].open_secs, 60);
     }
 
     #[test]
@@ -570,12 +573,12 @@ mod tests {
     }
 
     #[test]
-    fn waits_count_openings_time_open_and_the_most_tickets_held_cut_to_the_window() {
+    fn waits_count_openings_time_open_and_the_most_tickets_held_by_spans_opened_in_the_window() {
         let (store, clock) = store();
         let minute = Duration::from_secs(60);
         let a = ticket(&store, "a", &[]).id;
         let b = ticket(&store, "b", &[]).id;
-        // Opened before the window, closed 5 minutes into it.
+        // Opened before the window: not counted.
         store.condition_hold("github", a).unwrap();
         clock.advance(10 * minute);
         let since = store.now();
@@ -598,7 +601,7 @@ mod tests {
                 WaitStat {
                     condition: "github".to_string(),
                     opened: 1,
-                    open_secs: (5 + 4) * 60,
+                    open_secs: 4 * 60,
                     peak_tickets: 2,
                 },
                 WaitStat {

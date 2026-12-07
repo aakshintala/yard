@@ -370,9 +370,9 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `parks[].p90_secs` | integer | 90th percentile length, as above | as above |
 | `parks[].repeat_share` | integer | Repeats over `count`, whole percent as `by_cause[].share`: a repeat is a park whose ticket had an earlier, ended park with the same reason, at any time | events |
 | `waits[].condition` | string | A wait condition (parks.md, section 1). Longest open first | condition_spans.condition |
-| `waits[].opened` | integer | Times it opened in the window | condition_spans.opened_at |
-| `waits[].open_secs` | integer | Seconds it was open in the window, whole seconds; an open one counts to now | condition_spans |
-| `waits[].peak_tickets` | integer | The most tickets it held at once, over the spans that opened in the window; a span the window's start cuts gives the tickets it holds now, none once closed | condition_spans.peak_tickets |
+| `waits[].opened` | integer | Times it opened in the window; a span counts whole in the window it opened in, one that opened before the window is not counted (parks.md, section 5, D-158-4) | condition_spans.opened_at |
+| `waits[].open_secs` | integer | Whole seconds the spans that opened in the window were open, each to its close or, if open, to now, even past the window's end; nothing is clipped | condition_spans |
+| `waits[].peak_tickets` | integer | The most tickets it held at once, over the spans that opened in the window, each its own peak; never a peak from before the window | condition_spans.peak_tickets |
 | `waits_from` | ms | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. No wait time before it is counted | migrations.applied_at, condition_spans_cut |
 | `unassisted.count` | integer | Tickets merged in the window with no park and no hand between claim and merge (parks.md, section 5 lists the records that count as a hand, a role's decision post among them) | events and decision posts between the first `claim.done` and `merge.done` |
 | `unassisted.total` | integer | Tickets merged in the window, as `tickets` | `merge.done` in the window |
