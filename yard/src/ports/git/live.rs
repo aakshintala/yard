@@ -3915,6 +3915,34 @@ mod tests {
         assert!(message(error).contains("does not hold"));
     }
 
+    /// Two requests for one ticket share the bundle file in the git dir: the
+    /// clone's lock is held through the read and the removal, so each gets
+    /// its own commit's bundle whole.
+    #[test]
+    fn concurrent_bundle_requests_for_one_ticket_each_get_a_whole_bundle() {
+        let sandbox = Sandbox::new();
+        let (_worktree, commit) = dirty(&sandbox);
+        let closed = sandbox.git.closed_workflows(REPO, TICKET).unwrap().unwrap();
+        let commits = [commit, closed.commit];
+        let taker = sandbox.checkout("taker");
+        let results: Vec<(usize, Vec<u8>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..16)
+                .map(|n| {
+                    let git = &sandbox.git;
+                    let commit = &commits[n % 2];
+                    scope.spawn(move || (n, git.bundle_commit(REPO, TICKET, commit).unwrap()))
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (n, bytes) in results {
+            let file = sandbox.root.join(format!("concurrent-{n}.bundle"));
+            fs::write(&file, bytes).unwrap();
+            let heads = sandbox.run(&taker, &["bundle", "list-heads", file.to_str().unwrap()]);
+            assert_eq!(heads, format!("{} refs/yard/bundle/t-7", commits[n % 2].0));
+        }
+    }
+
     #[test]
     fn a_save_whose_push_fails_errs_and_leaves_the_worktree_as_it_was() {
         let sandbox = Sandbox::new();
