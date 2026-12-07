@@ -199,11 +199,11 @@ Roles write Markdown, and the page shows it as plain text today. The page draws 
 | Where | A post's text, a question's context and each option's For and Against (Fields, below), a card's text form, a ticket's body and a decision's text. Not a headline, a title, an event line, or any text inside a card |
 | What | CommonMark with tables and strikethrough: headings, emphasis, lists, block quotes, inline code, fenced code blocks, tables, links, rules |
 | Never | Raw HTML in the text is shown as text. An image is shown as its link. Nothing a post names is loaded |
-| Links | Only `http` and `https`; drawn as links that open in a new tab with `rel="noopener noreferrer"`. Anything else is shown as text. A bare `http` or `https` URL is a link too. `#<post id>` outside code jumps to that post in the thread: it is a move inside the page, not a URL |
+| Links | `http` and `https`, drawn as links that open in a new tab with `rel="noopener noreferrer"`; and a link whose address starts with `#` and holds only letters, digits, `-`, `_` and `/` after it, which is a route of the page and is drawn as a same-page link with no new tab. Anything else is shown as text, `javascript:` and `data:` included. A bare `http` or `https` URL is a link too. `#<post id>` outside code jumps to that post in the thread: it is a move inside the page, not a URL |
 | Line breaks | A single newline is a line break, not folded into a space: posts are written that way |
 | Fields | A question's context items, an option's For and Against, and the recommendation are Markdown; an option's label is plain. A decision's text is Markdown where it is drawn in full and plain where one line stands for it |
 | Code | A fenced block keeps its spacing, scrolls sideways and is not coloured |
-| Long posts | The headline and "Show the detail" rule is unchanged; the Markdown is drawn inside the detail |
+| Long posts | The headline and "Show the detail" rule is unchanged; the Markdown is drawn inside the detail. A card from `yardd` with a `detail` (console-api.md Amendment 14) draws its text open, in Markdown, below the headline its first line repeats, and its `detail` closed under "Show the detail" in the fixed-width face, as written and never as Markdown |
 | How | One Markdown parser, vendored: a single pinned file committed under `yard/console/vendor/` with its licence, its version and its SHA-256 in `check.sh`. It is configured with HTML off. No package manager and no build step is added |
 | The owner's posts | Drawn the same way. The reply box stays a plain `<textarea>` |
 

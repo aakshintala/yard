@@ -15,10 +15,15 @@ pub const NO_RESULT: &str = "no result line";
 
 /// Argv for a run, without the program. Every job runs with writes enabled:
 /// `--permission-mode auto`. A fresh run gets the id `session` names. The
-/// prompt is not in it: `-p` with none reads it from stdin.
+/// prompt is not in it: standard input carries it, and each later message,
+/// as stream-json lines ([`user_line`]), and the harness replays each one in
+/// its stream when the model is given it.
 pub fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
+        "--input-format",
+        "stream-json",
+        "--replay-user-messages",
         "--output-format",
         "stream-json",
         "--verbose",
@@ -37,6 +42,15 @@ pub fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<Stri
         Session::Resume(id) => args.extend(["--resume".into(), id.into()]),
     }
     args
+}
+
+/// One user message as a line of the harness's stream-json input.
+pub fn user_line(text: &str) -> String {
+    let line = serde_json::json!({
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+    });
+    format!("{line}\n")
 }
 
 /// The session a run starts or continues.
@@ -58,13 +72,24 @@ pub struct Parser {
     /// Each turn's message id and its latest usage. The stream repeats a
     /// message with a growing output count.
     turns: Vec<(String, Usage)>,
+    /// The last turn's result line.
     result: Option<Value>,
+    /// The usage of every result line, summed: each covers its own turn.
+    result_usage: Option<Usage>,
+    /// Each result line's own cost; None once one gave none.
+    since_cost: Option<f64>,
+    results: u32,
+    /// User messages the stream replayed since last taken: the model was
+    /// given them.
+    given: Vec<String>,
+    /// A result line arrived since last taken: a turn ended.
+    turn_end: bool,
     saw_stdout: bool,
     /// Tool calls with no result yet: id, name and input.
     calls: Vec<(String, String, String)>,
     /// The tool calls and text blocks already given as events, so a
     /// repeat of a message gives none twice.
-    given: std::collections::HashSet<String>,
+    emitted: std::collections::HashSet<String>,
 }
 
 impl Parser {
@@ -82,6 +107,25 @@ impl Parser {
     /// held to the plain idle window.
     pub fn in_tool(&self) -> bool {
         self.tools > 0
+    }
+
+    /// The texts of the user messages replayed since the last call.
+    pub fn take_given(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.given)
+    }
+
+    /// Whether a turn ended since the last call.
+    pub fn take_turn_end(&mut self) -> bool {
+        std::mem::take(&mut self.turn_end)
+    }
+
+    /// Whether the last turn ended on a provider error the run resumes from
+    /// (see [`crate::retryable`]): the run goes on in a further attempt.
+    pub fn may_resume(&self) -> bool {
+        self.result
+            .as_ref()
+            .and_then(|r| r.get("api_error_status").and_then(Value::as_u64))
+            .is_some_and(|s| s == 401 || (500..600).contains(&s))
     }
 
     /// Parse one stdout line into the events it shows.
@@ -122,7 +166,7 @@ impl Parser {
                         Some("tool_use") => {
                             self.tools += 1;
                             let id = str_at(item, "/id").unwrap_or_default().to_string();
-                            if self.given.insert(format!("tool\0{id}")) {
+                            if self.emitted.insert(format!("tool\0{id}")) {
                                 let name = str_at(item, "/name").unwrap_or_default().to_string();
                                 let input =
                                     item.get("input").map(Value::to_string).unwrap_or_default();
@@ -133,7 +177,7 @@ impl Parser {
                             self.tools = 0;
                             let text = str_at(item, "/text").unwrap_or_default();
                             if !text.is_empty()
-                                && self.given.insert(format!("text\0{message}\0{text}"))
+                                && self.emitted.insert(format!("text\0{message}\0{text}"))
                             {
                                 events.push(Event::Said(text.to_string()));
                             }
@@ -165,28 +209,56 @@ impl Parser {
                 }
             }
             (Some("user"), _) => {
+                let replay = ev.get("isReplay").and_then(Value::as_bool) == Some(true);
+                if replay && let Some(text) = str_at(&ev, "/message/content") {
+                    self.given.push(text.to_string());
+                }
                 for item in ev
                     .pointer("/message/content")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
                 {
-                    if str_at(item, "/type") == Some("tool_result") {
-                        self.tools = self.tools.saturating_sub(1);
-                        let id = str_at(item, "/tool_use_id").unwrap_or_default();
-                        if let Some(at) = self.calls.iter().position(|(call, _, _)| call == id) {
-                            let (_, name, input) = self.calls.remove(at);
-                            events.push(Event::Tool {
-                                name,
-                                input,
-                                result: result_text(item.get("content")),
-                                failed: item.get("is_error").and_then(Value::as_bool) == Some(true),
-                            });
+                    match str_at(item, "/type") {
+                        Some("tool_result") => {
+                            self.tools = self.tools.saturating_sub(1);
+                            let id = str_at(item, "/tool_use_id").unwrap_or_default();
+                            if let Some(at) = self.calls.iter().position(|(call, _, _)| call == id)
+                            {
+                                let (_, name, input) = self.calls.remove(at);
+                                events.push(Event::Tool {
+                                    name,
+                                    input,
+                                    result: result_text(item.get("content")),
+                                    failed: item.get("is_error").and_then(Value::as_bool)
+                                        == Some(true),
+                                });
+                            }
                         }
+                        Some("text") if replay => {
+                            self.given
+                                .push(str_at(item, "/text").unwrap_or_default().to_string());
+                        }
+                        _ => {}
                     }
                 }
             }
-            (Some("result"), _) => self.result = Some(ev),
+            (Some("result"), _) => {
+                if let Some(u) = ev.get("usage").filter(|u| u.is_object()) {
+                    self.result_usage.get_or_insert_default().add(&usage_of(u));
+                }
+                let first = self.results == 0;
+                self.since_cost = since_last_cost(&ev).and_then(|c| {
+                    if first {
+                        Some(c)
+                    } else {
+                        self.since_cost.map(|s| s + c)
+                    }
+                });
+                self.results += 1;
+                self.turn_end = true;
+                self.result = Some(ev);
+            }
             _ => {}
         }
         events
@@ -237,12 +309,19 @@ impl Parser {
         out.stderr = stderr;
         out.is_error = r.get("is_error").and_then(Value::as_bool);
         let text = str_at(&r, "/result").unwrap_or_default().to_string();
-        // The result line's usage is this run's own turns, on a resumed
-        // session too; the turns seen are the fallback.
-        if let Some(u) = r.get("usage").filter(|u| u.is_object()) {
-            out.usage = usage_of(u);
+        // Each result line's usage is its own turn's, on a resumed session
+        // too, and a run that read a message after a result has more than
+        // one; the turns seen are the fallback.
+        if let Some(u) = self.result_usage {
+            out.usage = u;
         }
-        out.cost_usd = self_cost(&r, self.resumed);
+        out.cost_usd = self.since_cost.or_else(|| {
+            // `total_cost_usd` covers every turn of the session, so only a
+            // fresh session's is this run's own.
+            (!self.resumed)
+                .then(|| r.get("total_cost_usd").and_then(Value::as_f64))
+                .flatten()
+        });
         out.api_error_status = r
             .get("api_error_status")
             .and_then(Value::as_u64)
@@ -261,24 +340,14 @@ impl Parser {
     }
 }
 
-/// This run's own cost as the harness reports it. `total_cost_usd` covers
-/// a resumed session's earlier runs, so on a resume only the per-model
-/// costs since the last result count; with neither the cost is unreported.
-fn self_cost(r: &Value, resumed: bool) -> Option<f64> {
-    if let Some(models) = r
-        .get("model_usage_since_last_result")
+/// A result line's own cost: the per-model costs since the last result.
+fn since_last_cost(r: &Value) -> Option<f64> {
+    r.get("model_usage_since_last_result")
         .and_then(Value::as_object)
-        .filter(|m| !m.is_empty())
-    {
-        return models
-            .values()
-            .map(|m| m.get("costUSD").and_then(Value::as_f64))
-            .sum();
-    }
-    if resumed {
-        return None;
-    }
-    r.get("total_cost_usd").and_then(Value::as_f64)
+        .filter(|m| !m.is_empty())?
+        .values()
+        .map(|m| m.get("costUSD").and_then(Value::as_f64))
+        .sum()
 }
 
 /// Whether an error's text is the harness saying a usage limit was hit.
@@ -340,6 +409,9 @@ mod tests {
             fresh,
             [
                 "-p",
+                "--input-format",
+                "stream-json",
+                "--replay-user-messages",
                 "--output-format",
                 "stream-json",
                 "--verbose",

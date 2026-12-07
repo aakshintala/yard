@@ -92,6 +92,8 @@ pub enum HubEvent {
     Progress(ProgressSnapshotRaw),
     Stderr,
     Activity,
+    /// The hub applied the steer the client sent with this id.
+    Steered(String),
 }
 
 pub type EventFn<'a> = &'a (dyn Fn(HubEvent) + Sync);
@@ -134,6 +136,39 @@ pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
     hub::hub_socket_path(&home)
 }
 
+/// The steers of one attempt: each id with its text until the hub applies
+/// it, and each applied id whose text is not known yet.
+#[derive(Default)]
+struct Steers {
+    sent: Vec<(String, String)>,
+    early: Vec<String>,
+}
+
+impl Steers {
+    /// The steer `id` of `text` went out; true when the hub already applied
+    /// it.
+    fn sent(&mut self, id: String, text: &str) -> bool {
+        if let Some(at) = self.early.iter().position(|e| *e == id) {
+            self.early.remove(at);
+            return true;
+        }
+        self.sent.push((id, text.to_string()));
+        false
+    }
+
+    /// The hub applied steer `id`: its text, or None when that is not known
+    /// yet (it is kept, and [`Steers::sent`] answers it).
+    fn applied(&mut self, id: String) -> Option<String> {
+        match self.sent.iter().position(|(sent, _)| *sent == id) {
+            Some(at) => Some(self.sent.remove(at).1),
+            None => {
+                self.early.push(id);
+                None
+            }
+        }
+    }
+}
+
 /// One attempt through the hub: start a session (or resume `spec.resume`),
 /// send the prompt and hold the turn to its verdict. A stop, the deadline,
 /// or no line for the idle window (the tool idle window while a tool runs)
@@ -166,6 +201,31 @@ pub(crate) fn attempt(
         resume: spec.resume.clone(),
     };
     let hub::HubRun { control, drive } = hub::spawn_turn(request, socket);
+    // A message is sent to the running turn as a steer, and is given once
+    // the hub applies it (harness.md section 2).
+    let steers: Arc<Mutex<Steers>> = Arc::default();
+    {
+        let (control, steers, inbox) = (
+            control.clone(),
+            Arc::clone(&steers),
+            Arc::clone(&handle.inbox),
+        );
+        handle.inbox.attach(Box::new(move |text| {
+            let id = control
+                .steer(text)
+                .ok_or_else(|| std::io::Error::other("no turn to steer"))?;
+            // The hub can report the steer applied before its id is known
+            // here: that report was kept, and is the answer now.
+            let applied = steers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .sent(id, text);
+            if applied {
+                inbox.given(text);
+            }
+            Ok(())
+        }));
+    }
     // What the driver thread saw: when a line last arrived, whether a tool
     // is running, and the session id once shown.
     let seen = Arc::new(Mutex::new(Seen {
@@ -180,10 +240,21 @@ pub(crate) fn attempt(
     let mut shown: Option<String> = None;
     let result = std::thread::scope(|scope| {
         let (seen_d, done_d) = (Arc::clone(&seen), Arc::clone(&done));
+        let (inbox, steers) = (Arc::clone(&handle.inbox), Arc::clone(&steers));
         let driver = scope.spawn(move || {
             let on_hub = move |event: HubEvent| {
+                if let HubEvent::Steered(id) = event {
+                    seen_d.lock().unwrap_or_else(|e| e.into_inner()).last = clock.now();
+                    // No lock is held across `given`: it takes the inbox's.
+                    let text = steers.lock().unwrap_or_else(|e| e.into_inner()).applied(id);
+                    if let Some(text) = text {
+                        inbox.given(&text);
+                    }
+                    return;
+                }
                 let mut s = seen_d.lock().unwrap_or_else(|e| e.into_inner());
                 match event {
+                    HubEvent::Steered(_) => {}
                     HubEvent::Activity | HubEvent::Stderr => s.last = clock.now(),
                     HubEvent::Progress(p) => {
                         s.last = clock.now();
@@ -1133,5 +1204,18 @@ mod tests {
     fn model_reference_strips_only_the_fiber_prefix() {
         assert_eq!(model_reference("fiber/p/m"), "p/m");
         assert_eq!(model_reference("p/m"), "p/m");
+    }
+
+    /// A fast hub reports a steer applied before the sender has its id: the
+    /// report is kept and answers the steer when its id arrives, so the
+    /// message is not held and given again.
+    #[test]
+    fn a_steer_applied_before_its_id_is_known_is_still_its_answer() {
+        let mut steers = Steers::default();
+        assert_eq!(steers.applied("c-1".to_string()), None);
+        assert!(steers.sent("c-1".to_string(), "note"));
+        assert!(!steers.sent("c-2".to_string(), "later"));
+        assert_eq!(steers.applied("c-2".to_string()).as_deref(), Some("later"));
+        assert_eq!(steers.applied("c-2".to_string()), None);
     }
 }

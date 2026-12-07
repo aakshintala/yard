@@ -780,6 +780,12 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// The time zone, an IANA name such as `Europe/Berlin`, that the times
+    /// on a card from `yardd` are written in (console-api.md Amendment 14).
+    /// Absent, the time zone of the host `yardd` runs on. `yardd` refuses to
+    /// start on a name the system's zone database does not hold.
+    #[serde(default)]
+    pub time_zone: Option<String>,
     /// The app identifiers `GET /.well-known/apple-app-site-association`
     /// lists under `webcredentials`, so a device lets the Yard app use the
     /// console's passkey (app.md, Sign-in). Empty, that path is 404.
@@ -1575,9 +1581,21 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Optional: whether a running job on this host is given messages
+    /// (`docs/design/harness.md` section 2, "The path"). False answers each
+    /// `ended`, so a decision or a note reaches the next brief instead.
+    /// Default true.
+    #[serde(default = "yes")]
+    pub send_mid_run: bool,
 }
 
 impl Host {
+    /// `host`'s `send_mid_run`; true for a host the config does not list,
+    /// such as the review worker's.
+    pub fn sends_mid_run(config: &Config, host: &str) -> bool {
+        config.hosts.get(host).is_none_or(|h| h.send_mid_run)
+    }
+
     /// The guards yardd keeps for this host when it runs in process.
     pub fn guards(&self) -> crate::gauges::Guards {
         crate::gauges::Guards {
@@ -2787,6 +2805,7 @@ mod tests {
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                send_mid_run: true,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -3937,6 +3956,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn the_owners_time_zone_is_a_name_or_absent() {
+        let text = testing::text("yard.db");
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        let zone = |line: &str| {
+            Config::parse(&console(line), Path::new(""))
+                .unwrap()
+                .console
+                .unwrap()
+                .time_zone
+        };
+        assert_eq!(zone(""), None);
+        assert_eq!(
+            zone("time_zone = \"Europe/Berlin\"\n").as_deref(),
+            Some("Europe/Berlin")
+        );
     }
 
     #[test]

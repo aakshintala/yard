@@ -590,6 +590,7 @@ impl Listener {
                     lane_token: crate::ports::job_runner::remote::no_lane_token(),
                     policy,
                     review: None,
+                    send_mid_run: crate::config::Host::sends_mid_run(&config, &host),
                 };
                 reserve_unfinished(&store, &config, &host, &shared, &jobs, Some(&listed))
             };
