@@ -2611,7 +2611,7 @@ mod tests {
         fn a_role_whose_activations_failed_twice_and_were_not_restarted_is_not_there() {
             let h = harness("[alerts]\nhost = \"flywheel\"\n");
             h.store.waiter_opened("switchyard", None).unwrap();
-            h.post("surveyor", ROLE, PostKind::Note, None);
+            let root = h.post("surveyor", ROLE, PostKind::Note, None);
             h.tick();
             h.tick();
             assert!(h.tick().is_empty());
@@ -2626,11 +2626,17 @@ mod tests {
                 "{}",
                 card.body
             );
-            // Once its role closes the failed alert it can start again.
+            // Closing the failed alert is not a restart: the owner still has it.
             h.store
                 .close_topic(failed.id, "switchyard", Some("Fixed the charter"))
                 .unwrap();
-            let alert = raise(&h, AlertKind::Host, "host other", None);
+            let card = raise(&h, AlertKind::Host, "host other", None);
+            assert_eq!(card.addressee, "owner");
+            // Once the activation starts again on the subject, it can start.
+            h.post("owner", "", PostKind::Reply, Some(root));
+            h.jobs.hold(true);
+            assert_eq!(h.tick().len(), 1);
+            let alert = raise(&h, AlertKind::Host, "host third", None);
             assert_eq!(alert.addressee, ROLE);
         }
 

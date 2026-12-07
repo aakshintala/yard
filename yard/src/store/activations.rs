@@ -1018,7 +1018,13 @@ impl Store {
         let row = self.activation(id)?;
         // A start on the subject a failed-activation alert is about ends it.
         let back = format!("{} started again on this", super::cards::cap(&row.role));
-        self.end_alerts(&failed_key(&row.role, row.subject()?), &back)?;
+        let key = failed_key(&row.role, row.subject()?);
+        self.end_alerts(&key, &back)?;
+        // The activation is restarted: an alert its role closed no longer blocks it.
+        self.conn.execute(
+            "UPDATE role_alerts SET closed_by = NULL WHERE key = ?1",
+            [key],
+        )?;
         tx.commit()?;
         Ok(row)
     }

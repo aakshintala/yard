@@ -228,7 +228,8 @@ impl Store {
     /// Whether an activation of `role` can start now on a post from
     /// `yardd`: the job runner is there ([`Store::set_runner_up`]), it has
     /// activations on and a `max_tokens_per_day` it is under, and none of
-    /// its activations ended badly twice and was left unrestarted. A role
+    /// its activations ended badly twice and was left unrestarted (a role
+    /// closing the failed alert is not a restart). A role
     /// with no cap may not be started by `yardd`.
     pub fn can_start(&self, role: &str) -> Result<bool, StoreError> {
         if !self.runner_up.get() {
@@ -237,7 +238,8 @@ impl Store {
         let prefix = super::activations::failed_prefix(role);
         let failed: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM role_alerts
-               WHERE kind = ?1 AND ended_at IS NULL AND substr(key, 1, length(?2)) = ?2)",
+               WHERE kind = ?1 AND (ended_at IS NULL OR closed_by IS NOT NULL)
+                 AND substr(key, 1, length(?2)) = ?2)",
             params![AlertKind::ActivationFailed.word(), prefix],
             |row| row.get(0),
         )?;
@@ -537,8 +539,8 @@ impl Store {
             return Ok(());
         }
         self.conn.execute(
-            "UPDATE role_alerts SET ended_at = ?2 WHERE id = ?1",
-            params![alert.id, self.now().0],
+            "UPDATE role_alerts SET ended_at = ?2, closed_by = ?3 WHERE id = ?1",
+            params![alert.id, self.now().0, by],
         )?;
         if let Some(card) = alert.owner {
             let line = text
