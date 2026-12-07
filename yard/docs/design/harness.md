@@ -354,7 +354,7 @@ A deployment whose review lists name the harness of H3 has no H2: one harness is
 
 - [ ] `yard job run` and `yard job wait` from an activation; kind `helper`, `parent` set; the environment of section 1; refused for a harness with `carries_env = false`, for a lane's token and outside an activation.
 - [ ] `delegated_jobs` and `delegated_tokens` are sums over helper rows; ending the activation cancels them.
-- [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built to this ticket and not to `DELEGATE_TAG`.
+- [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built first on `DELEGATE_TAG` (D-196-4), and this ticket moves its jobs to helper jobs and retires the tag.
 
 ### H10. The last of `delegate` in yard (after every harness in a configured list is `builtin`)
 
