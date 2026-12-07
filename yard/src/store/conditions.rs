@@ -71,6 +71,15 @@ fn minutes(since: i64, now: i64) -> i64 {
 }
 
 /// The alert for condition `name`, open `minutes` with `tickets` waiting.
+/// Whether quota reason `why` says `provider` is out: as
+/// [`crate::store::quota`] writes it, `<provider> depleted`, with or without
+/// ` until <reset>`, whatever the reset.
+fn names_out(why: &str, provider: &str) -> bool {
+    why.strip_prefix(provider)
+        .and_then(|rest| rest.strip_prefix(" depleted"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" until "))
+}
+
 fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) -> String {
     let (kind, what) = name.split_once(':').unwrap_or((name, ""));
     let head = match kind {
@@ -438,8 +447,9 @@ impl Store {
 
     /// Rewrite quota condition `name`'s detail: the union of the reasons of
     /// the tickets that hold it now, each once, with the tickets waiting on
-    /// it (t-352). A reason that names a provider, with its reset, stays
-    /// while the provider is out; one a family rule gives stays while its
+    /// it (t-352). A reason that names a provider stays while the provider
+    /// is out, matched by provider and written with the reset it has now,
+    /// not the one the holder read; one a family rule gives stays while its
     /// holder does. `None` for no reason.
     fn quota_detail(&self, name: &str) -> Result<(), StoreError> {
         let key = self.condition_key(name)?;
@@ -447,11 +457,13 @@ impl Store {
         let mut named: Vec<(String, Vec<TicketId>)> = Vec::new();
         for (id, reasons) in self.quota_reasons(&key)? {
             for why in reasons {
-                let kept =
-                    why.ends_with(" wrote the change") || out.values().any(|out| *out == why);
-                if !kept {
-                    continue;
-                }
+                let why = match why.ends_with(" wrote the change") {
+                    true => why,
+                    false => match out.iter().find(|(provider, _)| names_out(&why, provider)) {
+                        Some((_, now)) => now.clone(),
+                        None => continue,
+                    },
+                };
                 match named.iter_mut().find(|(named, _)| *named == why) {
                     Some((_, waiting)) if waiting.contains(&id) => {}
                     Some((_, waiting)) => waiting.push(id),
@@ -1099,5 +1111,34 @@ mod tests {
                 .unwrap();
             assert_eq!(detail(&store).as_deref(), Some(both.as_str()));
         }
+    }
+
+    /// t-352 review: a provider still out with a new reset keeps its holder
+    /// in the detail, written with the reset it has now; a provider whose
+    /// name begins another's is not taken for it.
+    #[test]
+    fn a_quota_detail_keeps_a_holder_whose_provider_reset_moved() {
+        let (store, _) = store();
+        let small = ticket(&store, "small", &[]).id;
+        let deep = ticket(&store, "deep", &[]).id;
+        store.quota_depleted("p", Timestamp(10_000_000)).unwrap();
+        store.quota_depleted("p-y", Timestamp(20_000_000)).unwrap();
+        let out = store.quota_view().unwrap().out;
+        let name = "quota:build";
+        store
+            .quota_keep(name, &[(small, vec![out["p"].clone()])], |_| true)
+            .unwrap();
+        store.quota_depleted("p", Timestamp(30_000_000)).unwrap();
+        store
+            .quota_keep(name, &[(deep, vec![out["p-y"].clone()])], |_| true)
+            .unwrap();
+
+        let now = store.quota_view().unwrap().out;
+        assert_ne!(now["p"], out["p"]);
+        let detail = store.open_conditions().unwrap()[0].detail.clone();
+        assert_eq!(
+            detail.as_deref(),
+            Some(format!("Out: {} ({small}); {} ({deep}).", now["p"], now["p-y"]).as_str())
+        );
     }
 }
