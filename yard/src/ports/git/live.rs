@@ -161,7 +161,11 @@ impl LiveGit {
         let yard = self.yard.as_deref().map_or("yard".to_string(), quote);
         match (&self.url, &self.credential_config) {
             (None, Some(config)) => {
-                let socket = if self.credential_socket { " --socket" } else { "" };
+                let socket = if self.credential_socket {
+                    " --socket"
+                } else {
+                    ""
+                };
                 format!("!{yard} --config {} credential{socket}", quote(config))
             }
             _ => format!("!{yard} credential"),
