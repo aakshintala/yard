@@ -1967,39 +1967,42 @@ test("a press on a quote line goes to the quoted post when the thread holds it, 
   assert.equal(page.run("state.jump"), null);
 });
 
-test("a quote of a post outside the first page of Direct loads back to it: its thread opens at it, and its row loads", async () => {
+test("a quote in a Direct thread outside the first page loads back to it: it lands on the post, and the thread's row loads", async () => {
   const mk = (id, extra = {}) => ({ ...fixture("direct/coordinator.json").topics[0], id, title: `thread ${id}`, ...extra });
-  // The newest page holds threads 90 and 91; thread 5, with post 7, is a page further back.
+  // The newest page holds threads 90 and 91; thread 5, opened by a link, is a page further back.
   const pageOf = before => before === "90" ? { role: "coordinator", topics: [mk(5), mk(6)], next_before: null }
     : { role: "coordinator", topics: [mk(90), mk(91)], next_before: 90 };
-  const thread = (id, posts) => ({ ...fixture("threads/90.json"), id, posts });
-  const threads = {
-    91: thread(91, [post({ id: 91, kind: "note", sender: "owner", text: "Back to the queue" }),
-      post({ id: 92, sender: "coordinator", headline: "As I said then", text: "As I said then", reply_to: 91, quote: { id: 7, sender: "coordinator", line: "The queue moves on Monday" } })]),
-    7: thread(5, [post({ id: 5, kind: "note", sender: "owner", text: "When does the queue move?" }),
-      post({ id: 7, sender: "coordinator", headline: "The queue moves on Monday", text: "The queue moves on Monday", reply_to: 5 })]),
-  };
+  // Post 9 quotes post 7 of its own thread, as `yard post --quote` stores it.
+  const five = { ...fixture("threads/90.json"), id: 5, posts: [
+    post({ id: 5, kind: "note", sender: "owner", text: "When does the queue move?" }),
+    post({ id: 7, sender: "coordinator", headline: "The queue moves on Monday", text: "The queue moves on Monday", reply_to: 5 }),
+    post({ id: 8, sender: "owner", text: "And the box?", reply_to: 5 }),
+    post({ id: 9, sender: "coordinator", headline: "As I said, Monday", text: "As I said, Monday", reply_to: 8, quote: { id: 7, sender: "coordinator", line: "The queue moves on Monday" } }),
+  ] };
   const fetched = [], base = live([]);
-  const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator/topic/91", fetch: async (u, o) => {
+  const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator/topic/5", fetch: async (u, o) => {
     u = String(u); fetched.push(u.replace("https://yard.example/", ""));
-    const d = /direct\/coordinator(?:\?before=(\d+))?$/.exec(u), t = /api\/topics\/(\d+)$/.exec(u);
+    const d = /direct\/coordinator(?:\?before=(\d+))?$/.exec(u);
     if (d) return { ok: true, status: 200, text: async () => JSON.stringify(pageOf(d[1])) };
-    if (t && threads[t[1]]) return { ok: true, status: 200, text: async () => JSON.stringify(threads[t[1]]) };
+    if (/api\/topics\/5$/.test(u)) return { ok: true, status: 200, text: async () => JSON.stringify(five) };
     return base(u, o);
   } });
   await settle();
-  assert.deepEqual(quoted(page.el("#thread").innerHTML), ["Coordinator: The queue moves on Monday"], "drawn though post 7 is not loaded");
+  assert.deepEqual(quoted(page.el("#thread").innerHTML), ["Coordinator: The queue moves on Monday"]);
+  assert.ok(!page.run("dmTopics(data['direct/coordinator']).some(t => t.id === 5)"), "the row is not loaded yet");
   let scrolled = 0;
   page.el("#post-7").scrollIntoView = () => { scrolled++; };
+  fetched.length = 0;
   await page.click({ dataset: { quote: "7" } });
-  assert.equal(page.ctx.location.hash, "dm/coordinator/topic/7", "the thread that holds post 7 opens");
-  page.go(page.ctx.location.hash);   // the browser's hashchange
   await settle(); await tick(); await settle();
-  assert.ok(fetched.includes("api/topics/7"));
-  assert.equal(scrolled, 1, "and lands on the post");
-  assert.equal(page.run("state.jump"), null);
+  assert.equal(scrolled, 1, "it lands on the post");
+  assert.equal(page.ctx.location.hash, "#dm/coordinator/topic/5", "in the thread already open");
+  assert.ok(!fetched.some(u => /topics\/7/.test(u)), "no thread is fetched for it");
   assert.ok(fetched.includes("api/direct/coordinator?before=90"), "the older page of Direct is loaded");
   assert.ok(page.run("dmTopics(data['direct/coordinator']).some(t => t.id === 5)"), "and the thread's row is among the rows");
+  page.go("#dm/coordinator");
+  await settle();
+  assert.match(page.el("#dm-posts").innerHTML, /data-id="5"/, "Back finds it");
 });
 
 /* ---------- Console 28: the thread and its rows on the phone ---------- */

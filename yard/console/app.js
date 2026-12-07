@@ -660,11 +660,11 @@ function quoteHtml(q) {
 }
 /* Go to post `id`: in the open thread when it is among the posts loaded there; else open the thread that holds it, which
    yardd finds from any of its posts, and land on it once it loads. On Direct, older pages of rows then load back until
-   that thread's row is among them, so Back finds it. */
+   that thread's row is among them, so Back finds it: a thread opened by a link may sit pages back. */
 function jumpTo(id) {
   id = String(id);
   const o = state.open, t = o && o.kind === "topic" ? data[`topics/${o.id}`] : null;
-  if (t && t.posts.some(p => String(p.id) === id)) { landOn(id); return; }
+  if (t && t.posts.some(p => String(p.id) === id)) { landOn(id); loadBackDirect(t); return; }
   state.jump = id;
   navigate(state.view, { kind: "topic", id });
 }
@@ -677,8 +677,9 @@ function landJump(t) {
   if (state.jump == null || !t || !t.posts.some(p => String(p.id) === state.jump)) return;
   landOn(state.jump);
   state.jump = null;
-  if (state.view.startsWith("dm/")) loadBackTo(state.view.slice(3), t.id);
+  loadBackDirect(t);
 }
+const loadBackDirect = t => { if (state.view.startsWith("dm/")) loadBackTo(state.view.slice(3), t.id); };
 async function loadBackTo(role, root) {
   const view = state.view, first = data[listSource()];
   if (!first) return;
