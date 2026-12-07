@@ -796,6 +796,7 @@ impl Dispatcher {
             .map(|(id, _)| *id)
             .collect();
         let mut seen = BTreeSet::new();
+        let mut starting = Vec::new();
         for (id, mut host) in candidates {
             if !seen.insert(id) {
                 continue;
@@ -904,6 +905,13 @@ impl Dispatcher {
                     }
                 }
             }
+            starting.push(id);
+        }
+        // Every pass of the tick is expected at its host's job slots before
+        // any starts, so the first to reach a slot finds the others and
+        // defers to the one ranked above it (worker.md section 6a).
+        self.expect_jobs(&starting)?;
+        for id in starting {
             if self.start(id) {
                 launched.push(id);
             }
@@ -917,6 +925,28 @@ impl Dispatcher {
         }
         state.unplaced = unplaced;
         Ok(launched)
+    }
+
+    /// Note each ticket in `starting`, whose pass is about to start, at the
+    /// job slots of its host and of the review worker, as one that may ask
+    /// for a job slot there.
+    fn expect_jobs(&self, starting: &[TicketId]) -> Result<(), StoreError> {
+        if starting.is_empty() {
+            return Ok(());
+        }
+        let effective = self.store.effective_priorities()?;
+        for id in starting {
+            let Some((ask, rank)) = crate::service::gate::job_ask_in(&self.store, *id, &effective)?
+            else {
+                continue;
+            };
+            let host = self.shared.lock().on_host.get(id).cloned();
+            let review = crate::store::REVIEW_WORKER;
+            for host in host.iter().map(String::as_str).chain([review]) {
+                self.shared.slots(host).expect_job(rank, ask.clone());
+            }
+        }
+        Ok(())
     }
 
     /// `waiting`, the tickets that need a lane to start, in the order lanes
@@ -1127,7 +1157,13 @@ pub fn job_caps(
         .get(host)
         .map(|connection| connection.capacity());
     let Some(configured) = config.hosts.get(host) else {
-        let ceiling = heard.flatten().and_then(|capacity| capacity.jobs);
+        // Connected and silent so far: its cap is not known, and holds at
+        // zero until its `capacity` says (as apply_review_job_cap).
+        let ceiling = match heard {
+            Some(None) => Some(0),
+            Some(Some(capacity)) => capacity.jobs,
+            None => None,
+        };
         return Ok(JobCaps {
             asked: None,
             ceiling,
@@ -1167,15 +1203,21 @@ pub fn apply_caps(
     Ok(caps)
 }
 
-/// Set the review worker's job slots to its `capacity.jobs`, or to no cap
-/// when it gave none or is not connected (worker.md section 6a).
+/// Set the review worker's job slots to its `capacity.jobs`: no cap when it
+/// gave none, or is not connected. A worker connected that has sent no
+/// `capacity` yet has a cap of zero, as a lane host has no lanes then: its
+/// job cap is not known, and the jobs it holds from before a restart count
+/// against it, so none is admitted until the ceiling is (worker.md section
+/// 6a).
 pub fn apply_review_job_cap(shared: &Shared) {
     let host = crate::store::REVIEW_WORKER;
-    let cap = shared
-        .workers
-        .get(host)
-        .and_then(|connection| connection.capacity())
-        .and_then(|capacity| capacity.jobs);
+    let cap = match shared.workers.get(host) {
+        None => None,
+        Some(connection) => match connection.capacity() {
+            Some(capacity) => capacity.jobs,
+            None => Some(0),
+        },
+    };
     shared.slots(host).set_job_caps(cap, cap);
 }
 
@@ -1941,6 +1983,17 @@ pub fn pass(
         | Err(_) => Some(wait),
         Ok(_) => None,
     };
+    // The pass is over: its ticket no longer waits to ask for a job slot,
+    // unless a job of it asked and found none, which keeps its place for the
+    // retry.
+    let on = shared.lock().on_host.get(&id).cloned();
+    for host in on
+        .iter()
+        .map(String::as_str)
+        .chain([crate::store::REVIEW_WORKER])
+    {
+        shared.slots(host).drop_expected(id);
+    }
     let now = clock.monotonic();
     let mut state = shared.lock();
     if let Some(notice) = no_model_notice(&mut state.no_model, id, &result) {

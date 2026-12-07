@@ -23,26 +23,25 @@ impl Store {
     }
 
     /// Set the job cap a role asked for on `host` (worker.md section 6a).
-    /// A host with no row yet gets one with `caps`, the lane and build caps
-    /// in force, so the row's other caps do not change.
-    pub fn set_job_cap(&self, host: &str, jobs: u32, caps: Caps) -> Result<(), StoreError> {
+    /// It writes only the job cap: a host with no lane or build caps set by
+    /// a role keeps its configured ones.
+    pub fn set_job_cap(&self, host: &str, jobs: u32) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO slots (host, lane_cap, build_cap, job_cap) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (host) DO UPDATE SET job_cap = ?4",
-            params![host, caps.lanes, caps.builds, jobs],
+            "INSERT INTO job_caps (host, jobs) VALUES (?1, ?2)
+             ON CONFLICT (host) DO UPDATE SET jobs = ?2",
+            params![host, jobs],
         )?;
         Ok(())
     }
 
     /// The job cap a role set on `host`, or `None` when none was.
     pub fn job_cap(&self, host: &str) -> Result<Option<u32>, StoreError> {
-        let cap = self
+        Ok(self
             .conn
-            .query_row("SELECT job_cap FROM slots WHERE host = ?1", [host], |row| {
-                row.get::<_, Option<u32>>(0)
+            .query_row("SELECT jobs FROM job_caps WHERE host = ?1", [host], |row| {
+                row.get(0)
             })
-            .optional()?;
-        Ok(cap.flatten())
+            .optional()?)
     }
 
     /// A host's caps, or `None` when none were set.
@@ -119,9 +118,10 @@ mod tests {
             builds: 2,
         };
         assert_eq!(store.job_cap("test-host").unwrap(), None);
-        store.set_job_cap("test-host", 2, caps).unwrap();
+        store.set_job_cap("test-host", 2).unwrap();
         assert_eq!(store.job_cap("test-host").unwrap(), Some(2));
-        assert_eq!(store.caps("test-host").unwrap(), Some(caps));
+        // Setting the job cap sets no lane or build cap.
+        assert_eq!(store.caps("test-host").unwrap(), None);
         // Setting the lanes keeps the job cap; setting the job cap keeps the
         // lanes.
         let raised = Caps {
@@ -129,7 +129,8 @@ mod tests {
             builds: 2,
         };
         store.set_caps("test-host", raised).unwrap();
-        store.set_job_cap("test-host", 3, caps).unwrap();
+        assert_eq!(store.job_cap("test-host").unwrap(), Some(2));
+        store.set_job_cap("test-host", 3).unwrap();
         assert_eq!(store.job_cap("test-host").unwrap(), Some(3));
         assert_eq!(store.caps("test-host").unwrap(), Some(raised));
         // A host with lanes set and no job cap has none.

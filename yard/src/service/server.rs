@@ -550,10 +550,15 @@ impl Server {
                     lanes: lanes.unwrap_or(set.lanes),
                     builds: builds.unwrap_or(set.builds),
                 };
+                // Only what the role set is stored: `--jobs` alone leaves the
+                // host's configured lanes and builds as they are, so a later
+                // change to them in the config still takes effect.
                 store.joined(|| {
-                    store.set_caps(on, asked)?;
+                    if lanes.is_some() || builds.is_some() {
+                        store.set_caps(on, asked)?;
+                    }
                     match jobs {
-                        Some(jobs) => store.set_job_cap(on, *jobs, asked),
+                        Some(jobs) => store.set_job_cap(on, *jobs),
                         None => Ok(()),
                     }
                 })?;

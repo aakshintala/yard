@@ -328,6 +328,10 @@ impl Listener {
                     if capacity && !review {
                         self.apply_ceiling(&host);
                     }
+                    // The review worker's job cap is known now.
+                    if capacity && review {
+                        crate::dispatcher::apply_review_job_cap(&self.shared);
+                    }
                 }
                 Ok(None) | Err(_) => break,
             }

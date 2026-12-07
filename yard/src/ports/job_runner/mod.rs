@@ -717,6 +717,37 @@ pub trait JobRunner {
             message: format!("job {} cannot be resumed", from.0),
         })
     }
+
+    /// [`JobRunner::start`] for a caller that counted the job's slot on a
+    /// route: `review` is `Some(true)` for the review worker, `Some(false)`
+    /// for the ticket's host. A runner that routes a job by what it reads as
+    /// it launches (review trust) reads it once and refuses the launch when
+    /// it reads the other route (`remote::REROUTED`), so a slot is never
+    /// counted on a host the job does not run on. A runner that does not
+    /// route ignores it.
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        let _ = review;
+        self.start(key, spec)
+    }
+
+    /// [`JobRunner::resume`] for a caller that counted the job's slot on a
+    /// route, as for [`JobRunner::start_routed`].
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        let _ = review;
+        self.resume(key, from, spec, prompt)
+    }
 }
 
 #[cfg(test)]

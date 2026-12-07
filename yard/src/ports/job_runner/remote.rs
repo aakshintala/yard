@@ -507,6 +507,10 @@ pub fn reviews(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
+/// The message of the refusal a [`ReviewRouter`] gives a launch whose caller
+/// counted its slot on a route other than the one trust reads now.
+pub const REROUTED: &str = "review trust changed while the job's slot was taken, so the job waits to be counted on its host";
+
 /// A pass's jobs: review, behaviour and verify jobs go to the review worker
 /// once review trust is on, every other job to the ticket's host.
 ///
@@ -541,13 +545,27 @@ impl ReviewRouter<'_> {
     /// cleared again when the launch does not go out (the worker down, or a
     /// send error), unless an earlier launch had set it. Read once, so the
     /// marking and the route agree whatever `trust-on` does meanwhile.
+    ///
+    /// `expect` is the route the caller counted the job's slot on (`Some(true)`
+    /// the review worker). Trust is read here once; when it reads the other
+    /// route the launch is refused with [`REROUTED`] and nothing is sent, so
+    /// the caller's slot is never on a host the job does not run on.
     fn launch(
         &self,
         key: &str,
         kind: JobKind,
+        expect: Option<bool>,
         send: impl FnOnce(&dyn JobRunner) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
-        if !reviews(kind) || !self.trusted() {
+        let review = reviews(kind) && self.trusted();
+        if expect.is_some_and(|expected| expected != review) {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: Duration::ZERO,
+                message: REROUTED.to_string(),
+            });
+        }
+        if !review {
             return send(self.lanes);
         }
         let marking = |error: StoreError| {
@@ -595,7 +613,16 @@ impl JobRunner for ReviewRouter<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, |runner| runner.start(key, spec))
+        self.launch(key, spec.kind, None, |runner| runner.start(key, spec))
+    }
+
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, review, |runner| runner.start(key, spec))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -637,7 +664,20 @@ impl JobRunner for ReviewRouter<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, |runner| {
+        self.launch(key, spec.kind, None, |runner| {
+            runner.resume(key, from, spec, prompt)
+        })
+    }
+
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, review, |runner| {
             runner.resume(key, from, spec, prompt)
         })
     }

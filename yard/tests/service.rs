@@ -8526,6 +8526,22 @@ fn yard_caps_sets_the_job_cap_under_the_hosts_ceiling() {
     assert!(world.started_a_job(b));
 }
 
+/// `yard caps --jobs` on a host with no caps row stores the job cap and
+/// nothing else: the host's lanes and builds stay its config's, so a config
+/// raised later is not held down by a value the role never set.
+#[test]
+fn yard_caps_jobs_alone_stores_no_lane_or_build_cap() {
+    let world = job_world("caps-jobs-only", 3, None);
+    assert_eq!(world.store.caps("lane-host").unwrap(), None);
+    world.ask(&["caps", "--host", "lane-host", "--jobs", "2"]);
+    assert_eq!(world.store.job_cap("lane-host").unwrap(), Some(2));
+    assert_eq!(world.store.caps("lane-host").unwrap(), None);
+    // Setting the lanes stores them, and keeps the job cap.
+    world.ask(&["caps", "--host", "lane-host", "--lanes", "2"]);
+    assert_eq!(world.store.job_cap("lane-host").unwrap(), Some(2));
+    assert_eq!(world.store.caps("lane-host").unwrap().unwrap().lanes, 2);
+}
+
 /// worker.md section 6a: the job cap falls back for each source not given.
 #[test]
 fn the_job_cap_falls_back_for_each_unset_source() {
@@ -8685,6 +8701,101 @@ fn the_job_cap_falls_back_for_each_unset_source() {
     let hosts = status.value["hosts"].as_array().unwrap();
     let entry = hosts.iter().find(|host| host["name"] == review).unwrap();
     assert_eq!(entry["job_slots"], json!({"in_use": 0, "cap": 2}));
+}
+
+/// worker.md section 6a: after a restart no job has been refused yet, and
+/// the dispatcher tries the held tickets in ticket-id order. A free job slot
+/// still goes to the urgent ticket, though the older normal one is tried
+/// first and its pass reaches the gate before the urgent one's.
+#[test]
+fn after_a_restart_a_free_job_slot_goes_to_the_urgent_ticket_whose_pass_comes_second() {
+    let mut world = job_world("restart-order", 2, Some(1));
+    world.pending_ci();
+    let [older, urgent] = ["older", "urgent"].map(|title| world.ticket(title, TicketKind::Task));
+    set_priority(&world, urgent, "urgent", Some("a user is down"));
+    for ticket in [older, urgent] {
+        world
+            .store
+            .claim(ticket, "run@lane-host", Duration::from_secs(3600))
+            .unwrap();
+    }
+    assert_eq!(world.tick(), [older, urgent]);
+    assert!(!world.started_a_job(older), "the slot is the urgent one's");
+    assert!(world.started_a_job(urgent));
+}
+
+/// worker.md section 6a: a review worker connected that has sent no
+/// `capacity` yet has a job cap of zero, not none: after a restart the job it
+/// still runs holds a slot, and no second job is admitted over the cap its
+/// `capacity.jobs` then gives. With `capacity` sent and `jobs` unset it has
+/// none.
+#[test]
+fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::service::gate::{JobAsk, Rank};
+    use yard::worker::protocol::Message;
+    let world = World::new("review-no-capacity");
+    let review = "worker:review";
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let (stream, _) = tcp.accept().unwrap();
+    let connection = Arc::new(Connection::new(review, stream));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let ask = |ticket| JobAsk {
+        ticket: Some(TicketId(ticket)),
+        repo: "example/repo".to_string(),
+        fix: false,
+    };
+    let rank = |ticket| Rank {
+        level: yard::types::Priority::Normal,
+        not_fix: true,
+        fixes_main_at: None,
+        urgent_at: None,
+        unclaimed: false,
+        claimed_at: None,
+        ticket: TicketId(ticket),
+    };
+    let take = |ticket: i64, key: &str| {
+        world.shared.slots(review).take_job(
+            key,
+            &ask(ticket),
+            rank(ticket),
+            Duration::from_secs(90),
+            &Default::default(),
+        )
+    };
+    // The job from before the restart holds a slot.
+    world.shared.slots(review).reserve_job("old", None, ask(1));
+    yard::dispatcher::apply_review_job_cap(&world.shared);
+    let caps =
+        yard::dispatcher::job_caps(&world.store, world.config(), &world.shared, review, 0).unwrap();
+    assert_eq!(caps.cap, Some(0));
+    assert!(take(2, "new").is_err(), "no job over an unknown cap");
+    // Its capacity gives two: one more job fits, and no more.
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: Some(2),
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+    });
+    yard::dispatcher::apply_review_job_cap(&world.shared);
+    assert!(take(2, "new").is_ok());
+    assert!(take(3, "third").is_err());
+    // With `capacity` sent and no `jobs`, there is no cap.
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+    });
+    yard::dispatcher::apply_review_job_cap(&world.shared);
+    assert!(take(3, "third").is_ok());
 }
 
 /// worker.md section 6a: after a restart the model jobs running count

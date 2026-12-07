@@ -6883,7 +6883,38 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
     assert_eq!(lanes.started().len(), 1);
     assert_eq!(router.recorded_by(JobKind::Review), None);
 
+    // A launch whose slot the caller counted on the review worker, with trust
+    // off: refused as another route, and nothing starts. One counted on the
+    // ticket's host goes through.
+    let counted = store.new_job(run, id, JobKind::Review).unwrap();
+    let refused = router
+        .start_routed(&counted.key, &spec, Some(true))
+        .unwrap_err();
+    assert!(
+        matches!(&refused, PortError::RateLimited { message, .. }
+            if message == crate::ports::job_runner::remote::REROUTED),
+        "{refused}"
+    );
+    assert_eq!(lanes.started().len(), 1);
+    assert!(!store.review_sent(&counted.key).unwrap());
+    router
+        .start_routed(&counted.key, &spec, Some(false))
+        .unwrap();
+    assert_eq!(lanes.started().len(), 2);
+
     store.trust_reviews("admin").unwrap();
+    // With trust on, a launch counted on the ticket's host is refused too,
+    // before the worker is called.
+    let again = store.new_job(run, id, JobKind::Review).unwrap();
+    let refused = router
+        .start_routed(&again.key, &spec, Some(false))
+        .unwrap_err();
+    assert!(
+        matches!(refused, PortError::RateLimited { .. }),
+        "{refused}"
+    );
+    assert!(!store.review_sent(&again.key).unwrap());
+    assert_eq!(lanes.started().len(), 2);
     assert_eq!(
         router.recorded_by(JobKind::Review).as_deref(),
         Some(REVIEW_WORKER)
@@ -6898,7 +6929,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         matches!(&down, PortError::HostDown { host } if host == REVIEW_WORKER),
         "{down}"
     );
-    assert_eq!(lanes.started().len(), 1);
+    assert_eq!(lanes.started().len(), 2);
     // Marked as sent, its key is the review worker's: found there, not on
     // the lane runner.
     store.mark_review_sent(&after.key).unwrap();
