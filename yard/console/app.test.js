@@ -2065,10 +2065,34 @@ test("posts by one writer within five minutes show the mark and name once", asyn
   assert.doesNotMatch(two, /<b>Design<\/b>|class="mark/, "no name");
   assert.match(two, /<div class="who"><span class="sr">Design<\/span> <time>/, "a screen reader still hears who wrote it");
   assert.match(postOf(html, 5), /<time>[^<]+<\/time><span class="tick"/, "a grouped post of the owner's keeps its time and tick");
-  // A run does not cross a day line.
-  const late = new Date(2026, 11, 7, 23, 58).getTime();
+  // Five minutes decides, not the calendar: a run crosses a day line.
+  const late = new Date(2026, 11, 6, 23, 58).getTime();
   const across = page.run(`postsHtml(threadCtx(${JSON.stringify(thread([mkPost(1, "design", late), mkPost(2, "design", late + 4 * MIN)]))}))`);
-  assert.doesNotMatch(across, /class="post cont"/);
+  assert.match(across, /class="post cont" id="post-2"/);
+});
+
+test("a role's long post to the owner is cut at a line end past 2,000 bytes with Show more; short ones are whole", async () => {
+  const page = await liveAt("#needs", []);
+  const t0 = new Date(2026, 11, 7, 10, 0).getTime();
+  const lines = Array.from({ length: 60 }, (_, i) => `line ${i} ` + "x".repeat(40)).join("\n");
+  const t = thread([{ ...mkPost(1, "design", t0), text: lines }, { ...mkPost(2, "design", t0 + 9 * MIN), text: "short" }]);
+  const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
+  const m = postOf(html, 1).match(/<div class="text md">([^]*?)<\/div><details class="longtext"><summary><span class="more">Show more/);
+  assert.ok(m, "cut with Show more");
+  const shown = m[1].replace(/<[^>]+>/g, "").replace(/\n/g, " ");
+  assert.ok(Buffer.byteLength(shown) <= 2000 + 60);
+  assert.match(shown, /line \d+ x{40} ?$/, "ends at a whole line");
+  assert.doesNotMatch(postOf(html, 2), /longtext/);
+});
+
+test("every unanswered question to the owner in an open thread owed to them is edged in yellow", async () => {
+  const page = await at("#needs/topic/10");
+  const t = JSON.parse(JSON.stringify(page.run(`data["topics/10"]`)));
+  const q = t.posts.find(p => p.id === 18), q2 = { ...JSON.parse(JSON.stringify(q)), id: 99, at: q.at + 1000 };
+  t.posts.push(q2);
+  const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
+  assert.match(postOf(html, 18), /question owed/);
+  assert.match(postOf(html, 99), /question owed/);
 });
 
 test("the tick sits beside the time on the owner's posts, grey when stored and blue when picked up by all", async () => {
@@ -2121,4 +2145,10 @@ test("day lines, the header line and the activity line are placed as ruled; an e
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
   assert.match(css, /\n\.event \{[^}]*text-align: center;/);
   assert.match(css, /\n\.day \{[^}]*text-align: center;/);
+});
+
+test("the dark text overrides come after the light rules they override", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const dark = css.lastIndexOf("@media (prefers-color-scheme: dark)"), dk = css.indexOf(".body, .opt .pro, .opt .con { color: var(--ink); }", dark);
+  assert.ok(dk > dark && dark > css.lastIndexOf("\n.opt .pro, .opt .con {") && dark > css.lastIndexOf("\n.body {"));
 });

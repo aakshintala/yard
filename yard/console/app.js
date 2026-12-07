@@ -598,8 +598,9 @@ function questionHtml(p, t, ctx) {
       ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
   // The answer buttons sit in the card, after its last line, and only on the question the owner owes; an answered card shows the answer there.
   const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = q.options.find(o => o.key === chose);
-  const owed = !!open && open.id === p.id;
-  const answer = owed ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
+  const latest = !!open && open.id === p.id;
+  const owed = toOwner && p.answered == null && p.sender !== "owner" && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes("owner");
+  const answer = latest ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
     : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>` : "";
   return `<section class="question${owed ? " owed" : ""}${ans ? " done" : ""}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
@@ -631,11 +632,22 @@ function tickHtml(p) {
   const label = (all ? lines : ["Sent", ...lines]).join("\n");
   return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
 }
+/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more". */
+const TEXT_CUT = 2000, utf8 = s => new TextEncoder().encode(s).length;
+function longText(text, ids) {
+  text = String(text || "");
+  if (utf8(text) <= TEXT_CUT) return mdHtml(text, ids, "text");
+  let n = 0;
+  while (n < text.length && utf8(text.slice(0, n + 1)) <= TEXT_CUT) n++;
+  const nl = text.lastIndexOf("\n", n - 1), cut = nl > 0 && text[n] !== "\n" ? nl : n;
+  const head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\s+/, "");
+  return `${mdHtml(head, ids, "text")}<details class="longtext"><summary><span class="more">Show more</span><span class="less">Show less</span></summary>${mdHtml(rest, ids, "text")}</details>`;
+}
 /* Event lines: small, grey and centred. They are not posts, so they also end a run of one writer's posts. */
 const isLine = p => p.kind === "event" || p.kind === "closed";
 const GROUP_MS = 5 * 60 * 1000;
-/* Whether p continues the run of the post before it: one writer, within five minutes, the same day, nothing between. */
-const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender === p.sender && p.at - prev.at >= 0 && p.at - prev.at <= GROUP_MS && dayKey(p.at) === dayKey(prev.at);
+/* Whether p continues the run of the post before it: one writer, within five minutes, nothing between. */
+const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender === p.sender && p.at - prev.at >= 0 && p.at - prev.at <= GROUP_MS;
 /* Every post, the owner's and a role's alike: the writer's mark, the name ("You" for the owner), the time, the tick on the
    owner's own, then the text at full width, and a question's card under it. A post that continues its writer's run
    shows its time but not the mark and name again. In a thread the owner is not in, a role's post stays headline first
@@ -650,7 +662,8 @@ function postHtml(p, ctx, prev) {
   const who = `<div class="who">${cont ? SR(name) : `<b>${name}</b>`} <time>${when(p.at)}</time>${own ? tickHtml(p) : ""}${tagged ? `<span class="tags">, ${tagged}</span>` : ""}</div>`;
   let text;
   if (p.question) text = "";   // a question's text is its title, which heads its card
-  else if (own || (ctx.thread && Array.isArray(ctx.thread.members) && ctx.thread.members.includes("owner"))) text = mdHtml(p.text, ctx.ids, "text");
+  else if (own) text = mdHtml(p.text, ctx.ids, "text");
+  else if (ctx.thread && Array.isArray(ctx.thread.members) && ctx.thread.members.includes("owner")) text = longText(p.text, ctx.ids);
   else {
     // A post from before the headline column has none: its first line is the headline and the rest is the detail.
     const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();

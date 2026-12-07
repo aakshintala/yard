@@ -12,10 +12,6 @@
     --lamp-soft: #3A3115; --owner: #7FC8A4; --owner-ink: #111613; --tick: #6F8FF0; --red: #EF6B6B;
     color-scheme: dark;
   }
-  .threads, .trow .t { background: var(--ballast); }
-  .t:hover, .work button:hover { background: var(--card); }
-  .md code, .md pre { background: rgba(255, 255, 255, .08); }
-  .body, .opt .pro, .opt .con { color: var(--ink); }
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -357,3 +353,10 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 .btn.danger, .new.danger { color: var(--red); border-color: var(--red); }
 /* Over the columns, not in them: .app is a grid of exactly three. */
 #origin-notice { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 30; margin: 0; max-width: 92%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); }
+/* Dark overrides of rules above, last so they win at equal specificity. */
+@media (prefers-color-scheme: dark) {
+  .threads, .trow .t { background: var(--ballast); }
+  .t:hover, .work button:hover { background: var(--card); }
+  .md code, .md pre { background: rgba(255, 255, 255, .08); }
+  .body, .opt .pro, .opt .con { color: var(--ink); }
+}
