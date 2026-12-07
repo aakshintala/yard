@@ -524,9 +524,12 @@ function live(posts, reply = () => ({ ok: true, text: "done", topic: 99 })) {
     const u = String(url).replace("https://yard.example/", "");
     if (opt && opt.method === "POST") {
       if (/auth\/challenge$/.test(u)) { posts.push([u, JSON.parse(opt.body).path, false]); return { ok: true, status: 200, json: async () => ({ assertion: true, publicKey: { challenge: "c" } }) }; }
-      posts.push([u, JSON.parse(opt.body), !!opt.headers["X-Yard-Assertion"]]);
+      const write = [u, JSON.parse(opt.body), !!opt.headers["X-Yard-Assertion"]];
+      if (/\/seen$/.test(u)) (posts.seen || Object.defineProperty(posts, "seen", { value: [] }).seen).push(write);   // the page's read marks, kept apart from the writes the owner makes
+      else posts.push(write);
       return { ok: true, status: 200, json: async () => reply(u) };
     }
+    if (u === "marks.json") return { ok: true, status: 200, text: async () => fs.readFileSync(path.join(__dirname, "marks.json"), "utf8") };
     try { const text = fs.readFileSync(path.join(__dirname, "fixtures", apiFixture(u.replace(/^api\//, ""))), "utf8"); return { ok: true, status: 200, text: async () => text }; } catch { return down(); }
   };
 }
@@ -552,7 +555,7 @@ test("the fixtures cover every case the screen draws", () => {
   assert.ok(nav.works.some(w => w.kind === "work" && w.open) && nav.works.some(w => w.kind === "stream"), "a piece of work and a stream");
   assert.ok(threads.filter(t => t.sightings_7d != null).length >= 2, "a stream with keyed threads");
   assert.ok(threads.some(t => !t.work && t.members.length > 2), "General");
-  assert.ok(fixture("direct/coordinator.json").posts.length, "a Direct conversation");
+  assert.ok(fixture("direct/coordinator.json").topics.length, "a Direct conversation");
 });
 
 test("Needs you: rows that need the owner first, then yours, then Muted at the foot; a muted thread the owner owes is lifted back", async () => {
@@ -571,15 +574,13 @@ test("Needs you: rows that need the owner first, then yours, then Muted at the f
   assert.equal(page.document.title, "(3) Yard");
 });
 
-test("a muted thread shows no unread mark; opening a thread clears its own", async () => {
+test("a row is unread when yardd says so; opening a thread clears its own", async () => {
   const page = await at("#needs");
-  page.store.set("yard.seen.70", "70"); page.store.set("yard.seen.60", "60");
-  page.run("render()");
+  page.run(`data[listSource()].topics.find(t => t.id === 70).unread = true; render()`);
   const html = page.el("#list").innerHTML;
   assert.match(html, /class="t unread" data-open="topic" data-id="70"/);
   assert.doesNotMatch(html, /unread" data-open="topic" data-id="60"/);
   page.go("needs/topic/70"); await settle();
-  assert.equal(page.store.get("yard.seen.70"), "71");
   page.run("render()");
   assert.doesNotMatch(page.el("#list").innerHTML, /unread" data-open="topic" data-id="70"/);
 });
@@ -1274,13 +1275,111 @@ test("a post with no headline shows its first line and keeps the rest behind the
   assert.doesNotMatch(one, /<details>/);
 });
 
-test("opening an uncached unread thread clears its dot at once; a thread never opened here is unread", async () => {
-  const page = await liveAt("#needs/topic/70", []);
-  assert.doesNotMatch(page.el("#list").innerHTML, /class="t[^"]* unread" data-open="topic" data-id="70"/);
-  assert.equal(page.store.get("yard.seen.70"), "71");
-  const fresh = await liveAt("#needs", []);
-  assert.match(fresh.el("#list").innerHTML, /class="t[^"]* unread" data-open="topic" data-id="1"/);   // thread 1 ends with the coordinator's post
-  assert.doesNotMatch(fresh.el("#list").innerHTML, /class="t[^"]* unread" data-open="topic" data-id="30"/);   // and 30 with the owner's
+test("opening a thread tells yardd the newest post seen, once per post, and again when a post arrives", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/topic/70", posts);
+  const seen = () => posts.seen || [];
+  assert.deepEqual(seen(), [["api/topics/70/seen", { post: 71 }, false]]);
+  await page.run("refresh()"); await settle();
+  assert.equal(seen().length, 1);
+  page.run(`data["topics/70"].last_id = 72; markSeen()`); await settle();
+  assert.deepEqual(seen().pop(), ["api/topics/70/seen", { post: 72 }, false]);
+  assert.equal(page.store.get("yard.seen.70") ?? null, null);   // nothing is kept in the browser
+});
+
+test("a seen write refused with sign_in signs in and goes again; the row keeps its unread mark until yardd takes it", async () => {
+  const calls = [];
+  let session = false;
+  const base = live([]);
+  const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
+  const page = boot({ fixtures: false, wide: true, hash: "#needs/topic/70", fetch: async (u, o) => {
+    const path = String(u).replace("https://yard.example/", "");
+    if (o && o.method === "POST") {
+      calls.push(path);
+      if (path === "auth/login/options") return reply(200, { publicKey: { challenge: "login" } });
+      if (path === "auth/login") { session = true; return reply(200, { ok: true }); }
+      return session ? reply(200, { ok: true }) : reply(401, { error: "sign_in" });
+    }
+    return base(u, o);
+  } });
+  await settle();
+  assert.deepEqual(calls, ["api/topics/70/seen", "auth/login/options", "auth/login", "api/topics/70/seen"]);
+  assert.equal(page.run("seenOk[70]"), 71);
+  // A refused sign-in is not asked again on every poll, and the row stays unread.
+  const refused = boot({ fixtures: false, wide: true, hash: "#needs/topic/70", get: async () => { throw new Error("cancelled"); }, fetch: async (u, o) =>
+    o && o.method === "POST" ? (/seen$/.test(u) ? reply(401, { error: "sign_in" }) : /auth\/login\/options$/.test(u) ? reply(200, { publicKey: {} }) : reply(500, {})) : base(u, o) });
+  await settle();
+  refused.run(`data[listSource()].topics.find(t => t.id === 70).unread = true`);
+  assert.equal(refused.run(`unread(data[listSource()].topics.find(t => t.id === 70))`), true);
+  const asked = refused.run("told[70]");
+  await refused.run("refresh()"); await settle();
+  assert.equal(refused.run("told[70]"), asked);
+});
+
+test("marks: a role is drawn with the glyph and colour nav gives it, the owner and yardd with their fixed glyphs", async () => {
+  const page = await liveAt("#needs", []);
+  const file = JSON.parse(fs.readFileSync(path.join(__dirname, "marks.json"), "utf8"));
+  const surveyor = page.run(`mark("surveyor")`), want = file.colours.find(c => c.name === "green").light;
+  assert.match(surveyor, new RegExp(`style="--role:${want}"`));
+  assert.ok(surveyor.includes(`d="${file.glyphs.find(g => g.name === "key").path}"`), "the key glyph");
+  assert.doesNotMatch(surveyor, />S</);
+  const owner = page.run(`mark("owner")`), yard = page.run(`mark("yardd")`);
+  assert.ok(owner.includes(file.fixed.find(g => g.name === "owner").path) && owner.includes(" fixed"));
+  assert.ok(yard.includes(file.fixed.find(g => g.name === "yard").path) && yard.includes(" fixed"));
+  // Setting a role's mark changes what is drawn.
+  page.run(`data.nav.roles.surveyor.mark = { glyph: "star", colour: "violet" }`);
+  const picked = page.run(`mark("surveyor")`);
+  assert.ok(picked.includes(file.glyphs.find(g => g.name === "star").path));
+  assert.match(picked, new RegExp(`--role:${file.colours.find(c => c.name === "violet").light}`));
+  // A role named yard is a role: it has its own mark, not yardd's glyph.
+  page.run(`data.nav.roles.yard = { mark: { glyph: "star", colour: "teal" } }`);
+  const yardRole = page.run(`mark("yard")`);
+  assert.ok(yardRole.includes(file.glyphs.find(g => g.name === "star").path) && !yardRole.includes(" fixed"));
+  assert.match(yardRole, new RegExp(`--role:${file.colours.find(c => c.name === "teal").light}`));
+  // The Direct list's dot carries the colour too.
+  assert.match(page.el("#nav").innerHTML, /<i class="dot" data-role="coordinator" style="--role:#[0-9a-f]{6}"/i);
+});
+
+test("Direct: a thread that starts after Show older does not drop the one that leaves the newest page", async () => {
+  const mk = id => ({ ...fixture("direct/coordinator.json").topics[0], id, title: `thread ${id}` });
+  let ids = Array.from({ length: 30 }, (_, i) => i + 1);   // thread ids; pages of 20 by the smallest id, as yardd pages them
+  const pageOf = before => {
+    const all = ids.filter(i => !before || i < Number(before)).sort((a, b) => b - a), pg = all.slice(0, 20).reverse();
+    return { role: "coordinator", topics: pg.map(mk), next_before: all.length > 20 ? pg[0] : null };
+  };
+  const base = live([]);
+  const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) => {
+    const m = /direct\/coordinator(?:\?before=(\d+))?$/.exec(u);
+    return m ? { ok: true, status: 200, text: async () => JSON.stringify(pageOf(m[1])) } : base(u, o);
+  } });
+  await settle();
+  const first = page.run(`data["direct/coordinator"].next_before`);
+  await page.click({ dataset: { dmOlder: String(first) } });
+  const shownIds = () => new Set(page.run(`dmTopics(data["direct/coordinator"]).concat(data["direct/coordinator"].topics).map(t => t.id)`));
+  assert.equal(shownIds().size, 30);
+  ids = [...ids, 31];   // a thread starts: the newest page now begins one higher
+  await page.run("refresh()"); await settle();
+  assert.deepEqual([...shownIds()].sort((a, b) => a - b), ids);
+});
+
+test("Direct: an older thread read or replied to elsewhere is refreshed by the next poll, with no new thread", async () => {
+  const mk = (id, extra = {}) => ({ ...fixture("direct/coordinator.json").topics[0], id, title: `thread ${id}`, unread: false, ...extra });
+  let unreadOlder = true;
+  const pageOf = before => before
+    ? { role: "coordinator", topics: [mk(5, { unread: unreadOlder }), mk(6)], next_before: null }
+    : { role: "coordinator", topics: [mk(90), mk(91)], next_before: 7 };
+  const base = live([]);
+  const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) => {
+    const m = /direct\/coordinator(?:\?before=(\d+))?$/.exec(u);
+    return m ? { ok: true, status: 200, text: async () => JSON.stringify(pageOf(m[1])) } : base(u, o);
+  } });
+  await settle();
+  await page.click({ dataset: { dmOlder: "7" } });
+  assert.match(page.el("#dm-posts").innerHTML, /class="t unread"[^>]*data-id="5"/);
+  unreadOlder = false;   // read on another device: the newest page's cursor does not move
+  await page.run("refresh()"); await settle();
+  assert.doesNotMatch(page.el("#dm-posts").innerHTML, /class="t unread"[^>]*data-id="5"/);
+  assert.match(page.el("#dm-posts").innerHTML, /data-id="5"/);
 });
 
 test("a question not put to the owner is not an owner card, and is labelled with who it was put to", async () => {
@@ -1293,31 +1392,28 @@ test("a question not put to the owner is not an owner card, and is labelled with
   assert.match(html, /class="question quiet"/);
 });
 
-test("Direct quotes the selected post and sends the reply into that post's thread", async () => {
+test("Direct lists the threads with the role as rows, and writing there starts a thread with it", async () => {
   const posts = [];
   const page = await liveAt("#dm/coordinator", posts);
-  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], posts: [{ id: 80, at: 1, sender: "coordinator", kind: "reply", text: "older thread", headline: "Older thread headline", tags: [], cc: [], reply_to: null, topic: 79, state: "open" }].concat(data["direct/coordinator"].posts) }`);
-  await page.click({ dataset: { sel: "80" } });
-  assert.match(page.el(".ctop").innerHTML, /Replying to Coordinator: Older thread headline/);
-  assert.match(page.el(".ctop").innerHTML, /data-unsel/);
+  assert.match(page.el("#dm-posts").innerHTML, /data-open="topic" data-id="90"/);
   box(page, "dm.coordinator", "hello");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
-  assert.deepEqual(posts.pop(), ["api/topics/79/reply", { text: "hello", reply_to: 80, tags: [], cc: [] }, false]);
+  assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: null, to: "coordinator", tags: [], cc: [], continues: null }, false]);
 });
 
-test("a Direct poll redraws the posts and leaves the composer alone", async () => {
+test("a Direct poll redraws the rows and leaves the composer alone", async () => {
   const page = await liveAt("#dm/coordinator", []);
   const writes = countWrites(page.el("#thread"));
-  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], posts: data["direct/coordinator"].posts.concat([{ id: 99, at: 1, sender: "coordinator", kind: "reply", text: "newest", headline: "Newest", tags: [], cc: [], reply_to: null, topic: 90, state: "open" }]) }; renderPane()`);
+  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.concat([{ ...data["direct/coordinator"].topics[0], id: 99, title: "Newest" }]) }; renderPane()`);
   assert.equal(writes(), 0);
   assert.match(page.el("#dm-posts").innerHTML, /Newest/);
 });
 
 test("Direct shows Show older when a page has next_before, and prepends what it fetches", async () => {
-  const base = live([]), old = { id: 40, at: 1, sender: "owner", kind: "note", text: "from long ago", headline: null, tags: [], cc: [], reply_to: null, topic: 39, state: "closed" };
+  const base = live([]), old = { ...fixture("direct/coordinator.json").topics[0], id: 40, title: "from long ago", state: "closed" };
   const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
   const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) =>
-    /direct\/coordinator\?before=90$/.test(u) ? reply({ role: "coordinator", posts: [old], next_before: null })
+    /direct\/coordinator\?before=90$/.test(u) ? reply({ role: "coordinator", topics: [old], next_before: null })
       : /direct\/coordinator$/.test(u) ? reply({ ...fixture("direct/coordinator.json"), next_before: 90 }) : base(u, o) });
   await settle();
   assert.match(page.el("#thread").innerHTML, /data-dm-older="90"/);
@@ -1646,20 +1742,6 @@ test("a role's thread reply shows no quote line, the owner's Reply does, whereve
   assert.deepEqual(quoted(html(66)), ['<div class="quote">You: Root note</div>']);
   assert.deepEqual(quoted(html(67)), ['<div class="quote">You: Mine</div>']);
   assert.deepEqual(quoted(html(68)), ['<div class="quote">Design: Second</div>']);
-});
-
-test("in Direct a role's reply shows no quote line, the owner's Reply does", async () => {
-  const page = await liveAt("#dm/coordinator", []);
-  const dm = (o) => post({ topic: 70, state: "open", sender: "coordinator", ...o });
-  const posts = [
-    dm({ id: 70, kind: "note", sender: "owner", text: "Root" }),
-    dm({ id: 71, headline: "Above", text: "Above", reply_to: 70 }),                  // role, its root
-    dm({ id: 72, sender: "owner", text: "Mine", reply_to: 70 }),                     // owner, the root
-    dm({ id: 73, headline: "Later", text: "Later", reply_to: 71 }),                  // role, earlier
-    dm({ id: 74, sender: "owner", text: "Mine too", reply_to: 73 }),                 // owner, directly above
-  ];
-  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], posts: ${JSON.stringify(posts)} }; renderPane()`);
-  assert.deepEqual(quoted(page.el("#dm-posts").innerHTML), ['<div class="quote">You: Root</div>', '<div class="quote">Coordinator: Later</div>']);
 });
 
 /* ---------- Console 28: the thread and its rows on the phone ---------- */

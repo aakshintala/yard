@@ -67,6 +67,9 @@ pub struct Config {
     /// The repo's measure of a merge resolution: past it the reviews run
     /// again in full.
     pub merge: MergeMeasure,
+    /// The limit messages a failed job is matched against, and how long a
+    /// provider that refused one stays out.
+    pub quota: crate::config::Quota,
     /// How many days a passed check's receipt answers a check of the same
     /// tree on this host; 0 uses none (pipeline.md section 5).
     pub receipt_days: u32,
@@ -112,6 +115,11 @@ pub enum ConductorError {
     },
     #[error("the pass panicked: {0}")]
     Panicked(String),
+    #[error("the output of a failed job at {path} cannot be read: {source}")]
+    JobOutput {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("the report at {path} cannot be read: {source}")]
     Report {
         path: String,
@@ -555,6 +563,7 @@ impl Conductor<'_> {
             self.store
                 .condition_hold(&format!("main:{repo}"), ticket.id)?;
         }
+        self.track_quota(ticket.id, outcome)?;
         match outcome {
             Outcome::Wait {
                 on: Wait::RateLimited(_),
@@ -707,6 +716,39 @@ impl Conductor<'_> {
             }
             _ => {
                 self.store.condition_release(&queued, ticket.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep `quota:<step>` (`docs/design/models.md`, section 4): a pass that
+    /// found no entry of a step's list may run on quota holds it, naming the
+    /// providers out; a pass that ends any other way, past the point where
+    /// it would have started a job, lets go of every `quota:` it held. The
+    /// last to let go closes it, with the clearing note when it alerted.
+    fn track_quota(&self, ticket: TicketId, outcome: &Outcome) -> Result<(), ConductorError> {
+        let waiting = match outcome {
+            Outcome::Wait {
+                on: Wait::Quota(kind, out),
+                ..
+            } => {
+                let name = format!("quota:{kind}");
+                // The condition names every holder's reasons, not the last
+                // writer's: this pass's replace its own and no one else's.
+                self.store
+                    .quota_keep(&name, &[(ticket, out.clone())], |_| true)?;
+                Some(name)
+            }
+            // A pass that never reached a job says nothing of quota.
+            Outcome::Wait {
+                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_) | Wait::RateLimited(_),
+                ..
+            } => return Ok(()),
+            _ => None,
+        };
+        for name in self.store.conditions_held(ticket)? {
+            if name.starts_with("quota:") && Some(&name) != waiting.as_ref() {
+                self.store.condition_release(&name, ticket)?;
             }
         }
         Ok(())
@@ -1352,6 +1394,7 @@ impl Conductor<'_> {
         // since this pass started, and a step may launch more than one job.
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
+                quota: Default::default(),
                 not_harness: Vec::new(),
                 head: None,
                 token: None,
@@ -1605,6 +1648,7 @@ impl Conductor<'_> {
                     return Ok(self.append(ticket.id, &event)?);
                 }
                 let spec = JobSpec {
+                    quota: Default::default(),
                     not_harness: Vec::new(),
                     head: None,
                     token: None,
@@ -1971,6 +2015,7 @@ impl Conductor<'_> {
                             sections.push(resolution_section(ticket, resolved, &resolution));
                         }
                         let spec = JobSpec {
+                            quota: Default::default(),
                             not_harness: Vec::new(),
                             head: None,
                             token: None,
@@ -2904,6 +2949,7 @@ impl Conductor<'_> {
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let spec = JobSpec {
+            quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
             token: None,
@@ -3035,6 +3081,7 @@ impl Conductor<'_> {
             None => {
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
+                    quota: Default::default(),
                     not_harness: Vec::new(),
                     head: None,
                     token: None,
@@ -3646,7 +3693,7 @@ impl Conductor<'_> {
         let retried = facts
             .retried
             .into_iter()
-            .filter(|(k, c, _)| *k == kind && *c == facts.head)
+            .filter(|(k, c, rule)| *k == kind && *c == facts.head && rule != QUOTA)
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();
         let no_block = match retried.iter().any(|rule| rule == NO_BLOCK) {
@@ -3763,7 +3810,29 @@ impl Conductor<'_> {
                 let log = format!("{}{why}", crate::store::NOT_STARTED);
                 self.store
                     .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
-                return Err(Halt::Wait(step, Wait::NoModel(why)));
+                // An entry quota keeps out, or a review's family rule does,
+                // makes it a wait on quota (`docs/design/models.md`, section
+                // 4): a review with no family left waits as one with no
+                // provider left, and its alert names the families.
+                let reviews = matches!(
+                    spec.kind,
+                    JobKind::Review | JobKind::Behaviour | JobKind::Verify
+                );
+                let mut out: Vec<String> = Vec::new();
+                for (_, why) in &skipped {
+                    let family = reviews
+                        && spec.authors.iter().any(|family| {
+                            *why == crate::ports::job_runner::live::family_why(family)
+                        });
+                    if (family || spec.quota.gives(why)) && !out.contains(why) {
+                        out.push(why.clone());
+                    }
+                }
+                let wait = match out.is_empty() {
+                    true => Wait::NoModel(why),
+                    false => Wait::Quota(spec.kind, out),
+                };
+                return Err(Halt::Wait(step, wait));
             }
             Some(crate::ports::job_runner::Pick {
                 chosen: Some(model),
@@ -3954,6 +4023,8 @@ impl Conductor<'_> {
         }
         if kind != JobKind::Check {
             filled.docs = self.docs(spec.ticket, kind)?;
+            filled.quota = self.store.quota_view()?;
+            (filled.quota.tried, filled.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
         }
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
@@ -4189,6 +4260,86 @@ impl Conductor<'_> {
         Ok((job, state, result, retried.is_some()))
     }
 
+    /// What the retries before this job give it, when it is one: the job
+    /// the pass started last of `kind` that ended with a `job.retried` has a
+    /// retry in this job, and so has the one before it, while each did. The
+    /// entries of those retried under rule `quota` are `tried`, which no
+    /// retry of the chain takes again (`docs/design/models.md`, section 3), so
+    /// the retries end after the list's length. The entry of the last, when
+    /// its rule is any other, is `same`: that retry starts on it again. A job
+    /// that ended with no retry breaks the chain, so the next one of the pass
+    /// starts over, and the next pass begins with none. Read from the
+    /// record, so a pass that died and came back keeps it.
+    fn retry_chain(
+        &self,
+        ticket: TicketId,
+        run: RunId,
+        kind: JobKind,
+    ) -> Result<(std::collections::BTreeSet<String>, Option<String>), Halt> {
+        let retried: std::collections::BTreeMap<JobId, String> = self
+            .events(ticket)?
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::JobRetried { job, rule, .. } => Some((job, rule)),
+                _ => None,
+            })
+            .collect();
+        Ok(retry_chain_of(
+            self.store.jobs(ticket)?,
+            &retried,
+            run,
+            kind,
+        ))
+    }
+
+    /// Whether the failed `job` hit its provider's limit: its output matches
+    /// one of `[quota] limit_patterns` or its provider's. When it did, the
+    /// provider is marked `depleted` until the reset the message gives, or
+    /// `[quota] backoff_minutes` from now when it gives none or one already
+    /// past (`docs/design/models.md`, section 2). A job that ran on no
+    /// model hit no limit.
+    fn hit_limit(&self, spec: &JobSpec, job: JobId, result: &JobResult) -> Result<bool, Halt> {
+        let row = self.store.jobs(spec.ticket)?;
+        let Some(provider) = row
+            .into_iter()
+            .find(|row| row.id == job)
+            .and_then(|row| row.provider)
+        else {
+            return Ok(false);
+        };
+        let quota = &self.config.quota;
+        // The job's text, and the harness's own error output: a builtin
+        // harness writes its limit message to the second alone. A file never
+        // written is no output; one that cannot be read is an error, not a
+        // job that hit no limit.
+        let mut reset = None;
+        for path in std::iter::once(&result.log).chain(&result.errors) {
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    let path = path.clone();
+                    return Err(ConductorError::JobOutput { path, source }.into());
+                }
+            };
+            reset = quota.limit(&provider, &String::from_utf8_lossy(&bytes));
+            if reset.is_some() {
+                break;
+            }
+        }
+        let Some(reset) = reset else {
+            return Ok(false);
+        };
+        let now = self.store.now();
+        let backoff = Duration::from_secs(u64::from(quota.backoff_minutes) * 60);
+        let until = match reset.map(Timestamp) {
+            Some(reset) if reset > now => reset,
+            _ => now.plus(backoff),
+        };
+        self.store.quota_depleted(&provider, until)?;
+        Ok(true)
+    }
+
     /// How a build or fix ends by the result it recorded with `yard job end`
     /// (`docs/design/pipeline.md`, section 3): `done` leaves the runner's
     /// state, which a timeout or a harness failure makes a failure; `blocked`
@@ -4348,6 +4499,15 @@ impl Conductor<'_> {
         if state != JobState::Failed {
             return Ok(None);
         }
+        let facts = Facts::fold(&self.events(spec.ticket)?);
+        if self.hit_limit(spec, job, result)? {
+            return Ok(Some(Event::JobRetried {
+                job,
+                kind: spec.kind,
+                rule: QUOTA.to_string(),
+                commit: facts.head,
+            }));
+        }
         let rule = match &result.output {
             JobOutput::NoBlock { .. } => NO_BLOCK,
             // A build whose turn ended well with no result recorded gets one
@@ -4362,7 +4522,6 @@ impl Conductor<'_> {
                 }
             }
         };
-        let facts = Facts::fold(&self.events(spec.ticket)?);
         let kind = spec.kind;
         if facts
             .retried
@@ -4477,6 +4636,33 @@ impl Conductor<'_> {
     }
 }
 
+/// [`Conductor::retry_chain`] over `jobs`, oldest first, and the rule each
+/// job that ended with a `job.retried` was retried under.
+fn retry_chain_of(
+    jobs: Vec<crate::store::Job>,
+    retried: &std::collections::BTreeMap<JobId, String>,
+    run: RunId,
+    kind: JobKind,
+) -> (std::collections::BTreeSet<String>, Option<String>) {
+    let mut tried = std::collections::BTreeSet::new();
+    let mut same = None;
+    let mut chain = jobs
+        .into_iter()
+        .rev()
+        .filter(|job| job.run == run && job.kind == kind)
+        .peekable();
+    let mut last = true;
+    while let Some(job) = chain.next_if(|job| retried.contains_key(&job.id)) {
+        match retried[&job.id].as_str() {
+            QUOTA => tried.extend(job.model),
+            _ if last => same = job.model,
+            _ => {}
+        }
+        last = false;
+    }
+    (tried, same)
+}
+
 /// Main of a repo while it is red (`docs/design/order.md`, section 4): its
 /// head, when GitHub gives it, and the names of its failed checks that count.
 struct RedMain {
@@ -4532,6 +4718,12 @@ const QUEUED_GONE: &str = "ci.queued_gone";
 const NO_BLOCK: &str = "no_block";
 /// The retry rule for a build that ended its turn with no `yard job end`.
 const NO_RESULT: &str = "no_result";
+
+/// The `job.retried` rule of a job started again on the next entry of its
+/// list after it failed on its provider's limit (`docs/design/models.md`,
+/// section 3). It is counted apart from the one retry of the other rules,
+/// and bounded by the list: each such failure marks a provider out.
+const QUOTA: &str = "quota";
 
 /// What a `no_block` retry that resumes the job's session asks of it.
 const NO_BLOCK_ASK: &str = "Your last message did not end with the one block the brief asks \
@@ -5471,6 +5663,70 @@ mod tests {
 
     /// A process spawned while a pass holds its lock has a copy of the lock
     /// file until its exec closes it. The pass ending still frees the lock.
+    /// F-1239, F-1240: the retries a job inherits are those of the chain of
+    /// jobs before it that each ended with a retry; a job that ended
+    /// otherwise starts the chain over.
+    #[test]
+    fn a_retry_chain_ends_at_the_job_that_ended_with_no_retry() {
+        let job = |id: i64, run: i64, kind: JobKind, model: &str| crate::store::Job {
+            id: JobId(id),
+            run: RunId(run),
+            kind,
+            key: format!("k{id}"),
+            handle: None,
+            state: None,
+            log: None,
+            tokens: None,
+            usage: Default::default(),
+            model: Some(model.to_string()),
+            family: None,
+            provider: None,
+            tier: None,
+            commit: None,
+            started_at: Timestamp(0),
+            ended_at: None,
+        };
+        let retried = |rules: &[(i64, &str)]| -> std::collections::BTreeMap<JobId, String> {
+            rules
+                .iter()
+                .map(|(id, rule)| (JobId(*id), rule.to_string()))
+                .collect()
+        };
+        let fix = JobKind::Fix;
+        let jobs = vec![
+            job(1, 1, fix, "a"),
+            job(2, 1, fix, "b"),
+            job(3, 1, fix, "c"),
+            job(4, 1, JobKind::Verify, "v"),
+        ];
+        // `a` hit a limit, but the newest fix, `c`, ended with no retry: the
+        // next fix is a new job and inherits nothing.
+        let none = retry_chain_of(jobs.clone(), &retried(&[(1, QUOTA)]), RunId(1), fix);
+        assert_eq!(none, (Default::default(), None));
+        // `b` hit a limit after `a` did: `c` is the retry of both.
+        let both = retry_chain_of(
+            jobs.clone(),
+            &retried(&[(1, QUOTA), (2, QUOTA), (3, QUOTA)]),
+            RunId(1),
+            fix,
+        );
+        assert_eq!(both.0.into_iter().collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(both.1, None);
+        // A refusal after a limit: the retry stays on the refused entry and
+        // still leaves the one that hit its limit tried.
+        let refused = retry_chain_of(
+            jobs.clone(),
+            &retried(&[(2, QUOTA), (3, "hub_rejected_prompt")]),
+            RunId(1),
+            fix,
+        );
+        assert_eq!(refused.0.into_iter().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(refused.1.as_deref(), Some("c"));
+        // Another run's jobs are no part of it.
+        let later = retry_chain_of(jobs, &retried(&[(2, QUOTA)]), RunId(2), fix);
+        assert_eq!(later, (Default::default(), None));
+    }
+
     #[test]
     fn a_failed_job_never_reached_a_model_when_its_first_line_is_a_hub_refusal() {
         let refused = "\n  hub rejected prompt: too long\nmore";

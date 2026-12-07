@@ -52,7 +52,8 @@ use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Quote, Usage,
+    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, QuotaView,
+    Quote, Usage,
 };
 use crate::config::{Harness, Via};
 use crate::ports::PortError;
@@ -2563,28 +2564,43 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
     }
 }
 
-/// Walk `list` in order and take the first entry the family rules allow
-/// (`docs/design/models.md`, section 3), passing over an entry whose
-/// `harness` the ticket is marked `not-harness:` for (move.md section 9):
-/// a review, behaviour or verify job
-/// never runs on a family recorded on the ticket's build and fix jobs; a fix
-/// job takes the build's family when the list has an entry of it.
+/// Walk `list` and take the first entry the rules of `docs/design/models.md`
+/// section 3 allow. The family rules: a review, behaviour or verify job never
+/// runs on a family recorded on the ticket's build and fix jobs; a fix job
+/// takes the build's family when the list has an entry of it. An entry whose
+/// `harness` the ticket is marked `not-harness:` for is passed over
+/// (move.md section 9). The quota rules: an entry whose provider is out is
+/// skipped (a job that fails on a limit marks its provider out, so its retry
+/// takes another entry); of those left, an entry whose provider is known to
+/// have room is taken before one with no reading, each in list order.
 pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     let reviews = matches!(
         spec.kind,
         JobKind::Review | JobKind::Behaviour | JobKind::Verify
     );
-    // The build's family counts only when the list has an entry of it the
-    // ticket's marks leave: an entry passed over for its harness is not one
-    // the fix could take.
+    let quota = &spec.quota;
+    // Quota's own reason an entry may not run: its provider is out, or this
+    // job already hit its limit on it.
+    let quota_bar = |entry: &Model| {
+        quota.out.get(&entry.provider).cloned().or_else(|| {
+            let name = entry.name();
+            quota
+                .tried
+                .contains(&name)
+                .then(|| QuotaView::tried_why(&name))
+        })
+    };
+    // The build's family is a preference only while the list has an entry of
+    // it that may run: with every one out, or passed over for its harness, a
+    // fix takes another family (section 3).
     let builder = match spec.kind {
         JobKind::Fix => spec.builder.as_ref().filter(|family| {
-            list.iter()
-                .any(|entry| &entry.family == *family && !marked_off(entry, spec))
+            list.iter().any(|entry| {
+                &entry.family == *family && !marked_off(entry, spec) && quota_bar(entry).is_none()
+            })
         }),
         _ => None,
     };
-    let mut skipped = Vec::new();
     let listed: Vec<(String, String)> = list
         .iter()
         .map(|entry| (entry.model.clone(), entry.provider.clone()))
@@ -2594,40 +2610,75 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         .filter(|entry| marked_off(entry, spec))
         .map(Model::name)
         .collect();
-    for entry in list {
-        let why = match builder {
-            _ if marked_off(entry, spec) => format!(
+    // Each entry and why it may not run; `None` for one that may.
+    let barred: Vec<Option<String>> = list
+        .iter()
+        .map(|entry| match builder {
+            _ if marked_off(entry, spec) => Some(format!(
                 "{MARKED_OFF}{}",
                 entry.harness.as_deref().unwrap_or_default()
-            ),
-            _ if reviews && spec.authors.contains(&entry.family) => {
-                format!("family {} wrote the change", entry.family)
+            )),
+            _ if reviews && spec.authors.contains(&entry.family) => Some(family_why(&entry.family)),
+            Some(family) if *family != entry.family => {
+                Some(format!("not the build's family {family}"))
             }
-            Some(family) if *family != entry.family => format!("not the build's family {family}"),
-            _ => {
-                let chosen = JobModel {
-                    model: entry.name(),
-                    family: entry.family.clone(),
-                    provider: entry.provider.clone(),
-                };
-                return Pick {
-                    chosen: Some(chosen),
-                    skipped,
-                    list: listed,
-                    marked,
-                    harness_gap: false,
-                };
-            }
+            _ => quota_bar(entry),
+        })
+        .collect();
+    let may = |i: &usize| barred[*i].is_none();
+    let known = |i: &usize| quota.known.contains(&list[*i].provider);
+    // The retry of a job that never reached a model stays on the entry that
+    // job ran on, for any reason but its own rules: quota, read since, does
+    // not move it (section 3).
+    let same = quota.same.as_ref().and_then(|name| {
+        let at = list.iter().position(|entry| entry.name() == *name)?;
+        let rules = match builder {
+            _ if marked_off(&list[at], spec) => false,
+            _ if reviews && spec.authors.contains(&list[at].family) => false,
+            Some(family) => *family == list[at].family,
+            None => true,
         };
-        skipped.push((entry.name(), why));
-    }
+        rules.then_some(at)
+    });
+    let chosen = same.or_else(|| {
+        (0..list.len())
+            .filter(may)
+            .find(known)
+            .or_else(|| (0..list.len()).find(may))
+    });
+    let skipped = list
+        .iter()
+        .zip(&barred)
+        .take(chosen.unwrap_or(list.len()))
+        .map(|(entry, why)| {
+            let why = match (&quota.same, same, why) {
+                (Some(name), Some(_), _) => format!("the retry stays on {name}"),
+                (_, _, Some(why)) => why.clone(),
+                (..) => format!(
+                    "no reading of {}: tried after an entry known to have room",
+                    entry.provider
+                ),
+            };
+            (entry.name(), why)
+        })
+        .collect();
     Pick {
-        chosen: None,
+        chosen: chosen.map(|i| JobModel {
+            model: list[i].name(),
+            family: list[i].family.clone(),
+            provider: list[i].provider.clone(),
+        }),
         skipped,
         list: listed,
         marked,
         harness_gap: false,
     }
+}
+
+/// Why an entry of a family that wrote the change may not run a review,
+/// behaviour or verify job.
+pub fn family_why(family: &str) -> String {
+    format!("family {family} wrote the change")
 }
 
 /// What a pick says of an entry passed over for its harness, before the
@@ -2869,6 +2920,7 @@ impl JobRunner for LiveJobRunner {
             tokens: None,
             usage: Usage::default(),
             output: JobOutput::None,
+            errors: None,
         };
         if kind == JobKind::Check {
             let failed = self.check_failed(key)?;
@@ -2886,6 +2938,7 @@ impl JobRunner for LiveJobRunner {
                 log: dir.join("stdout").display().to_string(),
                 tokens: None,
                 usage: Usage::default(),
+                errors: None,
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
@@ -2970,6 +3023,12 @@ impl JobRunner for LiveJobRunner {
             tokens: record.and_then(|record| tokens(record).ok().flatten()),
             usage: record.map(usage).unwrap_or_default(),
             output: output.unwrap_or(JobOutput::None),
+            // A builtin harness's error or limit message is in `stderr`
+            // alone; the job's text never holds it.
+            errors: dir
+                .join("stderr")
+                .is_file()
+                .then(|| dir.join("stderr").display().to_string()),
         })
     }
 }

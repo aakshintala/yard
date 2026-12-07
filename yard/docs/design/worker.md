@@ -29,7 +29,7 @@ One long-lived TCP connection per worker, opened by the worker to `yardd`'s addr
 | HTTP long-poll | Rejected. Needs an HTTP server and client without an async runtime, a second channel for results, and one request per git call. Its one gain, crossing proxies, does not apply on a tailnet. |
 | SSH-forwarded Unix socket | Rejected. The lane host would hold an SSH key for the box, which spec 4.9 forbids, and the tunnel is one more process to keep alive. |
 
-`yardd` listens only on the address in `[service] worker_listen`, which is the box's tailnet address. Each worker proves its host with a token: `register` carries it, `yardd` compares it in constant time with the file named by `[hosts.<name>] worker_token`, and a wrong token gets `refused` and a closed connection.
+`yardd` listens only on the address in `[service] worker_listen`, which is the box's tailnet address. Each worker proves its host with a token: `register` carries it, `yardd` resolves it in the tokens table as `worker:<host>` (identities.md, the amendment of 2026-12-06; until that amendment's ticket lands, and after it while no such token is issued, `yardd` compares it in constant time with the file named by `[hosts.<name>] worker_token`), and a wrong token gets `refused` and a closed connection.
 
 Until its token is proven the peer is anyone who can reach the address, so `yardd` limits what it accepts from it (#116):
 
@@ -40,7 +40,7 @@ Until its token is proven the peer is anyone who can reach the address, so `yard
 
 ## 2. Messages
 
-One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the worker answers each with `reply {id, ok}` or `reply {id, error: {kind, message}}`, where `kind` is `failed`, `head_moved`, `rate_limited` or `not_mergeable`, matching `PortError`.
+One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the worker answers each with `reply {id, ok}` or `reply {id, error: {kind, message}}`, where `kind` is `failed`, `head_moved`, `rate_limited` (with `wait_secs`), `not_mergeable`, `claim_lost`, `branch_missing` or `no_tools`, matching `PortError`.
 
 | Message | From | Fields | When and why |
 |---|---|---|---|
@@ -56,9 +56,9 @@ One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the wo
 | `tokens` | yardd | `id`, `key` | `JobRunner::reported_tokens`. Reply: the total the job has reported so far (a running job's `tokensSoFar`, an ended job's input plus output), or `null` when it has reported none. An activation's daily cap counts it (roles.md section 3) |
 | `fetch` | yardd | `id`, `key`, `file`, `offset`, `max` | Copy a job file to `yardd`. Reply: `data` (base64), `eof` |
 | `cancel` | yardd | `id`, `key`, `kind` | `JobRunner::stop`. Under the ticket's lock: stops a running job; for a key with no job dir, creates the dir and takes its lock with `STOPPED`, a tombstone, so a `launch` for that key handled later starts nothing and reports the job `stopped`. A check also tombstones its base key. Replies once the job no longer runs and the tombstone is on disk |
-| `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the method name (`worktree`, `locate`, `changed`, `commit`, `current_head`, `push`, `merge_main`, `changed_paths`, `ahead_of_main`, `is_ancestor`, `remove_worktree`, `delete_branch`). Reply: the method's return value. `remove_worktree` writes `<state>/closed/<ticket>` before it removes anything; after that, every `git` call for the ticket but `remove_worktree` and `delete_branch` fails, so a late `push` or `worktree` from a dead pass cannot bring the branch or worktree back |
+| `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the name of a method of the `Git` port, such as `worktree`, `commit`, `push` or `remove_worktree`. The port's trait is the list; this document does not repeat it. Reply: the method's return value. `remove_worktree` writes `<state>/closed/<ticket>` before it removes anything; after that, every `git` call for the ticket but the ones that clean up after it (`remove_worktree`, `delete_branch`, `save_closed`, `delete_closed`) fails, so a late `push` or `worktree` from a dead pass cannot bring the branch or worktree back |
 | `heartbeat` | worker | `seq`, `running` (jobs running), `gauges`: the host's guarded disks (`disks[]`: `path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`, the lanes disk first; a disk that could not be read is kept, `unreadable`, and counts as past its floor), its memory (`memory`: `total_mb`, `avail_mb`), `mem_pressure` (Linux), and its floors `min_avail_mem_pct` and `max_mem_pressure` (repos.md section 5) | The first as the connection opens, then every 15 s |
-| `heartbeat_ack` | yardd | `seq` | Reply to each heartbeat, renewing the host's lease (section 5). A worker that sees none for 45 s drops the connection and reconnects; `yardd` drops a worker it has not heard from in 45 s |
+| `heartbeat_ack` | yardd | `seq` | Reply to each heartbeat, renewing the host's lease (section 5). A worker that reads no line from `yardd` for 45 s drops the connection and reconnects (a `yardd` that sends calls and no acks is not dropped, and the lease then runs out instead); `yardd` drops a worker it has not heard from in 45 s |
 | `restart` | yardd | none | The console's restart-workers button. The worker reads no further line, lets every call in flight finish writing its record and answer, closes the connection, and re-execs its own binary with its own argv; the message carries nothing it executes. Not answered: the new process registers. Jobs outlive the restart (section 5) |
 
 The `order` in `launch` is everything policy decides, resolved by `yardd`, so the worker needs no models, briefs or repo table:
