@@ -583,6 +583,7 @@ impl Server {
                 host: on,
                 lanes,
                 builds,
+                jobs,
             } => {
                 let Some(configured) = self.config.hosts.get(on) else {
                     return Err(CliError::Service(format!(
@@ -598,19 +599,41 @@ impl Server {
                     lanes: lanes.unwrap_or(set.lanes),
                     builds: builds.unwrap_or(set.builds),
                 };
-                store.set_caps(on, asked)?;
+                // Only what the role set is stored: `--jobs` alone leaves the
+                // host's configured lanes and builds as they are, so a later
+                // change to them in the config still takes effect.
+                store.joined(|| {
+                    if lanes.is_some() || builds.is_some() {
+                        store.set_caps(on, asked)?;
+                    }
+                    match jobs {
+                        Some(jobs) => store.set_job_cap(on, *jobs),
+                        None => Ok(()),
+                    }
+                })?;
                 let effective = dispatcher::apply_caps(&store, &self.config, &self.shared, on)?;
-                let mut text = format!("{on}: lanes {}, builds {}", asked.lanes, asked.builds);
-                if effective != asked {
+                let job_caps =
+                    dispatcher::job_caps(&store, &self.config, &self.shared, on, effective.lanes)?;
+                let count =
+                    |cap: Option<u32>| cap.map_or("none".to_string(), |cap| cap.to_string());
+                let mut text = format!(
+                    "{on}: lanes {}, builds {}, jobs {}",
+                    asked.lanes,
+                    asked.builds,
+                    count(job_caps.asked)
+                );
+                if effective != asked || job_caps.cap != job_caps.asked {
                     text.push_str(&format!(
-                        "; in effect lanes {}, builds {}: the host's ceiling",
-                        effective.lanes, effective.builds
+                        "; in effect lanes {}, builds {}, jobs {}: the host's ceiling",
+                        effective.lanes,
+                        effective.builds,
+                        count(job_caps.cap)
                     ));
                 }
                 let value = json!({
                     "host": on,
-                    "asked": { "lanes": asked.lanes, "builds": asked.builds },
-                    "effective": { "lanes": effective.lanes, "builds": effective.builds },
+                    "asked": { "lanes": asked.lanes, "builds": asked.builds, "jobs": job_caps.asked },
+                    "effective": { "lanes": effective.lanes, "builds": effective.builds, "jobs": job_caps.cap },
                 });
                 Ok(Output {
                     value,
@@ -1257,15 +1280,33 @@ pub fn status(
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
     let slots = shared.slots(&config.service.host);
+    // The lanes held with no model job running: on CI, between steps, or
+    // waiting for a job slot (worker.md section 6a).
+    // A job sent to the review worker runs under its slots, so a lane whose
+    // review or verify job runs there is not waiting either.
+    let review_running = shared.slots(crate::store::REVIEW_WORKER).job_tickets();
+    let waiting = |taking: &[crate::types::TicketId], slots: &super::gate::BuildSlots| {
+        let running = slots.job_tickets();
+        taking
+            .iter()
+            .filter(|id| !running.contains(id) && !review_running.contains(id))
+            .count()
+    };
+    let jobs_text = |slots: &super::gate::BuildSlots, cap: Option<u32>| match cap {
+        Some(cap) => format!("{} of {cap}", slots.jobs_in_use()),
+        None => slots.jobs_in_use().to_string(),
+    };
+    let job_cap = dispatcher::job_caps(&store, config, shared, &config.service.host, lane_cap)?.cap;
     let mut hosts = Vec::new();
     let mut host_lines = Vec::new();
     for name in config.host_order() {
         let caps = dispatcher::caps(&store, config, shared, name)?;
         let host_slots = shared.slots(name);
         let (held_here, running_here) = held_and_running(&store, config, shared, name)?;
-        let in_use = lanes_in_use(&store, &held_here, &running_here, None)?
-            .taking
-            .len();
+        let taking = lanes_in_use(&store, &held_here, &running_here, None)?.taking;
+        let in_use = taking.len();
+        let waiting_here = waiting(&taking, &host_slots);
+        let job_cap_here = dispatcher::job_caps(&store, config, shared, name, caps.lanes)?.cap;
         let in_process = !config.remote(name);
         let connected = dispatcher::connected(config, shared, name);
         let down_since = super::hosts::down_since(&store, config, shared, name)?;
@@ -1277,7 +1318,8 @@ pub fn status(
             "in_process": in_process,
             "down_since": down_since,
             "alert": alert,
-            "lanes": {"in_use": in_use, "cap": caps.lanes},
+            "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
+            "job_slots": {"in_use": host_slots.jobs_in_use(), "cap": job_cap_here},
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
             "guards": host_slots.gauges_json(),
         }));
@@ -1299,11 +1341,29 @@ pub fn status(
             })
             .collect();
         host_lines.push(format!(
-            "\nhost {name}: {standing}; lanes {in_use} of {}; builds {} of {}{}",
+            "\nhost {name}: {standing}; lanes {in_use} of {}; waiting {waiting_here}; jobs {}; builds {} of {}{}",
             caps.lanes,
+            jobs_text(&host_slots, job_cap_here),
             host_slots.in_use(),
             caps.builds,
             past.concat()
+        ));
+    }
+    // The review worker registers as its own host, with job slots and no
+    // lanes (worker.md section 6a); it is shown while connected.
+    let review = crate::store::REVIEW_WORKER;
+    if shared.workers.get(review).is_some() {
+        let review_slots = shared.slots(review);
+        let cap = dispatcher::job_caps(&store, config, shared, review, 0)?.cap;
+        hosts.push(json!({
+            "name": review,
+            "connected": true,
+            "in_process": false,
+            "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
+        }));
+        host_lines.push(format!(
+            "\nhost {review}: connected; jobs {}",
+            jobs_text(&review_slots, cap)
         ));
     }
     let unplaced: Vec<_> = state
@@ -1334,7 +1394,8 @@ pub fn status(
             "alerted": open.alerted,
             "detail": open.detail,
         })).collect::<Vec<_>>(),
-        "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap},
+        "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap, "waiting": waiting(&lanes.taking, &slots)},
+        "job_slots": {"in_use": slots.jobs_in_use(), "cap": job_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         "hosts": hosts,
         "unplaced": unplaced,
@@ -1360,6 +1421,8 @@ pub fn status(
     let parked = parked.iter().map(ToString::to_string).collect();
     text += &format!("\nparked: {}", list(parked));
     text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
+    text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
+    text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
     text += &host_lines.concat();
     for (ticket, (repo, why)) in &state.unplaced {
@@ -1538,6 +1601,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Archive { .. }
         | Command::Miss { .. }
         | Command::Session { .. }
+        | Command::Journal { .. }
         | Command::Activation { .. }
         | Command::Improve { .. }
         | Command::Job { .. }

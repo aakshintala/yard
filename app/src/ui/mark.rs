@@ -1,14 +1,20 @@
 //! A role's mark (console-api.md, Role marks): one glyph from the console's `marks.json`, filled
-//! in the role's colour, light or dark by the device's setting.
+//! in the role's colour, light or dark by the device's setting. A role or the owner with a
+//! picture (Amendment 2026-12-05 (6)) has it drawn in a circle in place of the mark, once it has
+//! loaded; the mark shows until then, and stays when it fails.
 
-use std::sync::OnceLock;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use rune::shape::Shape;
-use rune::{El, FillRule, el, text};
+use rune::{El, FillRule, Pixels, SurfaceFit, el, text};
 use rune_kit::Kit;
 use serde::Deserialize;
 
-use crate::client::nav::Mark;
+use super::State;
+use crate::client::nav::{Mark, Nav};
+use crate::pictures;
 
 /// The file `yardd` embeds and the page draws from; the app draws from the same file.
 const MARKS: &str = include_str!(concat!(
@@ -50,20 +56,96 @@ fn lookup(mark: &Mark, dark: bool) -> Option<(&'static str, rune::Color)> {
     Some((&glyph.path, rune::color::hex(hex)?))
 }
 
-/// The mark of `role` at `size` points, keyed `mark-<role>`. A name the file does not hold, or
-/// no mark, draws the role's initial. `running` adds the dot of a session running.
-pub fn view(mark: Option<&Mark>, role: &str, size: f32, running: bool, k: &Kit) -> El {
-    let drawn = match mark.and_then(|m| lookup(m, k.dark)) {
-        Some((path, colour)) => {
-            el().w(size)
-                .h(size)
-                .shape(Shape::new().view_box(24.0, 24.0).fill_svg_with(
-                    path,
-                    FillRule::EvenOdd,
-                    colour,
-                ))
+thread_local! {
+    /// The pictures loaded, by content hash, ready to draw. The UI thread's only: the screens
+    /// are drawn there, and a picture lands there.
+    static PICTURES: RefCell<HashMap<String, Pixels>> = RefCell::new(HashMap::new());
+}
+
+/// Holds the picture at `hash`, decoded, for drawing from the next frame.
+pub fn land(hash: &str, width: u32, height: u32, rgba: Vec<u8>) {
+    let pixels = Pixels::from_rgba(width, height, rgba);
+    PICTURES.with(|p| p.borrow_mut().insert(hash.to_owned(), pixels));
+}
+
+/// Whether the picture at `hash` is ready to draw.
+pub fn landed(hash: &str) -> bool {
+    PICTURES.with(|p| p.borrow().contains_key(hash))
+}
+
+/// Loads each picture `nav` names that is not drawn or being loaded, off the UI thread: from
+/// where it is kept, else from the console at `origin`. One that fails is asked for again after
+/// the next read of the nav, as the page does.
+pub(super) fn want(st: &mut State, origin: &str, nav: &Nav) {
+    for (name, hash) in nav.pictures() {
+        if landed(hash) || !st.asked.insert(hash.to_owned()) {
+            continue;
         }
-        None => el()
+        let Some(handle) = st.handle.clone() else {
+            continue;
+        };
+        let fetch = Arc::clone(&st.fetch);
+        let dir = st.pictures.clone();
+        let (origin, name, hash) = (origin.to_owned(), name.to_owned(), hash.to_owned());
+        let failed = hash.clone();
+        let spawned = rune::task::spawn("picture", move || {
+            let drawn = pictures::load(&*fetch, &origin, dir.as_deref(), &name, &hash)
+                .ok()
+                .and_then(|bytes| pictures::drawn(&bytes));
+            handle.update(move |st, _| {
+                #[cfg(test)]
+                {
+                    st.tried += 1;
+                }
+                match drawn {
+                    Some((w, h, rgba)) => land(&hash, w, h, rgba),
+                    None => {
+                        st.asked.remove(&hash);
+                    }
+                }
+            });
+        });
+        if spawned.is_err() {
+            st.asked.remove(&failed);
+        }
+    }
+}
+
+/// Drops every picture: a launch starts with none.
+pub(super) fn forget() {
+    PICTURES.with(|p| p.borrow_mut().clear());
+}
+
+/// The mark of `role` at `size` points, keyed `mark-<role>`, or its picture at `picture`, the
+/// content hash the nav gives, keyed `picture-<role>` once loaded. A name the file does not hold,
+/// or no mark, draws the role's initial, "Y" for the owner. `running` adds the dot of a session
+/// running.
+pub fn view(
+    mark: Option<&Mark>,
+    picture: Option<&str>,
+    role: &str,
+    size: f32,
+    running: bool,
+    k: &Kit,
+) -> El {
+    let pixels = picture.and_then(|h| PICTURES.with(|p| p.borrow().get(h).cloned()));
+    let drawn = match (pixels, mark.and_then(|m| lookup(m, k.dark))) {
+        (Some(pixels), _) => el()
+            .w(size)
+            .h(size)
+            .radius(size / 2.0)
+            .pixels_fit(&pixels, SurfaceFit::Fill)
+            .key(format!("picture-{role}")),
+        (None, Some((path, colour))) => el()
+            .w(size)
+            .h(size)
+            .shape(
+                Shape::new()
+                    .view_box(24.0, 24.0)
+                    .fill_svg_with(path, FillRule::EvenOdd, colour),
+            )
+            .key(format!("mark-{role}")),
+        (None, None) => el()
             .w(size)
             .h(size)
             .radius(size / 2.0)
@@ -71,16 +153,18 @@ pub fn view(mark: Option<&Mark>, role: &str, size: f32, running: bool, k: &Kit) 
             .center()
             .child(
                 text(
-                    role.chars()
+                    super::home::name(role)
+                        .chars()
                         .next()
                         .map(|c| c.to_uppercase().to_string())
                         .unwrap_or_default(),
                 )
                 .font(k.ty.small_medium)
                 .color(k.c.text_base),
-            ),
+            )
+            .key(format!("mark-{role}")),
     };
-    let mut out = drawn.key(format!("mark-{role}")).a11y_hidden();
+    let mut out = drawn.a11y_hidden();
     if running {
         let dot = size * 0.4;
         out = out.child(
@@ -99,6 +183,104 @@ pub fn view(mark: Option<&Mark>, role: &str, size: f32, running: bool, k: &Kit) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::Fake;
+    use crate::ui_tests::{KEPT, PHONE, WIDE, compare, has, home_settled, read, runtime, until};
+    use image::ImageFormat;
+    use rune::Runtime;
+    use rune::prefs::Prefs;
+
+    fn sha(bytes: &[u8]) -> String {
+        crate::pictures::sha256_hex(bytes)
+    }
+
+    /// The fixtures with a picture for design and the owner, at the content hashes of `design`
+    /// and `owner`, as the console gives them.
+    fn pictured(design: &[u8], owner: &[u8]) -> Arc<Fake> {
+        let fake = Fake::console();
+        let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["design"]["picture"] = sha(design).into();
+        nav["owner"]["picture"] = sha(owner).into();
+        fake.serve("/api/nav", nav.to_string());
+        Arc::new(fake)
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        crate::pictures::tests::picture(w, h, false, ImageFormat::Png)
+    }
+
+    /// Home, read, once `n` pictures have been tried.
+    fn home(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32), n: u32) -> Runtime<State> {
+        let mut rt = runtime(fake, prefs, size);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, home_settled);
+        until(&mut rt, |st| st.tried >= n);
+        rt
+    }
+
+    fn kept_at(dir: &std::path::Path) -> Prefs {
+        let mut prefs = Prefs::at(dir.join("prefs.json"));
+        prefs.set("origin", KEPT).unwrap();
+        prefs
+    }
+
+    #[test]
+    fn a_role_s_picture_is_drawn_in_place_of_its_mark() {
+        let (design, owner) = (png(200, 100), png(64, 64));
+        let fake = pictured(&design, &owner);
+        fake.picture("design", &sha(&design), &design);
+        fake.picture("owner", &sha(&owner), &owner);
+        let mut rt = home(&fake, crate::ui_tests::kept(KEPT), PHONE, 2);
+        assert!(has(&rt, "picture-design") && !has(&rt, "mark-design"));
+        assert!(
+            has(&rt, "mark-surveyor"),
+            "a role with no picture keeps its mark"
+        );
+        assert!(
+            read(&mut rt, move |_| landed(&sha(&owner))),
+            "the owner's picture is loaded too"
+        );
+        compare(&mut rt, "home-picture-phone");
+    }
+
+    #[test]
+    fn a_picture_that_fails_to_load_leaves_the_mark() {
+        let (design, owner) = (png(100, 100), b"not a picture".to_vec());
+        let fake = pictured(&design, &owner);
+        // The console has no picture at that hash, and the owner's is not a picture.
+        fake.picture("owner", &sha(&owner), &owner);
+        let mut rt = home(&fake, crate::ui_tests::kept(KEPT), WIDE, 2);
+        assert!(has(&rt, "mark-design") && !has(&rt, "picture-design"));
+        assert!(!read(&mut rt, move |_| landed(&sha(&owner))));
+        // Asked for again after the next read of the nav.
+        fake.picture("design", &sha(&design), &design);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, |st| st.tried >= 4);
+        assert!(has(&rt, "picture-design"));
+    }
+
+    #[test]
+    fn a_picture_is_kept_between_launches_by_its_hash() {
+        let dir = std::env::temp_dir().join(format!("yard-app-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (design, owner) = (png(100, 100), png(120, 120));
+        let fake = pictured(&design, &owner);
+        fake.picture("design", &sha(&design), &design);
+        fake.picture("owner", &sha(&owner), &owner);
+        let rt = home(&fake, kept_at(&dir), PHONE, 2);
+        assert!(has(&rt, "picture-design"));
+        assert!(dir.join("pictures").join(sha(&design)).exists());
+        drop(rt);
+        // The next launch: a console that serves no pictures.
+        let next = pictured(&design, &owner);
+        let rt = home(&next, kept_at(&dir), PHONE, 2);
+        assert!(has(&rt, "picture-design"));
+        assert!(
+            next.asked().iter().all(|u| !u.contains("/api/pictures/")),
+            "{:?}",
+            next.asked()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn every_mark_in_the_fixtures_is_in_the_file() {

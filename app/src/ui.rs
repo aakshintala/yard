@@ -1,6 +1,8 @@
 //! The app's screens: the list of them, the stack of open ones, and the choice of which to draw.
 //! Each screen is a file of its own under `src/ui/`.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rune::prefs::Prefs;
@@ -35,6 +37,8 @@ screens! {
     Field: field,
     Home: home,
     Needs: needs,
+    Picture: picture,
+    Settings: settings,
     Stub: stub,
 }
 
@@ -72,6 +76,13 @@ pub struct State {
     clock: f64,
     /// When Home reads again by itself.
     due: Option<f64>,
+    /// Where pictures are kept between launches, by their hash.
+    pictures: Option<PathBuf>,
+    /// The hashes of the pictures asked for and not failed: each is asked for once.
+    asked: HashSet<String>,
+    /// Pictures whose load has ended, drawn or not; lets a test wait for one.
+    #[cfg(test)]
+    pub tried: u32,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -92,7 +103,12 @@ impl State {
             Some(origin) => Screen::Home(home::Home::loading(origin)),
             None => Screen::Field(field::Field::new("")),
         };
+        mark::forget();
         State {
+            pictures: crate::pictures::dir(prefs.path()),
+            asked: HashSet::new(),
+            #[cfg(test)]
+            tried: 0,
             fetch,
             prefs,
             handle,
@@ -334,10 +350,12 @@ fn narrow(st: &State, k: &Kit) -> El {
 fn wide(st: &State, home: &home::Home, width: f32, k: &Kit) -> El {
     let above: Vec<&Screen> = st.open().skip(1).collect();
     let rail = above.last().copied().filter(|s| thread(s));
-    let place = above.iter().rev().copied().find(|s| !thread(s));
-    let main = match place {
-        Some(s) => draw(s, k, false),
-        None => needs::view_home(home, k),
+    let at = above.iter().rposition(|s| !thread(s));
+    let place = at.map(|i| above[i]);
+    // A place opened over another, as Your picture over Settings, goes back to it.
+    let main = match (place, at) {
+        (Some(s), Some(i)) => draw(s, k, i > 0),
+        _ => needs::view_home(home, k),
     };
     let system = matches!(place, Some(Screen::Stub(s)) if s.name == "System");
     let mut middle = el().key("main").grow(1.0).h_full().min_w(0.0).child(main);

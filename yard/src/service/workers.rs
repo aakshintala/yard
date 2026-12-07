@@ -23,8 +23,8 @@ use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
-use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner};
+use crate::ports::job_runner::{JobHandle, JobKind};
 
 use crate::store::{REVIEW_WORKER, Store, StoreError, TicketState};
 use crate::types::TicketId;
@@ -281,6 +281,12 @@ impl Listener {
                 return;
             }
         };
+        // Before the connection is anyone's to call through: the job slots of
+        // what the worker holds, so no job is admitted beside one it runs.
+        if let Err(error) = self.hold_jobs(&host, &jobs) {
+            eprintln!("yardd: holding {host}'s job slots: {error}");
+            return refuse(format!("yardd could not read its store: {error}"));
+        }
         if !self.shared.workers.insert(connection.clone()) {
             return refuse(format!("a worker for {host} is already connected"));
         }
@@ -321,6 +327,10 @@ impl Listener {
                     connection.receive(message);
                     if capacity && !review {
                         self.apply_ceiling(&host);
+                    }
+                    // The review worker's job cap is known now.
+                    if capacity && review {
+                        crate::dispatcher::apply_review_job_cap(&self.shared);
                     }
                 }
                 Ok(None) | Err(_) => break,
@@ -508,6 +518,43 @@ impl Listener {
                 "the token of {} has no review scope",
                 held.identity
             )));
+        }
+        Ok(())
+    }
+
+    /// On every registration of `host`, which lists its jobs as `listed`:
+    /// settle the job slots of launches whose call failed with the connection
+    /// (a job the worker lists is a job and keeps its slot; one it does not
+    /// list never started), and, for the review worker, hold a slot for each
+    /// unfinished job sent to it that it lists, running or pending, as
+    /// `reserve_unfinished` does for a lane host's own. Nothing is admitted
+    /// on the review worker before this, since no call goes through the
+    /// connection until it is inserted (worker.md section 6a).
+    fn hold_jobs(&self, host: &str, listed: &[JobEntry]) -> Result<(), ServiceError> {
+        let slots = self.shared.slots(host);
+        let pending = |entry: &JobEntry| entry.state == JobDirState::Pending;
+        let keys: Vec<(String, bool)> = listed
+            .iter()
+            .map(|entry| (entry.key.clone(), pending(entry)))
+            .collect();
+        slots.reconcile_jobs(&keys);
+        if host != REVIEW_WORKER {
+            return Ok(());
+        }
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        for job in store.unfinished_review_jobs()? {
+            let Some(entry) = listed.iter().find(|entry| entry.key == job.key) else {
+                continue;
+            };
+            if !super::gate::takes_a_job(job.kind) {
+                continue;
+            }
+            let handle = (!pending(entry)).then(|| JobHandle(job.key.clone()));
+            slots.reserve_job(
+                &job.key,
+                handle.as_ref(),
+                super::gate::job_ask_of(&store, job.ticket)?,
+            );
         }
         Ok(())
     }
@@ -766,6 +813,80 @@ mod tests {
         let answer = register_review(&addr, &token);
         assert!(answer.contains("registered"), "{answer}");
         assert!(answer.contains("\"stop\":[]"), "{answer}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// worker.md section 6a: after a restart the review worker registers with
+    /// a review running and another pending; each holds a job slot before
+    /// the connection is anyone's to call through, so no review is admitted
+    /// beside them. An unfinished review it does not list holds none.
+    #[test]
+    fn the_review_worker_s_listed_jobs_hold_job_slots_before_it_is_connected() {
+        let dir =
+            std::env::temp_dir().join(format!("yard-listen-{}-review-jobs", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let shared = Arc::new(Shared::new(1));
+        let listener = Listener {
+            config: config(&dir, &addr, TOKEN),
+            yard: PathBuf::from("yard"),
+            shared: shared.clone(),
+            silence: SILENCE,
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        let store =
+            Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();
+        store.trust_reviews("admin").unwrap();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, "lane-host").unwrap();
+        let mut keys = Vec::new();
+        for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+            let job = store.new_job(run, id, kind).unwrap();
+            store.mark_review_sent(&job.key).unwrap();
+            keys.push(job.key);
+        }
+        let token = review_token(&dir, &addr);
+        let entry = |key: &String, state| JobEntry {
+            key: key.clone(),
+            state,
+            tools: None,
+        };
+        let register = Message::Register {
+            host: "review".to_string(),
+            token,
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("review"),
+            // The third is not listed: the worker has no such job.
+            jobs: vec![
+                entry(&keys[0], JobDirState::Running),
+                entry(&keys[1], JobDirState::Pending),
+            ],
+            pinned: false,
+            tools: None,
+            scope: crate::worker::protocol::Scope { review: true },
+        };
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(register.line().as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert!(line.contains("registered"), "{line}");
+        // The connection is inserted after the slots are held.
+        let until = Instant::now() + Duration::from_secs(10);
+        while shared.workers.get(REVIEW_WORKER).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(shared.workers.get(REVIEW_WORKER).is_some());
+        let slots = shared.slots(REVIEW_WORKER);
+        assert_eq!(slots.jobs_in_use(), 2);
+        assert_eq!(slots.job_tickets(), std::collections::BTreeSet::from([id]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

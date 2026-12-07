@@ -354,13 +354,27 @@ impl Store {
 
     /// The jobs started by runs on `host` that have not ended, oldest first.
     pub fn unfinished_jobs_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
-        let mut statement = self.conn.prepare(
+        self.unfinished_where("runs.host = ?1", [host])
+    }
+
+    /// The jobs sent to the review worker that have not ended, whichever
+    /// host's run started them, oldest first.
+    pub fn unfinished_review_jobs(&self) -> Result<Vec<UnfinishedJob>, StoreError> {
+        self.unfinished_where("jobs.review_sent = 1", [])
+    }
+
+    fn unfinished_where(
+        &self,
+        filter: &str,
+        bound: impl rusqlite::Params,
+    ) -> Result<Vec<UnfinishedJob>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
             "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle, jobs.review_sent FROM jobs
              JOIN runs ON runs.id = jobs.run_id
-             WHERE runs.host = ?1 AND jobs.state IS NULL ORDER BY jobs.id",
-        )?;
+             WHERE {filter} AND jobs.state IS NULL ORDER BY jobs.id"
+        ))?;
         let rows: Vec<(i64, String, String, Option<String>, bool)> = statement
-            .query_map([host], |row| {
+            .query_map(bound, |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
