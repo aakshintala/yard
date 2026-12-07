@@ -154,7 +154,7 @@ Depends on 24 and 26. Done when:
 
 Depends on 24. Done when:
 - [ ] One entry per thread with its reply line, the "needs you" tag and the button for threads with new replies (rendered tests). A done thread is drawn as console ticket 38 gives it.
-- [ ] The box at the foot starts a thread, with the role list as a multi-select.
+- [ ] The box at the foot starts a thread in that channel, or with that role on a role's page. It names roles with `@` and a channel with `#`, with no role control and no chips (console-api.md, Amendment 2026-12-07 (17); tests of each row of "Where a new thread goes").
 
 ### 6. A thread
 
@@ -201,6 +201,7 @@ Depends on console ticket 36. Done when:
 Depends on 6. Done when:
 - [ ] Swipe left marks a thread Done and right mutes on iPhone, with the 8-second Undo; a long press, and a right click on the Mac, offer both.
 - [ ] On iPhone a post has no visible Reply control, and a long press opens Reply and Copy text. On the Mac, Reply shows on a post while the pointer is over it or it has focus, and a right click or the menu key opens Reply and Copy text. Reply quotes the post and the reply carries `reply_to` (tests on both).
+- [ ] Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu. Quote adds the text to the box as a Markdown quote after what is already there, and the reply answers the last post quoted (console-api.md, Amendment 2026-12-07 (17), "Quoting a part of a post"; tests on both).
 - [ ] More holds Rename, Move, Summarise, Mute and Done, as a sheet on iPhone and a menu on the Mac (tests of each write). A done thread is drawn in its channel and reopened by a reply, by console ticket 38.
 
 ### 12. System and hidden channels

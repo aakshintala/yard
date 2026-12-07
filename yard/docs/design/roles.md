@@ -447,7 +447,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | `timeout` | Stopped at `activation_max_minutes` |
 | `failed` | The job failed (`delegate` status other than `DONE` or `DONE_WITH_CONCERNS`) |
 
-An `unsettled`, `timeout` or `failed` activation is started once more, fresh, with the earlier activation's final text added to the subject. A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names (console-api.md Amendment 15 says when the owner gets it) and starts nothing more.
+An `unsettled`, `timeout` or `failed` activation is started once more, fresh, with the earlier activation's final text added to the subject. A `stopped` one is not started again, and the next event on its subject starts fresh too, with the earlier final text when there is one (D-172-1). A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names (console-api.md Amendment 15 says when the owner gets it) and starts nothing more.
 
 ### Rules for starts and stops
 
@@ -478,9 +478,9 @@ Rejected: no delegation, as the first brief text said. One context then reads ev
 
 ### Resume
 
-Every activation after a session's first resumes it, however long ago the last one ended; section 10 gives the sessions, the prompt a resumed session gets and the cases that start fresh. A new activation row is written each time, with `resumes` set.
+Every activation after a session's first resumes it when the session's last activation ended `waiting` or `settled`, however long ago that was, and starts fresh after any other end (D-172-1); a resume that fails starts fresh too, as the one restart a failed end queues, and that fresh start keeps its own restart before the owner is alerted, since the resume was not a try of the work; section 10 gives the sessions, the prompt a resumed session gets and the cases that start fresh. A new activation row is written each time, with `resumes` set. Until the full boundary prompt of section 10 (ticket R15), the prompt a resumed session gets carries the posts to the role since the last activation ended, and those that arrived while it ran and it never picked up; the lessons matching the subject; and the fixed part whole, marked as replacing the earlier one, when it changed since that activation's brief.
 
-A new park on a ticket therefore resumes the session that handled the last one, whenever it comes. A ticket that parks three times in a quarter of an hour on three refusals is one session's work, not three cold starts. While an activation on the ticket is still running, the new park waits its turn (section 5) and is resumed into the session when that one ends.
+A new park on a ticket therefore resumes the session that handled the last one, when that one ended `waiting` or `settled`, whenever it comes. A ticket that parks three times in a quarter of an hour on three refusals is one session's work, not three cold starts. While an activation on the ticket is still running, the new park waits its turn (section 5) and is resumed into the session when that one ends.
 
 Passing a question on. A role that cannot settle a park's question, because it is about cause, scope, design or acceptance, opens a topic to the role that can, with the ticket set and the question quoted, and ends. The ticket stays parked. Its activation ends `waiting`; the other role's reply is on the same ticket, so it resumes the same session, which then answers the park with the ruling, naming the decision it relays. It does not hold its thirty minutes open for the reply.
 
@@ -619,12 +619,12 @@ Rejected: one run by one role over every role's record. It judges its peers alon
 | Decisions read before deciding | Below: per ticket, and per repo for `repo` decisions |
 | Lessons and commitments | Conditional writes: `--replaces` and `rescope` need a live lesson; `done` and `drop` need state `open` or `fired` |
 
-The decision guard. An activation's `seen_at` is set when its brief is built, and moved to now each time it runs `yard read --decisions [--ticket <id>] [--repo <owner/name>]`. Every form of that read also prints each `repo` decision recorded after `seen_at` in any repo, marked new, so no read moves `seen_at` past a `repo` decision it did not show.
+The decision guard. An activation's `seen_at` is set when its brief is built, and moved to now each time it runs `yard read --decisions [--ticket <id>] [--repo <owner/name>]`. Every form of that read also prints each `repo` decision recorded after `seen_at` in any repo, marked new and naming its repo, so no read moves `seen_at` past a `repo` decision it did not show. The guard counts only decisions the read shows: a team decision no second role has ratified is not shown, so it does not refuse.
 
 | What the activation records | Refused when, after `seen_at` |
 |---|---|
-| A `ticket` decision: `yard post --kind decision`, `yard answer`, `yard settle` | The same role recorded a decision on the same ticket |
-| A `repo` decision: `yard post --kind decision --reach repo` | Any role recorded a `repo` decision in that repo. When it names a ticket, the row above also applies |
+| A `ticket` decision: `yard post --kind decision`, `yard answer`, `yard settle` | The same role recorded a decision on the same ticket by another activation |
+| A `repo` decision: `yard post --kind decision --reach repo` | Any role recorded a `repo` decision in that repo by another activation. When it names a ticket, the row above also applies |
 
 The error lists those decisions. The activation reads them, which moves `seen_at`, and decides again. Reading is the acknowledgment; there is no flag to skip it.
 
@@ -937,7 +937,7 @@ What the test also showed:
 Each choice this design left open, what was chosen and what was rejected.
 
 1. The build coordinator's role name. Chosen: `coordinator`, a role of its own in config with its own token. Rejected: reusing `switchyard`, which mixes two roles' records in the comparison.
-2. Resume. Chosen: every later activation of a session resumes its conversation, whatever its size or age (section 10). Rejected: resume only within 55 minutes; never resume; resume only under a cap on context.
+2. Resume. Chosen: every later activation of a session resumes its conversation, whatever its size or age, when the activation before it ended `waiting` or `settled` (section 10; D-172-1). Rejected: resume only within 55 minutes; never resume; resume only under a cap on context.
 3. A subject left unsettled. Chosen: one fresh restart, then an alert to the owner. Rejected: an alert at once, which fires on a harness hiccup. Rejected: leaving it for the self-improvement run, which leaves a parked ticket a day.
 4. Standing wakes. Chosen: a role sets its own with repeating commitments, under a daily token budget and three other limits (section 2a). Rejected: config only.
 5. Who marks misses. Chosen: anyone, the role itself included, with `by` recorded and the two sources reported apart (section 9). Rejected: others only, which loses the misses only the role can see in its own record. Rejected: the role only, which loses what it could not see it lacked.
@@ -1054,7 +1054,7 @@ Done when:
 - [ ] A reply in a topic whose last activation ended `waiting` resumes that activation's session through `delegate resume` with the posts since, however long ago it ended; when the job cannot be resumed, a fresh activation; `resumes` is set either way. There is no cap on the context a session is resumed with.
 - [ ] `seen_at` is set at brief time and moved by `yard read --decisions`; `yard post --kind decision`, `yard answer` and `yard settle` from an activation are refused when the role recorded a decision on the same ticket after `seen_at`, listing them.
 - [ ] `yard read --decisions --repo <r>` exists; every form of `yard read --decisions` prints the `repo` decisions recorded after `seen_at` in any repo, marked new. A `repo` decision from an activation is refused when any role recorded a `repo` decision in that repo after `seen_at` (section 5).
-- [ ] A new park on a ticket resumes the session of the role's last activation on it, with the park as the prompt; a park activation that opened a topic to another role ends `waiting`, and that role's reply resumes it. Tests show both.
+- [ ] A new park on a ticket resumes the session of the role's last activation on it that ended `waiting` or `settled`, with the park as the prompt; a park activation that opened a topic to another role ends `waiting`, and that role's reply resumes it. Tests show both.
 - [ ] Tests: a reply 5 hours later resumes; one whose job cannot be resumed starts fresh with the earlier final text in its brief; the refused decision succeeds after the read; a `repo` decision is refused after another role's `repo` decision in the same repo and allowed after one in another repo; a `yard read --decisions --ticket <id>` shows the other role's `repo` decision and the retry then succeeds.
 
 Depends on: R5.

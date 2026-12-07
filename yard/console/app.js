@@ -671,6 +671,7 @@ function standAfter(key, snap, was) {
   syncNewButton();
 }
 document.addEventListener("scroll", () => {   // the owner scrolled down to the newest post: the button has done its work
+  if (quoting) placeQuote();   // Quote follows its selection
   const posts = standPosts();
   if (stand.behind && posts && canMeasure() && newestInView(posts)) { stand.behind = false; syncNewButton(); }
 }, true);
@@ -718,7 +719,9 @@ function wholeChange(diffs) {
     return `<p><code>${esc(d.path)}</code></p>${code(lines.slice(0, d.shown))}${rest.length ? `<details><summary>${rest.length} more lines</summary>${code(rest)}</details>` : ""}`;
   }).join("")}</div>`;
 }
-/* A Direct post of an archived thread takes no reply. */
+/* A Direct post of an archived thread takes no reply. The control shows from 900px on a hovered or focused post; under
+   it a post has none, and a long press, the menu key or Shift+F10 on a focused post opens Reply and Copy text
+   (Amendment 2026-12-07 (16)). */
 const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(when(p.at))}">Reply</button>`;
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
 /* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to; a role's reply_to names what it answers and draws nothing. */
@@ -733,15 +736,35 @@ function tickHtml(p) {
   const label = (all ? lines : ["Sent", ...lines]).join("\n");
   return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
 }
-/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more". */
+/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more".
+   A cut inside a fenced code block closes the fence before it and opens it again after, so both halves stay code. */
 const TEXT_CUT = 2000, utf8 = s => new TextEncoder().encode(s).length;
+/* The fence still open at the end of the text, or null: { prefix, mark, line }. CommonMark: a fence of three or more
+   backticks or tildes, indented at most three spaces, inside any depth of blockquote (the prefix of ">" markers); it
+   closes on a line at the same depth of the same character, at least as long, and nothing else. */
+const quoteDepth = prefix => (prefix.match(/>/g) || []).length;
+function openFence(text) {
+  let open = null;
+  for (const line of text.split("\n")) {
+    const m = /^((?: {0,3}> ?)*) {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    if (!m) continue;
+    const [, prefix, mark, after] = m;
+    if (!open) { if (!(mark[0] === "\x60" && after.includes("\x60"))) open = { prefix, mark, line: line.replace(/^ {0,3}/, "") }; }
+    else if (quoteDepth(prefix) === quoteDepth(open.prefix) && mark[0] === open.mark[0] && mark.length >= open.mark.length && !after.trim()) open = null;
+  }
+  return open;
+}
 function longText(text, ids) {
   text = String(text || "");
   if (utf8(text) <= TEXT_CUT) return mdHtml(text, ids, "text");
-  let n = 0;
-  while (n < text.length && utf8(text.slice(0, n + 1)) <= TEXT_CUT) n++;
+  // n: the length, in UTF-16 units, of the longest run of whole characters within TEXT_CUT bytes; never inside a pair.
+  let n = 0, bytes = 0;
+  for (const ch of text) { const b = utf8(ch); if (bytes + b > TEXT_CUT) break; bytes += b; n += ch.length; }
   const nl = text.lastIndexOf("\n", n - 1), cut = nl > 0 && text[n] !== "\n" ? nl : n;
-  const head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\s+/, "");
+  let head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\n+/, "");
+  const fence = openFence(head);
+  if (fence) { head += "\n" + fence.prefix + fence.mark; rest = fence.line + "\n" + rest; }
+  else rest = rest.replace(/^\s+/, "");
   return `${mdHtml(head, ids, "text")}<details class="longtext"><summary><span class="more">Show more</span><span class="less">Show less</span></summary>${mdHtml(rest, ids, "text")}</details>`;
 }
 /* Event lines: small, grey and centred. They are not posts, so they also end a run of one writer's posts. */
@@ -751,8 +774,9 @@ const GROUP_MS = 5 * 60 * 1000;
 const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender === p.sender && p.at - prev.at >= 0 && p.at - prev.at <= GROUP_MS;
 /* Every post, the owner's and a role's alike: the writer's mark, the name ("You" for the owner), the time, the tick on the
    owner's own, then the text at full width, and a question's card under it. A post that continues its writer's run
-   shows its time but not the mark and name again. In a thread the owner is not in, a role's post stays headline first
-   with the rest behind "Show the detail"; everywhere else the text is drawn whole. */
+   shows its time but not the mark and name again. A role's post is drawn whole, with "Show more" past 2,000 bytes, the
+   owner a member of the thread or not; only a card from yardd keeps its detail behind "Show the detail" (Amendment
+   2026-12-07 (16)). A post takes focus, so a keyboard reaches its menu at every width. */
 function postHtml(p, ctx, prev) {
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
   if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
@@ -769,14 +793,9 @@ function postHtml(p, ctx, prev) {
     text = `<p class="head">${esc(headOf(p))}</p>${rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : ""}${p.detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><pre class="detail">${esc(p.detail)}</pre></details>` : ""}`;
   }
   else if (own) text = mdHtml(p.text, ctx.ids, "text");
-  else if (ctx.thread && Array.isArray(ctx.thread.members) && ctx.thread.members.includes("owner")) text = longText(p.text, ctx.ids);
-  else {
-    // A post from before the headline column has none: its first line is the headline and the rest is the detail.
-    const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
-    text = `<p class="head">${esc(headOf(p))}</p>${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${mdHtml(detail, ctx.ids)}</div></details>` : ""}`;
-  }
+  else text = longText(p.text, ctx.ids);
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
-  return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
+  return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for Reply and Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
     ${who}${quote}${text}${card}${replyButton(p)}${askButton(p)}</div></article>`;
 }
 /* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
@@ -834,10 +853,12 @@ function sumButton(t) {
   const label = pending && on ? "Summarising…" : on ? "Hide summary" : "Summarise";
   return `<button type="button" class="sum" data-sum="${esc(t.id)}" ${pending && on ? "disabled" : ""}>${label}</button>`;
 }
-/* From 900px the controls sit in the header; under it the header holds Back, the title and More, whose sheet holds the same actions. */
+/* The header is one row at every width (Amendment 2026-12-07 (16)): Back under 900px, the title on one line cut with an
+   ellipsis, and the controls, which from 900px sit in the header and under it are in More's sheet. Pressing the title
+   goes to the thread's first block, which holds the whole title and the members. */
 function threadHead(t, back) {
   const open = t.state === "open";
-  return `<header><div><h2>${back}<span id="thread-title">${esc(t.title)}</span></h2>${whereHtml(t)}</div>
+  return `<header class="one"><div><h2>${back}<button type="button" class="ttl" id="thread-title" data-totop title="${esc(t.title)}">${esc(t.title)}</button></h2></div>
     <span class="tools">${open ? `<button type="button" class="sum" data-rename="${esc(t.id)}">Rename</button><button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${sumButton(t)}${open ? muteButton(t) + archiveButton(t) : ""}</span>
     <button type="button" class="sum more" data-more="${esc(t.id)}" aria-haspopup="dialog">More</button></header>`;
 }
@@ -920,8 +941,10 @@ function parkBar(t) {
   return `<div class="archbar"><p>${esc(t.ticket)} is stopped. Let it continue: it runs again from where it stopped, with your note if you give one. Hand to a role: the stop and this thread go to the role you pick, with your reason.</p>
     <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Hand to a role</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Let it continue</button></span></div>`;
 }
-/* The summary when shown, the posts with their day lines, then the activity line after the last post. */
-const threadPosts = t => summaryHtml(t) + postsHtml(threadCtx(t)) + activityFoot(t.activity);
+/* The thread's first block: the whole title, wrapped, and where it is and who is in it. It scrolls away as the owner reads down. */
+const threadIntro = t => `<div class="intro" id="thread-intro"><p class="fulltitle">${esc(t.title)}</p>${whereHtml(t)}</div>`;
+/* The first block, the summary when shown, the posts with their day lines, then the activity line after the last post. */
+const threadPosts = t => threadIntro(t) + summaryHtml(t) + postsHtml(threadCtx(t)) + activityFoot(t.activity);
 function topicView(t) {
   const posts = threadPosts(t);
   const foot = t.state === "open" ? composerHtml({ id: String(t.id), thread: t })
@@ -1392,6 +1415,26 @@ function rowSheet(id) {
   if (!t || t.state !== "open") return;
   actionSheet(t.title, muteLabel(t) + doneButton(t.id));
 }
+/* A post's menu: a long press under 900px, and the menu key or Shift+F10 on a focused post at every width. Reply selects
+   the post as the Reply control does; Copy text copies what the post says. */
+const postIn = id => { const t = state.open && state.open.kind === "topic" ? data[`topics/${state.open.id}`] : null; return t ? { t, p: t.posts.find(p => String(p.id) === String(id)) } : null; };
+function postSheet(id) {
+  const o = postIn(id);
+  if (!o || !o.p || o.p.kind === "event" || o.p.kind === "closed") return false;
+  const reply = o.t.state === "open" ? `<button type="button" class="new" data-replyto="${esc(o.p.id)}">Reply</button>` : "";
+  // From 900px, text selected in this post is offered as Quote too (Amendment 2026-12-07 (17)).
+  const q = wide() ? selectedQuote() : null;
+  sheetQuote = q && String(q.pid) === String(o.p.id) ? q : null;
+  const quote = sheetQuote ? `<button type="button" class="new" data-quote="sheet">Quote</button>` : "";
+  actionSheet(`${nameOf(o.p.sender)}, ${when(o.p.at)}`, `${quote}${reply}<button type="button" class="new" data-copy="${esc(o.p.id)}">Copy text</button>`);
+  return true;
+}
+async function copyPost(id) {
+  const o = postIn(id);
+  if (!o || !o.p) return;
+  try { await navigator.clipboard.writeText(String(o.p.text || headOf(o.p))); toast("Copied"); }
+  catch (e) { toast("Could not copy"); }
+}
 const rowTopic = id => [data[listSource()], data[`topics/${id}`]].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
 /* A title is one line of 1 to 120 bytes after trimming, as yardd takes it. */
 const titleOf = () => { const i = $("#rn-title"); return i ? i.value.trim() : ""; };
@@ -1471,6 +1514,84 @@ function archiveSheet(id) {
     return sent;
   }, "Archive", true);
 }
+
+/* ---------- quoting a part of a post (Amendment 2026-12-07 (17)) ----------
+   Text selected inside one post of the open thread shows Quote beside it: just below the selection under 900px, clear
+   of the system's own selection menu, and above it from 900px, where the post's menu key and a right click offer it
+   too. Quote writes the text into the box as a Markdown quote after what is already there, and the reply answers the
+   post of the last part quoted. */
+const QUOTE_CUT = 2000, QUOTE_END = "> …";
+const cpBytes = ch => { const c = ch.codePointAt(0); return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; };
+/* The text as written into the box: each line starting "> ". Past 2,000 bytes it is cut at the last line end that
+   leaves room for a last line "> …", or, where no line end does, at the last whole character that does. */
+function quoteBlock(text) {
+  const q = String(text).replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "").split("\n").map(l => "> " + l).join("\n");
+  if (utf8(q) <= QUOTE_CUT) return q;
+  const room = QUOTE_CUT - utf8("\n" + QUOTE_END);
+  let n = 0, bytes = 0;   // n: UTF-16 units of the whole characters that fit in room
+  for (const ch of q) { const b = cpBytes(ch); if (bytes + b > room) break; bytes += b; n += ch.length; }
+  const nl = q[n] === "\n" ? n : q.lastIndexOf("\n", n - 1);
+  return q.slice(0, nl > 0 ? nl : n) + "\n" + QUOTE_END;
+}
+const elOf = n => n && (n.nodeType === 1 ? n : n.parentElement);
+/* What the selection quotes: { pid, text, rect }, or null when it holds no text, runs over two posts, or is not in a post
+   of the thread the box replies to (in Direct, a post of another thread is quoted from that thread, opened). */
+function selectedQuote() {
+  const s = document.getSelection ? document.getSelection() : null;
+  if (!s || s.isCollapsed || !s.rangeCount) return null;
+  const text = String(s);
+  if (!text.trim()) return null;
+  const a = elOf(s.anchorNode), f = elOf(s.focusNode);
+  const pa = a && a.closest && a.closest("#posts .post"), pf = f && f.closest && f.closest("#posts .post");
+  if (!pa || pa !== pf) return null;
+  const o = postIn(pa.dataset.pid), ta = $("#reply-text");
+  if (!o || !o.p || o.t.state !== "open" || o.p.kind === "event" || o.p.kind === "closed") return null;
+  if (!ta || !ta.dataset || ta.dataset.draft !== String(o.t.id)) return null;
+  return { pid: o.p.id, text, rect: s.getRangeAt(0).getBoundingClientRect() };
+}
+let quoting = null, quoteHide = null, sheetQuote = null;   // quoting: what the Quote control beside the selection writes
+/* Shows Quote beside the selection, or hides it. A selection that goes empty hides it a moment later, so the press that
+   cleared it on a phone still lands on the control. */
+function placeQuote() {
+  const b = $("#quote"), q = selectedQuote();
+  if (!b) return;
+  if (!q) { if (quoting && quoteHide == null) quoteHide = setTimeout(hideQuote, 300); return; }
+  clearTimeout(quoteHide); quoteHide = null;
+  quoting = q;
+  b.hidden = false;
+  const r = q.rect, h = b.offsetHeight || 44, w = b.offsetWidth || 80, vw = window.innerWidth || 390, vh = window.innerHeight || 0;
+  const side = wide() && r.top - h - 8 >= 8 ? "above" : "below";
+  let top = side === "above" ? r.top - h - 8 : r.bottom + (wide() ? 8 : 28);
+  if (vh) top = Math.max(8, Math.min(top, vh - h - 8));
+  b.dataset.side = side;
+  b.style.top = `${Math.round(top)}px`;
+  b.style.left = `${Math.round(Math.max(16, Math.min(r.left + r.width / 2 - w / 2, vw - w - 16)))}px`;
+}
+function hideQuote() {
+  clearTimeout(quoteHide); quoteHide = null; quoting = null;
+  const b = $("#quote");
+  if (b) b.hidden = true;
+}
+/* Writes the quote after what is in the box, with an empty line between and one after, puts the cursor after it, and
+   makes the reply answer that post. The selection is cleared. */
+function quoteInto(q) {
+  const ta = $("#reply-text"), o = q && postIn(q.pid);
+  if (!ta || !o || !o.p || ta.dataset.draft !== String(o.t.id)) return;
+  const kept = ta.value.replace(/\s+$/, "");
+  ta.value = (kept ? kept + "\n\n" : "") + quoteBlock(q.text) + "\n\n";
+  draft.set(ta.dataset.draft, ta.value);
+  state.sel = o.p.id;
+  const s = document.getSelection ? document.getSelection() : null;
+  if (s && s.removeAllRanges) s.removeAllRanges();
+  hideQuote(); sheetQuote = null;
+  renderOpen(false); syncComposer();
+  const box = $("#reply-text");
+  box.focus();
+  if (box.setSelectionRange) box.setSelectionRange(box.value.length, box.value.length);
+}
+document.addEventListener("selectionchange", () => { if (!$("#sheet").open) placeQuote(); });
+/* A press on Quote must not move the selection or the focus before its click. */
+document.addEventListener("mousedown", e => { if (e.target && e.target.closest && e.target.closest("#quote")) e.preventDefault(); });
 
 /* ---------- writes from the composer ---------- */
 const slugOf = name => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -1596,6 +1717,10 @@ document.addEventListener("click", async e => {
     state.continues = t ? { id: t.id, title: t.title, work: t.work } : { id: Number(d.continue), title: "", work: null };
     navigate(state.view, { kind: "new", id: "thread" }); return;
   }
+  if (d.totop !== undefined) { const i = $("#thread-intro"); if (i) i.scrollIntoView({ block: "start" }); return; }
+  if (d.quote) { const q = d.quote === "sheet" ? sheetQuote : quoting; if ($("#sheet").open) $("#sheet").close(); quoteInto(q); return; }
+  if (d.replyto) { if ($("#sheet").open) $("#sheet").close(); state.sel = Number(d.replyto); renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta) ta.focus(); return; }
+  if (d.copy) { if ($("#sheet").open) $("#sheet").close(); copyPost(Number(d.copy)); return; }
   if (d.sel) { const id = Number(d.sel); state.sel = state.sel === id ? null : id; renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta && state.sel != null) ta.focus(); return; }
   if (d.unsel !== undefined) { state.sel = null; renderOpen(false); syncComposer(); return; }
   if (d.pick) { const on = state.pick && state.pick.key === d.pick; state.pick = on ? null : { post: Number(d.q), key: d.pick }; renderOpen(false); syncComposer(); return; }
@@ -1709,9 +1834,19 @@ const slide = (row, x) => { const t = row.querySelector(".t"); if (t) t.style.tr
 function unswipe(except) {
   for (const r of document.querySelectorAll(".trow[data-swiped]")) if (r !== except) { delete r.dataset.swiped; slide(r, 0); }
 }
+/* A post under 900px has no Reply control: a press held still on it opens its menu (postSheet). A move is a scroll, or a
+   wide table or code line scrolling inside the post, and opens nothing. A press on a link or a control is left to it. */
+function postPress(e) {
+  const post = e.target.closest && e.target.closest("#posts .post");
+  if (!post || wide() || e.touches.length !== 1 || e.target.closest("a, button, summary, input, textarea")) return null;
+  const p = e.touches[0], g = { post: post.dataset.pid, x: p.clientX, y: p.clientY, axis: null, held: false };
+  g.timer = setTimeout(() => { if (gesture === g && !g.axis) g.held = postSheet(g.post); }, SWIPE.hold);
+  return g;
+}
 document.addEventListener("touchstart", e => {
   const row = e.target.closest && e.target.closest(".trow");
   unswipe(row);
+  if (!row) { gesture = postPress(e); return; }
   if (!row || wide() || e.touches.length !== 1 || (e.target.closest(".sw") && row.dataset.swiped)) { gesture = null; return; }
   const p = e.touches[0], id = row.dataset.row;
   gesture = { row, id, x: p.clientX, y: p.clientY, dx: 0, axis: null, held: false, was: row.dataset.swiped };
@@ -1723,6 +1858,7 @@ document.addEventListener("touchmove", e => {
   if (!g || g.held) return;
   const p = e.touches[0], dx = p.clientX - g.x, dy = p.clientY - g.y;
   if (!g.axis && Math.max(Math.abs(dx), Math.abs(dy)) > SWIPE.slop) { g.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y"; clearTimeout(g.timer); }
+  if (g.post) return;   // a post scrolls; it does not swipe
   if (g.axis !== "x") return;
   const t = rowTopic(g.id);
   if (!t || t.state !== "open") return;
@@ -1736,6 +1872,7 @@ document.addEventListener("touchend", e => {
   if (!g) return;
   clearTimeout(g.timer);
   if (g.held) { e.preventDefault(); return; }   // the sheet is open: the lifted finger must not open the thread too
+  if (g.post) return;
   if (g.axis !== "x") {   // a tap on an uncovered row covers it again and opens nothing
     if (!g.axis && g.was) { e.preventDefault(); delete g.row.dataset.swiped; slide(g.row, 0); }
     return;
@@ -1752,6 +1889,7 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
   gesture = null;
   if (!g) return;
   clearTimeout(g.timer);
+  if (g.post) return;
   const w = g.row.dataset.swiped;
   slide(g.row, w === "done" ? -SWIPE.open : w === "mute" ? SWIPE.open : 0);
 });
@@ -1761,9 +1899,11 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
    dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
    does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
 const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
-  ["Esc", "Close a menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["r", "Write in the open thread"], ["?", "This list"]];
+  ["Esc", "Close a menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: Reply and Copy text; with text selected in it, Quote"], ["?", "This list"]];
 const G_VIEWS = { n: "needs", g: "general", s: "system" };
-function keyAction(e, { typing, composer, sheet, g, touch: coarse }) {
+function keyAction(e, { typing, composer, sheet, g, touch: coarse, post }) {
+  // The menu key, or Shift+F10, on a focused post opens its menu, at every width.
+  if (post && !sheet && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey))) return "postmenu";
   if (e.key === "Enter") {
     if (!typing || !composer || e.shiftKey || e.isComposing || e.keyCode === 229 || coarse) return null;
     return "send";
@@ -1774,12 +1914,23 @@ function keyAction(e, { typing, composer, sheet, g, touch: coarse }) {
   return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: "reply", "?": "help" }[e.key] || null;
 }
 const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !["radio", "checkbox", "button"].includes(el.type)) || el.isContentEditable);
+/* The id of the post that has focus itself, or null: a control inside a post keeps its own keys. */
+const focusedPost = a => a && a.dataset && a.dataset.pid && a.classList && a.classList.contains("post") ? a.dataset.pid : null;
+/* The menu key also sends a contextmenu event to the focused post: the post's menu is already open, so the browser's is not. */
+document.addEventListener("contextmenu", e => {
+  if (focusedPost(e.target) && e.target === document.activeElement && postIn(e.target.dataset.pid)) { e.preventDefault(); postSheet(e.target.dataset.pid); return; }
+  // From 900px a right click on text selected in a post offers Quote, in the post's menu, in place of the browser's.
+  const q = wide() ? selectedQuote() : null, post = q && e.target && elOf(e.target) && elOf(e.target).closest("#posts .post");
+  if (post && String(post.dataset.pid) === String(q.pid) && postSheet(q.pid)) e.preventDefault();
+});
 let gAt = 0;
 document.addEventListener("keydown", e => {
   const a = document.activeElement;
-  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch() });
+  const post = focusedPost(a);
+  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post });
   gAt = 0;
   if (!act) return;
+  if (act === "postmenu") { if (postSheet(post)) e.preventDefault(); return; }
   if (act === "g") { gAt = Date.now(); return; }
   if (act === "send") { e.preventDefault(); const b = $("#thread [data-send]"); if (b) b.click(); return; }
   if (act === "clear") {
