@@ -260,6 +260,139 @@ pub fn build(
     })
 }
 
+/// The session a resumed activation goes on from (roles.md section 3,
+/// "Resume").
+pub struct Resuming {
+    pub id: i64,
+    pub end_reason: String,
+    pub started_at: Timestamp,
+    pub ended_at: Timestamp,
+    /// The stable part's hash as that activation's brief had it, if recorded.
+    pub stable_hash: Option<String>,
+}
+
+/// The prompt a resumed session gets in place of `brief` (roles.md section
+/// 3, "Resume"): how long ago it last ran and the line to read again what it
+/// read before; what is new on its subject (a topic's posts since the
+/// session's last activation ended, and the posts to the role that arrived
+/// while it ran and that it never picked up; else the subject part, the
+/// park included); then the lessons matching the subject, the brief's
+/// decisions, the factory now and the ask. The fixed part comes first, whole
+/// and marked as replacing the earlier one, when it changed since that
+/// activation's brief. No
+/// cap on the session's own context applies: only this prompt is budgeted,
+/// part by part as the brief is.
+pub fn resume_prompt(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    brief: &Brief,
+    subject: Subject,
+    last: &Resuming,
+) -> Result<String, BriefError> {
+    let part = |name: &str| {
+        brief
+            .parts
+            .iter()
+            .find(|part| part.name == name)
+            .map_or("", |part| part.text.as_str())
+    };
+    let ago = store.now().0.saturating_sub(last.ended_at.0) / 60_000;
+    let mut text = format!(
+        "This session last ran {}h {}m ago: A-{} ended {} at {}. Read a file or document again \
+         before you rely on what you read earlier.\n\n",
+        ago / 60,
+        ago % 60,
+        last.id,
+        last.end_reason,
+        when(last.ended_at)
+    );
+    if last.stable_hash.is_some() && last.stable_hash.as_deref() != Some(&brief.stable_hash()) {
+        text += "The fixed part of your brief changed. It replaces the earlier one:\n\n";
+        text += &brief.text()[..brief.stable_bytes];
+    }
+    let new_posts = match (subject.kind, subject.id) {
+        (SubjectKind::Topic, Some(id)) => {
+            let topic = store.topic(id)?;
+            // A post that arrived while the session ran reached it only if it
+            // picked the post up, so one it did not is new as well.
+            let picked = store.pickups_in(topic.root.id)?;
+            let unseen = |post: &Post| {
+                post.at >= last.started_at
+                    && post.sender != name
+                    && !picked
+                        .get(&post.id)
+                        .is_some_and(|by| by.iter().any(|pickup| pickup.role == name))
+            };
+            let entries: Vec<String> = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .filter(|post| post.at >= last.ended_at || unseen(post))
+                .map(|post| post_entry(post, Some(last.ended_at)))
+                .collect();
+            (!entries.is_empty()).then(|| {
+                let head = heading("What is new");
+                let room = role.subject_max_bytes.saturating_sub(head.len() + 1);
+                let left_out = format!("new posts left out; `yard read --topic {}`", topic.root.id);
+                format!("{head}{}\n", first_and_newest(&entries, room, &left_out))
+            })
+        }
+        _ => None,
+    };
+    match new_posts {
+        Some(posts) => text += &posts,
+        None => text += part("Subject"),
+    }
+    for part_name in [
+        "Lessons for this subject",
+        "Decisions",
+        "The factory now",
+        "The ask",
+    ] {
+        text += part(part_name);
+    }
+    Ok(text)
+}
+
+/// `entries`, each ending in a blank line, within `room` bytes: the first
+/// and the newest ones, and in place of the middle a line counting the posts
+/// left out with `left_out` (section 6). The newest is cut before it is left
+/// out, so what came last always shows.
+fn first_and_newest(entries: &[String], room: usize, left_out: &str) -> String {
+    let total: usize = entries.iter().map(String::len).sum();
+    if total <= room {
+        return entries.concat();
+    }
+    let n = entries.len();
+    let line = |left: usize| match left {
+        0 => String::new(),
+        left => format!("{left} {left_out}\n\n"),
+    };
+    let free = room.saturating_sub(if n > 1 { line(n).len() } else { 0 });
+    let first = cut_entry(&entries[0], if n > 1 { free / 2 } else { free });
+    let mut used = first.len();
+    let mut newest: Vec<String> = Vec::new();
+    for entry in entries[1..].iter().rev() {
+        let remaining = free.saturating_sub(used);
+        if entry.len() <= remaining {
+            used += entry.len();
+            newest.push(entry.clone());
+        } else {
+            let piece = cut_entry(entry, remaining);
+            if newest.is_empty() && !piece.is_empty() {
+                newest.push(piece);
+            }
+            break;
+        }
+    }
+    let shown = usize::from(!first.is_empty()) + newest.len();
+    let mut text = first;
+    if n > 1 {
+        text += &line(n - shown);
+    }
+    newest.iter().rev().for_each(|entry| text.push_str(entry));
+    text
+}
+
 /// `text` with each line that opens `### P-` marked with a backslash, so
 /// text written outside the team (a post body, an activation's final text)
 /// cannot pass for the head of a post entry: [`shown_posts`] counts a post
@@ -279,7 +412,7 @@ pub(crate) fn plain(text: &str) -> String {
 /// `### P-<id> `, the head [`post_entry`] writes and a cut entry keeps.
 /// Free text is passed through [`plain`] first, so only a head [`post_entry`]
 /// wrote opens a line this way.
-fn shown_posts(text: &str) -> Vec<i64> {
+pub fn shown_posts(text: &str) -> Vec<i64> {
     text.lines()
         .filter_map(|line| line.strip_prefix("### P-")?.split(' ').next()?.parse().ok())
         .collect()
@@ -611,6 +744,14 @@ fn returning(earlier: &[EarlierActivation]) -> String {
         newest.id,
         cut(&plain(&newest.final_text), FINAL_TEXT_MAX)
     );
+    // A resume that failed shows the text of the session it tried to go on.
+    if let Some((id, final_text)) = &newest.resumed_text {
+        text += &format!(
+            "A-{id}'s final text, which A-{} tried to resume:\n{}\n\n",
+            newest.id,
+            cut(&plain(final_text), FINAL_TEXT_MAX)
+        );
+    }
     text
 }
 
@@ -657,12 +798,10 @@ fn subject_part(
 ) -> Result<Part, BriefError> {
     let budget = role.subject_max_bytes;
     let id = subject.id.unwrap_or_default();
-    let by_ticket = matches!(subject.kind, SubjectKind::Park | SubjectKind::Due);
-    let earlier = store.earlier_activations(
-        name,
-        Some(&subject.to_string()),
-        if by_ticket { about.ticket } else { None },
-    )?;
+    // The earlier activations are the session's: those of the role on the
+    // subject's ticket when it has one, whatever their subject, which is
+    // what `Store::session_before` follows.
+    let earlier = store.earlier_activations(name, Some(&subject.to_string()), about.ticket)?;
     let block = returning(&earlier);
     let since = earlier.first().map(|activation| activation.ended_at);
     let title = "Subject";
@@ -1135,6 +1274,25 @@ pub fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, Sto
         .iter()
         .map(repo_entry)
         .collect())
+}
+
+/// The `repo` decisions recorded since an activation last read decisions,
+/// in any repo, each marked new and naming its repo: what every form of
+/// `yard read --decisions` prints first for an activation (roles.md
+/// section 5).
+pub fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String> {
+    decisions
+        .iter()
+        .map(|decision| {
+            let repo = decision
+                .post
+                .decision
+                .as_ref()
+                .and_then(|reach| reach.repo.as_deref())
+                .unwrap_or("?");
+            format!("new: in {repo}: {}", repo_entry(decision))
+        })
+        .collect()
 }
 
 pub(crate) fn repo_entry(decision: &RepoDecision) -> String {

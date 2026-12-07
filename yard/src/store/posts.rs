@@ -1042,10 +1042,22 @@ impl Store {
             _ if asked.is_some() => return Err(StoreError::ReachNotDecision),
             _ => None,
         };
+        // From an activation, refused while another session recorded a
+        // decision it has not read (roles.md section 5).
+        if let Some(reach) = &reach {
+            let repo = (reach.reach == super::ReachKind::Repo)
+                .then_some(reach.repo.as_deref())
+                .flatten();
+            self.guard_decision(&new.sender, new.ticket, repo)?;
+        }
 
+        let at = match new.kind {
+            PostKind::Decision => self.decision_at()?,
+            _ => self.now(),
+        };
         let post = self.insert_post(Post {
             id: 0,
-            at: self.now(),
+            at,
             sender: new.sender.clone(),
             addressee,
             kind: new.kind,
