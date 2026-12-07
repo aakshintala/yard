@@ -1,0 +1,8 @@
+settings "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Settings" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "What you see" 0 48 390 32 bg=#e0e0e0 ink=#808080
+settings-picture "" 0 80 390 40 bg=#e0e0e0 ink=#202020 label="Your picture"
+- "Your picture" 16 90 353 20 bg=#e0e0e0 ink=#202020
+- "›" 369 90 5 20 bg=#e0e0e0 ink=#808080
