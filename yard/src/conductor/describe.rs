@@ -12,7 +12,8 @@ pub const BLOCK_LINES: usize = 5;
 /// What a PR body is made of.
 #[derive(Debug, Default)]
 pub struct Parts<'a> {
-    /// `Closes #N`, or nothing for a ticket with no issue to close.
+    /// `Closes #N`; `Refs #N` for a capture ticket, which closes its
+    /// parent's issue never; or nothing for a ticket with no issue.
     pub link: Option<String>,
     pub ticket_body: &'a str,
     /// The `CHANGED:` and `CHECK:` blocks, each from the latest job that gave one.

@@ -626,6 +626,11 @@ fn step_text(event: &Event) -> Option<String> {
         Event::QuestionsAnswered { by } => format!("Questions settled by {by}"),
         Event::Diagnosed { .. } => "Diagnosed".to_string(),
         Event::DiagnoseAgain { by } => format!("Diagnosis run again on the deep list by {by}"),
+        Event::CaptureFiled { capture, by } => {
+            format!("Capture {capture} filed by {by}; waits for the next sighting")
+        }
+        Event::TicketReopened { .. } => "Reopened by a sighting after a quiet close".to_string(),
+        Event::IssueReopened { issue } => format!("Issue #{issue} reopened"),
         Event::Built { .. } => "Built".to_string(),
         Event::Checked {
             receipt: Some(job), ..

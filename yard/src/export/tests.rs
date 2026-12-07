@@ -69,6 +69,7 @@ fn issues() -> FakeGitHub {
             author: "owner-login".to_string(),
             body: "D-1-1 Use the TUI crate.".to_string(),
             url: "https://github.com/example/widgets/issues/1#issuecomment-11".to_string(),
+            created_at: crate::types::Timestamp(0),
         },
     );
     github.add_comment(
@@ -77,6 +78,7 @@ fn issues() -> FakeGitHub {
             author: "planner".to_string(),
             body: "## Plan\nDo it in two steps.".to_string(),
             url: "https://github.com/example/widgets/issues/1#issuecomment-12".to_string(),
+            created_at: crate::types::Timestamp(0),
         },
     );
     github.add_issue(issue(2, &["needs-plan"], "Two."));
@@ -544,6 +546,7 @@ fn an_import_reads_every_decision_of_an_exported_comment() {
             author: "owner-login".to_string(),
             body: posted,
             url: "https://github.com/example/widgets/issues/1#issuecomment-99".to_string(),
+            created_at: crate::types::Timestamp(0),
         },
     );
     let (store, _) = store();

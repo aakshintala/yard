@@ -1222,6 +1222,39 @@ impl ListedIssue {
     }
 }
 
+/// GitHub stops a workflow run after 35 days.
+const LONGEST_RUN_MS: i64 = 35 * 24 * 60 * 60 * 1_000;
+
+#[derive(Deserialize)]
+struct BaseRun {
+    head_sha: String,
+    status: String,
+    conclusion: Option<String>,
+    #[serde(default)]
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct BaseRuns {
+    workflow_runs: Vec<BaseRun>,
+}
+
+/// How many different commits have a run that finished `success` or
+/// `failure` at or after `since`. A run whose time does not read is left
+/// out.
+fn commits_finished_since(runs: &[BaseRun], since: Timestamp) -> u32 {
+    let commits: std::collections::BTreeSet<&str> = runs
+        .iter()
+        .filter(|run| {
+            run.status == "completed"
+                && matches!(run.conclusion.as_deref(), Some("success" | "failure"))
+                && crate::store::parse_stamp(&run.updated_at).is_some_and(|at| at >= since)
+        })
+        .map(|run| run.head_sha.as_str())
+        .collect();
+    u32::try_from(commits.len()).unwrap_or(u32::MAX)
+}
+
 fn query(pairs: &[(&str, &str)]) -> String {
     let pairs: Vec<String> = pairs
         .iter()
@@ -1902,6 +1935,8 @@ impl GitHub for LiveGitHub {
             body: Option<String>,
             user: Option<Login>,
             html_url: String,
+            #[serde(default)]
+            created_at: String,
         }
         let listed: Vec<Listed> = self.every_page(
             repo,
@@ -1916,6 +1951,11 @@ impl GitHub for LiveGitHub {
                 author: comment.user.map(|user| user.login).unwrap_or_default(),
                 body: comment.body.unwrap_or_default(),
                 url: comment.html_url,
+                // A time that does not read is read as the newest there is:
+                // the comment is taken as posted after anything it is
+                // compared with.
+                created_at: crate::store::parse_stamp(&comment.created_at)
+                    .unwrap_or(Timestamp(i64::MAX)),
             })
             .collect())
     }
@@ -1954,6 +1994,62 @@ impl GitHub for LiveGitHub {
             "open" => IssueState::Open,
             _ => IssueState::Closed,
         })
+    }
+
+    fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        #[derive(Deserialize)]
+        struct Read {
+            labels: Vec<ListedName>,
+        }
+        let what = format!("read the labels of #{issue}");
+        let read: Read = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/issues/{issue_number}",
+                &format!("/repos/{repo}/issues/{issue}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(read.labels.into_iter().map(|label| label.name).collect())
+    }
+
+    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        self.call(
+            App::Agents,
+            repo,
+            "PATCH",
+            "/repos/{owner}/{repo}/issues/{issue_number}",
+            &format!("/repos/{repo}/issues/{issue}"),
+            Some(&json!({ "state": "open" })),
+        )?
+        .expect_ok(&format!("reopen #{issue}"))?;
+        Ok(())
+    }
+
+    /// The base branch's workflow runs that finished at or after `since`,
+    /// every page; those that finished `success` or `failure` are counted
+    /// once a commit. GitHub filters only on creation, and a run finishes at
+    /// most [`LONGEST_RUN_MS`] after it was created, so the listing starts
+    /// that far before `since` and each run's `updated_at` is compared with
+    /// `since` itself.
+    fn base_runs_since(&self, repo: &str, since: Timestamp) -> Result<u32, PortError> {
+        let branch = &self.config.base_branch;
+        let from = Timestamp(since.0.saturating_sub(LONGEST_RUN_MS));
+        let created = format!(">={}", crate::store::format_stamp(from));
+        let runs = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/actions/runs",
+            &format!(
+                "/repos/{repo}/actions/runs?{}",
+                query(&[("branch", branch), ("created", &created)])
+            ),
+            &format!("list the CI runs on {branch}"),
+            |runs: BaseRuns| runs.workflow_runs,
+        )?;
+        Ok(commits_finished_since(&runs, since))
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
@@ -2069,5 +2165,51 @@ impl GitHub for LiveGitHub {
 
     fn held_tokens(&self) -> Vec<String> {
         self.cache.held(self.clock.now())
+    }
+}
+
+#[cfg(test)]
+mod base_run_tests {
+    use super::*;
+
+    fn run(sha: &str, status: &str, conclusion: Option<&str>, updated_at: &str) -> BaseRun {
+        BaseRun {
+            head_sha: sha.to_string(),
+            status: status.to_string(),
+            conclusion: conclusion.map(str::to_string),
+            updated_at: updated_at.to_string(),
+        }
+    }
+
+    /// move.md section 4a: a run counts by when it finished, not when it was
+    /// created; cancelled, skipped and unfinished runs do not count, and
+    /// several runs of one commit count once.
+    #[test]
+    fn runs_count_by_finish_time_once_a_commit() {
+        let since = crate::store::parse_stamp("2026-12-01T10:00:30Z").unwrap();
+        let runs = [
+            // Created before the hold, finished after it.
+            run("a", "completed", Some("success"), "2026-12-01T10:05:00Z"),
+            // Finished in the hold's first minute, after it.
+            run("b", "completed", Some("failure"), "2026-12-01T10:00:45Z"),
+            // Finished before the hold.
+            run("c", "completed", Some("success"), "2026-12-01T10:00:29Z"),
+            run("d", "completed", Some("cancelled"), "2026-12-01T11:00:00Z"),
+            run("e", "completed", Some("skipped"), "2026-12-01T11:00:00Z"),
+            run("f", "in_progress", None, "2026-12-01T11:00:00Z"),
+            // Two workflows of commit a.
+            run("a", "completed", Some("success"), "2026-12-01T10:06:00Z"),
+        ];
+        assert_eq!(commits_finished_since(&runs, since), 2);
+        assert_eq!(commits_finished_since(&[], since), 0);
+    }
+
+    #[test]
+    fn stamps_read_and_write_github_time() {
+        let at = crate::store::parse_stamp("2026-12-01T10:00:30Z").unwrap();
+        assert_eq!(crate::store::format_stamp(at), "2026-12-01T10:00:30Z");
+        assert_eq!(crate::store::parse_stamp("2026-12-01T10:00Z"), None);
+        assert_eq!(crate::store::parse_stamp("2026-12-01T10:00:61Z"), None);
+        assert_eq!(crate::store::parse_stamp("2026-13-01T10:00:30Z"), None);
     }
 }
