@@ -1988,7 +1988,7 @@ A day of reading threads on a phone found three things. A fourth, the role contr
 | Item | Rule |
 |---|---|
 | The header | One row at every width: Back below 900px, the title on one line and cut with an ellipsis, and the controls it has today (More below 900px). It stays pinned. The whole title, wrapped, and the member names are the first block of the thread's own scroll, above the first post, so they leave the screen as the owner reads down. Pressing the title in the header scrolls to that block |
-| Replying to one post | A post carries no visible Reply control below 900px. A long press on a post opens a sheet with Reply and Copy text. Reply selects the post as today: the box shows it quoted and the reply carries `reply_to`. From 900px the Reply control shows on the post when it is hovered or focused, and the post's menu key opens the same two actions, so the keyboard reaches it |
+| Replying to one post | A post carries no visible Reply control below 900px. A long press on a post opens a sheet with Reply and Copy text. Reply selects the post as today: the box shows it quoted and the reply carries `reply_to`. From 900px the Reply control shows on the post when it is hovered or focused. At every width a post can take focus, and when it has focus the menu key, or Shift+F10, opens the same two actions, so a keyboard reaches them below 900px as above it |
 | A role's post in any open thread | Its body in full, with "Show more" past 2,000 bytes, the owner a member or not. The headline is what a list shows. A card from `yardd` keeps its own "Show the detail" (Amendment 14, "The detail"): that fold holds a command and log names, not the message. This replaces "In a thread the owner is not a member of, a role's post stays headline first" |
 
 Rejected: a header that shrinks as the thread scrolls. One fixed row does the same with no movement and nothing to time. Rejected: a swipe on a post for Reply, which a wide table or a code line inside a post already uses to scroll.
@@ -2021,7 +2021,7 @@ Depends on: nothing.
 
 Done when:
 - [ ] The pinned header is one row at 390px and at 1280px, with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and pressing the header's title scrolls to it (tests at both widths with a title of 120 bytes).
-- [ ] Below 900px a post has no visible Reply control and a long press opens a sheet with Reply and Copy text; from 900px Reply shows on hover and focus, and the menu key opens both actions (tests, the keyboard path among them). A reply made this way carries `reply_to` and shows the quoted post.
+- [ ] Below 900px a post has no visible Reply control and a long press opens a sheet with Reply and Copy text; from 900px Reply shows on hover and focus; at 390px and at 1280px a focused post opens both actions by the menu key and by Shift+F10 (tests, the keyboard path at both widths). A reply made this way carries `reply_to` and shows the quoted post.
 - [ ] A role's post is drawn in full in a thread the owner is not a member of, with "Show more" past 2,000 bytes (test); a role's post has no "Show the detail" fold in an open thread, and a card from `yardd` keeps the one Amendment 14 gives it (test for both).
 - [ ] `console/check.sh` and the fixtures are updated.
 
