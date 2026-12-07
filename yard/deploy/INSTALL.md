@@ -145,7 +145,7 @@ The drop-in is for a config that sets `[service] socket_group` (the box, as abov
 The box runs its lanes through a worker (`docs/design/worker.md`, section 7), never in `yardd`. It is two processes, each with its own user (section 2), so the code a job runs cannot read the worker's token:
 
 - `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
-- `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
+- `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: a job's supervisor listens for a decision or a note on a socket in `/run/yard-runner/runner.send/` (mode 0750, group `yard-worker`), which the worker reaches, and the supervisor takes one only from a user other than `yard-lane`; the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
 
 Directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease. It keeps its bare repositories in `/var/lib/yard-worker/bare`, which only it can enter: every push and remote branch delete runs there, never in a lane's worktree or clone, so no hook or config a lane plants sees the worker's token. The worker makes that directory, mode 0700, at its first start, and will not start when a directory above it is one another user could write. An existing `worker.toml` that sets no `bare` gets `bare` in the directory of its `lease`, which is `/var/lib/yard-worker/bare` when `lease` is the line below, so it starts unchanged. Without a `lease` line it would get `<state>/bare`, which a `state` of `/var/lib/yard-lane/jobs` puts where the worker cannot go: set `bare` or `lease` before you upgrade.
 
@@ -232,6 +232,7 @@ This table is what the steps above make, and what `yard check-perms` checks. A p
 | `/var/lib/yard-lane/worktrees`: the runner's worktrees root | `worktrees` in `worker.toml` | `yard-lane` | 0700 |
 | `/etc/yard/yardd-worker.token`: `yardd`'s copy of the worker token | `[hosts.<name>] worker_token` | `yard` | 0600 |
 | `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |
+| `/run/yard-runner/runner.send`: a job's send socket, one a job | `runner` in `worker.toml`, extension `send` | `yard-lane`, group `yard-worker` | 0750, sockets 0660 |
 | `/var/lib/yard-worker/bare`: the worker's bare repositories | `bare` in `worker.toml` | `yard-worker` | 0700 |
 | A role's token file | the role's `[client] token_file` | `yard-role-<name>` | 0600 |
 

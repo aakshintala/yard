@@ -42,6 +42,7 @@ impl AsRef<Path> for TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         stop_runner(&runner_socket_for(&self.0));
+        let _ = fs::remove_dir_all(runner_socket_for(&self.0).with_extension("send"));
     }
 }
 
@@ -7210,4 +7211,79 @@ fn refuse_harness_reaches_the_runner() {
     config.refuse_harness = vec!["claude".to_string()];
     assert_eq!(config.live().harness.refuse, ["claude"]);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A stand-in supervisor on `socket`: it reads each connection's line, in the
+/// order they were accepted, records it and answers `held`.
+fn listening_for_sends(socket: &Path) -> Arc<Mutex<Vec<String>>> {
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(socket);
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&lines);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            kept.lock().unwrap().push(line.trim().to_string());
+            let _ = writeln!(&stream, "held");
+        }
+    });
+    lines
+}
+
+/// harness.md section 2, "The path": the worker writes a `send` to the job's
+/// socket in the send directory, not to a `ctl` under `state`: where the
+/// runner is another user, `state` is a directory the worker cannot enter.
+#[test]
+fn a_send_goes_to_the_send_directory_and_not_to_state() {
+    let dir = temp_dir("send-dir");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    assert!(!config.state.exists(), "state exists: {:?}", config.state);
+    let key = "t-1-build-1-1";
+    let socket = config.send_dir().join(key);
+    let lines = listening_for_sends(&socket);
+    let worker = Worker::new(config).unwrap();
+    let ticket = worker.sends.ticket(key);
+    assert_eq!(
+        worker.send_to_job(key, "hello", ticket).unwrap(),
+        harness::Sent::Held
+    );
+    assert_eq!(*lines.lock().unwrap(), ["send \"hello\""]);
+    // A job with no supervisor listening has ended.
+    let gone = worker.sends.ticket("t-1-build-1-2");
+    assert_eq!(
+        worker.send_to_job("t-1-build-1-2", "hello", gone).unwrap(),
+        harness::Sent::Ended
+    );
+    let _ = fs::remove_file(&socket);
+}
+
+/// Two messages for one job reach its supervisor in the order they arrived,
+/// though the one that arrived second is the first to run.
+#[test]
+fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
+    let dir = temp_dir("send-order");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-build-1-1";
+    let socket = config.send_dir().join(key);
+    let lines = listening_for_sends(&socket);
+    let worker = Arc::new(Worker::new(config).unwrap());
+    let first = worker.sends.ticket(key);
+    let second = worker.sends.ticket(key);
+    let late = {
+        let worker = Arc::clone(&worker);
+        std::thread::spawn(move || worker.send_to_job(key, "second", second))
+    };
+    let early = {
+        let worker = Arc::clone(&worker);
+        std::thread::spawn(move || worker.send_to_job(key, "first", first))
+    };
+    early.join().unwrap().unwrap();
+    late.join().unwrap().unwrap();
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["send \"first\"", "send \"second\""]
+    );
+    let _ = fs::remove_file(&socket);
 }

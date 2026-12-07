@@ -2323,6 +2323,7 @@ pub fn live_ports(
         token: None,
         // yardd runs these jobs itself, as their own user: a one-user host.
         own_uid_sends: true,
+        send_dir: None,
     });
     Ok(LivePorts { git, github, jobs })
 }

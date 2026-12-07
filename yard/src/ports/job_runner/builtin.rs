@@ -16,7 +16,9 @@
 //!   mode 0660 so the worker's group reaches it. A line `stop` stops the
 //!   run. A line `send <text>` gives the session a message (the text is a
 //!   JSON string) and answers `sent`, `held` or `ended` once it can
-//!   (`docs/design/harness.md` section 2). A `send` is taken only from a
+//!   (`docs/design/harness.md` section 2). The supervisor
+//!   listens on a second socket, `--send-socket`, in a directory the worker
+//!   enters when it cannot enter the job's own (`docs/design/worker.md`). A `send` is taken only from a
 //!   user other than the supervisor's own, the worker's, unless the
 //!   supervisor was started with `--own-uid-sends`, as on a host where the
 //!   worker and the jobs are one user; a refused one is closed unanswered
@@ -63,12 +65,14 @@ fn invalid(message: String) -> io::Error {
 /// `exit` records it: `0` when the harness ran to its end (the record
 /// says how it went), [`TIMED_OUT`], [`LOST`] or [`STOPPED`].
 /// With `own_uid_sends` a `send` on `ctl` is taken from the supervisor's
-/// own user too.
+/// own user too. With `send_socket` the supervisor listens there as well,
+/// for a worker that cannot enter the job's directory.
 pub fn run(
     dir: &Path,
     lease: Option<&Path>,
     job_timeout: Option<Duration>,
     own_uid_sends: bool,
+    send_socket: Option<&Path>,
 ) -> io::Result<String> {
     let text = fs::read_to_string(dir.join(ORDER))?;
     let order: Order = serde_json::from_str(&text).map_err(|e| invalid(format!("{ORDER}: {e}")))?;
@@ -132,7 +136,13 @@ pub fn run(
         });
     }
     let refused = Arc::new(AtomicU32::new(0));
-    listen(dir, &handle, own_uid_sends, &refused);
+    listen(dir, &dir.join(CTL), &handle, own_uid_sends, &refused);
+    if let Some(path) = send_socket {
+        if let Some(parent) = path.parent() {
+            let _ = make_dir(parent);
+        }
+        listen(dir, path, &handle, own_uid_sends, &refused);
+    }
 
     let session = dir.join(SESSION);
     // The first write that failed, such as for a full disk: the run goes on
@@ -156,6 +166,9 @@ pub fn run(
         Event::Compacted { .. } => {}
     });
     let _ = fs::remove_file(dir.join(CTL));
+    if let Some(path) = send_socket {
+        let _ = fs::remove_file(path);
+    }
 
     let lost = lost.load(Ordering::SeqCst);
     let mut errors = finished.last.stderr.clone();
@@ -250,23 +263,33 @@ fn record(finished: &Finished, harness: &str, sends_refused: u32) -> Value {
     })
 }
 
-/// Listen on `ctl` for the run's life, each connection on its own thread:
-/// a `send` waits until the message can be answered. A socket that cannot
-/// be made, such as for a path too long for one, is noted in
-/// `supervise.log`: the runner then stops the job by its session, as for a
-/// check, and no message reaches it.
-fn listen(dir: &Path, handle: &Handle, own_uid_sends: bool, refused: &Arc<AtomicU32>) {
-    let path = dir.join(CTL);
-    let _ = fs::remove_file(&path);
-    let bound = UnixListener::bind(&path).and_then(|listener| {
+/// Make `dir` for the send sockets: mode 0750, so the worker's group
+/// enters it and no one else does. An existing one is left as it is.
+fn make_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o750)
+        .create(dir)
+}
+
+/// Listen on the socket `path` for the run's life. A connection is read
+/// here, in the order it was accepted, so messages are given to the harness
+/// in the order they were written; a `send` is then answered on its own
+/// thread, once it can be. A socket that cannot be made, such as for a path
+/// too long for one, is noted in `supervise.log`: the runner then stops the
+/// job by its session, as for a check, and no message reaches it.
+fn listen(dir: &Path, path: &Path, handle: &Handle, own_uid_sends: bool, refused: &Arc<AtomicU32>) {
+    let _ = fs::remove_file(path);
+    let bound = UnixListener::bind(path).and_then(|listener| {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o660))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
         Ok(listener)
     });
     let listener = match bound {
         Ok(listener) => listener,
         Err(error) => {
-            let note = format!("yard: no {CTL} socket at {}: {error}\n", path.display());
+            let note = format!("yard: no socket at {}: {error}\n", path.display());
             let _ = supervise::append(&dir.join("supervise.log"), &note);
             return;
         }
@@ -274,16 +297,18 @@ fn listen(dir: &Path, handle: &Handle, own_uid_sends: bool, refused: &Arc<Atomic
     let (handle, refused) = (handle.clone(), Arc::clone(refused));
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (handle, refused) = (handle.clone(), Arc::clone(&refused));
-            thread::spawn(move || serve(&stream, &handle, own_uid_sends, &refused));
+            // A client that connects and says nothing holds the loop only
+            // this long.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            serve(stream, &handle, own_uid_sends, &refused);
         }
     });
 }
 
-/// One line on `ctl`, and its answer.
-fn serve(stream: &UnixStream, handle: &Handle, own_uid_sends: bool, refused: &AtomicU32) {
+/// One line on a socket, and its answer.
+fn serve(stream: UnixStream, handle: &Handle, own_uid_sends: bool, refused: &AtomicU32) {
     let mut line = String::new();
-    if BufReader::new(stream).read_line(&mut line).is_err() {
+    if BufReader::new(&stream).read_line(&mut line).is_err() {
         return;
     }
     let line = line.trim_end();
@@ -293,23 +318,31 @@ fn serve(stream: &UnixStream, handle: &Handle, own_uid_sends: bool, refused: &At
         "stopping"
     } else if let Some(text) = line.strip_prefix("send ") {
         // A message has a decision's standing: never from a job.
-        if !own_uid_sends && !from_another_user(stream) {
+        if !own_uid_sends && !from_another_user(&stream) {
             refused.fetch_add(1, Ordering::SeqCst);
             return;
         }
         match serde_json::from_str::<String>(text) {
-            Ok(text) => match handle.send(&text) {
-                harness::Sent::Sent => "sent",
-                harness::Sent::Held => "held",
-                harness::Sent::Ended => "ended",
-            },
+            Ok(text) => {
+                // Accepted here, in order; answered when it can be.
+                let posted = handle.post(&text);
+                let _ = stream.set_read_timeout(None);
+                thread::spawn(move || {
+                    let answer = match posted.answer() {
+                        harness::Sent::Sent => "sent",
+                        harness::Sent::Held => "held",
+                        harness::Sent::Ended => "ended",
+                    };
+                    let _ = writeln!(&stream, "{answer}");
+                });
+                return;
+            }
             Err(_) => "unknown",
         }
     } else {
         "unknown"
     };
-    let mut stream = stream;
-    let _ = writeln!(stream, "{answer}");
+    let _ = writeln!(&stream, "{answer}");
 }
 
 /// Whether the peer of `stream` is a user other than this process's own.
@@ -321,12 +354,15 @@ fn from_another_user(stream: &UnixStream) -> bool {
     crate::worker::runner::peer_ids(stream.as_raw_fd()).is_some_and(|(uid, _)| uid != own)
 }
 
-/// Give the session of the job in `dir` a message through its `ctl`, and
-/// return the answer: `sent`, `held` or `ended`. A job whose supervisor no
-/// longer listens has ended. Blocks until the supervisor answers, which for
-/// `sent` is when the model was given the message.
-pub fn send(dir: &Path, text: &str) -> io::Result<harness::Sent> {
-    let stream = match UnixStream::connect(dir.join(CTL)) {
+/// A message written to a supervisor's socket and not yet answered.
+pub struct Posted(Option<UnixStream>);
+
+/// Write the session of a job the message `text` on its supervisor's socket
+/// `path`. The message is accepted, after every one posted before it, when
+/// this returns; [`Posted::answer`] waits for the word. A job whose
+/// supervisor no longer listens has ended.
+pub fn post(path: &Path, text: &str) -> io::Result<Posted> {
+    let stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
         Err(error)
             if matches!(
@@ -334,26 +370,43 @@ pub fn send(dir: &Path, text: &str) -> io::Result<harness::Sent> {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            return Ok(harness::Sent::Ended);
+            return Ok(Posted(None));
         }
         Err(error) => return Err(error),
     };
     let text = serde_json::to_string(text).map_err(io::Error::other)?;
     writeln!(&stream, "send {text}")?;
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line)?;
-    match line.trim() {
-        "sent" => Ok(harness::Sent::Sent),
-        "held" => Ok(harness::Sent::Held),
-        "ended" => Ok(harness::Sent::Ended),
-        "" => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the supervisor closed the send unanswered: it takes none from this user",
-        )),
-        other => Err(io::Error::other(format!(
-            "the supervisor answered {other:?}"
-        ))),
+    Ok(Posted(Some(stream)))
+}
+
+impl Posted {
+    /// `sent`, `held` or `ended`. Blocks until the supervisor answers, which
+    /// for `sent` is when the model was given the message.
+    pub fn answer(self) -> io::Result<harness::Sent> {
+        let Some(stream) = self.0 else {
+            return Ok(harness::Sent::Ended);
+        };
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line)?;
+        match line.trim() {
+            "sent" => Ok(harness::Sent::Sent),
+            "held" => Ok(harness::Sent::Held),
+            "ended" => Ok(harness::Sent::Ended),
+            "" => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the supervisor closed the send unanswered: it takes none from this user",
+            )),
+            other => Err(io::Error::other(format!(
+                "the supervisor answered {other:?}"
+            ))),
+        }
     }
+}
+
+/// Give the session of the job in `dir` a message through its `ctl`, and
+/// return the answer: `sent`, `held` or `ended`.
+pub fn send(dir: &Path, text: &str) -> io::Result<harness::Sent> {
+    post(&dir.join(CTL), text)?.answer()
 }
 
 /// Ask the supervisor of the job in `dir` to stop its run. False when it

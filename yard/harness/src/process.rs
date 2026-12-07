@@ -159,7 +159,7 @@ pub(crate) fn attempt(
                 for text in parser.take_given() {
                     handle.inbox.given(&text);
                 }
-                if parser.take_turn_end() && !handle.inbox.turn_ended() {
+                if parser.take_turn_end() && !handle.inbox.turn_ended(parser.may_resume()) {
                     stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
                 }
             }

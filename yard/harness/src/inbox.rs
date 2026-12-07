@@ -7,15 +7,20 @@
 //! the stream shows the model was given it (`sent`), or the attempt ends
 //! first (`held`). With no channel a message is `held` at once. A held
 //! message is given in one more turn of the session before the run's end.
+//!
+//! A channel is written by a thread of its own, from a queue, so the inbox's
+//! lock is never held across a write that can block (a full pipe) and the
+//! stream's reader and the watchdog never wait on one.
 
 use crate::Sent;
 use std::sync::mpsc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Writes one message to the live channel.
 pub(crate) type Channel = Box<dyn FnMut(&str) -> std::io::Result<()> + Send>;
 
 struct Message {
+    id: u64,
     text: String,
     /// The waiting sender, until it has its answer.
     reply: Option<mpsc::Sender<Sent>>,
@@ -36,7 +41,45 @@ struct State {
     waiting: Vec<Message>,
     /// Written to the channel; the stream has not shown the model got them.
     written: Vec<Message>,
-    channel: Option<Channel>,
+    /// The queue of the live channel's writer thread.
+    queue: Option<mpsc::Sender<(u64, String)>>,
+    next: u64,
+}
+
+impl State {
+    fn message(&mut self, text: &str, reply: Option<mpsc::Sender<Sent>>) -> Message {
+        self.next += 1;
+        Message {
+            id: self.next,
+            text: text.to_string(),
+            reply,
+        }
+    }
+
+    /// Queue `message` to the live channel and keep it as written; the
+    /// message back when there is no live channel.
+    fn write(&mut self, message: Message) -> Result<(), Message> {
+        let Some(queue) = &self.queue else {
+            return Err(message);
+        };
+        if queue.send((message.id, message.text.clone())).is_err() {
+            return Err(message);
+        }
+        self.written.push(message);
+        Ok(())
+    }
+
+    /// Queue what waits to the live channel, in order.
+    fn flush(&mut self) {
+        if self.queue.is_none() {
+            return;
+        }
+        for message in std::mem::take(&mut self.waiting) {
+            if let Err(message) = self.write(message) {
+                self.waiting.push(message);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -49,44 +92,56 @@ impl Inbox {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Accept `text`, and block until it can be answered.
-    pub(crate) fn send(&self, text: &str) -> Sent {
+    /// Accept `text` now, in the order of the calls, and give the receiver
+    /// its answer comes on.
+    pub(crate) fn submit(&self, text: &str) -> mpsc::Receiver<Sent> {
         let (reply, answer) = mpsc::channel();
-        {
-            let mut state = self.lock();
-            if state.closed {
-                return Sent::Ended;
-            }
-            let mut message = Message {
-                text: text.to_string(),
-                reply: Some(reply),
-            };
-            let written = state.channel.as_mut().is_some_and(|w| w(text).is_ok());
-            if written {
-                state.written.push(message);
-            } else {
-                // No channel, or it took no message now: given at the
-                // turn's end.
-                message.answer(Sent::Held);
-                state.waiting.push(message);
-            }
+        let mut state = self.lock();
+        if state.closed {
+            let _ = reply.send(Sent::Ended);
+            return answer;
         }
-        answer.recv().unwrap_or(Sent::Ended)
+        let message = state.message(text, Some(reply));
+        if let Err(mut message) = state.write(message) {
+            // No channel: given at the turn's end.
+            message.answer(Sent::Held);
+            state.waiting.push(message);
+        }
+        answer
     }
 
-    /// An attempt's live channel. Anything waiting is written to it now and
+    /// Accept `text`, and block until it can be answered.
+    pub(crate) fn send(&self, text: &str) -> Sent {
+        self.submit(text).recv().unwrap_or(Sent::Ended)
+    }
+
+    /// An attempt's live channel. Anything waiting is queued to it now and
     /// read in a further turn of that attempt; its senders have their answer.
-    pub(crate) fn attach(&self, mut channel: Channel) {
-        let mut state = self.lock();
-        let waiting = std::mem::take(&mut state.waiting);
-        for message in waiting {
-            if channel(&message.text).is_ok() {
-                state.written.push(message);
-            } else {
-                state.waiting.push(message);
+    pub(crate) fn attach(self: &Arc<Self>, mut channel: Channel) {
+        let (queue, queued) = mpsc::channel::<(u64, String)>();
+        let inbox = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            while let Ok((id, text)) = queued.recv() {
+                if channel(&text).is_err()
+                    && let Some(inbox) = inbox.upgrade()
+                {
+                    inbox.unwritten(id);
+                }
             }
+        });
+        let mut state = self.lock();
+        state.queue = Some(queue);
+        state.flush();
+    }
+
+    /// A write to the channel failed: the message is held, in its place.
+    fn unwritten(&self, id: u64) {
+        let mut state = self.lock();
+        if let Some(at) = state.written.iter().position(|m| m.id == id) {
+            let mut message = state.written.remove(at);
+            message.answer(Sent::Held);
+            state.waiting.push(message);
         }
-        state.channel = Some(channel);
     }
 
     /// The stream showed the model was given `text`.
@@ -102,25 +157,17 @@ impl Inbox {
     /// A turn ended. True while a written message is unread: the channel
     /// stays open and the harness reads it in a further turn. Otherwise the
     /// channel is dropped, so the attempt can end, and with nothing waiting
-    /// the inbox closes in the same step.
-    pub(crate) fn turn_ended(&self) -> bool {
+    /// the inbox closes in the same step, unless the turn failed in a way
+    /// the run resumes from (`resumes`): the same inbox serves the resumed
+    /// attempt.
+    pub(crate) fn turn_ended(&self, resumes: bool) -> bool {
         let mut state = self.lock();
-        let state = &mut *state;
-        if let Some(channel) = state.channel.as_mut() {
-            let waiting = std::mem::take(&mut state.waiting);
-            for message in waiting {
-                if channel(&message.text).is_ok() {
-                    state.written.push(message);
-                } else {
-                    state.waiting.push(message);
-                }
-            }
-        }
+        state.flush();
         if !state.written.is_empty() {
             return true;
         }
-        state.channel = None;
-        state.closed = state.waiting.is_empty();
+        state.queue = None;
+        state.closed = state.waiting.is_empty() && !resumes;
         false
     }
 
@@ -128,7 +175,7 @@ impl Inbox {
     /// to read is held for the next turn.
     pub(crate) fn detach(&self) {
         let mut state = self.lock();
-        state.channel = None;
+        state.queue = None;
         let written = std::mem::take(&mut state.written);
         for mut message in written {
             message.answer(Sent::Held);
@@ -159,7 +206,7 @@ impl Inbox {
     pub(crate) fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
-        state.channel = None;
+        state.queue = None;
         let written = std::mem::take(&mut state.written);
         let waiting = std::mem::take(&mut state.waiting);
         for mut message in written.into_iter().chain(waiting) {
@@ -199,7 +246,7 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(
-            inbox.turn_ended(),
+            inbox.turn_ended(false),
             "an unread message keeps the channel open"
         );
         inbox.given("one");
@@ -215,5 +262,79 @@ mod tests {
         inbox.detach();
         assert_eq!(sender.join().unwrap(), Sent::Held);
         assert_eq!(inbox.take_waiting(), Some(vec!["two".to_string()]));
+    }
+
+    /// A write that blocks (a full pipe) holds nothing the stream's reader
+    /// or an acknowledgement needs: both return while it blocks.
+    #[test]
+    fn a_blocked_write_holds_no_lock_the_reader_or_an_acknowledgement_needs() {
+        let inbox = Arc::new(Inbox::default());
+        let (started, write_began) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        inbox.attach(Box::new(move |_| {
+            started.send(()).unwrap();
+            let _ = released.lock().unwrap().recv();
+            Ok(())
+        }));
+        let sender = {
+            let inbox = Arc::clone(&inbox);
+            std::thread::spawn(move || inbox.send("big"))
+        };
+        write_began.recv().unwrap();
+        let (done, finished) = mpsc::channel();
+        let reader = {
+            let inbox = Arc::clone(&inbox);
+            std::thread::spawn(move || {
+                inbox.given("other");
+                done.send(inbox.turn_ended(false)).unwrap();
+            })
+        };
+        let kept_open = finished.recv_timeout(std::time::Duration::from_secs(20));
+        release.send(()).unwrap();
+        assert_eq!(
+            kept_open,
+            Ok(true),
+            "the unread message keeps the channel open"
+        );
+        reader.join().unwrap();
+        inbox.given("big");
+        assert_eq!(sender.join().unwrap(), Sent::Sent);
+    }
+
+    /// A failed write holds the message, and two messages that fail keep
+    /// their order.
+    #[test]
+    fn messages_whose_write_failed_are_held_in_order() {
+        let inbox = Arc::new(Inbox::default());
+        inbox.attach(Box::new(|_| Err(std::io::ErrorKind::BrokenPipe.into())));
+        assert_eq!(inbox.send("one"), Sent::Held);
+        assert_eq!(inbox.send("two"), Sent::Held);
+        assert_eq!(
+            inbox.take_waiting(),
+            Some(vec!["one".to_string(), "two".to_string()])
+        );
+    }
+
+    /// A turn that failed in a way the run resumes from leaves the inbox
+    /// open for the resumed attempt.
+    #[test]
+    fn a_turn_the_run_resumes_from_does_not_close_the_inbox() {
+        let inbox = Arc::new(Inbox::default());
+        inbox.attach(Box::new(|_| Ok(())));
+        assert!(!inbox.turn_ended(true));
+        inbox.detach();
+        let sender = {
+            let inbox = Arc::clone(&inbox);
+            std::thread::spawn(move || inbox.send("during the retry"))
+        };
+        assert_eq!(sender.join().unwrap(), Sent::Held);
+        assert_eq!(
+            inbox.take_waiting(),
+            Some(vec!["during the retry".to_string()])
+        );
+        let closed = Inbox::default();
+        assert!(!closed.turn_ended(false));
+        assert_eq!(closed.send("after"), Sent::Ended);
     }
 }

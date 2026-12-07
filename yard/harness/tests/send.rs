@@ -304,14 +304,15 @@ fn a_message_unread_at_a_turns_end_keeps_the_session_open_for_it() {
     script(
         &dir,
         1,
-        "mark writing\nwait_for sent\nresult 'first\\n\\nSTATUS: DONE'\n\
-         take\nreplay\nresult 'second\\n\\nSTATUS: DONE'\ncat >/dev/null\n",
+        "mark writing\ntake\nmark taken\nwait_for sent\nresult 'first\\n\\nSTATUS: DONE'\n\
+         replay\nresult 'second\\n\\nSTATUS: DONE'\ncat >/dev/null\n",
     );
     let (handle, run) = start(&dir);
     wait_for(&dir, "writing");
     let sent = send(&handle, "late news");
-    // The message is in the pipe before the turn ends.
-    std::thread::sleep(Duration::from_millis(200));
+    // The harness has the message, and so the inbox has it written, before
+    // the turn ends.
+    wait_for(&dir, "taken");
     mark(&dir, "sent");
     assert_eq!(sent.join().unwrap(), Sent::Sent);
     let done = run.join().unwrap();
@@ -320,6 +321,68 @@ fn a_message_unread_at_a_turns_end_keeps_the_session_open_for_it() {
         std::fs::read_to_string(dir.join("count")).unwrap().trim(),
         "1"
     );
+}
+
+/// A message too big for the pipe, to a harness that does not read it: the
+/// stream's reader and the watchdog are not held by the write, so the idle
+/// window still ends the run, and the message is held.
+#[test]
+fn a_message_the_harness_does_not_read_does_not_hold_the_watchdog() {
+    let _serial = serial();
+    let dir = fake();
+    // One byte read says the write began; the rest of it cannot fit the pipe.
+    script(
+        &dir,
+        1,
+        "mark ready\ndd bs=1 count=1 of=/dev/null 2>/dev/null\n\
+         result 'ok\\n\\nSTATUS: DONE'\nmark resulted\nwait_for never\n",
+    );
+    let handle = Handle::default();
+    let mut spec = spec(&dir);
+    spec.idle = Duration::from_secs(2);
+    spec.grace = Duration::from_millis(200);
+    let (h, s) = (handle.clone(), spec);
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(harness::run(&s, &h, &mut |_| {}));
+    });
+    wait_for(&dir, "ready");
+    let sent = send(&handle, &"x".repeat(8 << 20));
+    let finished = finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the run never ended: the watchdog was held");
+    assert_eq!(finished.last.ended, harness::Ended::Idle);
+    assert_eq!(sent.join().unwrap(), Sent::Held);
+}
+
+/// A provider error the run resumes from is not the job's end: a message
+/// sent while the failed attempt winds down, or during the resumed one, is
+/// held and read in the resumed attempt, not answered `ended`.
+#[test]
+fn a_message_during_a_retried_attempt_is_held_and_read_in_it() {
+    let _serial = serial();
+    let dir = fake();
+    script(
+        &dir,
+        1,
+        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\
+         \"api_error_status\":500,\"result\":\"overloaded\",\"session_id\":\"s-1\"}'\n\
+         cat >/dev/null\nmark eof\nwait_for go\n",
+    );
+    script(
+        &dir,
+        2,
+        "take\nreplay\nresult 'ok\\n\\nSTATUS: DONE'\ncat >/dev/null\n",
+    );
+    let (handle, run) = start(&dir);
+    wait_for(&dir, "eof");
+    assert_eq!(handle.send("while it retries"), Sent::Held);
+    mark(&dir, "go");
+    let done = run.join().unwrap();
+    assert_eq!(done.retries, 1);
+    assert_eq!(done.status, "DONE");
+    assert_eq!(texts(&dir, "2.read"), ["while it retries"]);
+    assert_eq!(handle.send("after"), Sent::Ended);
 }
 
 /// The run in harness.md's Evidence, repeated through the channel: the real

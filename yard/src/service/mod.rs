@@ -806,9 +806,12 @@ impl Lanes for LiveLanes {
             .with_held_tokens(self.tokens.clone())
             .with_only_marked(dispatcher::only_marked_hosts(&self.config, shared));
         let repo = store.ticket(ticket)?.repo;
-        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let mut live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, &self.config);
         known(&self.config, host)?;
+        live.jobs = live
+            .jobs
+            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host));
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
@@ -1176,7 +1179,9 @@ impl LiveLanes {
                 review: None,
                 send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
             }),
-            false => Box::new(live),
+            false => Box::new(
+                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host)),
+            ),
         })
     }
 }

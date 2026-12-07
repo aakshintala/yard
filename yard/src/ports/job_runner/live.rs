@@ -326,6 +326,10 @@ pub struct LiveConfig {
     /// to it is the jobs' user, as under a runner that is not confined
     /// (`docs/design/harness.md` section 2, "The path").
     pub own_uid_sends: bool,
+    /// Where a builtin job's supervisor also listens, as `<dir>/<key>`
+    /// (`yard supervise --send-socket`): a directory the worker enters when
+    /// it cannot enter the job's own. `None` where `ctl` is reached.
+    pub send_dir: Option<PathBuf>,
 }
 
 /// `[harness]` as config sets it, the idle windows of a `builtin` one, and
@@ -534,6 +538,8 @@ pub struct LiveJobRunner {
     /// whose jobs get a lane token. A `--direct` run has no service to take
     /// the call.
     through_tool: bool,
+    /// `[hosts.<name>] send_mid_run`: false answers every `send` `ended`.
+    send_mid_run: bool,
 }
 
 /// Lane tokens in memory, by job key.
@@ -606,7 +612,15 @@ impl LiveJobRunner {
             setups: Mutex::new(HashMap::new()),
             tokens: Tokens::default(),
             through_tool: false,
+            send_mid_run: true,
         }
+    }
+
+    /// This runner with `[hosts.<name>] send_mid_run` as given: false
+    /// answers every `send` `ended` (`docs/design/harness.md` section 2).
+    pub fn with_send_mid_run(mut self, send_mid_run: bool) -> LiveJobRunner {
+        self.send_mid_run = send_mid_run;
+        self
     }
 
     /// This runner for `yardd`: its jobs end through `yard job end`.
@@ -796,6 +810,9 @@ impl LiveJobRunner {
             command.arg("--builtin");
             if self.config.own_uid_sends {
                 command.arg("--own-uid-sends");
+            }
+            if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
+                command.arg("--send-socket").arg(sends.join(key));
             }
         } else {
             // What watches and cancels the job is never its pinned version
@@ -2890,21 +2907,22 @@ impl JobRunner for LiveJobRunner {
         Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))
     }
 
-    /// A model job's total so far, from the record `delegate watch` prints
-    /// on its timeout exit while the job runs, or the final one when it has
-    /// ended. `None` for a check, a job with no `delegate` id yet and a
-    /// record that gives none.
     /// A builtin job's supervisor is reached on its `ctl`; a job through
-    /// `delegate` takes no message mid-run.
+    /// `delegate` takes no message mid-run, and a host with `send_mid_run`
+    /// false takes none.
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         let key = job.0.as_str();
         check_key(key)?;
-        if !self.builtin(key)? {
+        if !self.send_mid_run || !self.builtin(key)? {
             return Ok(harness::Sent::Ended);
         }
         builtin::send(&self.dir(key), text).map_err(|e| failed(format!("send to {key}: {e}")))
     }
 
+    /// A model job's total so far, from the record `delegate watch` prints
+    /// on its timeout exit while the job runs, or the final one when it has
+    /// ended. `None` for a check, a job with no `delegate` id yet and a
+    /// record that gives none.
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let key = job.0.as_str();
         check_key(key)?;

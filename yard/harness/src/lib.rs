@@ -216,6 +216,23 @@ impl Handle {
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)
     }
+
+    /// [`Handle::send`] in two steps: the message is accepted when this
+    /// returns, after every message accepted before it, and the answer is
+    /// waited for with [`Posted::answer`].
+    pub fn post(&self, message: &str) -> Posted {
+        Posted(self.inbox.submit(message))
+    }
+}
+
+/// A message accepted by [`Handle::post`], and not yet answered.
+pub struct Posted(std::sync::mpsc::Receiver<Sent>);
+
+impl Posted {
+    /// Block until the message is answered.
+    pub fn answer(self) -> Sent {
+        self.0.recv().unwrap_or(Sent::Ended)
+    }
 }
 
 /// The prompt of the turn that gives held messages: each as it was sent,

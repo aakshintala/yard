@@ -114,6 +114,15 @@ impl Parser {
         std::mem::take(&mut self.turn_end)
     }
 
+    /// Whether the last turn ended on a provider error the run resumes from
+    /// (see [`crate::retryable`]): the run goes on in a further attempt.
+    pub fn may_resume(&self) -> bool {
+        self.result
+            .as_ref()
+            .and_then(|r| r.get("api_error_status").and_then(Value::as_u64))
+            .is_some_and(|s| s == 401 || (500..600).contains(&s))
+    }
+
     /// Parse one stdout line into the events it shows.
     pub fn line(&mut self, line: &str) -> Vec<Event> {
         let mut events = Vec::new();
