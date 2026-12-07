@@ -12,11 +12,13 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `rust-toolchain.toml` | The Rust version Rune names at that commit |
 | `src/address.rs` | The address typed at the field, read down to its origin |
 | `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
-| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`) |
+| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`), and `picture.rs`, which reads a picture's bytes and sets or clears the owner's |
+| `src/pictures.rs` | Pictures: kept by hash in `pictures/` beside the settings, decoded to draw, and fitted before upload as the console fits them (1024 pixels a side, 512 KB) |
+| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker, from the photo library on iPhone and the open panel on the Mac; tests answer Rune's scripted dialog |
 | `src/time.rs` | Times in the device's zone |
 | `src/ui.rs` | The list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
-| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, and the stub that stands for a screen not built yet |
-| `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json` |
+| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, Settings, Your picture, and the stub that stands for a screen not built yet |
+| `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
 | `src/main.rs` | Starts the app |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |

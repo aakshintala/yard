@@ -5,6 +5,7 @@
 // The reads. A new read adds one line here.
 pub mod nav;
 pub mod needs_you;
+pub mod picture;
 pub mod system;
 pub mod thread;
 
@@ -26,9 +27,35 @@ pub struct Answer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoAnswer;
 
-/// The seam every read goes through. [`Http`] in the app; a fake in tests.
+/// An HTTP answer whose body is bytes: a picture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bytes {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// A write whose body is bytes, not JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Post,
+    Delete,
+}
+
+/// The seam every read and write goes through. [`Http`] in the app; a fake in tests.
 pub trait Fetch: Send + Sync {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer>;
+
+    /// `GET <url>` for its bytes. A console that serves none never answers: the test consoles
+    /// that only serve the JSON reads.
+    fn get_bytes(&self, _url: &str) -> Result<Bytes, NoAnswer> {
+        Err(NoAnswer)
+    }
+
+    /// Sends `body` as `application/octet-stream` with `method`, and reads the JSON answer. A
+    /// console that takes no writes never answers.
+    fn send(&self, _method: Method, _url: &str, _body: &[u8]) -> Result<Answer, NoAnswer> {
+        Err(NoAnswer)
+    }
 }
 
 /// The real client: `GET` with a [`LIMIT`] on the whole request.
@@ -64,6 +91,36 @@ impl Fetch for Http {
         let status = res.status().as_u16();
         // A body that is not UTF-8, is too long or is cut short is still an answer, and not a
         // read of the nav: it comes back empty.
+        let body = res.body_mut().read_to_string().unwrap_or_default();
+        Ok(Answer { status, body })
+    }
+
+    fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
+        let mut res = self.0.get(url).call().map_err(|_| NoAnswer)?;
+        let status = res.status().as_u16();
+        // A picture is at most 512 KB; ureq's own limit of 10 MB bounds what is read.
+        let body = res.body_mut().read_to_vec().unwrap_or_default();
+        Ok(Bytes { status, body })
+    }
+
+    fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+        const KIND: &str = "application/octet-stream";
+        let sent = match method {
+            Method::Post => self
+                .0
+                .post(url)
+                .header("Accept", "application/json")
+                .header("Content-Type", KIND)
+                .send(body),
+            Method::Delete => self
+                .0
+                .delete(url)
+                .header("Accept", "application/json")
+                .header("Content-Type", KIND)
+                .call(),
+        };
+        let mut res = sent.map_err(|_| NoAnswer)?;
+        let status = res.status().as_u16();
         let body = res.body_mut().read_to_string().unwrap_or_default();
         Ok(Answer { status, body })
     }
