@@ -143,6 +143,7 @@ async function refresh() {
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
       if (await syncDmOlder()) changed.push(true);
+      if (await syncListOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
@@ -491,14 +492,69 @@ function listHtml() {
   else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
   if (v === "all") h += `<p class="scope">Every thread, yours or not, finished pieces of work included. A thread you're not in is read-only until you write in it.</p>`;
   if (!d) return h + failed(name);
-  const g = sortRows(d.topics), inWork = !!w;
+  const g = sortRows(listTopics(name, d)), inWork = !!w;
   if (v !== "needs" && g.needs.length) h += subhead("Needs you");
   h += g.needs.map(t => threadRow(t, inWork)).join("");
   if (v === "needs" && !g.needs.length) h += `<p class="empty">Nothing needs you.</p>`;
   if (g.rest.length) h += (v === "needs" || g.needs.length ? subhead("Yours, nothing needed") : "") + g.rest.map(t => threadRow(t, inWork)).join("");
   if (!d.topics.length && v !== "needs") h += `<p class="empty">No threads here yet.${w ? ` Start one with New thread, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
   if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
-  return h;
+  return h + listOlderButton(name, d);
+}
+/* A thread list read with state=closed or state=any pages, 20 to a page, newest first: "Show older" appends the page
+   below `next_before`. Polling refreshes only the first page; the older pages held are read again from its cursor down
+   to the oldest held, so a thread that moves to the first page, or out of it, is neither dropped nor shown twice. */
+const pagedList = name => threadQuery(name) && /[?&]state=(closed|any)(&|$)/.test(name);
+const listOlder = { name: null, topics: [], next: undefined };
+const resetListOlder = () => { listOlder.name = null; listOlder.topics = []; listOlder.next = undefined; };
+const listOlderMark = () => `${listOlder.name}|${listOlder.topics.length}|${listOlder.next}`;   // changes when a press or a sync changes the pages held
+function listTopics(name, d) {
+  if (listOlder.name !== name || !listOlder.topics.length) return d.topics;
+  const onFirst = new Set(d.topics.map(t => String(t.id)));
+  return d.topics.concat(listOlder.topics.filter(t => !onFirst.has(String(t.id))));
+}
+function listOlderButton(name, d) {
+  if (!pagedList(name)) return "";
+  const next = listOlder.name === name && listOlder.next !== undefined ? listOlder.next : d.next_before;
+  return next != null ? `<button type="button" class="btn" data-list-older="${esc(next)}">Show older</button>` : "";
+}
+async function threadPage(name, before) {
+  const paged = `${name}&before=${encodeURIComponent(before)}`;
+  const r = await getJSON(source(paged));
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const text = await r.text();
+  return JSON.parse(FIXTURES ? fixtureThreads(paged, text) : text);
+}
+async function loadListOlder(before) {
+  const name = listSource(), was = listOlderMark();
+  try {
+    const j = await threadPage(name, before);
+    if (listSource() !== name || listOlderMark() !== was) return false;   // the owner moved on, or a sync rebuilt the pages, while it loaded
+    if (listOlder.name !== name) { resetListOlder(); listOlder.name = name; }
+    const held = new Set(listOlder.topics.map(t => String(t.id)));
+    listOlder.topics.push(...j.topics.filter(t => !held.has(String(t.id)))); listOlder.next = j.next_before;
+    return true;
+  } catch (e) { toast(`Could not load older threads: ${e.message}`); return false; }
+}
+async function syncListOlder() {
+  const name = listSource(), first = data[name];
+  if (listOlder.name !== name || !first || !listOlder.topics.length) return false;
+  const held = listOlder.next, was = listOlderMark();
+  try {
+    const got = [];
+    let before = first.next_before, next = before;
+    while (before != null) {
+      const j = await threadPage(name, before);
+      if (listSource() !== name || listOlderMark() !== was) return false;
+      got.push(...j.topics); next = before = j.next_before;
+      if (held != null && before != null && Number(before) <= Number(held)) break;
+    }
+    const seen = new Set(first.topics.map(t => String(t.id)));
+    const kept = got.filter(t => !seen.has(String(t.id)) && seen.add(String(t.id)));
+    const same = listOlder.next === next && JSON.stringify(listOlder.topics) === JSON.stringify(kept);
+    listOlder.topics = kept; listOlder.next = next;
+    return !same;
+  } catch (e) { errors[name] = e.message; return false; }
 }
 /* A Direct page lists the threads with the role, oldest first; "Show older" fetches the page before by `next_before`. */
 const dmOlder = { topics: [], next: undefined };
@@ -567,7 +623,7 @@ function focusKey(regions) {
   const a = document.activeElement;
   if (!a || !a.dataset || !regions.some(r => r.contains(a))) return null;
   const q = v => String(v).replace(/["\\]/g, "\\$&");
-  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" ? "[data-older]" : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" carries the next cursor, which changes
+  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" || k === "listOlder" ? `[data-${k === "older" ? "older" : "list-older"}]` : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" carries the next cursor, which changes
   const href = a.getAttribute && a.getAttribute("href");
   if (href) sel += `[href="${q(href)}"]`;
   return sel || null;
@@ -1228,7 +1284,7 @@ function navigate(view, open) {
 }
 function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
-  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; }
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; resetListOlder(); }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (viewChanged || !same) { stand.key = null; stand.behind = false; }
   if (!same) {
@@ -1614,7 +1670,7 @@ async function copyPost(id) {
   try { await navigator.clipboard.writeText(String(o.p.text || headOf(o.p))); toast("Copied"); }
   catch (e) { toast("Could not copy"); }
 }
-const rowTopic = id => [data[listSource()], data[`topics/${id}`]].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
+const rowTopic = id => [data[listSource()], listOlder.name === listSource() ? listOlder : null, data[`topics/${id}`]].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
 /* A title is one line of 1 to 120 bytes after trimming, as yardd takes it. */
 const titleOf = () => { const i = $("#rn-title"); return i ? i.value.trim() : ""; };
 function renameSheet(id) {
@@ -1913,6 +1969,14 @@ document.addEventListener("click", async e => {
       }
     } catch (err) { toast(`Could not load older threads: ${err.message}`); }
     b.disabled = false;
+    return;
+  }
+  if (d.listOlder) {
+    if (b.disabled) return;
+    b.disabled = true;
+    const ok = await loadListOlder(d.listOlder);
+    b.disabled = false;
+    if (ok) render();
     return;
   }
   if (d.older) {
