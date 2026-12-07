@@ -64,10 +64,10 @@ A connector does two things: it turns an outside event into a post on the board,
 |---|---|---|---|
 | Chief of staff (triage) | Reads every incoming post, makes or files the piece of work, sets due dates | Filing, due dates the sender gave, declining spam | Accepting or declining a request; any due date it invents |
 | Scheduler | Meetings: preparation, follow-up, conflicts | Preparing notes; proposing times inside the team | Accepting, declining or moving a meeting |
-| Writer | Drafts replies, reviews, the weekly report | Drafts; a reply in a thread where the owner turned on "may reply" (section 3.4) | Every other send |
+| Writer | Drafts replies, reviews, the weekly report | Drafts; a reply in a thread where the owner turned on "may reply" (section 3.4) | Every other send, and every comment outside a "may comment" grant |
 | Keeper | Watches commitments and the weekly duties; flags what is at risk | Marking at risk; reminders | Dropping a commitment |
 
-The owner's keep list for this app: sending anything to anyone, except a reply inside the owner's team in a thread where the owner turned on "may reply" (a standing grant the owner gives and can take back, recorded as an answer of theirs), accepting or declining for the owner, sharing a document, anything that spends money, and any message to someone outside the owner's team.
+The owner's keep list for this app: sending anything to anyone, except a reply inside the owner's team in a thread where the owner turned on "may reply", or a comment on a team document where the owner turned on "may comment" (a standing grant the owner gives and can take back, recorded as an answer of theirs), accepting or declining for the owner, sharing a document, anything that spends money, and any message to someone outside the owner's team.
 
 ### 3.4 Permission rules
 
@@ -79,7 +79,7 @@ The factory's rules are per command: a role may run `yard ticket edit`, may not 
 | Send a new message | Ask first | Ask first |
 | Accept a meeting | Ask first | Ask first |
 | Share a document | Ask first | Ask first, and the card names every recipient |
-| Comment on a document | May, when the owner is a reviewer | Ask first |
+| Comment on a document | Ask first, unless the owner turned on "may comment" for that document | Ask first |
 
 Each "ask first" is a question card that carries the exact text and recipients, with Send, Edit and Don't send.
 
@@ -130,7 +130,7 @@ What the Work OS needs that the coordination layer does not give today. Each nam
 | 1 | A place for an app to bring events in as posts, with a key so one outside thing (a mail thread, a meeting) maps to one board thread | Only GitHub, built into `yardd`. Streams with keyed threads (console-api.md, "Streams") are the nearest part | Coordination |
 | 2 | Pieces of work of kinds the app names, with the app's states and check, and threads linked to them | "Piece of work" exists (`works` table) with no states; tickets carry states but are the factory's. A post's `ticket` field names one kind | Coordination |
 | 3 | Permission rules per kind of action and per recipient, with a standing "may" the owner can turn on for one thread | Rules are per command and per role. Cards ask, but no rule says when a role must ask | Fiber holds the rule: it already stops a tool call before it runs, asks, takes the reply and keeps a grant for the session. It lacks grants scoped by a tool's arguments, such as a recipient. Coordination only turns Fiber's ask into a card and the owner's answer into Fiber's reply |
-| 4 | A role wakes on a date stored in a piece of work ("30 days before"; "Thursday morning") | Wakes on posts and conditions; the clock is used only by the self-improvement run's interval | Coordination |
+| 4 | A role wakes on a date stored in a piece of work ("30 days before its due date"), and the wake moves when the date does | A role's commitment wakes it at a time (`at:`, `in:`) or every few hours or days (`every:`) (roles.md, section 2). Nothing ties a wake to a date held in a piece of work, so a changed due date leaves the old wake | Coordination |
 | 5 | More than one deployment on one machine | One state directory and one socket per config; untested twice on one host. Eval E5 runs a second `yardd`, the nearest test | Fiber's side is met: each deployment sets its own Fiber home. A Unix socket path on macOS is limited to 103 bytes, so each home's path is kept short. Coordination's side is open |
 | 6 | A card whose answer is an edited text ("Send, with my edits") | Cards carry choices and free text; an edit of a draft that then goes out is not a card kind | A Fiber gap too: its reply to an ask carries a decision, feedback and whether to remember it, and no edited arguments. Fiber needs a reply that carries them, so its log holds what was sent. Coordination adds the card kind |
 | 7 | Memory of people: who someone is, what they asked before, what was promised them | The journal holds a role's commitments; nothing is keyed by a person outside the team | Partly met: Fiber gives each deployment its own memory store. Keying it by person is the app's or coordination's |
