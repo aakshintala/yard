@@ -271,7 +271,14 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     )["topic"]
         .as_i64()
         .unwrap();
-    reply(&world, "flywheel", direct, "Yes.");
+    let yes = reply(&world, "flywheel", direct, "Yes.");
+    // The owner's reply quotes flywheel's, chosen with the Reply control.
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{direct}/reply"),
+        json!({"text": "Good.", "reply_to": yes}),
+    );
     ok(
         &world,
         &phone,
