@@ -313,6 +313,11 @@ pub fn resume_prompt(
         text += "The fixed part of your brief changed. It replaces the earlier one:\n\n";
         text += &brief.text()[..brief.stable_bytes];
     }
+    // A post delivered to the session while it ran is not repeated
+    // (`docs/design/harness.md` section 2): in no subject, and not by the
+    // subject part standing in for what is new.
+    let delivered = store.delivered_to_activation(last.id)?;
+    let is_delivered = |post: &Post| delivered.contains(&format!("P-{}", post.id));
     let new_posts = match (subject.kind, subject.id) {
         (SubjectKind::Topic, Some(id)) => {
             let topic = store.topic(id)?;
@@ -326,21 +331,64 @@ pub fn resume_prompt(
                         .get(&post.id)
                         .is_some_and(|by| by.iter().any(|pickup| pickup.role == name))
             };
-            // A post delivered to the session while it ran is not repeated
-            // (`docs/design/harness.md` section 2).
-            let delivered = store.delivered_to_activation(last.id)?;
             let entries: Vec<String> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
-                .filter(|post| !delivered.contains(&format!("P-{}", post.id)))
+                .filter(|post| !is_delivered(post))
                 .filter(|post| post.at >= last.ended_at || unseen(post))
                 .map(|post| post_entry(post, Some(last.ended_at)))
                 .collect();
-            (!entries.is_empty()).then(|| {
-                let head = heading("What is new");
-                let room = role.subject_max_bytes.saturating_sub(head.len() + 1);
-                let left_out = format!("new posts left out; `yard read --topic {}`", topic.root.id);
-                format!("{head}{}\n", first_and_newest(&entries, room, &left_out))
-            })
+            let any_delivered = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .any(is_delivered);
+            match (entries.is_empty(), any_delivered) {
+                (false, _) => {
+                    let head = heading("What is new");
+                    let room = role.subject_max_bytes.saturating_sub(head.len() + 1);
+                    let left_out =
+                        format!("new posts left out; `yard read --topic {}`", topic.root.id);
+                    Some(format!(
+                        "{head}{}\n",
+                        first_and_newest(&entries, room, &left_out)
+                    ))
+                }
+                // Everything new was delivered: the subject part would give
+                // it again.
+                (true, true) => Some(String::new()),
+                (true, false) => None,
+            }
+        }
+        (SubjectKind::Post, Some(id)) => delivered.contains(&format!("P-{id}")).then(String::new),
+        (SubjectKind::Park, Some(id)) => {
+            let event = park_event(store, id)?;
+            match store.park_topic(&event)? {
+                Some(root) => {
+                    let topic = store.topic(root)?;
+                    if !topic.replies.iter().any(is_delivered) {
+                        None
+                    } else {
+                        let entries: Vec<String> = topic
+                            .replies
+                            .iter()
+                            .filter(|post| !is_delivered(post))
+                            .filter(|post| post.at >= last.started_at)
+                            .map(|post| post_entry(post, Some(last.ended_at)))
+                            .collect();
+                        Some(match entries.is_empty() {
+                            true => String::new(),
+                            false => {
+                                let head = heading("What is new");
+                                let room = role.subject_max_bytes.saturating_sub(head.len() + 1);
+                                let left_out = format!(
+                                    "new posts left out; `yard read --topic {}`",
+                                    topic.root.id
+                                );
+                                format!("{head}{}\n", first_and_newest(&entries, room, &left_out))
+                            }
+                        })
+                    }
+                }
+                None => None,
+            }
         }
         _ => None,
     };

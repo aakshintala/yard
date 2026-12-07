@@ -182,19 +182,29 @@ impl Store {
         match (answer, send.ticket, send.activation) {
             (harness::Sent::Ended, _, Some(activation)) if rearm => self.rearm(activation)?,
             (harness::Sent::Ended, _, _) => {}
-            (_, Some(ticket), _) => {
-                let how = match answer {
-                    harness::Sent::Sent => "mid_run",
-                    _ => "at_end",
+            (_, ticket, activation) => {
+                // An activation's delivery is in its ticket's record, when
+                // it has a ticket; the row is the record of one without.
+                let ticket = match (ticket, activation) {
+                    (None, Some(activation)) => self.activation(activation)?.ticket,
+                    (ticket, _) => ticket,
                 };
-                let mut payload = json!({ "job": send.job, "how": how });
-                match send.kind.as_str() {
-                    "decision" => payload["decision"] = json!(send.item),
-                    _ => payload["post"] = json!(post_id(&send.item)),
+                if let Some(ticket) = ticket {
+                    let how = match answer {
+                        harness::Sent::Sent => "mid_run",
+                        _ => "at_end",
+                    };
+                    let mut payload = json!({ "job": send.job, "how": how });
+                    if let Some(activation) = activation {
+                        payload["activation"] = json!(activation);
+                    }
+                    match send.kind.as_str() {
+                        "decision" => payload["decision"] = json!(send.item),
+                        _ => payload["post"] = json!(post_id(&send.item)),
+                    }
+                    self.append_event(ticket, MESSAGE_DELIVERED, &payload)?;
                 }
-                self.append_event(ticket, MESSAGE_DELIVERED, &payload)?;
             }
-            _ => {}
         }
         if let Some(tx) = tx {
             tx.commit()?;
@@ -203,10 +213,13 @@ impl Store {
     }
 
     /// Answer `ended` for each pending send to activation `activation`, as
-    /// it ends. For the caller's transaction.
+    /// it ends, but a send with the supervisor now: its answer is still to
+    /// come and says whether the session was given it. For the caller's
+    /// transaction.
     pub(super) fn end_pending_sends(&self, activation: i64) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id FROM sends WHERE activation = ?1 AND state = 'pending' ORDER BY id",
+            "SELECT id FROM sends
+             WHERE activation = ?1 AND state = 'pending' AND sending = 0 ORDER BY id",
         )?;
         let ids = statement
             .query_map([activation], |row| row.get::<_, i64>(0))?
@@ -228,6 +241,16 @@ impl Store {
             }
             self.answer_send(send.id, harness::Sent::Ended)?;
         }
+        Ok(())
+    }
+
+    /// Note that send `id` is with the supervisor (its answer to come), or
+    /// is not.
+    pub fn mark_sending(&self, id: i64, sending: bool) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sends SET sending = ?2 WHERE id = ?1",
+            params![id, sending],
+        )?;
         Ok(())
     }
 
@@ -331,11 +354,18 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The notes waiting on `ticket`, marked as put in the brief of the job
-    /// keyed `job`, so no later brief carries them. For the caller's
-    /// transaction.
-    pub fn take_lane_notes(&self, ticket: TicketId, job: &str) -> Result<Vec<Post>, StoreError> {
-        let notes = self.lane_notes_waiting(ticket)?;
+    /// The notes waiting on `ticket` that `brief` carries, marked as put in
+    /// the brief of the job keyed `job`, so no later brief carries them. Call
+    /// it once the job is launched on that brief: a note in a brief nobody
+    /// was given stays waiting.
+    pub fn brief_lane_notes(
+        &self,
+        ticket: TicketId,
+        job: &str,
+        brief: &str,
+    ) -> Result<Vec<Post>, StoreError> {
+        let mut notes = self.lane_notes_waiting(ticket)?;
+        notes.retain(|note| brief.contains(&format!("- P-{} by ", note.id)));
         for note in &notes {
             self.conn.execute(
                 "INSERT INTO sends (job, ticket, item, kind, text, state, at)
@@ -386,6 +416,34 @@ impl Store {
         Ok(by_team && post.sender != YARDD && !own_kind && !self.post_by_lane(post.id)?)
     }
 
+    /// Queue a decision post on a ticket, as it comes into force, for each
+    /// running model job of the ticket whose brief was built before it, as
+    /// the line the Amendments carry for it. Queued here, not left to the
+    /// deliverer's poll, so a decision a later one replaces before the next
+    /// poll is still sent: it was in force while the job ran. For the
+    /// caller's transaction.
+    fn send_decision_post(&self, post: &Post) -> Result<(), StoreError> {
+        let ticket_wide = post
+            .decision
+            .as_ref()
+            .is_none_or(|reach| reach.reach == super::ReachKind::Ticket);
+        let (PostKind::Decision, Some(ticket), true) = (post.kind, post.ticket, ticket_wide) else {
+            return Ok(());
+        };
+        if !self.sendable(post)? {
+            return Ok(());
+        }
+        let item = format!("P-{}", post.id);
+        let line = format!("- {item} by {}: {}", post.sender, post.body.trim());
+        for job in self.running_ticket_jobs()? {
+            if job.ticket == ticket && post.at >= job.briefed_at {
+                let text = frame("decision", &item, &post.sender, &line);
+                self.queue_send(&job.key, Some(ticket), None, &item, "decision", &text)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Queue `post` for each running activation whose subject it is in, or
     /// whose session recorded the decision it replaces, then queue the
     /// activations it starts. A post sent to a running activation does not
@@ -433,6 +491,7 @@ impl Store {
                 }
             }
         }
+        self.send_decision_post(post)?;
         self.activate_on_post(post)?;
         for (send, activation, was) in sent {
             if was || !self.activation(activation)?.again {
@@ -883,6 +942,67 @@ mod tests {
         assert!(
             !refused.contains(&format!("P-{} ", correction.id)),
             "{refused}"
+        );
+    }
+
+    /// An activation that ends while a send is with the supervisor leaves it
+    /// pending for the answer: `sent` is a delivery then, appended as
+    /// `message.delivered` to the ticket's record, and starts no second
+    /// activation; one with no send in flight is answered `ended` as before.
+    #[test]
+    fn an_activation_ending_with_a_send_in_flight_keeps_its_answer() {
+        let (store, clock) = store();
+        let store = store.with_routing(activating());
+        let t = ticket(&store, "one", &[]).id;
+        let root = post(&store, "surveyor", ROLE, PostKind::Note, None);
+        let activation = running(&store, &format!("topic:{}", root.id));
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET ticket = ?2 WHERE id = ?1",
+                params![activation.id, t.0],
+            )
+            .unwrap();
+        clock.advance(std::time::Duration::from_secs(1));
+        post(&store, "surveyor", "", PostKind::Reply, Some(root.id));
+        let [send] = store
+            .sends_for(&activation.job_key())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        store.mark_sending(send.id, true).unwrap();
+        store
+            .end_activation(
+                activation.id,
+                Exit::Job { succeeded: true },
+                &Default::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            store.sends_for(&activation.job_key()).unwrap()[0].state,
+            "pending"
+        );
+        store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        assert_eq!(
+            store.sends_for(&activation.job_key()).unwrap()[0].state,
+            "sent"
+        );
+        assert_eq!(
+            store.delivered_to_activation(activation.id).unwrap(),
+            [format!("P-{}", send.item.trim_start_matches("P-"))]
+        );
+        // The delivery is in the record.
+        let delivered: Vec<_> = store
+            .events(t)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.name == MESSAGE_DELIVERED)
+            .collect();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(
+            delivered[0].payload,
+            json!({"job": activation.job_key(), "how": "mid_run",
+                   "activation": activation.id, "post": post_id(&send.item)})
         );
     }
 }

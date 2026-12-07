@@ -1372,6 +1372,44 @@ mod tests {
         assert!(prompt.contains("Use the new crate."), "{prompt}");
     }
 
+    /// A reply in a park's topic delivered to its running activation is not
+    /// given again by the subject part a resumed park prompt falls back to.
+    #[test]
+    fn a_reply_in_a_park_topic_delivered_mid_run_is_not_in_the_resume_prompt() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let topic = h.store.parks().unwrap()[0].topic;
+        let reply = |body: &str| NewPost {
+            sender: "owner".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(topic),
+            body: body.to_string(),
+        };
+        h.clock.advance(Duration::from_secs(60));
+        h.store.new_post(&reply("DELIVERED-MID-RUN")).unwrap();
+        let key = h.row(first).job_key();
+        crate::sends::deliver_job(&h.store, &key, &|_, _, _| Ok(harness::Sent::Sent)).unwrap();
+        h.post_on(ROLE, "surveyor", t1);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        h.clock.advance(Duration::from_secs(60));
+        h.store.new_post(&reply("NEW-AFTER")).unwrap();
+        // The same park goes on: its topic is the one the session was in.
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(prompt.contains("NEW-AFTER"), "{prompt}");
+        assert!(!prompt.contains("DELIVERED-MID-RUN"), "{prompt}");
+    }
+
     #[test]
     fn a_resume_prompt_carries_the_matched_lessons_and_a_changed_fixed_part() {
         let h = harness("");

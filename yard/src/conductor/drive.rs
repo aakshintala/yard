@@ -3990,7 +3990,7 @@ impl Conductor<'_> {
             .map_or(now, |at| at.min(now));
         self.store.set_job_briefed(job.id, briefed)?;
         if crate::store::author_side(started.kind) {
-            let notes = self.store.take_lane_notes(started.ticket, &job.key)?;
+            let notes = self.store.lane_notes_waiting(started.ticket)?;
             if !notes.is_empty() {
                 started.brief = format!("{}{}", notes_section(&notes), started.brief);
             }
@@ -4216,7 +4216,15 @@ impl Conductor<'_> {
                     };
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
-                    self.start_or_resume(step, &started, &job)?
+                    let (handle, fresh) = self.start_or_resume(step, &started, &job)?;
+                    // The notes the brief carries are read once the job is
+                    // launched on it; a resume carries only its short ask,
+                    // so they stay waiting and are sent to the session.
+                    if fresh && crate::store::author_side(started.kind) {
+                        self.store
+                            .brief_lane_notes(started.ticket, &job.key, &started.brief)?;
+                    }
+                    handle
                 }
             };
             self.store.set_job_handle(job.id, &handle.0)?;
@@ -4652,7 +4660,12 @@ impl Conductor<'_> {
     /// that cannot start falls back to a fresh start: still the one retry.
     /// The gate mints each start's lane token once the start is let through,
     /// so a start it queues or refuses leaves no token behind.
-    fn start_or_resume(&self, step: Step, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
+    fn start_or_resume(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<(JobHandle, bool), Halt> {
         let from = self
             .store
             .jobs(spec.ticket)?
@@ -4674,7 +4687,7 @@ impl Conductor<'_> {
         };
         if let Some(from) = resumable.filter(|from| self.jobs.can_resume(from)) {
             match self.jobs.resume(&job.key, &from, spec, NO_BLOCK_ASK) {
-                Ok(handle) => return Ok(handle),
+                Ok(handle) => return Ok((handle, false)),
                 // A resume runs with the tools its session started with: when
                 // they are gone and could not be installed again, a fresh
                 // start would change them under the session's history.
@@ -4687,7 +4700,7 @@ impl Conductor<'_> {
         // `job_failed`, naming it, never an anonymous `pass_failed`.
         match self.jobs.start(&job.key, spec) {
             Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
-            started => Ok(started?),
+            started => Ok((started?, true)),
         }
     }
 

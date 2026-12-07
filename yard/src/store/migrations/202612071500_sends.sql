@@ -25,6 +25,9 @@ CREATE TABLE sends (
     rearm       INTEGER NOT NULL DEFAULT 0 CHECK (rearm IN (0, 1)),
     at          INTEGER NOT NULL,
     answered_at INTEGER,
+    -- 1 while the deliverer has the message with the supervisor, whose
+    -- answer is not in yet: an activation ending then leaves it pending.
+    sending     INTEGER NOT NULL DEFAULT 0 CHECK (sending IN (0, 1)),
     UNIQUE (job, item)
 ) STRICT;
 

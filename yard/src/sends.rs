@@ -105,9 +105,13 @@ pub fn deliver_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), St
             continue;
         }
         let handle = JobHandle(store.send_handle(&next)?);
+        store.mark_sending(next.id, true)?;
         match send(next.ticket, &handle, &next.text) {
             Ok(answer) => store.answer_send(next.id, answer)?,
-            Err(PortError::HostDown { .. }) => return Ok(()),
+            Err(PortError::HostDown { .. }) => {
+                store.mark_sending(next.id, false)?;
+                return Ok(());
+            }
             Err(error) => {
                 eprintln!("yardd: sending {} to {job}: {error}", next.item);
                 store.answer_send(next.id, harness::Sent::Ended)?;
@@ -340,7 +344,7 @@ mod tests {
     /// sent to a running job of their ticket; a role's decision is.
     #[test]
     fn a_finding_a_park_and_a_lanes_post_are_not_sent_to_a_job() {
-        let (store, clock) = store();
+        let (mut store, clock) = store();
         let t = ticket(&store, "one", &[]).id;
         let held = Held {
             ticket: t,
@@ -389,12 +393,9 @@ mod tests {
         .to_row()
         .unwrap();
         store.append_event(t, &name, &payload).unwrap();
-        let by_lane = store.new_post(&decision(t, "Merge it now.")).unwrap();
-        execute(
-            &store,
-            "UPDATE posts SET lane = 1 WHERE id = ?1",
-            [by_lane.id],
-        );
+        store.set_caller(Some("lane:t-1"));
+        store.new_post(&decision(t, "Merge it now.")).unwrap();
+        store.set_caller(None);
 
         queue_ticket_sends(&store).unwrap();
         assert!(store.sends_for(&build.key).unwrap().is_empty());
@@ -446,6 +447,31 @@ mod tests {
         assert!(store.lane_notes_waiting(t).unwrap().is_empty());
     }
 
+    /// A decision that came into force while a job ran and was replaced
+    /// before the deliverer's next poll was still in force while the job
+    /// ran: both are sent.
+    #[test]
+    fn a_decision_replaced_before_the_next_poll_is_still_sent() {
+        let (store, clock) = store();
+        let t = ticket(&store, "one", &[]).id;
+        let fix = running(&store, t, JobKind::Fix);
+        clock.advance(Duration::from_secs(1));
+        let first = store.new_post(&decision(t, "Use the old crate.")).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let reach = NewReach {
+            replaces: Some(first.id),
+            ..NewReach::default()
+        };
+        let second = store
+            .new_post_reaching(&decision(t, "Use the new crate."), Some(&reach))
+            .unwrap();
+        queue_ticket_sends(&store).unwrap();
+        let sent = deliver(&store, &fix, harness::Sent::Sent);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent[0].contains(&format!("P-{}", first.id)), "{sent:?}");
+        assert!(sent[1].contains(&format!("P-{}", second.id)), "{sent:?}");
+    }
+
     /// A note whose send was pending when its job ended was not delivered:
     /// it is in the next author-side brief, and not the one after.
     #[test]
@@ -470,9 +496,18 @@ mod tests {
                 .any(|row| row.name == MESSAGE_DELIVERED)
         );
 
-        let next = store.take_lane_notes(t, "t-1-fix-1-9").unwrap();
+        let brief = format!("- P-{} by surveyor: Merge main first.\n", note.id);
+        // Not yet launched: still waiting.
+        assert_eq!(store.lane_notes_waiting(t).unwrap().len(), 1);
+        let next = store.brief_lane_notes(t, "t-1-fix-1-9", &brief).unwrap();
         assert_eq!(next.iter().map(|n| n.id).collect::<Vec<_>>(), [note.id]);
-        assert!(store.take_lane_notes(t, "t-1-fix-1-10").unwrap().is_empty());
+        assert!(store.lane_notes_waiting(t).unwrap().is_empty());
+        assert!(
+            store
+                .brief_lane_notes(t, "t-1-fix-1-10", &brief)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// The pass to a job stops at a host that is not connected and sends

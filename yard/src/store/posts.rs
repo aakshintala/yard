@@ -2101,6 +2101,12 @@ impl Store {
         self
     }
 
+    /// Name or clear the caller, for tests that write as a lane.
+    #[cfg(test)]
+    pub(crate) fn set_caller(&mut self, name: Option<&str>) {
+        self.caller = name.map(str::to_string);
+    }
+
     /// `text` as the redactor leaves it, with the yard tokens this store
     /// issued and the GitHub tokens yardd holds now; unchanged when the
     /// store has no redactor.
