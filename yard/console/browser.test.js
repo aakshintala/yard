@@ -8,7 +8,9 @@
    - at 390px a card's detail is closed under "Show the detail", in the fixed-width face, and scrolls inside the post;
    - at 390px and 1280px a thread's header is one row with a 120-byte title cut to one line, the whole title is the posts'
      first block and pressing the header's title scrolls to it; a post's Reply is hidden under 900px and shows on focus
-     from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10. */
+     from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
+   - at 390px text selected in a post shows Quote below the selection, and at 1280px above it; a selection over two posts
+     shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too. */
 const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -183,6 +185,56 @@ wait("the thread", () => D().getElementById("post-14") && D().getElementById("th
   });
 });
 </script>`;
+/* Quoting a part of a post at width w (Amendment 2026-12-07 (17)). */
+const quoteHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#needs/topic/10"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const R = e => e.getBoundingClientRect();
+const text = id => { const w = D().createTreeWalker(D().querySelector("#post-" + id + " .text"), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) if (n.data.trim().length > 12) return n; };
+const pick = (a, b) => { const r = D().createRange(); r.setStart(a, 0); r.setEnd(b, 12); const s = W().getSelection(); s.removeAllRanges(); s.addRange(r); return r; };
+const btn = () => D().getElementById("quote");
+const shown = () => !btn().hidden && R(btn()).height > 0;
+const key = k => D().activeElement.dispatchEvent(new (W().KeyboardEvent)("keydown", { key: k, bubbles: true, cancelable: true }));
+wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) && D().getElementById("reply-text"), () => {
+  const box = D().getElementById("reply-text");   // one browser profile runs every width: start from an empty draft
+  box.value = ""; box.dispatchEvent(new (W().Event)("input", { bubbles: true }));
+  D().getElementById("post-14").scrollIntoView({ block: "center" });
+  const r = pick(text(14), text(14));
+  wait("Quote beside the selection", shown, () => {
+    const a = R(r), q = R(btn());
+    out.one = { below: q.top >= a.bottom, above: q.bottom <= a.top, inPage: q.left >= 0 && q.right <= W().innerWidth && q.top >= 0 && q.bottom <= W().innerHeight, label: btn().textContent };
+    pick(text(12), text(14));
+    wait("no Quote over two posts", () => !shown(), () => {
+      out.two = { hidden: true };
+      D().getElementById("post-14").scrollIntoView({ block: "center" });
+      pick(text(14), text(14));
+      wait("Quote again", shown, () => {
+        btn().click();
+        wait("the quote in the box", () => /^> /.test(D().getElementById("reply-text").value), () => {
+          const ta = D().getElementById("reply-text");
+          out.quoted = { value: ta.value, box: D().activeElement === ta, replying: D().querySelector("#thread .ctop").textContent.trim(), selection: W().getSelection().toString(), hidden: !shown() };
+          if (${w} < 900) return done();
+          const p = D().getElementById("post-15");
+          p.scrollIntoView({ block: "center" });
+          pick(text(15), text(15)); p.focus(); key("ContextMenu");
+          const s = D().getElementById("sheet");
+          out.menu = { open: s.open, acts: [...s.querySelectorAll("button")].map(b => b.textContent.trim()) };
+          const q = [...s.querySelectorAll("button")].find(b => b.textContent.trim() === "Quote");
+          if (!q) return done();
+          q.click();
+          wait("the second quote", () => ta.value !== out.quoted.value, () => { out.second = { value: ta.value, box: D().activeElement === ta, replying: D().querySelector("#thread .ctop").textContent.trim() }; done(); });
+        });
+      });
+    });
+  });
+});
+</script>`;
 /* A long thread, or a long Direct page, for the follow harness: the fixture padded to more than a screen, plus `added`. */
 const longText = i => `Post ${i}. ` + "A line of the thread that takes some room on the page, so that the thread is longer than a screen. ".repeat(4);
 const FOLLOW = {
@@ -223,6 +275,7 @@ function olderPage(d) {
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
+    if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
     const file = path.join(__dirname, path.normalize(url.pathname).replace(/^(\.\.[\\/])+/, ""));
     if (!file.startsWith(__dirname) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return res.writeHead(404).end();
@@ -357,6 +410,26 @@ function olderPage(d) {
       assert.match(v.quoted, /^Replying to Design: /, at + "Reply quotes the post" + show);
       assert.equal(v.box, "reply-text", at + "and puts the cursor in the box" + show);
     }
+    // Quoting a part of a post at both widths (Amendment 2026-12-07 (17)).
+    for (const w of [390, 1280]) {
+      const o = await dump(`${base}/quote.html?w=${w}`, "--virtual-time-budget=20000");
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m, `${w}px: the quote harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.equal(v.one.label, "Quote");
+      assert.ok(v.one.inPage, at + "Quote is on the page" + show);
+      if (w < 900) assert.ok(v.one.below, at + "Quote sits below the selection" + show);
+      else assert.ok(v.one.above, at + "Quote sits above the selection" + show);
+      assert.ok(v.two.hidden, at + "a selection over two posts shows no Quote" + show);
+      assert.match(v.quoted.value, /^> [^\n]+\n\n$/, at + "the text is a > line and an empty line" + show);
+      assert.ok(v.quoted.box && /^Replying to Design: /.test(v.quoted.replying) && v.quoted.selection === "" && v.quoted.hidden, at + "the box has focus, the reply answers the post, the selection is cleared" + show);
+      if (w >= 900) {
+        assert.ok(v.menu.open && v.menu.acts.join() === "Quote,Reply,Copy text,Cancel", at + "the menu key offers Quote" + show);
+        assert.ok(v.second.value.startsWith(v.quoted.value) && /\n\n> [^\n]+\n\n$/.test(v.second.value) && v.second.box && /^Replying to Flywheel: /.test(v.second.replying), at + "a second quote goes after the first and the reply answers it" + show);
+      }
+    }
+    console.log("ok   headless Chrome: text selected in a post shows Quote below it at 390px and above it at 1280px, none over two posts; Quote writes it into the box, and the menu key offers it from 900px");
     console.log("ok   headless Chrome: at 390px and 1280px the header is one row with a 120-byte title cut to one line, the title goes to the first block, and a focused post opens Reply and Copy text by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");

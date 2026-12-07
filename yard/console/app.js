@@ -671,6 +671,7 @@ function standAfter(key, snap, was) {
   syncNewButton();
 }
 document.addEventListener("scroll", () => {   // the owner scrolled down to the newest post: the button has done its work
+  if (quoting) placeQuote();   // Quote follows its selection
   const posts = standPosts();
   if (stand.behind && posts && canMeasure() && newestInView(posts)) { stand.behind = false; syncNewButton(); }
 }, true);
@@ -1410,7 +1411,11 @@ function postSheet(id) {
   const o = postIn(id);
   if (!o || !o.p || o.p.kind === "event" || o.p.kind === "closed") return false;
   const reply = o.t.state === "open" ? `<button type="button" class="new" data-replyto="${esc(o.p.id)}">Reply</button>` : "";
-  actionSheet(`${nameOf(o.p.sender)}, ${when(o.p.at)}`, `${reply}<button type="button" class="new" data-copy="${esc(o.p.id)}">Copy text</button>`);
+  // From 900px, text selected in this post is offered as Quote too (Amendment 2026-12-07 (17)).
+  const q = wide() ? selectedQuote() : null;
+  sheetQuote = q && String(q.pid) === String(o.p.id) ? q : null;
+  const quote = sheetQuote ? `<button type="button" class="new" data-quote="sheet">Quote</button>` : "";
+  actionSheet(`${nameOf(o.p.sender)}, ${when(o.p.at)}`, `${quote}${reply}<button type="button" class="new" data-copy="${esc(o.p.id)}">Copy text</button>`);
   return true;
 }
 async function copyPost(id) {
@@ -1498,6 +1503,84 @@ function archiveSheet(id) {
     return sent;
   }, "Archive", true);
 }
+
+/* ---------- quoting a part of a post (Amendment 2026-12-07 (17)) ----------
+   Text selected inside one post of the open thread shows Quote beside it: just below the selection under 900px, clear
+   of the system's own selection menu, and above it from 900px, where the post's menu key and a right click offer it
+   too. Quote writes the text into the box as a Markdown quote after what is already there, and the reply answers the
+   post of the last part quoted. */
+const QUOTE_CUT = 2000, QUOTE_END = "> …";
+const cpBytes = ch => { const c = ch.codePointAt(0); return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; };
+/* The text as written into the box: each line starting "> ". Past 2,000 bytes it is cut at the last line end that
+   leaves room for a last line "> …", or, where no line end does, at the last whole character that does. */
+function quoteBlock(text) {
+  const q = String(text).replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "").split("\n").map(l => "> " + l).join("\n");
+  if (utf8(q) <= QUOTE_CUT) return q;
+  const room = QUOTE_CUT - utf8("\n" + QUOTE_END);
+  let n = 0, bytes = 0;   // n: UTF-16 units of the whole characters that fit in room
+  for (const ch of q) { const b = cpBytes(ch); if (bytes + b > room) break; bytes += b; n += ch.length; }
+  const nl = q[n] === "\n" ? n : q.lastIndexOf("\n", n - 1);
+  return q.slice(0, nl > 0 ? nl : n) + "\n" + QUOTE_END;
+}
+const elOf = n => n && (n.nodeType === 1 ? n : n.parentElement);
+/* What the selection quotes: { pid, text, rect }, or null when it holds no text, runs over two posts, or is not in a post
+   of the thread the box replies to (in Direct, a post of another thread is quoted from that thread, opened). */
+function selectedQuote() {
+  const s = document.getSelection ? document.getSelection() : null;
+  if (!s || s.isCollapsed || !s.rangeCount) return null;
+  const text = String(s);
+  if (!text.trim()) return null;
+  const a = elOf(s.anchorNode), f = elOf(s.focusNode);
+  const pa = a && a.closest && a.closest("#posts .post"), pf = f && f.closest && f.closest("#posts .post");
+  if (!pa || pa !== pf) return null;
+  const o = postIn(pa.dataset.pid), ta = $("#reply-text");
+  if (!o || !o.p || o.t.state !== "open" || o.p.kind === "event" || o.p.kind === "closed") return null;
+  if (!ta || !ta.dataset || ta.dataset.draft !== String(o.t.id)) return null;
+  return { pid: o.p.id, text, rect: s.getRangeAt(0).getBoundingClientRect() };
+}
+let quoting = null, quoteHide = null, sheetQuote = null;   // quoting: what the Quote control beside the selection writes
+/* Shows Quote beside the selection, or hides it. A selection that goes empty hides it a moment later, so the press that
+   cleared it on a phone still lands on the control. */
+function placeQuote() {
+  const b = $("#quote"), q = selectedQuote();
+  if (!b) return;
+  if (!q) { if (quoting && quoteHide == null) quoteHide = setTimeout(hideQuote, 300); return; }
+  clearTimeout(quoteHide); quoteHide = null;
+  quoting = q;
+  b.hidden = false;
+  const r = q.rect, h = b.offsetHeight || 44, w = b.offsetWidth || 80, vw = window.innerWidth || 390, vh = window.innerHeight || 0;
+  const side = wide() && r.top - h - 8 >= 8 ? "above" : "below";
+  let top = side === "above" ? r.top - h - 8 : r.bottom + (wide() ? 8 : 28);
+  if (vh) top = Math.max(8, Math.min(top, vh - h - 8));
+  b.dataset.side = side;
+  b.style.top = `${Math.round(top)}px`;
+  b.style.left = `${Math.round(Math.max(16, Math.min(r.left + r.width / 2 - w / 2, vw - w - 16)))}px`;
+}
+function hideQuote() {
+  clearTimeout(quoteHide); quoteHide = null; quoting = null;
+  const b = $("#quote");
+  if (b) b.hidden = true;
+}
+/* Writes the quote after what is in the box, with an empty line between and one after, puts the cursor after it, and
+   makes the reply answer that post. The selection is cleared. */
+function quoteInto(q) {
+  const ta = $("#reply-text"), o = q && postIn(q.pid);
+  if (!ta || !o || !o.p || ta.dataset.draft !== String(o.t.id)) return;
+  const kept = ta.value.replace(/\s+$/, "");
+  ta.value = (kept ? kept + "\n\n" : "") + quoteBlock(q.text) + "\n\n";
+  draft.set(ta.dataset.draft, ta.value);
+  state.sel = o.p.id;
+  const s = document.getSelection ? document.getSelection() : null;
+  if (s && s.removeAllRanges) s.removeAllRanges();
+  hideQuote(); sheetQuote = null;
+  renderOpen(false); syncComposer();
+  const box = $("#reply-text");
+  box.focus();
+  if (box.setSelectionRange) box.setSelectionRange(box.value.length, box.value.length);
+}
+document.addEventListener("selectionchange", () => { if (!$("#sheet").open) placeQuote(); });
+/* A press on Quote must not move the selection or the focus before its click. */
+document.addEventListener("mousedown", e => { if (e.target && e.target.closest && e.target.closest("#quote")) e.preventDefault(); });
 
 /* ---------- writes from the composer ---------- */
 const slugOf = name => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -1624,6 +1707,7 @@ document.addEventListener("click", async e => {
     navigate(state.view, { kind: "new", id: "thread" }); return;
   }
   if (d.totop !== undefined) { const i = $("#thread-intro"); if (i) i.scrollIntoView({ block: "start" }); return; }
+  if (d.quote) { const q = d.quote === "sheet" ? sheetQuote : quoting; if ($("#sheet").open) $("#sheet").close(); quoteInto(q); return; }
   if (d.replyto) { if ($("#sheet").open) $("#sheet").close(); state.sel = Number(d.replyto); renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta) ta.focus(); return; }
   if (d.copy) { if ($("#sheet").open) $("#sheet").close(); copyPost(Number(d.copy)); return; }
   if (d.sel) { const id = Number(d.sel); state.sel = state.sel === id ? null : id; renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta && state.sel != null) ta.focus(); return; }
@@ -1804,7 +1888,7 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
    dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
    does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
 const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
-  ["Esc", "Close a menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: Reply and Copy text"], ["?", "This list"]];
+  ["Esc", "Close a menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: Reply and Copy text; with text selected in it, Quote"], ["?", "This list"]];
 const G_VIEWS = { n: "needs", g: "general", s: "system" };
 function keyAction(e, { typing, composer, sheet, g, touch: coarse, post }) {
   // The menu key, or Shift+F10, on a focused post opens its menu, at every width.
@@ -1822,7 +1906,12 @@ const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELE
 /* The id of the post that has focus itself, or null: a control inside a post keeps its own keys. */
 const focusedPost = a => a && a.dataset && a.dataset.pid && a.classList && a.classList.contains("post") ? a.dataset.pid : null;
 /* The menu key also sends a contextmenu event to the focused post: the post's menu is already open, so the browser's is not. */
-document.addEventListener("contextmenu", e => { if (focusedPost(e.target) && e.target === document.activeElement && postIn(e.target.dataset.pid)) { e.preventDefault(); postSheet(e.target.dataset.pid); } });
+document.addEventListener("contextmenu", e => {
+  if (focusedPost(e.target) && e.target === document.activeElement && postIn(e.target.dataset.pid)) { e.preventDefault(); postSheet(e.target.dataset.pid); return; }
+  // From 900px a right click on text selected in a post offers Quote, in the post's menu, in place of the browser's.
+  const q = wide() ? selectedQuote() : null, post = q && e.target && elOf(e.target) && elOf(e.target).closest("#posts .post");
+  if (post && String(post.dataset.pid) === String(q.pid) && postSheet(q.pid)) e.preventDefault();
+});
 let gAt = 0;
 document.addEventListener("keydown", e => {
   const a = document.activeElement;

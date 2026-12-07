@@ -8089,6 +8089,7 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
         stable_hash: "0".repeat(16),
         lessons_applied: vec![],
         lessons_left_out: vec![],
+        resumes: None,
     };
     store.mark_running(id, &started).unwrap();
     let hash = yard::service::actor::hash("yard_activation_1");
@@ -8156,6 +8157,7 @@ fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
         stable_hash: "0".repeat(16),
         lessons_applied: vec![],
         lessons_left_out: vec![],
+        resumes: None,
     };
     store.mark_running(id, &started).unwrap();
     let hash = yard::service::actor::hash("yard_activation_1");
