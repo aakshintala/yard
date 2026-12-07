@@ -26,7 +26,7 @@ A change to what a screen shows is made in `console-api.md` and reaches both cli
 
 ## The toolkit
 
-Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. A bump of the pin is its own pull request, never mixed with a change to the app.
+Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
 
 What Rune gives: windows, drawing, layout, text entry through the system keyboard, Markdown with code highlighting, a virtualised list, a split view and sidebar, a stack of screens with the back swipe from the screen's edge on iPhone (`NavigationStack`, from the pin of ticket 26 on), menus, dialogs, Keychain storage, incoming links, and a way to render a screen with no window and to replay input in a real one.
 
