@@ -4,7 +4,8 @@
    - a post that tries to load things (raw HTML, an image, a script) makes no request, to any origin;
    - at 390px a wide table and a long code line scroll inside the post and the page does not scroll sideways;
    - a thread, and a Direct page, opens at its newest post and follows new ones, at 390px and at 1280px; scrolled up, a new
-     post moves nothing and "New messages" shows and goes to the newest;
+     post moves nothing and "New messages" shows and goes to the newest; scrolled up, a row added at the top, the bottom
+     row removed, or a row above the screen growing leaves the first row on screen where it was;
    - at 390px a card's detail is closed under "Show the detail", in the fixed-width face, and scrolls inside the post;
    - at 390px and 1280px a thread's header is one row with a 120-byte title cut to one line, the whole title is the posts'
      first block and pressing the header's title scrolls to it; a post's Reply is hidden under 900px and shows on focus
@@ -136,6 +137,37 @@ wait("the thread at its newest post", () => items().length > 10 && atNewest(), (
   });
 });
 </script>`;
+/* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
+   one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
+   changes through /anchor-step, and the page polls). After each, the first row on screen is the same row at the same place. */
+const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const posts = () => D() && D().querySelector("#thread #posts, #thread #dm-posts");
+const items = () => posts() ? [...posts().querySelectorAll('[id^="post-"], .trow')] : [];
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
+const edge = () => { const p = posts().getBoundingClientRect(), head = D().querySelector("#thread > header"); return Math.max(p.top, head ? head.getBoundingClientRect().bottom : 0); };
+const first = () => { const t = edge(), all = items(), i = all.findIndex(e => e.getBoundingClientRect().bottom > t + 1);
+  return { key: all[i].id || all[i].dataset.row, index: i, at: Math.round(all[i].getBoundingClientRect().top) }; };
+const height = i => items()[i].getBoundingClientRect().height;
+const steps = [["top", n => items().length === n + 1], ["bottom", n => items().length === n - 1], ["grow", (n, h) => height(1) > h + 50]];
+const step = i => {
+  if (i === steps.length) return done();
+  const [name, ok] = steps[i], before = first(), n = items().length, h = height(1);
+  fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => { out[name] = { before, after: first() }; step(i + 1); }); });
+};
+wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => {
+  const b = box(); b.scrollTop = Math.round(b.scrollHeight / 2 - b.clientHeight / 2);
+  wait("the middle", () => Math.abs(b.scrollTop - Math.round(b.scrollHeight / 2 - b.clientHeight / 2)) <= 1, () => step(0));
+});
+</script>`;
 /* The thread's header and a post's menu at width w (Amendment 2026-12-07 (16)). Thread 10 is served with a 120-byte title. */
 const TITLE = "A title of exactly one hundred and twenty bytes, written to be longer than one line of the header at any width of it, ok";
 const menuHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
@@ -255,6 +287,17 @@ function padded(kind, d, added) {
   d.next_before = t.id;   // "Show older" is offered
   return d;
 }
+/* The /anchor-step changes, applied in order to a padded fixture: a row added at the top, the bottom row removed, the
+   second row grown. */
+function anchored(kind, d, done) {
+  const rows = kind === "thread" ? d.posts : d.topics;
+  for (const s of done) {
+    if (s === "top") rows.unshift(kind === "thread" ? { ...rows[0], id: rows[0].id - 1 } : { ...rows[0], id: 1, title: "Older than any" });
+    if (s === "bottom") rows.pop();
+    if (s === "grow") rows[1] = kind === "thread" ? { ...rows[1], text: rows[1].text + "\n\n" + longText(40).repeat(6) } : { ...rows[1], title: "long ".repeat(200) };
+  }
+  return d;
+}
 /* The page before a Direct page's first, served once after /follow-older: threads that started earlier, each holding a
    post newer than any on the first page. */
 function olderPage(d) {
@@ -266,11 +309,13 @@ function olderPage(d) {
   const far = await serve((req, res) => { farLog.push(req.url); res.writeHead(404).end(); });
   const farLog = [];
   const farUrl = `http://127.0.0.1:${far.address().port}`;
-  const nearLog = [], added = {}, older = new Set();
+  const nearLog = [], added = {}, older = new Set(), anchorSteps = {};
   const near = await serve((req, res) => {
     const url = new URL(req.url, "http://x");
     nearLog.push(url.pathname);
     if (url.pathname === "/follow.html") return res.writeHead(200, { "content-type": "text/html" }).end(followHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
+    if (url.pathname === "/anchor.html") return res.writeHead(200, { "content-type": "text/html" }).end(anchorHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
+    if (url.pathname === "/anchor-step") { const f = url.searchParams.get("f"); (anchorSteps[f] = anchorSteps[f] || []).push(url.searchParams.get("s")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
@@ -297,7 +342,7 @@ function olderPage(d) {
       body = JSON.stringify(d);
     }
     if (FOLLOW[url.pathname] && older.delete(url.pathname)) body = JSON.stringify(olderPage(JSON.parse(body)));
-    else if (FOLLOW[url.pathname]) body = JSON.stringify(padded(FOLLOW[url.pathname], JSON.parse(body), added[url.pathname] || 0));
+    else if (FOLLOW[url.pathname]) body = JSON.stringify(anchored(FOLLOW[url.pathname], padded(FOLLOW[url.pathname], JSON.parse(body), added[url.pathname] || 0), anchorSteps[url.pathname] || []));
     res.writeHead(200, { "content-type": type }).end(body);
   });
   const base = `http://127.0.0.1:${near.address().port}`;
@@ -387,6 +432,24 @@ function olderPage(d) {
         if (f.includes("/direct/")) assert.ok(v.older && !v.older.button.shown, at + "Show older, with newer posts in older threads, shows no New messages" + show);
       }
     }
+    // Scrolled up, rows changing above or below keep the first row on screen in place (t-368).
+    for (const w of [390, 1280]) {
+      for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["the Direct page", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
+        for (const k of Object.keys(added)) delete added[k];
+        for (const k of Object.keys(anchorSteps)) delete anchorSteps[k];
+        older.clear();
+        const o = await dump(`${base}/anchor.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`, "--virtual-time-budget=30000");
+        const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+        assert.ok(m && m[1], `${what} at ${w}px: the anchor harness wrote a result`);
+        const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+        const at = `${what} at ${w}px: `, show = " " + m[1];
+        assert.ok(!v.error, at + v.error + show);
+        for (const [k, how] of [["top", "a row added at the top"], ["bottom", "the bottom row removed"], ["grow", "a row above the screen growing"]]) {
+          assert.ok(v[k].before.index > 2, at + how + ": the first row on screen is below the rows that change" + show);
+          assert.ok(v[k].after.key === v[k].before.key && Math.abs(v[k].after.at - v[k].before.at) <= 1, at + how + " leaves the first row on screen where it was" + show);
+        }
+      }
+    }
     // The header and a post's menu at both widths (Amendment 2026-12-07 (16)).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/menu.html?w=${w}`, "--virtual-time-budget=20000");
@@ -432,6 +495,7 @@ function olderPage(d) {
     console.log("ok   headless Chrome: text selected in a post shows Quote below it at 390px and above it at 1280px, none over two posts; Quote writes it into the box, and the menu key offers it from 900px");
     console.log("ok   headless Chrome: at 390px and 1280px the header is one row with a 120-byte title cut to one line, the title goes to the first block, and a focused post opens Reply and Copy text by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
+    console.log("ok   headless Chrome: scrolled up in a thread and a Direct page at 390px and 1280px, a row added at the top, the bottom row removed or a row above growing leaves the first row on screen in place");
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");
     console.log("ok   headless Chrome: no request leaves the origin; the wide table and code scroll inside the post at 390px");
     console.log("ok   headless Chrome: at 390px a card's detail is closed under Show the detail, fixed-width, and scrolls inside the post");

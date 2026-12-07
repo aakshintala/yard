@@ -79,6 +79,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         worktrees: dir.join("worker/worktrees"),
         lanes: None,
         builds: None,
+        jobs: None,
         only_marked: false,
         url: None,
         bare: Some(dir.join("worker/bare")),
@@ -3064,6 +3065,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -3326,6 +3328,7 @@ impl ScriptedWorker {
         let capacity = Message::Capacity {
             lanes: None,
             builds,
+            jobs: None,
             repos: Vec::new(),
             only_marked: false,
             refuse_harness: Vec::new(),
@@ -3448,6 +3451,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
         let gate = Gated {
             jobs: &jobs,
             slots: &slots,
+            review_slots: None,
             starts: &crate::service::gate::Starts::default(),
             apply_caps: &apply_caps,
             need: &|_| crate::service::gate::Need::default(),
@@ -6704,6 +6708,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -6842,6 +6847,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7212,7 +7218,38 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
     assert_eq!(lanes.started().len(), 1);
     assert_eq!(router.recorded_by(JobKind::Review), None);
 
+    // A launch whose slot the caller counted on the review worker, with trust
+    // off: refused as another route, and nothing starts. One counted on the
+    // ticket's host goes through.
+    let counted = store.new_job(run, id, JobKind::Review).unwrap();
+    let refused = router
+        .start_routed(&counted.key, &spec, Some(true))
+        .unwrap_err();
+    assert!(
+        matches!(&refused, PortError::RateLimited { message, .. }
+            if message == crate::ports::job_runner::remote::REROUTED),
+        "{refused}"
+    );
+    assert_eq!(lanes.started().len(), 1);
+    assert!(!store.review_sent(&counted.key).unwrap());
+    router
+        .start_routed(&counted.key, &spec, Some(false))
+        .unwrap();
+    assert_eq!(lanes.started().len(), 2);
+
     store.trust_reviews("admin").unwrap();
+    // With trust on, a launch counted on the ticket's host is refused too,
+    // before the worker is called.
+    let again = store.new_job(run, id, JobKind::Review).unwrap();
+    let refused = router
+        .start_routed(&again.key, &spec, Some(false))
+        .unwrap_err();
+    assert!(
+        matches!(refused, PortError::RateLimited { .. }),
+        "{refused}"
+    );
+    assert!(!store.review_sent(&again.key).unwrap());
+    assert_eq!(lanes.started().len(), 2);
     assert_eq!(
         router.recorded_by(JobKind::Review).as_deref(),
         Some(REVIEW_WORKER)
@@ -7227,7 +7264,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         matches!(&down, PortError::HostDown { host } if host == REVIEW_WORKER),
         "{down}"
     );
-    assert_eq!(lanes.started().len(), 1);
+    assert_eq!(lanes.started().len(), 2);
     // Marked as sent, its key is the review worker's: found there, not on
     // the lane runner.
     store.mark_review_sent(&after.key).unwrap();
@@ -7368,6 +7405,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7443,6 +7481,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: vec!["claude".to_string()],

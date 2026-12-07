@@ -159,6 +159,17 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "main",
         "rail",
         "side-system",
+        "home-settings",
+        "side-settings",
+        "settings",
+        "settings-picture",
+        "picture",
+        "picture-now",
+        "picture-choose",
+        "picture-remove",
+        "picture-line",
+        "picture-owner",
+        "mark-owner",
     ];
     let screen = rt
         .elements()
@@ -596,7 +607,7 @@ fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
-const WIDE: (f32, f32) = (1200.0, 800.0);
+pub(crate) const WIDE: (f32, f32) = (1200.0, 800.0);
 
 #[test]
 fn home_draws_the_card_roles_and_channels_at_390_and_1200() {

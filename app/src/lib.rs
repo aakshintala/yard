@@ -2,6 +2,8 @@
 
 pub mod address;
 pub mod client;
+pub mod pictures;
+pub mod platform;
 pub mod time;
 pub mod ui;
 
