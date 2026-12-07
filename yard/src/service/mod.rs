@@ -1214,6 +1214,8 @@ pub enum ServiceError {
     #[error("review trust is on, and {0}")]
     ReviewTrust(String),
     #[error("{0}")]
+    TimeZone(String),
+    #[error("{0}")]
     Key(String),
     #[error("the yard binary: {0}")]
     Exe(std::io::Error),
@@ -1396,6 +1398,14 @@ pub fn started(
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
+    // Before any thread starts: it sets the process's time zone.
+    crate::store::cards::set_process_zone(
+        config
+            .console
+            .as_ref()
+            .and_then(|console| console.time_zone.as_deref()),
+    )
+    .map_err(ServiceError::TimeZone)?;
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;

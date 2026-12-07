@@ -166,6 +166,9 @@ impl Dispatcher {
         if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
             eprintln!("yardd: closing idle topics: {error}");
         }
+        if let Err(error) = self.store.close_token_caps() {
+            eprintln!("yardd: closing token-cap cards of past days: {error}");
+        }
         self.activate();
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");

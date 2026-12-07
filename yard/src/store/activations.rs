@@ -18,6 +18,14 @@ use crate::types::{TicketId, Timestamp};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// The start of every token-cap card's key.
+const TOKEN_CAP: &str = "token-cap ";
+
+/// The key of `role`'s token-cap card for UTC `day`.
+fn token_cap_key(role: &str, day: &str) -> String {
+    format!("{TOKEN_CAP}{role} {day}")
+}
+
 /// The default `attach_stale_secs` (section 8).
 pub const ATTACH_STALE_SECS: u64 = 900;
 
@@ -874,20 +882,63 @@ impl Store {
             params![row.role, day],
         )? == 1;
         if first {
-            self.new_post(&super::NewPost {
-                sender: YARDD.to_string(),
-                addressee: Some(OWNER.to_string()),
-                kind: PostKind::Alert,
-                ticket: None,
-                reply_to: None,
-                body: format!(
-                    "{} has used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC): \
-                     its activations wait queued until the day turns",
-                    row.role
-                ),
-            })?;
+            let day_start = now.0 - now.0.rem_euclid(DAY_MS);
+            let mut card = super::cards::token_cap_card(
+                &row.role,
+                used,
+                cap,
+                Timestamp(day_start + DAY_MS),
+                now,
+            );
+            card.detail = Some(format!(
+                "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
+                row.role
+            ));
+            let card = card.keyed(&token_cap_key(&row.role, day));
+            self.write_card(PostKind::Alert, OWNER, None, None, &card)?;
         }
         Ok(Verdict::Capped)
+    }
+
+    /// What an activation on `subject` was doing, in words: its ticket's
+    /// title, else its topic's, else what kind of work it was.
+    fn subject_words(
+        &self,
+        subject: Subject,
+        ticket: Option<TicketId>,
+    ) -> Result<Vec<super::cards::Part>, StoreError> {
+        use super::cards::{fill, ticket_parts, words};
+        if let Some(ticket) = ticket {
+            let ticket = self.ticket(ticket)?;
+            return Ok(ticket_parts(&ticket.title, ticket.id).into());
+        }
+        Ok(match (subject.kind, subject.id) {
+            (SubjectKind::Topic, Some(id)) => {
+                vec![words("the thread "), fill(self.topic(id)?.title())]
+            }
+            (SubjectKind::Post, _) => vec![words("a post to it")],
+            (SubjectKind::Due, _) => vec![words("something it had promised to do")],
+            (SubjectKind::Improve, _) => vec![words("its improvement work")],
+            _ => vec![words("its work")],
+        })
+    }
+
+    /// Close each token-cap card of a UTC day before today: the day turned,
+    /// so its role may work again.
+    pub fn close_token_caps(&self) -> Result<(), StoreError> {
+        let now = self.now();
+        let today = format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
+        for (key, root) in self.open_cards(TOKEN_CAP)? {
+            let Some((role, day)) = key[TOKEN_CAP.len()..].rsplit_once(' ') else {
+                continue;
+            };
+            if day == &today[..10] {
+                continue;
+            }
+            let back = super::cards::tokens_back(role);
+            self.close_topic(root, YARDD, Some(&back))?;
+        }
+        Ok(())
     }
 
     /// Mark a queued activation running with what its brief and job are,
@@ -1094,15 +1145,28 @@ impl Store {
             };
             match second_try {
                 true => {
-                    self.alert_owner_once(
+                    let reason = text(&reason)?;
+                    let looker = self
+                        .routing
+                        .yardd_replies_to
+                        .clone()
+                        .unwrap_or_else(|| self.routing.unknown_filer.clone());
+                    let mut card = super::cards::failed_twice_card(
+                        &row.role,
+                        self.subject_words(subject, row.ticket)?,
+                        &reason,
+                        &looker,
+                    );
+                    card.detail = Some(format!(
+                        "activation A-{id} of {} on {subject} ended {reason} twice in a row",
+                        row.role
+                    ));
+                    self.card_once(
+                        PostKind::Alert,
+                        OWNER,
                         row.ticket,
                         &format!("activation A-{id} "),
-                        &format!(
-                            "activation A-{id} of {} on {subject} ended {} twice in a row; \
-                             yardd restarts it no more",
-                            row.role,
-                            text(&reason)?
-                        ),
+                        card,
                     )?;
                 }
                 false => {
