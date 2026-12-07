@@ -1,8 +1,8 @@
 //! The Yard app: a native client of the console (`yard/docs/design/app.md`).
 
 pub mod address;
-pub mod client;
 pub mod bundle;
+pub mod client;
 pub mod profile;
 pub mod time;
 pub mod ui;

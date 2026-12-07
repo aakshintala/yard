@@ -43,7 +43,10 @@ pub fn embedded() -> Info {
 /// The string under `key` in an XML property list.
 fn string_of(text: &str, key: &str) -> Option<String> {
     let (_, rest) = text.split_once(&format!("<key>{key}</key>"))?;
-    let (value, _) = rest.trim_start().strip_prefix("<string>")?.split_once("</string>")?;
+    let (value, _) = rest
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split_once("</string>")?;
     Some(value.replace("&amp;", "&"))
 }
 

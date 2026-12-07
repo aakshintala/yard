@@ -189,10 +189,15 @@ fn installing_on_the_mac_checks_the_iphone_profile_too() {
     )
     .unwrap();
     let file = dir.join("signing.toml");
-    let (ok, err) = install(&["mac", "--check", "--settings", file.to_str().unwrap()], &[]);
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
     assert!(!ok);
     assert!(
-        err.contains("The iPhone profile is for team ZZZZZ99999; the settings file says ABCDE12345"),
+        err.contains(
+            "The iPhone profile is for team ZZZZZ99999; the settings file says ABCDE12345"
+        ),
         "{err}"
     );
     std::fs::remove_dir_all(dir).ok();
@@ -230,8 +235,15 @@ fn a_failed_copy_leaves_the_installed_mac_app() {
         .env("PATH", path)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(dest.join("Contents/Info.plist").is_file(), "installed app was removed");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        dest.join("Contents/Info.plist").is_file(),
+        "installed app was removed"
+    );
     assert!(!dir.join("Yard.app.installing").exists());
     std::fs::remove_dir_all(dir).ok();
 }

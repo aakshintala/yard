@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use rune::prefs::Prefs;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
+use crate::bundle::Info;
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
 use crate::profile::Profile;
-use crate::bundle::Info;
 use crate::ui::{self, Device, Read, Screen, State};
 
 const PHONE: (f32, f32) = (390.0, 844.0);

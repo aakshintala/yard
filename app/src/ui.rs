@@ -385,7 +385,10 @@ fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
         "about-version",
     ));
     body = body.child(line(
-        format!("Commit {}", st.device.info.commit.as_deref().unwrap_or("not recorded")),
+        format!(
+            "Commit {}",
+            st.device.info.commit.as_deref().unwrap_or("not recorded")
+        ),
         "about-commit",
     ));
     if let Some(p) = profile::about_line(st.device.profile, (st.device.now)()) {
@@ -436,9 +439,11 @@ fn launch() -> State {
 const CLOCK_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn keep_clock_fresh(handle: AppHandle<State>) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(CLOCK_TICK);
-        handle.update(|_, _| {});
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(CLOCK_TICK);
+            handle.update(|_, _| {});
+        }
     });
 }
 
