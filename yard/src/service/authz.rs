@@ -545,6 +545,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the journal: only a role, the owner or admin may"),
         },
+        // Looking things up (roles.md, section 10): a role's or the owner's
+        // token, never a lane's. The store holds a role to its own journal.
+        Command::Search { .. } | Command::Query { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("search or query the store: only a role, the owner or admin may"),
+        },
         Command::Session { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -721,6 +728,9 @@ pub fn always_applied(command: &Command) -> bool {
             // New with the journal (roles.md, section 10): a lane or a
             // stranger never reads a role's lines, whatever `enforce`.
             | Command::Journal { .. }
+            // New with search and query (roles.md, section 10): the same.
+            | Command::Search { .. }
+            | Command::Query { .. }
             | Command::Activation {
                 command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
             }
@@ -919,6 +929,23 @@ mod tests {
         row(&show, &facts, "yyyyy----");
         assert!(always_applied(&command(&search)));
         assert!(always_applied(&command(&show)));
+    }
+
+    /// Search and query are for a role, the owner or admin, under every
+    /// `enforce` value: a lane's token is refused both (roles.md, section 10).
+    #[test]
+    fn search_and_query_are_for_a_role_the_owner_or_admin_and_always_applied() {
+        let facts = holding();
+        let search = ["search", "flake", "--kind", "journal"];
+        let query = ["query", "SELECT 1"];
+        let schema = ["query", "--schema"];
+        //                         oasfslwru
+        row(&search, &facts, "yyyyy----");
+        row(&query, &facts, "yyyyy----");
+        row(&schema, &facts, "yyyyy----");
+        for words in [&search[..], &query[..], &schema[..]] {
+            assert!(always_applied(&command(words)));
+        }
     }
 
     #[test]

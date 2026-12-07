@@ -1,0 +1,801 @@
+//! Looking things up (`docs/design/roles.md`, section 10; ticket R18):
+//! `yard search`, full-text search over the text of posts, decisions,
+//! journal lines, lessons and commitments, and `yard query`, one read-only
+//! `SELECT` over the tables [`QUERY_TABLES`] lists.
+//!
+//! The index, `search_text`, is kept by triggers in the transaction of each
+//! write (migration `202612071500_search`). A query runs on a connection of
+//! its own, opened read-only, under an authorizer that allows a `SELECT` and
+//! reads of the listed tables and refuses everything else. A role's journal
+//! lines are its own: a role's search shows only its own, and its query
+//! reads `journal` only through the view `journal_own`.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags, params};
+use serde::Serialize;
+
+use super::{Store, StoreError};
+use crate::types::{TicketId, Timestamp};
+
+/// The rows a search returns unless told otherwise.
+pub const SEARCH_LIMIT: usize = 50;
+
+/// The most rows a query returns.
+pub const QUERY_ROWS: usize = 500;
+
+/// The longest a query may run.
+pub const QUERY_TIME: Duration = Duration::from_secs(5);
+
+/// The tables `yard query` reads, as section 10 lists them. A table the
+/// store does not have yet is left out of `--schema` and refused as unknown.
+pub const QUERY_TABLES: &[&str] = &[
+    "posts",
+    "topics",
+    "decisions",
+    "events",
+    "tickets",
+    "commitments",
+    "lessons",
+    "journal",
+    "activations",
+    "sessions",
+    "misses",
+];
+
+/// Tables that hold who may act and how: tokens, sign-ins, passkeys and the
+/// audit of them. Never listed; named in the refusal.
+pub const IDENTITY_TABLES: &[&str] = &[
+    "tokens",
+    "audit",
+    "counters",
+    "console_sessions",
+    "owner_writes",
+    "owner_credentials",
+    "owner_enrolments",
+    "webauthn_challenges",
+];
+
+/// The view a role's query reads its own journal lines through.
+pub const JOURNAL_VIEW: &str = "journal_own";
+
+/// The kinds of record `yard search` reads.
+pub const SEARCH_KINDS: &[&str] = &["post", "decision", "journal", "lesson", "commitment"];
+
+/// What `yard search` reads.
+#[derive(Debug, Clone, Default)]
+pub struct SearchFilter {
+    /// One of [`SEARCH_KINDS`].
+    pub kind: Option<String>,
+    /// Records written by this role: a post's sender, a decision's maker.
+    pub role: Option<String>,
+    pub ticket: Option<TicketId>,
+    /// Records written at or after this time.
+    pub since: Option<Timestamp>,
+    /// At most this many; [`SEARCH_LIMIT`] when None.
+    pub limit: Option<usize>,
+}
+
+/// One record a search found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchHit {
+    pub kind: String,
+    /// `P-12`, `D-3-1`, `J-4`, `L-5` or `C-6`.
+    pub name: String,
+    pub role: Option<String>,
+    pub ticket: Option<TicketId>,
+    pub at: Timestamp,
+    /// The matched text, each word found in `[` `]`.
+    pub snippet: String,
+}
+
+/// What a query returned.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct QueryRows {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    /// More rows matched than [`QUERY_ROWS`]; only the first are shown.
+    pub more: bool,
+}
+
+/// One table `yard query` reads and its columns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QueryTable {
+    pub name: String,
+    pub columns: Vec<String>,
+}
+
+/// `words` as an FTS5 query: each word a quoted phrase, all required, so
+/// no word is read as FTS5 syntax.
+fn fts_query(words: &str) -> Option<String> {
+    let phrases: Vec<String> = words
+        .split_whitespace()
+        .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+        .collect();
+    (!phrases.is_empty()).then(|| phrases.join(" "))
+}
+
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// A name no query can guess, for the view under `journal_own`: the
+/// authorizer allows a read of `journal` only from inside it. A view is
+/// told apart by its name alone, and a query may give a subquery any name
+/// (`WITH journal_own AS (SELECT * FROM journal)`), so the name that
+/// unlocks the read must be one the query cannot write.
+fn hidden_view() -> Result<String, StoreError> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| StoreError::Lookup("no random bytes for the query's view".to_string()))?;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("journal_own_{hex}"))
+}
+
+/// Why the authorizer refused `action`, or None when it allows it.
+/// `journal_reader` is the role a caller's journal reads are held to;
+/// None reads any line. `hidden` is the view only through which such a
+/// caller reads `journal`.
+///
+/// `stored` is every table and view name in the store's schemas, in lower
+/// case: a name read in no database that is not one of them is a CTE.
+fn refused(
+    context: &AuthContext<'_>,
+    journal_reader: Option<&str>,
+    hidden: &str,
+    stored: &HashSet<String>,
+) -> Option<String> {
+    let only = "yard query runs one SELECT and nothing else";
+    match context.action {
+        AuthAction::Select | AuthAction::Recursive => None,
+        AuthAction::Function { function_name } => {
+            match function_name.eq_ignore_ascii_case("load_extension") {
+                true => Some(format!("the function {function_name} is refused")),
+                false => None,
+            }
+        }
+        AuthAction::Read { table_name, .. } => {
+            let table = table_name.to_ascii_lowercase();
+            let db = context.database_name;
+            // The two views of the journal, which the connection defined.
+            if (table == JOURNAL_VIEW || table == hidden) && db.is_none_or(|db| db == "temp") {
+                return None;
+            }
+            if let Some(db) = db.filter(|db| *db != "main") {
+                return Some(format!(
+                    "{db}.{table_name} is refused: yard query reads only the store's listed tables"
+                ));
+            }
+            if IDENTITY_TABLES.contains(&table.as_str()) {
+                return Some(format!(
+                    "{table_name} is an identity table: yard query never reads it"
+                ));
+            }
+            if table == "journal" {
+                return match (journal_reader, context.accessor) {
+                    (None, _) => None,
+                    (Some(_), Some(view)) if view == hidden => None,
+                    (Some(_), _) => Some(format!(
+                        "a role reads journal lines only through the view {JOURNAL_VIEW}, \
+                         which holds its own lines: SELECT … FROM {JOURNAL_VIEW}"
+                    )),
+                };
+            }
+            // A recursive CTE's own name is read as a table in no database;
+            // what it reads is checked where it reads it.
+            let cte = db.is_none() && !stored.contains(&table);
+            match QUERY_TABLES.contains(&table.as_str()) || cte {
+                true => None,
+                false => Some(format!(
+                    "{table_name} is not a table yard query reads; `yard query --schema` lists them"
+                )),
+            }
+        }
+        AuthAction::Insert { .. } => Some(format!("INSERT is refused: {only}")),
+        AuthAction::Update { .. } => Some(format!("UPDATE is refused: {only}")),
+        AuthAction::Delete { .. } => Some(format!("DELETE is refused: {only}")),
+        AuthAction::Pragma { pragma_name, .. } => {
+            Some(format!("PRAGMA {pragma_name} is refused: {only}"))
+        }
+        AuthAction::Attach { .. } => Some(format!("ATTACH is refused: {only}")),
+        AuthAction::Detach { .. } => Some(format!("DETACH is refused: {only}")),
+        AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } => {
+            Some(format!("a transaction is refused: {only}"))
+        }
+        _ => Some(format!("{:?} is refused: {only}", context.action)),
+    }
+}
+
+fn json_value(value: ValueRef<'_>) -> serde_json::Value {
+    match value {
+        ValueRef::Null => serde_json::Value::Null,
+        ValueRef::Integer(n) => n.into(),
+        ValueRef::Real(x) => serde_json::Number::from_f64(x)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        ValueRef::Text(text) => String::from_utf8_lossy(text).into_owned().into(),
+        ValueRef::Blob(blob) => format!("<{} bytes>", blob.len()).into(),
+    }
+}
+
+impl Store {
+    /// The role a caller's lookups are held to and counted for: a role
+    /// reads only its own journal lines, the owner and admin any. A store
+    /// with no caller is the CLI's own, opened by admin. A lane, a worker
+    /// or a stranger is refused (section 10: only a role's or the owner's
+    /// token may look things up).
+    fn lookup_reader(&self, command: &str) -> Result<Option<String>, StoreError> {
+        match self.caller.as_deref() {
+            None | Some("owner" | "admin") => Ok(None),
+            Some(name) if name.contains(':') => Err(StoreError::Lookup(format!(
+                "{name} may not run yard {command}: only a role, the owner or admin may"
+            ))),
+            Some(role) => Ok(Some(role.to_string())),
+        }
+    }
+
+    /// Count a lookup a role ran, with the rows it returned, for
+    /// `yard activation cost`. The owner's and admin's are not counted.
+    pub fn record_lookup(&self, kind: &str, rows: usize) -> Result<(), StoreError> {
+        let Some(role) = self.lookup_reader(kind)? else {
+            return Ok(());
+        };
+        let activation = self.activation.as_ref().map(|(id, _)| *id);
+        self.conn.execute(
+            "INSERT INTO lookups (role, activation, kind, rows, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                role,
+                activation,
+                kind.replace(' ', "_"),
+                rows as i64,
+                self.now().0
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The records whose text holds every word of `words`, newest first,
+    /// held to `filter`. A role's caller finds only its own journal lines.
+    pub fn search(&self, words: &str, filter: &SearchFilter) -> Result<Vec<SearchHit>, StoreError> {
+        let reader = self.lookup_reader("search")?;
+        if let Some(kind) = &filter.kind
+            && !SEARCH_KINDS.contains(&kind.as_str())
+        {
+            return Err(StoreError::Lookup(format!(
+                "{kind} is not a kind search reads: {}",
+                SEARCH_KINDS.join(", ")
+            )));
+        }
+        let Some(query) = fts_query(words) else {
+            return Err(StoreError::Lookup("give at least one word".to_string()));
+        };
+        let limit = filter.limit.unwrap_or(SEARCH_LIMIT);
+        let mut statement = self.conn.prepare(
+            "SELECT kind, name, role, ticket, at, snippet(search_text, 0, '[', ']', '…', 24)
+             FROM search_text
+             WHERE search_text MATCH ?1
+               AND (?2 IS NULL OR kind = ?2)
+               AND (?3 IS NULL OR role = ?3)
+               AND (?4 IS NULL OR ticket = ?4)
+               AND (?5 IS NULL OR at >= ?5)
+               AND (?6 IS NULL OR kind != 'journal' OR role = ?6)
+             ORDER BY at DESC, rowid DESC
+             LIMIT ?7",
+        )?;
+        let hits: Vec<SearchHit> = statement
+            .query_map(
+                params![
+                    query,
+                    filter.kind,
+                    filter.role,
+                    filter.ticket.map(|ticket| ticket.0),
+                    filter.since.map(|at| at.0),
+                    reader,
+                    limit as i64
+                ],
+                |row| {
+                    Ok(SearchHit {
+                        kind: row.get(0)?,
+                        name: row.get(1)?,
+                        role: row.get(2)?,
+                        ticket: row.get::<_, Option<i64>>(3)?.map(TicketId),
+                        at: Timestamp(row.get(4)?),
+                        snippet: row.get(5)?,
+                    })
+                },
+            )?
+            .collect::<Result<_, _>>()?;
+        self.record_lookup("search", hits.len())?;
+        Ok(hits)
+    }
+
+    /// The tables `yard query` reads that the store has, with their
+    /// columns. A role sees `journal` as the view it reads it through.
+    pub fn query_schema(&self) -> Result<Vec<QueryTable>, StoreError> {
+        let reader = self.lookup_reader("query")?;
+        let mut tables = Vec::new();
+        for table in QUERY_TABLES {
+            let mut statement = self
+                .conn
+                .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+            let columns: Vec<String> = statement
+                .query_map([table], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            if columns.is_empty() {
+                continue;
+            }
+            let name = match (*table, &reader) {
+                ("journal", Some(_)) => JOURNAL_VIEW,
+                _ => table,
+            };
+            tables.push(QueryTable {
+                name: name.to_string(),
+                columns,
+            });
+        }
+        Ok(tables)
+    }
+
+    /// Run `sql`, one `SELECT`, on a read-only connection of its own under
+    /// the authorizer of section 10: at most [`QUERY_ROWS`] rows and
+    /// [`QUERY_TIME`]. Any other statement, a second statement, an
+    /// unlisted or identity table, and a role's read of `journal` other
+    /// than through `journal_own` are refused with the reason.
+    pub fn query(&self, sql: &str) -> Result<QueryRows, StoreError> {
+        self.query_within(sql, QUERY_TIME)
+    }
+
+    fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
+        let reader = self.lookup_reader("query")?;
+        let path = self
+            .conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))?
+            .to_string();
+        let mut conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(time)?;
+        // The view is defined before the authorizer is set, in the
+        // connection's own temporary schema; the store's file is not
+        // written. A role's view holds its own lines, the owner's every line.
+        let hidden = hidden_view()?;
+        let rows = match &reader {
+            Some(role) => format!("WHERE role = {}", quoted(role)),
+            None => String::new(),
+        };
+        conn.execute_batch(&format!(
+            "CREATE TEMP VIEW {hidden} AS SELECT * FROM main.journal {rows};
+             CREATE TEMP VIEW {JOURNAL_VIEW} AS SELECT * FROM {hidden};
+             PRAGMA query_only = 1;"
+        ))?;
+        let stored: HashSet<String> = conn
+            .prepare(
+                "SELECT lower(name) FROM main.sqlite_schema
+                 UNION SELECT lower(name) FROM temp.sqlite_schema",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let why: Arc<Mutex<Option<String>>> = Arc::default();
+        {
+            let why = why.clone();
+            let reader = reader.clone();
+            conn.authorizer(Some(move |context: AuthContext<'_>| {
+                match refused(&context, reader.as_deref(), &hidden, &stored) {
+                    None => Authorization::Allow,
+                    Some(reason) => {
+                        let mut why = why.lock().unwrap_or_else(|poison| poison.into_inner());
+                        why.get_or_insert(reason);
+                        Authorization::Deny
+                    }
+                }
+            }))?;
+        }
+        let started = Instant::now();
+        conn.progress_handler(1_000, Some(move || started.elapsed() > time))?;
+        let refusal = |error: rusqlite::Error| -> StoreError {
+            let why = why
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take();
+            match (why, &error) {
+                (Some(why), _) => StoreError::Lookup(format!("refused: {why}")),
+                (None, rusqlite::Error::MultipleStatement) => StoreError::Lookup(
+                    "refused: a second statement; yard query runs one SELECT".to_string(),
+                ),
+                (None, rusqlite::Error::SqliteFailure(failure, _))
+                    if failure.code == rusqlite::ErrorCode::OperationInterrupted =>
+                {
+                    StoreError::Lookup(format!(
+                        "stopped: the query ran past {} seconds",
+                        time.as_secs_f64()
+                    ))
+                }
+                (None, _) => StoreError::Lookup(format!("the query failed: {error}")),
+            }
+        };
+        let mut statement = conn.prepare(sql).map_err(refusal)?;
+        if statement.is_explain() != 0 || !statement.readonly() {
+            return Err(StoreError::Lookup(
+                "refused: yard query runs one SELECT and nothing else".to_string(),
+            ));
+        }
+        let columns: Vec<String> = statement.column_names().map(str::to_string).collect();
+        let width = columns.len();
+        let mut out = Vec::new();
+        let mut more = false;
+        let mut rows = statement.query([]).map_err(refusal)?;
+        while let Some(row) = rows.next().map_err(refusal)? {
+            if out.len() == QUERY_ROWS {
+                more = true;
+                break;
+            }
+            let values = (0..width)
+                .map(|at| row.get_ref(at).map(json_value))
+                .collect::<Result<Vec<_>, _>>()?;
+            out.push(values);
+        }
+        drop(rows);
+        drop(statement);
+        self.record_lookup("query", out.len())?;
+        Ok(QueryRows {
+            columns,
+            rows: out,
+            more,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::store::journal_tests::{running, writing};
+    use crate::store::testing::{store, ticket};
+    use crate::store::{NewPost, PostKind};
+
+    /// Removes a store's files when dropped.
+    struct Files(PathBuf);
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
+            }
+        }
+    }
+
+    /// A store in a file of its own, which a query's read-only connection
+    /// can open; its files are removed when the guard drops.
+    fn on_disk(name: &str) -> (Store, Files) {
+        let path =
+            std::env::temp_dir().join(format!("yard-search-{name}-{}.db", std::process::id()));
+        let files = Files(path.clone());
+        drop(Files(path.clone()));
+        let store = Store::open(&path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
+        (store, files)
+    }
+
+    /// One journal line each for flywheel and surveyor, written through
+    /// their activations; the store is left as `caller`'s.
+    fn two_journals(store: Store, caller: &str) -> Store {
+        let a = running(&store, "flywheel", "due:1", None);
+        let b = running(&store, "surveyor", "due:2", None);
+        let store = writing(store, a, "flywheel");
+        store
+            .add_journal("flywheel held the rollout", None)
+            .unwrap();
+        let store = writing(store, b, "surveyor");
+        store.add_journal("surveyor secret plan", None).unwrap();
+        store.with_caller(caller)
+    }
+
+    fn refusal(store: &Store, sql: &str) -> String {
+        match store.query(sql) {
+            Err(StoreError::Lookup(why)) => why,
+            other => panic!("{sql}: expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_search_finds_a_journal_line_by_a_word_in_its_text() {
+        let (store, _) = store();
+        let a = running(&store, "flywheel", "due:1", None);
+        let store = writing(store, a, "flywheel");
+        let line = store
+            .add_journal("rejected the retry: the flake is in the harness", None)
+            .unwrap();
+        let store = store.with_caller("flywheel");
+        let hits = store.search("flake", &SearchFilter::default()).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            (hits[0].kind.as_str(), hits[0].name.as_str()),
+            ("journal", line.name().as_str())
+        );
+        assert!(hits[0].snippet.contains("[flake]"), "{}", hits[0].snippet);
+        assert!(
+            store
+                .search("absent", &SearchFilter::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_role_searches_only_its_own_journal_and_every_other_kind() {
+        let (store, _) = store();
+        let t = ticket(&store, "a", &[]);
+        let store = two_journals(store, "flywheel");
+        store
+            .new_post(&NewPost {
+                sender: "surveyor".to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: PostKind::Note,
+                ticket: Some(t.id),
+                reply_to: None,
+                body: "the plan for the rollout".to_string(),
+            })
+            .unwrap();
+        let names = |store: &Store, words: &str, filter: SearchFilter| -> Vec<String> {
+            store
+                .search(words, &filter)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.name)
+                .collect()
+        };
+        assert_eq!(names(&store, "plan", SearchFilter::default()).len(), 1);
+        assert!(names(&store, "secret", SearchFilter::default()).is_empty());
+        assert_eq!(names(&store, "rollout", SearchFilter::default()).len(), 2);
+        assert_eq!(
+            names(
+                &store,
+                "rollout",
+                SearchFilter {
+                    kind: Some("journal".to_string()),
+                    ..SearchFilter::default()
+                }
+            ),
+            vec!["J-1"]
+        );
+        assert_eq!(
+            names(
+                &store,
+                "rollout",
+                SearchFilter {
+                    ticket: Some(t.id),
+                    ..SearchFilter::default()
+                }
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            names(
+                &store,
+                "rollout",
+                SearchFilter {
+                    role: Some("surveyor".to_string()),
+                    ..SearchFilter::default()
+                }
+            )
+            .len(),
+            1
+        );
+        let owner = store.with_caller("owner");
+        assert_eq!(
+            names(&owner, "secret", SearchFilter::default()),
+            vec!["J-2"]
+        );
+        let lane = owner.with_caller("lane:4");
+        assert!(matches!(
+            lane.search("plan", &SearchFilter::default()),
+            Err(StoreError::Lookup(_))
+        ));
+    }
+
+    #[test]
+    fn the_migration_indexes_rows_written_before_it() {
+        let (store, _) = store();
+        let a = running(&store, "flywheel", "due:1", None);
+        let store = writing(store, a, "flywheel");
+        store.add_journal("older words", None).unwrap();
+        let sql = include_str!("migrations/202612071500_search.sql");
+        let rebuild = &sql[sql.find("\nINSERT INTO search_text").unwrap()
+            ..sql.find("CREATE TABLE lookups").unwrap()];
+        store
+            .conn
+            .execute_batch(&format!("DELETE FROM search_text; {rebuild}"))
+            .unwrap();
+        let store = store.with_caller("flywheel");
+        assert_eq!(
+            store
+                .search("older", &SearchFilter::default())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_query_reads_a_listed_table_and_caps_its_rows() {
+        let (store, _files) = on_disk("rows");
+        let store = two_journals(store, "flywheel");
+        let rows = store.query("SELECT role, text FROM journal_own").unwrap();
+        assert_eq!(rows.columns, vec!["role", "text"]);
+        assert_eq!(
+            rows.rows,
+            vec![vec![
+                serde_json::json!("flywheel"),
+                serde_json::json!("flywheel held the rollout")
+            ]]
+        );
+        let many = store
+            .query(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+                 SELECT i FROM n",
+            )
+            .unwrap();
+        assert_eq!((many.rows.len(), many.more), (QUERY_ROWS, true));
+        let schema = store.query_schema().unwrap();
+        let names: Vec<&str> = schema.iter().map(|table| table.name.as_str()).collect();
+        assert!(names.contains(&"posts") && names.contains(&JOURNAL_VIEW));
+        assert!(!names.contains(&"journal") && !names.contains(&"tokens"));
+    }
+
+    #[test]
+    fn a_write_a_pragma_an_attach_a_second_statement_and_tokens_are_refused() {
+        let (store, _files) = on_disk("refused");
+        let store = two_journals(store, "flywheel");
+        for (sql, why) in [
+            (
+                "INSERT INTO posts (at, sender, addressee, kind, body) VALUES (0, 'x', 'y', 'note', 'z')",
+                "INSERT is refused",
+            ),
+            ("DELETE FROM posts", "DELETE is refused"),
+            ("PRAGMA table_info(tokens)", "PRAGMA table_info is refused"),
+            (
+                "ATTACH DATABASE '/tmp/other.db' AS other",
+                "ATTACH is refused",
+            ),
+            ("SELECT * FROM tokens", "tokens is an identity table"),
+            ("SELECT count(*) FROM tokens", "tokens is an identity table"),
+            ("SELECT * FROM console_sessions", "identity table"),
+            (
+                "SELECT * FROM sqlite_master",
+                "not a table yard query reads",
+            ),
+            ("SELECT * FROM search_text", "not a table yard query reads"),
+            ("SELECT * FROM pragma_table_info('tokens')", "refused"),
+            ("SELECT * FROM pragma_database_list", "refused"),
+            ("SELECT * FROM sqlite_temp_schema", "refused"),
+            (
+                "WITH x AS (SELECT * FROM tokens) SELECT * FROM x",
+                "identity table",
+            ),
+            ("SELECT 1; SELECT 2", "a second statement"),
+            ("CREATE TEMP TABLE x (y)", "refused"),
+            ("BEGIN", "refused"),
+        ] {
+            let refused = refusal(&store, sql);
+            assert!(refused.contains(why), "{sql}: {refused}");
+        }
+        let owner = store.with_caller("owner");
+        assert!(refusal(&owner, "SELECT * FROM tokens").contains("identity table"));
+        assert!(
+            refusal(
+                &owner,
+                "INSERT INTO lookups (role, kind, rows, at) VALUES ('x', 'query', 0, 0)"
+            )
+            .contains("INSERT is refused")
+        );
+    }
+
+    #[test]
+    fn a_join_or_subquery_cannot_reach_another_roles_journal_lines() {
+        let (store, _files) = on_disk("journal");
+        let store = two_journals(store, "flywheel");
+        for sql in [
+            "SELECT * FROM journal",
+            "SELECT * FROM journal_own JOIN journal ON journal.id != journal_own.id",
+            "SELECT * FROM journal_own WHERE id IN (SELECT id FROM journal)",
+            "SELECT (SELECT text FROM journal WHERE role = 'surveyor')",
+            "SELECT * FROM (SELECT * FROM journal) AS journal_own",
+            "WITH journal_own AS (SELECT * FROM journal) SELECT * FROM journal_own",
+            "SELECT * FROM main.journal",
+        ] {
+            let refused = refusal(&store, sql);
+            assert!(
+                refused.contains("only through the view journal_own"),
+                "{sql}: {refused}"
+            );
+        }
+        let texts = |store: &Store, sql: &str| -> Vec<serde_json::Value> {
+            store
+                .query(sql)
+                .unwrap()
+                .rows
+                .into_iter()
+                .map(|mut row| row.remove(0))
+                .collect()
+        };
+        assert_eq!(
+            texts(&store, "SELECT text FROM journal_own ORDER BY id"),
+            vec![serde_json::json!("flywheel held the rollout")]
+        );
+        // The owner reads every line, through the view or the table.
+        let owner = store.with_caller("owner");
+        assert_eq!(texts(&owner, "SELECT text FROM journal").len(), 2);
+        assert_eq!(texts(&owner, "SELECT text FROM journal_own").len(), 2);
+        let lane = owner.with_caller("lane:3");
+        assert!(matches!(lane.query("SELECT 1"), Err(StoreError::Lookup(_))));
+    }
+
+    #[test]
+    fn a_query_past_five_seconds_is_stopped() {
+        let (store, _files) = on_disk("slow");
+        let store = store.with_caller("flywheel");
+        let started = Instant::now();
+        let why = refusal(
+            &store,
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
+             SELECT count(*) FROM n",
+        );
+        let took = started.elapsed();
+        assert!(why.contains("ran past 5 seconds"), "{why}");
+        assert!(took >= QUERY_TIME && took < QUERY_TIME * 3, "{took:?}");
+    }
+
+    #[test]
+    fn a_roles_searches_and_queries_are_counted_with_their_rows() {
+        let (store, _files) = on_disk("counted");
+        let store = store.with_caller("flywheel");
+        store.search("nothing", &SearchFilter::default()).unwrap();
+        store.query("SELECT 1").unwrap();
+        let owner = store.with_caller("owner");
+        owner.query("SELECT 1").unwrap();
+        let counted: Vec<(String, String, i64)> = owner
+            .conn
+            .prepare("SELECT role, kind, rows FROM lookups ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            counted,
+            vec![
+                ("flywheel".to_string(), "search".to_string(), 0),
+                ("flywheel".to_string(), "query".to_string(), 1)
+            ]
+        );
+        let store = owner.with_caller("flywheel");
+        store.query("SELECT 1 WHERE 0").unwrap();
+        store.record_lookup("session show", 2).unwrap();
+        let [today] = store
+            .cost_days(&["flywheel"], 1)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            (
+                today.searches,
+                today.queries,
+                today.lookups_empty,
+                today.session_shows
+            ),
+            (1, 2, 2, 1)
+        );
+    }
+}
