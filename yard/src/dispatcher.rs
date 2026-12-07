@@ -804,121 +804,131 @@ impl Dispatcher {
             .collect();
         let mut seen = BTreeSet::new();
         let mut starting = Vec::new();
-        for (id, mut host) in candidates {
-            if !seen.insert(id) {
-                continue;
-            }
-            let ticket = self.store.ticket(id)?;
-            if ticket.state == TicketState::Closed || !self.config.repos.contains_key(&ticket.repo)
-            {
-                continue;
-            }
-            let is_ready = ready.iter().any(|(ready, _)| ready.id == id);
-            let pinned = match host {
-                Some(_) => None,
-                None => pinned(&self.store.events(id)?, &self.config),
-            };
-            match pinned {
-                // Its host left the config: it waits, as on a host that is
-                // down, and is never run here instead.
-                Some(on) if !self.config.hosts.contains_key(&on) => {
-                    unplaced.insert(id, (ticket.repo.clone(), not_in_hosts(id, &on)));
+        // A store error ends the scan, not the start of the tickets already
+        // let in: each holds a running mark that only its pass clears.
+        let scanned = (|| -> Result<(), StoreError> {
+            for (id, mut host) in candidates {
+                if !seen.insert(id) {
                     continue;
                 }
-                // A close of a placed ticket runs where it is placed, whether
-                // or not any host could place it anew.
-                Some(_) if closing.contains(&id) => {}
-                // A ready ticket that is already placed runs where it is
-                // placed; one no connected host lists is unplaced all the
-                // same.
-                _ if is_ready => {
-                    match place_ready(&self.store, &self.config, &self.shared, &ticket)? {
-                        Ok(chosen) if pinned.is_none() => host = Some(chosen),
-                        Ok(_) => {}
-                        Err(why) => {
-                            unplaced.insert(id, (ticket.repo.clone(), why));
-                            continue;
+                let ticket = self.store.ticket(id)?;
+                if ticket.state == TicketState::Closed
+                    || !self.config.repos.contains_key(&ticket.repo)
+                {
+                    continue;
+                }
+                let is_ready = ready.iter().any(|(ready, _)| ready.id == id);
+                let pinned = match host {
+                    Some(_) => None,
+                    None => pinned(&self.store.events(id)?, &self.config),
+                };
+                match pinned {
+                    // Its host left the config: it waits, as on a host that is
+                    // down, and is never run here instead.
+                    Some(on) if !self.config.hosts.contains_key(&on) => {
+                        unplaced.insert(id, (ticket.repo.clone(), not_in_hosts(id, &on)));
+                        continue;
+                    }
+                    // A close of a placed ticket runs where it is placed, whether
+                    // or not any host could place it anew.
+                    Some(_) if closing.contains(&id) => {}
+                    // A ready ticket that is already placed runs where it is
+                    // placed; one no connected host lists is unplaced all the
+                    // same.
+                    _ if is_ready => {
+                        match place_ready(&self.store, &self.config, &self.shared, &ticket)? {
+                            Ok(chosen) if pinned.is_none() => host = Some(chosen),
+                            Ok(_) => {}
+                            Err(why) => {
+                                unplaced.insert(id, (ticket.repo.clone(), why));
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                // A marked ticket that holds a claim is no ready ticket, so
+                // placement says nothing of it: its host is down, or the mark
+                // now bars the host it is held on.
+                if !is_ready
+                    && !closing.contains(&id)
+                    && let Some(marked) = &ticket.host_mark
+                {
+                    let on = host.as_deref().unwrap_or(&self.config.service.host);
+                    let down = on == marked
+                        && (!connected(&self.config, &self.shared, on)
+                            || state.awaiting.contains(on));
+                    let why = match mark_bars(&self.config, &self.shared, &ticket, on, false) {
+                        Some(bar) => Some(bar),
+                        None if down => Some("down".to_string()),
+                        None => None,
+                    };
+                    if let Some(why) = why {
+                        let why = format!("held for host {marked}: {why}");
+                        unplaced.insert(id, (ticket.repo.clone(), why));
+                    }
+                }
+                // In backoff or paused, nothing starts; the unplaced list above
+                // stays current.
+                if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
+                    continue;
+                }
+                // A ready ticket none of whose next steps' lists has quota to run
+                // is not launched: no pass, no lane (`docs/design/models.md`,
+                // section 4).
+                if is_ready && !closing.contains(&id) {
+                    let events = self.store.events(id)?;
+                    let on = host.as_deref().unwrap_or(&self.config.service.host);
+                    if let Some((kind, out)) = self.out_of_quota(&quota, &ticket, &events, on) {
+                        out_of_quota_skipped
+                            .entry(kind.to_string())
+                            .or_default()
+                            .push((id, out));
+                        continue;
+                    }
+                }
+                let admitted = admit(
+                    &self.store,
+                    &self.config,
+                    &*self.lanes,
+                    &self.shared,
+                    id,
+                    host.as_deref(),
+                    &mut medians,
+                )?;
+                if let Err(why) = admitted {
+                    // A ready ticket, or one held and waiting after an unpark,
+                    // marked for a host that cannot take it now (its lanes are
+                    // full) says so, as one placed nowhere does.
+                    let waiting = is_ready || standing(&self.store, id)? == Standing::Waiting;
+                    if let (true, Some(marked)) = (waiting, &ticket.host_mark) {
+                        let why = format!("held for host {marked}: {why}");
+                        unplaced.insert(id, (ticket.repo.clone(), why));
+                    }
+                    continue;
+                }
+                // Admitted: its pass starts below even when the release that
+                // follows fails, or its running mark would never be cleared.
+                starting.push(id);
+                // A ready ticket skipped on an earlier tick held `quota:<step>`
+                // for want of a launch: it launches now, so it holds nothing,
+                // before its pass can hold the condition again for its own wait.
+                if !in_flight.contains(&id) {
+                    for name in self.store.conditions_held(id)? {
+                        if name.starts_with("quota:") {
+                            self.store.condition_release(&name, id)?;
                         }
                     }
                 }
-                _ => {}
             }
-            // A marked ticket that holds a claim is no ready ticket, so
-            // placement says nothing of it: its host is down, or the mark
-            // now bars the host it is held on.
-            if !is_ready
-                && !closing.contains(&id)
-                && let Some(marked) = &ticket.host_mark
-            {
-                let on = host.as_deref().unwrap_or(&self.config.service.host);
-                let down = on == marked
-                    && (!connected(&self.config, &self.shared, on) || state.awaiting.contains(on));
-                let why = match mark_bars(&self.config, &self.shared, &ticket, on, false) {
-                    Some(bar) => Some(bar),
-                    None if down => Some("down".to_string()),
-                    None => None,
-                };
-                if let Some(why) = why {
-                    let why = format!("held for host {marked}: {why}");
-                    unplaced.insert(id, (ticket.repo.clone(), why));
-                }
-            }
-            // In backoff or paused, nothing starts; the unplaced list above
-            // stays current.
-            if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
-                continue;
-            }
-            // A ready ticket none of whose next steps' lists has quota to run
-            // is not launched: no pass, no lane (`docs/design/models.md`,
-            // section 4).
-            if is_ready && !closing.contains(&id) {
-                let events = self.store.events(id)?;
-                let on = host.as_deref().unwrap_or(&self.config.service.host);
-                if let Some((kind, out)) = self.out_of_quota(&quota, &ticket, &events, on) {
-                    out_of_quota_skipped
-                        .entry(kind.to_string())
-                        .or_default()
-                        .push((id, out));
-                    continue;
-                }
-            }
-            let admitted = admit(
-                &self.store,
-                &self.config,
-                &*self.lanes,
-                &self.shared,
-                id,
-                host.as_deref(),
-                &mut medians,
-            )?;
-            if let Err(why) = admitted {
-                // A ready ticket, or one held and waiting after an unpark,
-                // marked for a host that cannot take it now (its lanes are
-                // full) says so, as one placed nowhere does.
-                let waiting = is_ready || standing(&self.store, id)? == Standing::Waiting;
-                if let (true, Some(marked)) = (waiting, &ticket.host_mark) {
-                    let why = format!("held for host {marked}: {why}");
-                    unplaced.insert(id, (ticket.repo.clone(), why));
-                }
-                continue;
-            }
-            // A ready ticket skipped on an earlier tick held `quota:<step>`
-            // for want of a launch: it launches now, so it holds nothing,
-            // before its pass can hold the condition again for its own wait.
-            if !in_flight.contains(&id) {
-                for name in self.store.conditions_held(id)? {
-                    if name.starts_with("quota:") {
-                        self.store.condition_release(&name, id)?;
-                    }
-                }
-            }
-            starting.push(id);
-        }
+            Ok(())
+        })();
         for id in starting {
             if self.start(id) {
                 launched.push(id);
             }
         }
+        scanned?;
         self.keep_quota(&out_of_quota_skipped, &in_flight)?;
         let mut state = self.shared.lock();
         for (id, (repo, why)) in &unplaced {
@@ -1192,6 +1202,9 @@ pub fn apply_caps(
 /// 6a).
 pub fn apply_review_job_cap(shared: &Shared) {
     let host = crate::store::REVIEW_WORKER;
+    // The read and the set run under one lock, as in `apply_caps`, so an
+    // older reading cannot overwrite a newer applied cap.
+    let _one_at_a_time = shared.caps_guard();
     let cap = match shared.workers.get(host) {
         None => None,
         Some(connection) => match connection.capacity() {
@@ -3213,6 +3226,68 @@ mod tests {
         let open = store.open_conditions().unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
         assert_eq!(open[0].tickets, [running]);
+    }
+
+    /// Every pass is noted, then ends in an error before the conductor.
+    struct Noting(Mutex<Vec<TicketId>>);
+
+    impl Lanes for Noting {
+        fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            self.0.lock().unwrap().push(id);
+            Err(ConductorError::Port(PortError::Failed {
+                port: "git",
+                message: "cannot lock ref".to_string(),
+            }))
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// A store error on a later candidate ends the scan, not the start of the
+    /// tickets already admitted: each holds a running mark only its pass
+    /// clears, so one left unstarted would hold its lane until a restart.
+    #[test]
+    fn a_store_error_midway_through_admission_still_starts_the_tickets_let_in() {
+        let (config, _dir) = config("admit-then-error");
+        let config = one_build_entry(config, 4);
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        // The second held `quota:<step>` while it was skipped: its release
+        // fails, as a busy database does.
+        store.condition_hold("quota:review", second).unwrap();
+        rusqlite::Connection::open(&config.database)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_release BEFORE DELETE ON condition_holders
+                 BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
+            )
+            .unwrap();
+        let lanes = Arc::new(Noting(Mutex::new(Vec::new())));
+        let shared = Arc::new(Shared::new(4));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+
+        assert!(dispatcher.tick().is_err());
+        dispatcher.settle();
+
+        let mut passes = lanes.0.lock().unwrap().clone();
+        passes.sort();
+        assert_eq!(passes, [first, second]);
+        assert!(shared.lock().running.is_empty());
     }
 
     /// Every pass ends in a `NoModel` wait for the same reason.

@@ -395,6 +395,15 @@ impl BuildSlots {
         }
     }
 
+    /// `ticket`'s job asked again and is held up on something else (a build
+    /// slot) before it can take a job slot: a waiting ticket keeps its place
+    /// through that, as through a refusal.
+    pub fn keep_job_waiter(&self, ticket: TicketId) {
+        if let Some(waiter) = self.lock().job_waiters.get_mut(&ticket) {
+            waiter.asked = true;
+        }
+    }
+
     /// `ticket` no longer waits for a job slot here: it is waiting for
     /// something else, or took one elsewhere.
     pub fn forget_job_waiter(&self, ticket: TicketId) {
@@ -994,8 +1003,10 @@ impl Gated<'_> {
     }
 
     /// Where each ticket waiting in `slots` for a job slot stands now, so a
-    /// waiter whose ticket was parked, stopped or closed, or whose rank
-    /// changed, does not keep a free slot from one that may take it.
+    /// waiter whose ticket was parked, stopped, held, closed or lost its lane
+    /// (D-340-2), or whose rank changed, does not keep a free slot from one
+    /// that may take it. It is read here, not left to the ticket's next pass:
+    /// a held ticket gets none.
     fn waiters_now(
         &self,
         slots: &BuildSlots,
@@ -1009,9 +1020,12 @@ impl Gated<'_> {
         }
         let effective = self.store.effective_priorities().map_err(reading)?;
         for ticket in waiting.into_iter().filter(|ticket| *ticket != own) {
-            // A ticket whose pass has not claimed it yet still waits, so only
-            // a stop or a close ends its wait here.
-            let live = stopped(&self.store.events(ticket).map_err(reading)?).is_none();
+            // A waiter was refused inside its pass, which held its claim: one
+            // with no live claim lost its lane, and one that was stopped, held
+            // or closed will not ask again.
+            let live = stopped(&self.store.events(ticket).map_err(reading)?).is_none()
+                && self.store.is_claimed(ticket).map_err(reading)?
+                && !self.store.is_held(ticket).map_err(reading)?;
             let found = match live {
                 true => job_ask_in(self.store, ticket, &effective).map_err(reading)?,
                 false => None,
@@ -1179,13 +1193,17 @@ impl Gated<'_> {
                 message,
             }
         };
-        // A launch that waits for a build slot or takes no job slot is not
-        // asking for one now: the ticket stops holding a free job slot from
-        // a ticket ranked below it.
-        if slot || !job {
+        // A launch that takes no job slot is not asking for one: the ticket
+        // stops holding a free job slot from a ticket ranked below it. One
+        // that waits for a build slot first is still waiting for a job slot
+        // and keeps its place until it gets one or stops waiting (D-340-2).
+        if !job {
             self.forget_job_waiter(spec.ticket);
         }
         if slot && let Err(why) = self.slots.take(key, self.queue, &(self.need)(spec.ticket)) {
+            if job {
+                self.slots.keep_job_waiter(spec.ticket);
+            }
             return Err(held(why));
         }
         let review = job && self.to_review(spec.kind);
@@ -2327,7 +2345,7 @@ mod tests {
         // Each pass ended with its job refused: both keep their places.
         slots.end_pass(normal);
         slots.end_pass(urgent);
-        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(slots.job_waiting().len(), 2);
         slots.free_key("x");
         assert!(!try_job(&gate, normal), "kept for the urgent ticket");
         assert!(try_job(&gate, urgent));
@@ -2381,10 +2399,11 @@ mod tests {
         assert!(!try_job(&gate, urgent));
     }
 
-    /// A job that waits for a build slot, or a check, is not asking for a job
-    /// slot, so the ticket does not keep one from a ticket ranked below it.
+    /// A model job that waits for a build slot is still waiting for a job
+    /// slot: its ticket keeps its place through the build wait, so a ticket
+    /// ranked below it does not take the free job slot first (D-340-2).
     #[test]
-    fn a_pass_waiting_for_a_build_slot_keeps_no_job_slot_from_a_lower_ticket() {
+    fn a_pass_waiting_for_a_build_slot_keeps_its_place_for_a_job_slot() {
         let jobs = Held::default();
         let slots = BuildSlots::new(1);
         slots.set_job_caps(Some(1), Some(1));
@@ -2393,7 +2412,9 @@ mod tests {
         let gate = gate(&jobs, &slots, &store, Duration::ZERO);
         slots.reserve_job("x", None, other_job());
         assert!(!try_job(&gate, first));
+        slots.end_pass(first);
         slots.free_key("x");
+        // The first ticket's next pass finds the build slot taken.
         slots.reserve("held-build", None);
         match gate.start("b1", &model_job(first)) {
             Err(PortError::RateLimited { message, .. }) => {
@@ -2401,11 +2422,81 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        slots.end_pass(first);
+        assert_eq!(slots.job_waiting(), vec![first]);
+        // The job slot is free, and kept for the first ticket: a review of
+        // the second, which takes no build slot, is refused.
+        let review = JobSpec {
+            ticket: second,
+            ..spec(JobKind::Review)
+        };
+        assert!(gate.start("r2", &review).is_err());
+        // The build slot frees: the first ticket's job starts.
+        slots.free_key("held-build");
+        assert!(try_job(&gate, first));
+    }
+
+    /// A check takes no job slot, so its ticket is not waiting for one.
+    #[test]
+    fn a_check_keeps_no_job_slot_from_a_lower_ticket() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(9);
+        slots.set_job_caps(Some(1), Some(1));
+        let (store, ids) = claimed(2);
+        let [first, second] = [ids[0], ids[1]];
+        let gate = gate(&jobs, &slots, &store, Duration::ZERO);
+        slots.reserve_job("x", None, other_job());
+        assert!(!try_job(&gate, first));
+        slots.free_key("x");
+        let check = JobSpec {
+            ticket: first,
+            ..spec(JobKind::Check)
+        };
+        gate.start("c1", &check).unwrap();
+        assert!(slots.job_waiting().is_empty());
         let review = JobSpec {
             ticket: second,
             ..spec(JobKind::Review)
         };
         gate.start("r2", &review).unwrap();
+    }
+
+    /// A waiter that lost its claim, or was held, will not ask for a slot
+    /// until its lane is taken anew: an urgent one does not keep a free slot
+    /// from a ticket that will (D-340-2).
+    #[test]
+    fn a_waiter_that_lost_its_lane_or_was_held_keeps_no_slot() {
+        for held in [false, true] {
+            let jobs = Held::default();
+            let slots = BuildSlots::new(9);
+            slots.set_job_caps(Some(1), Some(1));
+            let (store, ids) = claimed(2);
+            let [urgent, normal] = [ids[0], ids[1]];
+            store
+                .set_priority(
+                    urgent,
+                    crate::types::Priority::Urgent,
+                    "surveyor",
+                    Some("a user is down"),
+                )
+                .unwrap();
+            let gate = gate(&jobs, &slots, &store, FOREVER);
+            slots.reserve_job("x", None, other_job());
+            assert!(!try_job(&gate, urgent));
+            assert!(!try_job(&gate, normal));
+            slots.end_pass(urgent);
+            slots.end_pass(normal);
+            slots.free_key("x");
+            assert!(!try_job(&gate, normal), "kept for the urgent ticket");
+            slots.end_pass(normal);
+
+            // The urgent ticket's claim lapses, and it may then be held.
+            store.release_claim(urgent, HOLDER).unwrap();
+            if held {
+                store.hold(urgent, &crate::store::Hold::Sighting).unwrap();
+            }
+            assert!(try_job(&gate, normal), "held = {held}");
+        }
     }
 
     /// Routes a job as the review router does: review trust is read as the
