@@ -495,14 +495,24 @@ impl Store {
         ratified_by: Option<&str>,
     ) -> Result<Decision, StoreError> {
         self.ticket(ticket)?;
+        // From an activation, refused while another session recorded a
+        // decision on the ticket it has not read (roles.md section 5).
+        if let Some(by) = decided_by {
+            self.guard_decision(by, Some(ticket), None)?;
+        }
+        let activation = self
+            .activation
+            .as_ref()
+            .filter(|(_, role)| Some(role.as_str()) == decided_by)
+            .map(|(id, _)| *id);
         let now = self.now();
         let ratified_at = ratified_by.map(|_| now);
         let n: i64 = self.conn.query_row(
             "INSERT INTO decisions
                  (ticket_id, n, kind, text, doc, decided_by, ratified_by, ratified_at, at,
-                  after_seq)
+                  after_seq, activation)
              SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1)
+                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1), ?9
              FROM decisions WHERE ticket_id = ?1
              RETURNING n",
             params![
@@ -513,7 +523,8 @@ impl Store {
                 decided_by,
                 ratified_by,
                 ratified_at.map(|at| at.0),
-                now.0
+                now.0,
+                activation
             ],
             |row| row.get(0),
         )?;

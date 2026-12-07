@@ -15,6 +15,7 @@ mod events;
 mod experiment;
 mod filings;
 mod github_calls;
+mod guard;
 mod handoffs;
 mod import;
 mod issue_sync;
@@ -327,6 +328,9 @@ pub enum StoreError {
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
+    /// The decision guard refused a decision (roles.md section 5).
+    #[error("{0}")]
+    UnreadDecisions(String),
     #[error("\"{0}\" is not a kind of miss: context or commitment")]
     BadMissKind(String),
     #[error("say why, with --why")]

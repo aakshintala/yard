@@ -260,6 +260,71 @@ pub fn build(
     })
 }
 
+/// The session a resumed activation goes on from (roles.md section 3,
+/// "Resume").
+pub struct Resuming {
+    pub id: i64,
+    pub end_reason: String,
+    pub ended_at: Timestamp,
+}
+
+/// The prompt a resumed session gets in place of `brief` (roles.md section
+/// 3, "Resume"): how long ago it last ran and the line to read again what it
+/// read before; what is new on its subject (a topic's posts since the
+/// session's last activation ended, else the subject part, the park
+/// included); then the brief's decisions, the factory now and the ask. No
+/// cap on the session's own context applies: only this prompt is budgeted,
+/// part by part as the brief is.
+pub fn resume_prompt(
+    store: &Store,
+    role: &Role,
+    brief: &Brief,
+    subject: Subject,
+    last: &Resuming,
+) -> Result<String, BriefError> {
+    let part = |name: &str| {
+        brief
+            .parts
+            .iter()
+            .find(|part| part.name == name)
+            .map_or("", |part| part.text.as_str())
+    };
+    let ago = store.now().0.saturating_sub(last.ended_at.0) / 60_000;
+    let mut text = format!(
+        "This session last ran {}h {}m ago: A-{} ended {} at {}. Read a file or document again \
+         before you rely on what you read earlier.\n\n",
+        ago / 60,
+        ago % 60,
+        last.id,
+        last.end_reason,
+        when(last.ended_at)
+    );
+    let new_posts = match (subject.kind, subject.id) {
+        (SubjectKind::Topic, Some(id)) => {
+            let topic = store.topic(id)?;
+            let entries: String = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .filter(|post| post.at >= last.ended_at)
+                .map(|post| post_entry(post, Some(last.ended_at)))
+                .collect();
+            (!entries.is_empty()).then(|| {
+                let head = heading("What is new");
+                let room = role.subject_max_bytes.saturating_sub(head.len() + 1);
+                format!("{head}{}\n", cut(&entries, room))
+            })
+        }
+        _ => None,
+    };
+    match new_posts {
+        Some(posts) => text += &posts,
+        None => text += part("Subject"),
+    }
+    for name in ["Decisions", "The factory now", "The ask"] {
+        text += part(name);
+    }
+    Ok(text)
+}
+
 /// `text` with each line that opens `### P-` marked with a backslash, so
 /// text written outside the team (a post body, an activation's final text)
 /// cannot pass for the head of a post entry: [`shown_posts`] counts a post
@@ -279,7 +344,7 @@ fn plain(text: &str) -> String {
 /// `### P-<id> `, the head [`post_entry`] writes and a cut entry keeps.
 /// Free text is passed through [`plain`] first, so only a head [`post_entry`]
 /// wrote opens a line this way.
-fn shown_posts(text: &str) -> Vec<i64> {
+pub fn shown_posts(text: &str) -> Vec<i64> {
     text.lines()
         .filter_map(|line| line.strip_prefix("### P-")?.split(' ').next()?.parse().ok())
         .collect()
@@ -1135,6 +1200,16 @@ pub fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, Sto
         .iter()
         .map(repo_entry)
         .collect())
+}
+
+/// The `repo` decisions recorded since an activation last read decisions,
+/// in any repo, each marked new: what every form of `yard read
+/// --decisions` prints first for an activation (roles.md section 5).
+pub fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String> {
+    decisions
+        .iter()
+        .map(|decision| format!("new: {}", repo_entry(decision)))
+        .collect()
 }
 
 fn repo_entry(decision: &RepoDecision) -> String {

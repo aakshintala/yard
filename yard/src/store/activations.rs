@@ -261,6 +261,9 @@ pub struct Started {
     pub stable_hash: String,
     pub lessons_applied: Vec<i64>,
     pub lessons_left_out: Vec<i64>,
+    /// The session's earlier activation this one follows, resumed or not
+    /// (section 3, "Resume").
+    pub resumes: Option<i64>,
 }
 
 /// Whether a queued activation may start now.
@@ -896,7 +899,7 @@ impl Store {
         let changed = self.conn.execute(
             "UPDATE activations SET state = 'running', started_at = ?2, seen_at = ?2, key = ?3,
                  model = ?4, family = ?5, brief_bytes = ?6, stable_bytes = ?7, stable_hash = ?8,
-                 lessons_applied = ?9, lessons_left_out = ?10
+                 lessons_applied = ?9, lessons_left_out = ?10, resumes = ?11
              WHERE id = ?1 AND state = 'queued'",
             params![
                 id,
@@ -909,6 +912,7 @@ impl Store {
                 started.stable_hash,
                 serde_json::to_string(&started.lessons_applied)?,
                 serde_json::to_string(&started.lessons_left_out)?,
+                started.resumes,
             ],
         )?;
         if changed == 0 {
@@ -923,6 +927,54 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// The ended activation of `row`'s session that `row` follows (section
+    /// 10, "Sessions"): the role's newest on the same ticket when the
+    /// subject has one, else on the same subject, a topic and its root post
+    /// being one. None for an `improve` run and a `wake_on` match with no
+    /// ticket, each its own session.
+    pub fn session_before(&self, row: &Activation) -> Result<Option<Activation>, StoreError> {
+        let subject = row.subject()?;
+        if subject.kind == SubjectKind::Improve || (row.ticket.is_none() && subject.wake.is_some())
+        {
+            return Ok(None);
+        }
+        let (kind, id) = (text(&subject.kind)?, subject.written_id());
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM activations
+                     WHERE role = ?1 AND state = 'ended' AND id != ?2
+                       AND CASE WHEN ?3 IS NOT NULL THEN ticket = ?3
+                           ELSE ticket IS NULL AND subject_id IS ?5
+                                AND (subject_kind = ?4
+                                     OR (subject_kind IN ('post', 'topic')
+                                         AND ?4 IN ('post', 'topic')))
+                           END
+                     ORDER BY ended_at DESC, id DESC LIMIT 1"
+                ),
+                params![
+                    row.role,
+                    row.id,
+                    row.ticket.map(|ticket| ticket.0),
+                    kind,
+                    id
+                ],
+                row_activation,
+            )
+            .optional()?)
+    }
+
+    /// Record that activation `id`'s job resumed the harness session of the
+    /// activation it follows.
+    pub fn set_activation_resumed(&self, id: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE activations SET resumed = 1 WHERE id = ?1 AND resumes IS NOT NULL",
+            [id],
+        )?;
+        Ok(())
     }
 
     /// Keep the last total a running activation's job reported, so the
