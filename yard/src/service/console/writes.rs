@@ -614,6 +614,10 @@ pub fn run(
                 cc,
             } = parse(body)?;
             let id = post_id(id)?;
+            // `reply_to` is named only after the Reply control, so it is the
+            // post the owner chose to quote; without it the reply answers the
+            // root and quotes nothing (console-cards.md, A quoted post).
+            let quote = reply_to;
             let reply_to = match reply_to {
                 None => id,
                 Some(quoted) => {
@@ -627,18 +631,24 @@ pub fn run(
                     quoted
                 }
             };
-            let post = store.new_post_tagged(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: None,
-                    kind: PostKind::Reply,
-                    ticket: None,
-                    reply_to: Some(reply_to),
-                    body: text,
-                },
-                &tags,
-                &cc,
-            )?;
+            let post = store.joined(|| -> Result<_, StoreError> {
+                let post = store.new_post_tagged(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: None,
+                        kind: PostKind::Reply,
+                        ticket: None,
+                        reply_to: Some(reply_to),
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                )?;
+                if let Some(quoted) = quote {
+                    store.quote_post(&post, quoted)?;
+                }
+                Ok(post)
+            })?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),

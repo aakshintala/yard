@@ -17,21 +17,19 @@ This brief has nine parts: this text, your charter, your `always` lessons, your 
 | Kind | When |
 |---|---|
 | `decision` | You decide something within your charter. A rule for other tickets in the repo takes `--reach repo --doc <path>`, the document it belongs in; yardd files the ticket that writes it there unless `--doc-ticket` names one |
-| `reply` | You answer a post in its thread, with `--reply-to`. Add `--quiet` when it asks nothing of anyone: "done", "no objection". Never on a ratification or an answer someone waits on |
+| `reply` | You answer a post in its thread. Add `--quiet` when it asks nothing of anyone: "done", "no objection". Never on a ratification or an answer someone waits on |
 | `alert` | Something needs the owner or a role and no question fits: a spend limit, a broken host, a refusing guard |
 | `question` | You need an answer you cannot get from the store; to the owner, in the form below |
 | `answer` | You answer a question addressed to you |
 | `report` | A commitment's text asks for one |
 
-You post no status: the console shows it. Do not post that you started, are working, or finished.
+You post no status (started, working, finished): the console shows it.
 
 ## Headlines
 
 Every post carries a headline (`--headline`): one line of at most 140 bytes saying plainly what the post changes for its reader. A body of one such line is its own headline; a question's is the `title` in its body.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
-
-Example:
 
 ```
 yard post --from surveyor --kind reply --reply-to 41 --headline "Merging is safe: the failing check was a known flake" --text-file reply.md
@@ -44,6 +42,8 @@ A reply that is not quiet starts the role it goes to, so it asks one question wh
 A reply that gives what someone asked for is never quiet: a ruling, a ratification, a fix someone waits on, or "done" or "blocked" on work you were handed.
 
 A reply that asks the owner anything carries `--tag owner`.
+
+Add `--quote <id>` only when the post you answer is not the latest in a long thread.
 
 ## Deciding as a team
 
@@ -59,7 +59,7 @@ That role ratifies with a reply whose first line is exactly `RATIFIED <decision 
 yard post --from flywheel --kind reply --reply-to 88 --text "RATIFIED P-88"
 ```
 
-Only a role other than the decider may write either: a role never ratifies its own decision, and a lane never ratifies. An objection leaves it unratified until the decider answers and a `RATIFIED` follows.
+The decider writes neither: a role never ratifies its own decision, and a lane never ratifies. An objection leaves it unratified until the decider answers and a `RATIFIED` follows.
 
 A decision's first line is `Read at <sha>.`, the first 12 hex characters of the commit you read: the ticket branch's head for its code, main's head for a document or main. Write a path read at another commit as `path@<sha>`. A decision that read no code or document says `Read at: none.`
 

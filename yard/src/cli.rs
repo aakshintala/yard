@@ -369,6 +369,11 @@ pub enum Command {
         /// writer in the topic is unanswered.
         #[arg(long)]
         quiet: bool,
+        /// An earlier post of the same thread that this one answers, shown
+        /// above it as a quote line. Only for a post inside a thread; use it
+        /// when the post answered is not the latest in a long thread.
+        #[arg(long)]
+        quote: Option<i64>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -2675,6 +2680,7 @@ pub fn execute_store_on(
             key,
             headline,
             quiet,
+            quote,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -2711,15 +2717,23 @@ pub fn execute_store_on(
                 reply_to: *reply_to,
                 body,
             };
-            let post = store.write_post(
-                &new,
-                tags,
-                cc,
-                headline.as_deref(),
-                (work.as_deref(), key.as_deref()),
-                asked.as_ref(),
-                *quiet,
-            )?;
+            // The quote is checked in the post's transaction: a refused one
+            // leaves no post behind.
+            let post = store.joined(|| -> Result<_, StoreError> {
+                let post = store.write_post(
+                    &new,
+                    tags,
+                    cc,
+                    headline.as_deref(),
+                    (work.as_deref(), key.as_deref()),
+                    asked.as_ref(),
+                    *quiet,
+                )?;
+                if let Some(quoted) = quote {
+                    store.quote_post(&post, *quoted)?;
+                }
+                Ok(post)
+            })?;
             let mut notes: Vec<String> = store
                 .post_activations(&post)
                 .into_iter()
@@ -10363,6 +10377,46 @@ esac
             )
             .unwrap_err();
         assert!(refused.to_string().contains("--quiet"), "{refused}");
+    }
+
+    #[test]
+    fn post_quote_stores_an_earlier_post_of_the_thread_and_refuses_one_elsewhere() {
+        let world = World::new("quote");
+        // `args` is split on spaces, after the sender, body and headline.
+        let post = |args: &str| -> Result<i64, CliError> {
+            let base = [
+                "post",
+                "--from",
+                "surveyor",
+                "--text",
+                "x",
+                "--headline",
+                "Look",
+            ];
+            let args: Vec<&str> = base.into_iter().chain(args.split(' ')).collect();
+            Ok(world.yard(&args)?.text.parse().unwrap())
+        };
+        let note = "--to flywheel --kind note";
+        let (here, there) = (post(note).unwrap(), post(note).unwrap());
+        let reply = |root: i64| format!("--kind reply --reply-to {root}");
+        let first = post(&reply(here)).unwrap();
+        let elsewhere = post(&reply(there)).unwrap();
+        let quoted = post(&format!("{} --quote {first}", reply(here))).unwrap();
+        let unquoted = post(&reply(here)).unwrap();
+        let quotes = world.store.quotes_in(here).unwrap();
+        assert_eq!(quotes, [(quoted, first)].into());
+        assert!(!quotes.contains_key(&unquoted));
+
+        let count = || world.store.topic(here).unwrap().replies.len();
+        let before = count();
+        for bad in [elsewhere, 9999] {
+            let refused = post(&format!("{} --quote {bad}", reply(here))).unwrap_err();
+            assert!(refused.to_string().contains("--quote"), "{refused}");
+        }
+        assert_eq!(count(), before, "a refused quote leaves no post behind");
+        // A post that opens a thread quotes nothing.
+        let refused = post(&format!("{note} --quote {here}")).unwrap_err();
+        assert!(refused.to_string().contains("--quote"), "{refused}");
     }
 
     #[test]

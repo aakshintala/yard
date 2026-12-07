@@ -1334,6 +1334,78 @@ fn starting_a_thread_refuses_what_its_row_refuses_and_continues_both_ways() {
 }
 
 #[test]
+fn the_owners_reply_quotes_only_what_reply_to_names_and_each_read_post_carries_its_quote() {
+    let (world, phone) = enrolled_with("threads-quote", false);
+    // A Direct thread with flywheel: its posts are read with GET /api/topics/{id}.
+    let root = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Where is the queue?", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let theirs = reply(&world, "flywheel", root, "The box.");
+    let quoting = |text: &str, reply_to: Option<i64>| {
+        let mut body = json!({"text": text});
+        if let Some(id) = reply_to {
+            body["reply_to"] = json!(id);
+        }
+        ok(&world, &phone, &format!("/api/topics/{root}/reply"), body)["post"]
+            .as_i64()
+            .unwrap()
+    };
+    let long = format!("{}\nThe rest.", "é".repeat(80));
+    let chosen = quoting(&long, Some(theirs));
+    let plain = quoting("And when?", None);
+    // A role quotes with `yard post --quote`; here through the store, as the
+    // command does.
+    let role_post = world
+        .store
+        .joined(|| -> Result<_, crate::store::StoreError> {
+            let post = world.store.new_post(&NewPost {
+                addressee: None,
+                ..post(
+                    "flywheel",
+                    "all",
+                    PostKind::Reply,
+                    Some(plain),
+                    "The box, today.",
+                )
+            })?;
+            world.store.quote_post(&post, chosen)?;
+            Ok(post.id)
+        })
+        .unwrap();
+
+    let read = json_of(&world, &format!("/api/topics/{root}"));
+    let of = |id: i64| {
+        read["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|post| post["id"] == id)
+            .unwrap()["quote"]
+            .clone()
+    };
+    assert_eq!(
+        of(chosen),
+        json!({"id": theirs, "sender": "flywheel", "line": "The box."})
+    );
+    assert_eq!(of(plain), Value::Null, "no reply_to, no quote");
+    // The owner's post has no headline: its first line, cut at 140 bytes on
+    // a character boundary.
+    let line = "é".repeat(70);
+    assert_eq!(line.len(), 140);
+    assert_eq!(
+        of(role_post),
+        json!({"id": chosen, "sender": "owner", "line": line})
+    );
+    assert_eq!(of(root), Value::Null);
+    assert_eq!(of(theirs), Value::Null);
+}
+
+#[test]
 fn place_moves_a_thread_and_refuses_what_its_row_refuses() {
     let (world, phone) = enrolled_with("threads-place", false);
     open_work(&world, "eval", None);

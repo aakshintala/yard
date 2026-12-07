@@ -14,7 +14,8 @@ const state = {
   tags: [], cc: [],            // names the next post tags and copies
   picker: null,                // "tag", "work" or "role": the open menu
   nt: { work: null, roles: [] }, continues: null,   // roles: the roles a new thread is to, any number
-  shown: new Set()             // topics whose summary is shown
+  shown: new Set(),            // topics whose summary is shown
+  jump: null                   // the post a pressed quote line goes to, until its thread is drawn
 };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -650,10 +651,45 @@ function wholeChange(diffs) {
 /* A Direct post of an archived thread takes no reply. */
 const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(when(p.at))}">Reply</button>`;
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
-/* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to; a role's reply_to names what it answers and draws nothing. */
-function quotes(p, ctx) {
-  if (p.sender !== "owner" || p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
-  return ctx.posts.find(x => x.id === p.reply_to) || null;
+/* A quote line only when the writer chose to quote: the owner with the Reply control, a role with `yard post --quote`.
+   It is drawn from the post's `quote` alone, which yardd fills in, so it needs the quoted post loaded no more than
+   reply_to does; reply_to by itself draws nothing (console-cards.md, A quoted post). A press goes to the quoted post. */
+function quoteHtml(q) {
+  if (!q) return "";
+  return `<button type="button" class="quote" data-quote="${esc(q.id)}" aria-label="Go to ${esc(nameOf(q.sender))}'s post: ${esc(q.line)}">${esc(nameOf(q.sender))}: ${esc(q.line)}</button>`;
+}
+/* Go to post `id`: in the open thread when it is among the posts loaded there; else open the thread that holds it, which
+   yardd finds from any of its posts, and land on it once it loads. On Direct, older pages of rows then load back until
+   that thread's row is among them, so Back finds it. */
+function jumpTo(id) {
+  id = String(id);
+  const o = state.open, t = o && o.kind === "topic" ? data[`topics/${o.id}`] : null;
+  if (t && t.posts.some(p => String(p.id) === id)) { landOn(id); return; }
+  state.jump = id;
+  navigate(state.view, { kind: "topic", id });
+}
+function landOn(id) {
+  const n = $(`#post-${id}`);
+  if (n) n.scrollIntoView({ block: "center" });
+}
+/* Called once the open thread is drawn: lands a jump whose post it holds. */
+function landJump(t) {
+  if (state.jump == null || !t || !t.posts.some(p => String(p.id) === state.jump)) return;
+  landOn(state.jump);
+  state.jump = null;
+  if (state.view.startsWith("dm/")) loadBackTo(state.view.slice(3), t.id);
+}
+async function loadBackTo(role, root) {
+  const view = state.view, first = data[listSource()];
+  if (!first) return;
+  let next = dmOlder.next === undefined ? first.next_before : dmOlder.next;
+  try {
+    while (next != null && !dmTopics(first).some(t => String(t.id) === String(root))) {
+      const j = await directPage(role, next);
+      if (state.view !== view) return;
+      dmOlder.topics = j.topics.concat(dmOlder.topics); dmOlder.next = next = j.next_before;
+    }
+  } catch (err) { toast(`Could not load older threads: ${err.message}`); }
 }
 /* The owner's post carries one tick, beside its time: grey once stored, filled blue once every role that owes the next post has picked it up. */
 function tickHtml(p) {
@@ -685,8 +721,8 @@ const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender 
 function postHtml(p, ctx, prev) {
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
   if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
-  const q = quotes(p, ctx), cont = inRun(p, prev), own = p.sender === "owner";
-  const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
+  const cont = inRun(p, prev), own = p.sender === "owner";
+  const quote = quoteHtml(p.quote);
   const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
   const name = `${esc(nameOf(p.sender))}${p.kind === "answer" ? " answered" : ""}`;
   const who = `<div class="who">${cont ? SR(name) : `<b>${name}</b>`} <time>${when(p.at)}</time>${own ? tickHtml(p) : ""}${tagged ? `<span class="tags">, ${tagged}</span>` : ""}</div>`;
@@ -898,12 +934,14 @@ function renderOpen(full) {
       if (bar) bar.innerHTML = parkBar(v);
       syncComposer();
       restoreFocus(key, [col]);
+      landJump(v);
       return;
     }
     const typing = [...document.querySelectorAll("#thread textarea")].some(x => x === document.activeElement);
     if (!full && typing && v && col.dataset.state === v.state) return;
     col.dataset.state = v ? v.state : ""; col.dataset.topic = v ? String(v.id) : "";
     col.innerHTML = v ? topicView(v) : `<header><div><h2>${BACK}Thread</h2></div></header>${failed(name)}`;
+    landJump(v);
     return;
   }
   const regions = [col], key = focusKey(regions);
@@ -939,6 +977,7 @@ function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
   if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
+  if (!open || open.kind !== "topic" || String(open.id) !== state.jump) state.jump = null;   // a jump lasts until its thread is drawn, or the owner goes elsewhere
   if (!same) {
     const had = o;
     state.open = open;
@@ -1395,6 +1434,7 @@ document.addEventListener("click", async e => {
   }
   if (d.back !== undefined) { navigate(state.view, null); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
+  if (d.quote !== undefined) { jumpTo(d.quote); return; }
   if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }

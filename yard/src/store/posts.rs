@@ -6,6 +6,8 @@
 //! id in `topic`. A topic is open until an `answer` or a `closed` post is in
 //! it, and open again once a reopen `event` answers that post.
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -1722,6 +1724,47 @@ impl Store {
             "SELECT {COLUMNS} FROM posts WHERE topic = ?1 ORDER BY id"
         ))?;
         let rows = statement.query_map([root], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Record that `post` quotes `quoted` (console-cards.md, A quoted post):
+    /// the writer chose it, with `yard post --quote` or the owner's Reply
+    /// control. Refused, writing nothing, when `post` is in no thread, or
+    /// `quoted` is `post` itself or no earlier post of its thread. Call it in
+    /// the transaction that wrote `post`, so a refusal leaves no post either.
+    pub fn quote_post(&self, post: &Post, quoted: i64) -> Result<(), StoreError> {
+        let Some(root) = post.topic else {
+            return Err(StoreError::Board(format!(
+                "--quote names a post of the reply's thread; post {} opens a thread, so it \
+                 quotes nothing",
+                post.id
+            )));
+        };
+        let same = match self.topic_root(quoted) {
+            Ok(found) => found.id == root && quoted < post.id,
+            Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => false,
+            Err(error) => return Err(error),
+        };
+        if !same {
+            return Err(StoreError::Board(format!(
+                "--quote {quoted} is not an earlier post of thread {root}: a post quotes only \
+                 one of its own thread"
+            )));
+        }
+        self.conn.execute(
+            "UPDATE posts SET quote = ?2 WHERE id = ?1",
+            params![post.id, quoted],
+        )?;
+        Ok(())
+    }
+
+    /// The posts of the thread of root `root` that quote one, each with the
+    /// post it quotes.
+    pub fn quotes_in(&self, root: i64) -> Result<HashMap<i64, i64>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, quote FROM posts WHERE (id = ?1 OR topic = ?1) AND quote IS NOT NULL",
+        )?;
+        let rows = statement.query_map([root], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

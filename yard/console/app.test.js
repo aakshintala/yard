@@ -642,7 +642,8 @@ test("a thread draws each kind of post: whole text, events, a quote, tags and co
   assert.match(html, /<p class="event" id="post-33">Flywheel recorded your answer: &quot;Install it on the box\.\nThen restart[^<]*within the hour, stop it\.&quot;<\/p>/, "an event shows its whole text, not its cut headline");
   assert.match(html, /id="post-32"[^]*?<div class="text md"><p>Most of a merge is waiting on tests/, "a role's post in the owner's thread is drawn whole");
   assert.doesNotMatch(html, /Show the detail/);
-  assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
+  assert.match(html, /id="post-38"[^]*?<button type="button" class="quote" data-quote="32"[^>]*>Flywheel: The box can take the queue/, "the owner's quote");
+  assert.match(html, /id="post-37"[^]*?<button type="button" class="quote" data-quote="32"[^>]*>Flywheel: The box can take the queue/, "a role's quote");
   assert.match(html, /tagged flywheel and coordinator, copied design/);
   assert.match(html, /<b>Flywheel<\/b> <time>[^<]*<\/time>[^]*?<div class="qlabel">Switchyard answered /);
   assert.match(html, /class="opt chosen"><span class="k">A<\/span>[\s\S]*?Switchyard's answer/);
@@ -1928,27 +1929,77 @@ test("the ticket's review lists each finding with its cause and rounds", async (
   assert.doesNotMatch(none, /class="findings"/);
 });
 
-/* ---------- the quote line (console-cards.md, A quoted post in Direct; P-781) ---------- */
-const quoted = html => (html.match(/<div class="quote">[^<]*<\/div>/g) || []);
+/* ---------- the quote line (console-cards.md, A quoted post; t-289) ---------- */
+const quoted = html => (html.match(/<button type="button" class="quote"[^>]*>[^<]*<\/button>/g) || []).map(b => b.replace(/^[^>]*>|<\/button>$/g, ""));
 
-test("a role's thread reply shows no quote line, the owner's Reply does, wherever the target sits", async () => {
+test("a quote line is drawn from quote alone, for a role's post and the owner's; reply_to by itself draws nothing", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const t = { id: 60, posts: [
     post({ id: 60, kind: "note", sender: "owner", text: "Root note" }),
-    post({ id: 61, headline: "First", text: "First", reply_to: 60 }),                 // role, the root
-    post({ id: 62, headline: "Second", text: "Second", reply_to: 61 }),               // role, directly above
-    post({ id: 63, kind: "event", sender: "yardd", text: "flywheel added by design" }),
-    post({ id: 64, headline: "Third", text: "Third", reply_to: 62 }),                 // role, above past an event
-    post({ id: 65, headline: "Fourth", text: "Fourth", reply_to: 62 }),               // role, earlier, a real post between
-    post({ id: 66, sender: "owner", text: "Mine", reply_to: 60 }),                    // owner, the root
-    post({ id: 67, sender: "owner", text: "Mine too", reply_to: 66 }),                // owner, directly above
-    post({ id: 68, sender: "owner", text: "Mine again", reply_to: 62 }),              // owner, earlier
+    post({ id: 61, headline: "First", text: "First", reply_to: 60 }),                 // role, no quote chosen
+    post({ id: 62, headline: "Second", text: "Second", reply_to: 61 }),
+    post({ id: 64, headline: "Third", text: "Third", reply_to: 62, quote: { id: 61, sender: "design", line: "First" } }),
+    post({ id: 66, sender: "owner", text: "Mine", reply_to: 60 }),                    // owner, written without the Reply control
+    post({ id: 68, sender: "owner", text: "Mine again", reply_to: 62, quote: { id: 62, sender: "design", line: "Second" } }),
+    // A quote of a post this page has not loaded is drawn all the same.
+    post({ id: 69, headline: "Fourth", text: "Fourth", reply_to: 60, quote: { id: 7, sender: "flywheel", line: "Long ago <b>" } }),
   ] };
   const html = id => page.run(`(() => { const t = ${JSON.stringify(t)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
-  for (const id of [61, 62, 64, 65]) assert.deepEqual(quoted(html(id)), [], `post ${id} shows no quote`);
-  assert.deepEqual(quoted(html(66)), ['<div class="quote">You: Root note</div>']);
-  assert.deepEqual(quoted(html(67)), ['<div class="quote">You: Mine</div>']);
-  assert.deepEqual(quoted(html(68)), ['<div class="quote">Design: Second</div>']);
+  for (const id of [60, 61, 62, 66]) assert.deepEqual(quoted(html(id)), [], `post ${id} shows no quote`);
+  assert.deepEqual(quoted(html(64)), ["Design: First"]);
+  assert.deepEqual(quoted(html(68)), ["Design: Second"]);
+  assert.deepEqual(quoted(html(69)), ["Flywheel: Long ago &lt;b&gt;"]);
+  assert.match(html(69), /data-quote="7"/);
+});
+
+test("a press on a quote line goes to the quoted post when the thread holds it, and asks nothing of yardd", async () => {
+  const fetched = [], base = live([]);
+  const page = boot({ fixtures: false, wide: true, hash: "#w/fiber-cutover/topic/30", fetch: async (u, o) => { fetched.push(String(u)); return base(u, o); } });
+  await settle();
+  let scrolled = 0;
+  page.el("#post-32").scrollIntoView = () => { scrolled++; };
+  fetched.length = 0;
+  await page.click({ dataset: { quote: "32" } });
+  await settle();
+  assert.equal(scrolled, 1);
+  assert.equal(page.ctx.location.hash, "#w/fiber-cutover/topic/30", "the thread stays open");
+  assert.ok(!fetched.some(u => /topics\/32/.test(u)), "no thread is fetched for it");
+  assert.equal(page.run("state.jump"), null);
+});
+
+test("a quote of a post outside the first page of Direct loads back to it: its thread opens at it, and its row loads", async () => {
+  const mk = (id, extra = {}) => ({ ...fixture("direct/coordinator.json").topics[0], id, title: `thread ${id}`, ...extra });
+  // The newest page holds threads 90 and 91; thread 5, with post 7, is a page further back.
+  const pageOf = before => before === "90" ? { role: "coordinator", topics: [mk(5), mk(6)], next_before: null }
+    : { role: "coordinator", topics: [mk(90), mk(91)], next_before: 90 };
+  const thread = (id, posts) => ({ ...fixture("threads/90.json"), id, posts });
+  const threads = {
+    91: thread(91, [post({ id: 91, kind: "note", sender: "owner", text: "Back to the queue" }),
+      post({ id: 92, sender: "coordinator", headline: "As I said then", text: "As I said then", reply_to: 91, quote: { id: 7, sender: "coordinator", line: "The queue moves on Monday" } })]),
+    7: thread(5, [post({ id: 5, kind: "note", sender: "owner", text: "When does the queue move?" }),
+      post({ id: 7, sender: "coordinator", headline: "The queue moves on Monday", text: "The queue moves on Monday", reply_to: 5 })]),
+  };
+  const fetched = [], base = live([]);
+  const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator/topic/91", fetch: async (u, o) => {
+    u = String(u); fetched.push(u.replace("https://yard.example/", ""));
+    const d = /direct\/coordinator(?:\?before=(\d+))?$/.exec(u), t = /api\/topics\/(\d+)$/.exec(u);
+    if (d) return { ok: true, status: 200, text: async () => JSON.stringify(pageOf(d[1])) };
+    if (t && threads[t[1]]) return { ok: true, status: 200, text: async () => JSON.stringify(threads[t[1]]) };
+    return base(u, o);
+  } });
+  await settle();
+  assert.deepEqual(quoted(page.el("#thread").innerHTML), ["Coordinator: The queue moves on Monday"], "drawn though post 7 is not loaded");
+  let scrolled = 0;
+  page.el("#post-7").scrollIntoView = () => { scrolled++; };
+  await page.click({ dataset: { quote: "7" } });
+  assert.equal(page.ctx.location.hash, "dm/coordinator/topic/7", "the thread that holds post 7 opens");
+  page.go(page.ctx.location.hash);   // the browser's hashchange
+  await settle(); await tick(); await settle();
+  assert.ok(fetched.includes("api/topics/7"));
+  assert.equal(scrolled, 1, "and lands on the post");
+  assert.equal(page.run("state.jump"), null);
+  assert.ok(fetched.includes("api/direct/coordinator?before=90"), "the older page of Direct is loaded");
+  assert.ok(page.run("dmTopics(data['direct/coordinator']).some(t => t.id === 5)"), "and the thread's row is among the rows");
 });
 
 /* ---------- Console 28: the thread and its rows on the phone ---------- */
