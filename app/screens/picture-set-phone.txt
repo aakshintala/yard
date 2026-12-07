@@ -1,0 +1,12 @@
+picture "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Your picture" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is." 16 56 358 60 bg=#e0e0e0 ink=#606060
+picture-owner "" 16 132 48 48 bg=#e0e0e0 ink=#202080
+picture-now "Your picture now." 76 146 107 20 bg=#e0e0e0 ink=#202020
+picture-choose "" 16 196 129 24 bg=#e0e0e0 ink=#404040 label="Choose a picture"
+- "Choose a picture" 28 198 105 20 bg=#e0e0e0 ink=#404040
+picture-remove "" 153 196 152 24 bg=#e0e0e0 ink=#a04040 label="Remove your picture"
+- "Remove your picture" 165 198 128 20 bg=#e0e0e0 ink=#a04040
+picture-line "Your picture is set" 16 236 358 20 bg=#e0e0e0 ink=#202020

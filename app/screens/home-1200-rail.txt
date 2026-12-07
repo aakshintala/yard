@@ -1,7 +1,7 @@
 home "" 0 0 300 800 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
-home-list "" 0 67 300 696 bg=#e0e0e0 ink=#202020
+home-list "" 0 67 300 660 bg=#e0e0e0 ink=#202020
 needs-you "" 0 67 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 75 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 79 7 12 bg=#e0e0e0 ink=#806000
@@ -28,8 +28,10 @@ needs-you "" 0 67 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Release notes" 48 509 236 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 545 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 545 236 20 bg=#e0e0e0 ink=#202020
-side-system "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 772 46 20 bg=#e0e0e0 ink=#202020
+side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 0 460 800 bg=#e0e0e0 ink=#202020
 needs "" 300 0 460 800 bg=#e0e0e0 ink=#202020
 - "Needs you" 316 14 428 21 bg=#e0e0e0 ink=#202020
