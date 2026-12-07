@@ -102,6 +102,11 @@ pub struct WorkerConfig {
     pub lanes: Option<u32>,
     #[serde(default)]
     pub builds: Option<u32>,
+    /// Optional: this host's own ceiling on model jobs at once (worker.md
+    /// section 6a). Absent, `yardd` takes `lanes` as the ceiling; on the
+    /// review worker, absent is no job cap.
+    #[serde(default)]
+    pub jobs: Option<u32>,
     /// Optional: this host takes only tickets marked `host:<host>` whose
     /// text came from inside the team (identities.md section 3). Default
     /// false.
@@ -518,6 +523,26 @@ pub fn repos(clones: &Path) -> Vec<String> {
     repos
 }
 
+/// The ceilings and `only_marked` a worker's `capacity` sends.
+#[derive(Debug, Clone, Copy)]
+struct Ceiling {
+    lanes: Option<u32>,
+    builds: Option<u32>,
+    jobs: Option<u32>,
+    only_marked: bool,
+}
+
+impl Ceiling {
+    fn of(config: &WorkerConfig) -> Ceiling {
+        Ceiling {
+            lanes: config.lanes,
+            builds: config.builds,
+            jobs: config.jobs,
+            only_marked: config.only_marked,
+        }
+    }
+}
+
 /// The order messages to one job were taken in: each waits its turn to be
 /// written to the job's supervisor, so the session is given them as they
 /// came (`docs/design/harness.md` section 2).
@@ -570,7 +595,7 @@ pub struct Worker {
     path: Option<PathBuf>,
     /// The ceilings and `only_marked` that `capacity` sends: the config's,
     /// as last read.
-    ceiling: Mutex<(Option<u32>, Option<u32>, bool)>,
+    ceiling: Mutex<Ceiling>,
     /// Raised by `SIGHUP`: the worker rereads its config's ceilings and sends
     /// a fresh `capacity`, at once or as its next connection's first.
     hup: Arc<AtomicBool>,
@@ -733,7 +758,7 @@ impl Worker {
             sends: SendOrder::default(),
             token: token.trim().to_string(),
             path: None,
-            ceiling: Mutex::new((config.lanes, config.builds, config.only_marked)),
+            ceiling: Mutex::new(Ceiling::of(&config)),
             hup: Arc::new(AtomicBool::new(false)),
             config,
             live: AtomicU64::new(0),
@@ -1054,8 +1079,12 @@ impl Worker {
     /// Send this host's ceiling and the repos it has clones of. The clones
     /// are the runner's user's: the runner lists them.
     fn send_capacity(&self, link: &Link) {
-        let (lanes, builds, only_marked) =
-            *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ceiling {
+            lanes,
+            builds,
+            jobs,
+            only_marked,
+        } = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
         let repos = link
             .value(Message::Repos { id: 0 })
             .and_then(|listed| {
@@ -1069,6 +1098,7 @@ impl Worker {
         self.send(&Message::Capacity {
             lanes,
             builds,
+            jobs,
             repos,
             only_marked,
             refuse_harness: self.config.refuse_harness.clone(),
@@ -1085,8 +1115,7 @@ impl Worker {
         };
         match WorkerConfig::load(path) {
             Ok(config) => {
-                *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner) =
-                    (config.lanes, config.builds, config.only_marked);
+                *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner) = Ceiling::of(&config);
             }
             Err(error) => eprintln!("yard worker: rereading the config: {error}"),
         }

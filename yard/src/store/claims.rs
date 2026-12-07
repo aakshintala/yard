@@ -189,6 +189,23 @@ impl Store {
             .optional()?)
     }
 
+    /// When the ticket's claim was taken, live or lapsed; `None` when it was
+    /// never claimed. A renewal keeps the time; a claim taken anew after one
+    /// lapsed has its own.
+    pub fn claimed_at(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<crate::types::Timestamp>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT claimed_at FROM claims WHERE ticket_id = ?1",
+                [ticket.0],
+                |row| row.get(0).map(crate::types::Timestamp),
+            )
+            .optional()?)
+    }
+
     /// Whether the ticket's latest stop, with no release after it, is the
     /// owner's Stop on the console: a `parked` with reason `stopped`. Read in
     /// the same transaction as the write it fences, so a write either lands

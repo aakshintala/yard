@@ -101,6 +101,9 @@ merge_uncounted = ["Cargo.lock"]
 lanes = 2
 # Builds and checks that may run at once, apart from lanes.
 builds = 1
+# Optional: model jobs that may run at once (a check is not one). Default: the
+# lane cap. `yard caps --host <h> --jobs <n>` sets it while yardd runs.
+# jobs = 2
 # Optional: the file holding the token this host's worker (`yard worker`,
 # configured as in worker.example.toml) registers with. Set, the host's jobs
 # run through its worker, and [service] worker_listen is required. This
