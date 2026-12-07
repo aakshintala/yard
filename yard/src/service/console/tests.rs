@@ -291,7 +291,7 @@ fn the_served_pages_name_the_app_yard() {
     }
     // The header is drawn by the script into the nav column.
     let script = body(&get(world.addr, "/app.js"));
-    assert!(script.contains(r#"$("#nav").innerHTML = `<h1>Yard</h1>"#));
+    assert!(script.contains(r##"$("#nav").innerHTML = `<h1>Yard</h1>"##));
     assert!(script.contains(r#"document.title = n ? `(${n}) Yard` : "Yard";"#));
 }
 
