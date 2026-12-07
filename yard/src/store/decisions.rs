@@ -309,12 +309,13 @@ impl Store {
     /// and `causes`, and the one miss per finding is against `review`.
     ///
     /// On a `surveyor` or `spec_gap` park the open `UNDECIDED` findings
-    /// (text starting `UNDECIDED:`) the last verify held for surveyor are
-    /// closed with the ruling
-    /// as `yard settle` closes them: `findings.settled` by `by` with cause
-    /// `disputed`, before `unparked`, which no longer names them. The ticket
-    /// goes on with them closed, so the next pass does not park on them
-    /// again. Open findings that are not `UNDECIDED` stay open (t-263); a
+    /// (stored text starting `UNDECIDED:`) it rules on, those the last
+    /// verify held for surveyor or the gaps it answers, are closed with the
+    /// ruling as `yard settle` closes them: `findings.settled` by `by` with
+    /// cause `disputed`, before `unparked`, which no longer names them; a
+    /// gap closed so is still charged its misses. The ticket goes on with
+    /// them closed, so the next pass does not park on them again. Open
+    /// findings that are not `UNDECIDED` stay open (t-263); a
     /// plain one held for surveyor is named in `findings` and one fix
     /// round runs on it with the ruling in its brief (D-239-4).
     ///
@@ -387,33 +388,40 @@ impl Store {
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its
         // taker then (review-rounds.md, section 1d).
-        // A ruling on a `surveyor` or `spec_gap` park closes the open
-        // findings held for surveyor, the `UNDECIDED` ones, as `yard settle`
-        // closes them: the ruling is in hand, so the ticket goes on with no
-        // second round trip (t-263).
-        // A verify may hold any open finding; only one whose text starts
-        // `UNDECIDED:` is closed. A plain finding held for surveyor stays
-        // open for a fix job.
+        // The findings the ruling answers: on a `surveyor` park those held
+        // for surveyor (D-239-4), else the open `spec_gap` findings no
+        // ruling has answered yet. Misses are charged on these.
+        let answered: Vec<FindingId> = match open_park(&rows) {
+            Some(ParkReason::Surveyor) => facts.surveyor.clone(),
+            _ if facts.environment_findings().is_empty() => facts.spec_gaps(),
+            _ => Vec::new(),
+        };
+        // On a `surveyor` or `spec_gap` park the ruling closes the open
+        // `UNDECIDED` findings it rules on, those held for surveyor or
+        // answered as gaps, as `yard settle` closes them: the ruling is in
+        // hand, so the ticket goes on with no second round trip (t-263). A
+        // finding is `UNDECIDED` only when its text, as stored, starts
+        // `UNDECIDED:`; a plain one stays open for a fix job.
         let undecided: Vec<FindingId> = match open_park(&rows) {
             Some(ParkReason::Surveyor | ParkReason::SpecGap) => self
                 .open_findings(ticket)?
                 .into_iter()
-                .filter(|finding| facts.surveyor.contains(&finding.id))
-                .filter(|finding| finding.body.trim_start().starts_with(UNDECIDED))
+                .filter(|finding| {
+                    facts.surveyor.contains(&finding.id) || answered.contains(&finding.id)
+                })
+                .filter(|finding| finding.body.starts_with(UNDECIDED))
                 .map(|finding| finding.id)
                 .collect(),
             _ => Vec::new(),
         };
-        // On a `surveyor` park the held findings left are plain ones: they
-        // leave the hold and one fix round runs on them (D-239-4).
-        let findings: Vec<FindingId> = match open_park(&rows) {
-            Some(ParkReason::Surveyor) => facts.surveyor.clone(),
-            _ if facts.environment_findings().is_empty() => facts.spec_gaps(),
-            _ => Vec::new(),
-        }
-        .into_iter()
-        .filter(|id| !undecided.contains(id))
-        .collect();
+        // `unparked` names the answered findings left open: on a `surveyor`
+        // park the plain held ones, which leave the hold and get one fix
+        // round (D-239-4).
+        let findings: Vec<FindingId> = answered
+            .iter()
+            .copied()
+            .filter(|id| !undecided.contains(id))
+            .collect();
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
         if let Some(body) = body {
             self.change_body(ticket, body, &decision.name(), by)?;
@@ -451,7 +459,7 @@ impl Store {
                 }
             }
             let why = decision.name();
-            for finding in &findings {
+            for finding in &answered {
                 for against in &against {
                     self.conn.execute(
                         "INSERT INTO misses (kind, by, why, at, ticket, finding, against)
@@ -934,6 +942,67 @@ mod tests {
         assert_eq!(tail[1].0, "unparked");
         assert_eq!(tail[1].1["ruling"], decision.name());
         assert_eq!(tail[1].1["findings"], serde_json::json!([findings[1].0]));
+    }
+
+    /// On a `spec_gap` park no verify held, a ruling closes the gap whose
+    /// stored text starts `UNDECIDED:`, and still charges its misses as for
+    /// any gap it answers. A gap whose text only starts `UNDECIDED:` after a
+    /// space is no `UNDECIDED` finding: it stays open and is named in
+    /// `unparked` (t-263).
+    #[test]
+    fn a_ruling_on_a_spec_gap_settles_the_undecided_gap_it_answers() {
+        let (store, id, findings) = spec_gap_park(Some("flywheel"), true);
+        for (finding, body) in findings
+            .iter()
+            .zip(["UNDECIDED: which unit?", " UNDECIDED: which flag?"])
+        {
+            store
+                .conn
+                .execute(
+                    "UPDATE findings SET body = ?2 WHERE id = ?1",
+                    params![finding.0, body],
+                )
+                .unwrap();
+        }
+        let decision = rule(&store, id, "flywheel");
+
+        let open: Vec<_> = store
+            .open_findings(id)
+            .unwrap()
+            .into_iter()
+            .map(|finding| finding.id)
+            .collect();
+        assert_eq!(open, [findings[1]]);
+        let rows = store.events(id).unwrap();
+        let tail: Vec<&str> = rows[rows.len() - 2..]
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect();
+        assert_eq!(tail, ["findings.settled", "unparked"]);
+        assert_eq!(
+            rows[rows.len() - 2].payload["findings"],
+            serde_json::json!([findings[0].0])
+        );
+        let unparked = &rows[rows.len() - 1].payload;
+        assert_eq!(unparked["findings"], serde_json::json!([findings[1].0]));
+        let why = decision.name();
+        let row = |finding: usize, against: &str| {
+            (
+                findings[finding].0,
+                against.to_string(),
+                "flywheel".to_string(),
+                why.clone(),
+            )
+        };
+        assert_eq!(
+            misses(&store),
+            [
+                row(0, "questions"),
+                row(0, "flywheel"),
+                row(1, "questions"),
+                row(1, "flywheel"),
+            ]
+        );
     }
 
     /// A ticket the owner filed charges only the question pass: not the

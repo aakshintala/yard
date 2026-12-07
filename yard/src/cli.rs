@@ -130,7 +130,7 @@ pub enum Command {
         /// the briefs and the PR body carry, naming the open `spec_gap`
         /// findings it answers. Required on a `spec_gap` park. On a
         /// `surveyor` or `spec_gap` park it closes the open UNDECIDED
-        /// findings held for surveyor (text starting `UNDECIDED:`), as `yard
+        /// findings it rules on (text starting `UNDECIDED:`), as `yard
         /// settle` does; other open findings stay open. At most 2,000 characters. `--note` is
         /// its older name.
         #[arg(long, visible_alias = "note", conflicts_with = "ruling_file")]
