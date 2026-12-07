@@ -427,6 +427,20 @@ pub fn authorize(
             ),
             _ => refuse("set a role's mark: only the role itself or admin may"),
         },
+        // A picture (console-api.md, Amendment 2026-12-05 (6)): a role sets
+        // only its own, by the name its token gives; the owner sets theirs on
+        // the console. `--by` is held to the caller's name before this.
+        Command::Role {
+            command: RoleCommand::Picture { by, .. },
+        } => match who {
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "set another name's picture",
+            ),
+            _ => refuse(
+                "set a picture with `yard role picture`: a role sets its own, the owner theirs on the console",
+            ),
+        },
         // Not in the table (console-api.md, "Pieces of work and streams"):
         // a role or the owner opens a piece of work and places a thread; the
         // store holds a stream and most placements to the triage role and
@@ -1219,6 +1233,25 @@ mod tests {
         assert!(authorize(&Actor::Owner, &set("surveyor"), &facts, &config()).is_err());
         let read = command(&["role", "mark", "--role", "surveyor"]);
         assert_eq!(authorize(&flywheel, &read, &facts, &config()), Ok(()));
+        assert!(always_applied(&set("flywheel")));
+    }
+
+    /// A role sets its own picture and no one else's; the owner and admin
+    /// set none with `yard role picture`.
+    #[test]
+    fn a_role_sets_only_its_own_picture() {
+        let facts = holding();
+        let flywheel = Actor::Identity("role:flywheel".to_string());
+        let set = |by: &str| command(&["role", "picture", "face.png", "--by", by]);
+        assert_eq!(
+            authorize(&flywheel, &set("flywheel"), &facts, &config()),
+            Ok(())
+        );
+        let refused = authorize(&flywheel, &set("surveyor"), &facts, &config()).unwrap_err();
+        assert!(refused.0.contains("another name's picture"), "{refused}");
+        for actor in [Actor::Owner, Actor::Admin] {
+            assert!(authorize(&actor, &set("surveyor"), &facts, &config()).is_err());
+        }
         assert!(always_applied(&set("flywheel")));
     }
 
