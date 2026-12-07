@@ -885,7 +885,7 @@ impl Store {
                 &root.addressee,
                 PostKind::Reply,
                 Some(root.id),
-                &format!("Moved from {from} to {to} by {by}"),
+                (&format!("Moved from {from} to {to} by {by}"), None),
                 PARK_SEEN_HEADLINE,
             )?;
         }
@@ -1040,6 +1040,35 @@ mod tests {
             "{detail}"
         );
         assert!(!root.body.contains("ci red"), "seen stays in the detail");
+    }
+
+    #[test]
+    fn a_park_moved_with_a_huge_reason_keeps_the_post_size_limit() {
+        use crate::store::cards::POST_MAX_BYTES;
+
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, "ci_failed", &"s".repeat(POST_MAX_BYTES * 2));
+        store
+            .move_park(
+                id,
+                OWNER,
+                "flywheel",
+                &"r".repeat(POST_MAX_BYTES * 2),
+                || Ok(()),
+            )
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        let detail = root.detail.as_deref().unwrap_or("");
+        assert!(
+            root.body.len() + detail.len() <= POST_MAX_BYTES,
+            "{} + {}",
+            root.body.len(),
+            detail.len()
+        );
+        for control in crate::store::cards::park_controls() {
+            assert!(root.body.contains(&control), "the controls stay whole");
+        }
     }
 
     #[test]
