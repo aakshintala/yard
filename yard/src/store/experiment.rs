@@ -174,9 +174,16 @@ impl Store {
         let tx = self.transaction()?;
         self.post(post_id)?;
         let id: i64 = self.conn.query_row(
-            "INSERT INTO misses (post_id, kind, by, why, at) VALUES (?1, ?2, ?3, ?4, ?5)
-             RETURNING id",
-            params![post_id, text(&kind)?, by, why, self.now().0],
+            "INSERT INTO misses (post_id, kind, by, why, at, activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            params![
+                post_id,
+                text(&kind)?,
+                by,
+                why,
+                self.now().0,
+                self.activation_of(by)
+            ],
             |row| row.get(0),
         )?;
         let miss = self.conn.query_row(

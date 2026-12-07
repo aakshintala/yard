@@ -123,6 +123,10 @@ struct Out {
     intent: Intent,
     stopping: bool,
     retried: bool,
+    /// The client's turn has started and not completed: a steer may go out.
+    steerable: bool,
+    /// The ids of the steers sent: their answers are the client's own.
+    steer_ids: Vec<String>,
 }
 
 /// What the control thread asked for: `Kill` upgrades a pending `Cancel`,
@@ -169,6 +173,7 @@ struct KnownIds {
     summary_ids: Vec<String>,
     pending_ids: Vec<String>,
     resent_ids: Vec<String>,
+    steer_ids: Vec<String>,
     stream_closed_pending: bool,
 }
 
@@ -189,6 +194,7 @@ fn known_ids(rest: &Rest, shared: &Shared) -> KnownIds {
             .filter(|command| command.resent)
             .map(|command| command.id.clone())
             .collect(),
+        steer_ids: out.steer_ids.clone(),
         stream_closed_pending: rest.stream_closed_deadline.is_some(),
     }
 }
@@ -308,6 +314,8 @@ impl Out {
             intent: Intent::None,
             stopping: false,
             retried: false,
+            steerable: false,
+            steer_ids: Vec::new(),
         }
     }
 
@@ -568,6 +576,11 @@ fn note_answer(
 ) -> Answer {
     if known.pending_ids.iter().any(|pending| pending == cid) {
         lock(&shared.out).forget_pending(cid);
+    }
+    // A steer's answer settles nothing here: a rejected one is never
+    // reported given, and the message is held.
+    if known.steer_ids.iter().any(|id| id == cid) {
+        return Answer::Ignore;
     }
     if kind == "command_rejected"
         && known.resent_ids.iter().any(|resent| resent == cid)
@@ -1952,6 +1965,20 @@ impl HubControl {
         self.stop(Intent::Cancel);
     }
 
+    /// Send `text` to the running turn as a steer. Its id, or None when no
+    /// turn of this client's is running or the write failed. The driver
+    /// reports [`super::HubEvent::Steered`] with the id once the hub applies it.
+    pub fn steer(&self, text: &str) -> Option<String> {
+        let mut out = lock(&self.shared.out);
+        let session = out.session_id.clone().filter(|_| out.steerable)?;
+        let id = new_command_id();
+        if !out.send_checked(&steer_command(&id, &session, text)) {
+            return None;
+        }
+        out.steer_ids.push(id.clone());
+        Some(id)
+    }
+
     fn stop(&self, intent: Intent) {
         // A set kill stays; anything else takes the new intent.
         let subscribed = {
@@ -2816,6 +2843,7 @@ impl<'a> Rest<'a> {
                     }
                     return Step::Continue;
                 }
+                lock(&shared.out).steerable = false;
                 self.record_turn_outcome(&value);
                 self.fold(raw);
                 Step::CloseOnce
@@ -2837,6 +2865,16 @@ impl<'a> Rest<'a> {
             _ => {
                 if kind == "turn_started" && self.is_own_turn_started(&value) {
                     self.turn_started = true;
+                    lock(&shared.out).steerable = self.mode == RestMode::Turn;
+                }
+                if kind == "steering_applied"
+                    && let Some(id) = value
+                        .get("payload")
+                        .and_then(|p| p.get("command_id"))
+                        .and_then(|c| c.as_str())
+                    && lock(&shared.out).steer_ids.iter().any(|s| s == id)
+                {
+                    (self.on)(Event::Steered(id.to_string()));
                 }
                 if self.admitted(&value) {
                     self.fold(raw);

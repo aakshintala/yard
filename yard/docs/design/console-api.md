@@ -117,6 +117,7 @@ Every open ticket plus the tickets closed today. Fixture: `fixtures/tickets.json
 | `tickets[].group` | `flight`, `parked`, `ready`, `done` | The tab's segment | `done`: tickets.state `closed` with `after_merge.done` or `close.requested` today. `parked`: live claim and last record `parked` or `spend.stopped`. `flight`: live claim otherwise. `ready`: `ready_list` |
 | `tickets[].position` | string | Where it is, in a few words | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
 | `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (questions, surveyor); `good`: done |
+| `tickets[].labels` | string array | The ticket's labels; `improve` marks one a self-improvement run filed (roles.md section 4) | tickets.labels |
 
 An open ticket that is blocked and unclaimed is in none of the groups and is left out.
 
@@ -126,7 +127,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `id`, `repo`, `title`, `group`, `position`, `tone` | | As in the list | As in the list |
+| `id`, `repo`, `title`, `group`, `position`, `tone`, `labels` | | As in the list | As in the list |
 | `host` | string or null | Host running it | runs.host of the newest run |
 | `pr` | integer or null | PR number | `open_pr.done`.pr |
 | `pr_url` | string or null | PR link | built from tickets.repo and `pr` |
@@ -1977,3 +1978,66 @@ Done when:
 - [ ] The owner's reply on a handed-on card goes to the role that handed it on (test).
 - [ ] The pull request that builds ticket 50 (not the one that adds this amendment) edits contracts.md to carry the settings, the command, the root rule for an alert to a role and the three ways, in place of its lines that send these alerts to the owner and that make only an owner's alert a root; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
 
+
+## Amendment 2026-12-07 (16): a thread's header and reply; threads between roles
+
+A day of reading threads on a phone found three things. A fourth, the role control in every box, is the composer's, and is a later amendment.
+
+| Seen | Cause |
+|---|---|
+| The title takes a large part of the screen for as long as the thread is open | The header is pinned and holds the whole title, wrapped, and the members under it |
+| Every post carries a Reply control | "Each post has a visible Reply control" |
+| A thread between two roles could not be found, and when found most of each post was hidden | The lists hold only threads the owner is a member of. The "all threads" link went with the three columns. A thread the owner is not a member of shows each post's headline, with the body behind "Show the detail" |
+
+### The thread
+
+| Item | Rule |
+|---|---|
+| The header | One row at every width: Back below 900px, the title on one line and cut with an ellipsis, and the controls it has today (More below 900px). It stays pinned. The whole title, wrapped, and the member names are the first block of the thread's own scroll, above the first post, so they leave the screen as the owner reads down. Pressing the title in the header scrolls to that block |
+| Replying to one post | A post carries no visible Reply control below 900px. A long press on a post opens a sheet with Reply and Copy text. Reply selects the post as today: the box shows it quoted and the reply carries `reply_to`. From 900px the Reply control shows on the post when it is hovered or focused. At every width a post can take focus, and when it has focus the menu key, or Shift+F10, opens the same two actions, so a keyboard reaches them below 900px as above it |
+| A role's post in any open thread | Its body in full, with "Show more" past 2,000 bytes, the owner a member or not. The headline is what a list shows. A card from `yardd` keeps its own "Show the detail" (Amendment 14, "The detail"): that fold holds a command and log names, not the message. This replaces "In a thread the owner is not a member of, a role's post stays headline first" |
+
+Rejected: a header that shrinks as the thread scrolls. One fixed row does the same with no movement and nothing to time. Rejected: a swipe on a post for Reply, which a wide table or a code line inside a post already uses to scroll.
+
+### Threads between roles
+
+| Item | Rule |
+|---|---|
+| Which | A thread the owner is not a member of that holds at least one post written by a role, other than an `event`. A park or an alert from `yardd` that no role has written in is not one |
+| The read | `GET /api/topics?between=roles`: those threads, with the fields the other lists carry. With no `state` it gives open and done threads together, unlike the other lists, whose default is `open`; `state=open` or `state=closed` narrows it. The order is by the id of each thread's latest post that is not an `event`, highest first; post ids only grow, so no two threads tie. A page is 50 threads. `before=<post id>` gives the threads whose latest post has a lower id, and the answer carries `next_before`, the latest post's id of its last thread, or null at the end. A thread that gets a post between two pages moves to the top: it is not given twice, and if it had not been reached yet it is seen when the list is next read from the top, which the screen does on each refresh. It combines with `state`. It takes no search text: search (Amendment 11) finds these threads as it finds any other, the owner a member or not |
+| Where | "Between roles" is a row at the foot of Channels, above "Hidden channels". It opens a list drawn as a channel is, loading the next page when its end is reached: one entry per thread, the roles in it, its title and its latest post's headline |
+| Counts | It adds to no count, shows no unread mark and sends no notification. A thread in it never appears in Needs you |
+| Opening one | It opens as any thread, with every post in full. The owner's reply makes the owner a member, as today: the thread leaves this list and joins the owner's own |
+| A thread of a piece of work | Is in this list like any other. Its channel is unchanged: a stream's channel lists every thread, the owner a member or not, and any other channel lists the owner's threads only, as `GET /api/topics` gives today. The entry here names its piece of work |
+| A role that wants the owner to see a thread | Names the owner as a copy, `--cc owner`, which makes the owner a member. This list is for what a role did not think to copy |
+
+Rejected: listing these threads in the owner's own lists. They are the roles' working talk, several an hour, and would bury the threads that ask for the owner. Rejected: bringing back "all threads", which mixed the owner's threads with these.
+
+### Changes to this document
+
+- "Screen", "Each post has a visible Reply control": replaced by "Replying to one post" above.
+- Amendment (2) of 2026-12-05, "A post to the owner": its last sentence is replaced by "A role's post in any open thread".
+- Amendment (4) of 2026-12-05, "Thread header": the header is one row at every width.
+
+### Tickets
+
+### 51. The thread: a one-row header, Reply in a post's menu, every post in full
+
+Depends on: nothing.
+
+Done when:
+- [ ] The pinned header is one row at 390px and at 1280px, with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and pressing the header's title scrolls to it (tests at both widths with a title of 120 bytes).
+- [ ] Below 900px a post has no visible Reply control and a long press opens a sheet with Reply and Copy text; from 900px Reply shows on hover and focus; at 390px and at 1280px a focused post opens both actions by the menu key and by Shift+F10 (tests, the keyboard path at both widths). A reply made this way carries `reply_to` and shows the quoted post.
+- [ ] A role's post is drawn in full in a thread the owner is not a member of, with "Show more" past 2,000 bytes (test); a role's post has no "Show the detail" fold in an open thread, and a card from `yardd` keeps the one Amendment 14 gives it (test for both).
+- [ ] `console/check.sh` and the fixtures are updated.
+
+### 52. Threads between roles: the read and the list
+
+Depends on: ticket 41 (search), and ticket 51 for the thread it opens.
+
+Done when:
+- [ ] `GET /api/topics?between=roles` returns the threads the owner is not a member of that hold a post by a role, open and done, ordered by latest post, and leaves out a park or alert no role wrote in (tests for each case; a request with no `state` returns an open and a done thread, and `state=open` and `state=closed` each return one). `before` and `next_before` page it as the amendment gives: 120 threads read in three pages with none given twice, and a thread that gets a post between two pages is not repeated (tests).
+- [ ] "Between roles" is a row at the foot of Channels and opens the list; a thread in it adds to no count, has no unread mark and sends no notification (tests). Reaching the end of the list loads the next page with `next_before`, until it is null (test with 120 threads, each listed once).
+- [ ] The owner's reply in one makes the owner a member: the thread leaves the list and is in the owner's own (test).
+- [ ] Search (Amendment 11) returns a thread between roles for a word in its title or in a post (test).
+- [ ] The fixtures hold two such threads, one done; contracts.md carries the query.

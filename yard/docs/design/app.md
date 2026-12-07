@@ -162,6 +162,7 @@ Depends on 24. Done when:
 - [ ] Posts draw in the one layout, with Markdown, day lines, grouping and ticks; a wide table and a long code line scroll inside the post (rendered tests over the fixtures).
 - [ ] The view stays at the newest post while the owner is there, keeps its place while the owner reads back, and loads older posts on reaching the top (tests).
 - [ ] The reply box sends; it grows to eight lines; on iPhone it sits above the keyboard; a draft survives leaving the thread.
+- [ ] The header is one row with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and a role's post is drawn in full in every thread (console-api.md, Amendment 2026-12-07 (16); rendered tests).
 - [ ] On the Mac the thread opens in the rail beside the channel and keeps its place while another channel is picked; under 1100 points wide it covers the main column (rendered tests at 1200 and 1000).
 - [ ] Owner step: typing, autocorrect and dictation in the reply box on the iPhone and the Mac.
 
@@ -199,6 +200,7 @@ Depends on console ticket 36. Done when:
 
 Depends on 6. Done when:
 - [ ] Swipe left marks a thread Done and right mutes on iPhone, with the 8-second Undo; a long press, and a right click on the Mac, offer both.
+- [ ] On iPhone a post has no visible Reply control, and a long press opens Reply and Copy text. On the Mac, Reply shows on a post while the pointer is over it or it has focus, and a right click or the menu key opens Reply and Copy text. Reply quotes the post and the reply carries `reply_to` (tests on both).
 - [ ] More holds Rename, Move, Summarise, Mute and Done, as a sheet on iPhone and a menu on the Mac (tests of each write). A done thread is drawn in its channel and reopened by a reply, by console ticket 38.
 
 ### 12. System and hidden channels
@@ -299,3 +301,9 @@ Depends on 1. Done when:
 - [ ] The app builds for each platform and its tests pass; the pull request says which rendered screens changed and why, and lists what changed in Rune between the two commits that the app uses.
 
 This bump is by hand, by the steps in Rune's README. Ticket 18's script takes over from the next one.
+
+### 27. Threads between roles
+
+Depends on 5 and 6, and on console ticket 52 for the read. Done when:
+- [ ] "Between roles" is a row at the foot of Channels and lists the threads `GET /api/topics?between=roles` gives, drawn as a channel's entries are; it shows no count and no unread mark (rendered test over the fixtures). Reaching the end of the list loads the next page with `next_before`, until it is null (test with 120 threads, each listed once).
+- [ ] A thread opens from it with every post in full, and the owner's reply moves it to the owner's own lists (test).
