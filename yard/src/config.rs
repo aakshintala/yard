@@ -3437,20 +3437,10 @@ mod tests {
         assert!(error.to_string().contains("unknown field"), "{error}");
     }
 
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
     #[test]
     fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
         let full = testing::text("yard.db");
-        let dir = std::env::temp_dir().join(format!("yard-charter-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = Dir(dir);
+        let dir = crate::testing::TempDir::new("charter", "cap");
         std::fs::write(dir.path().join("charter.md"), "x".repeat(101)).unwrap();
         let table =
             |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
