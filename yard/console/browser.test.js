@@ -116,7 +116,7 @@ setTimeout(look, 100);
     // No request leaves the origin, and the origin is asked only for the page's own files.
     assert.deepEqual(farLog, [], "no request reached another origin");
     const own = nearLog.filter(p => p !== "/favicon.ico");
-    assert.ok(own.every(p => /^\/(harness\.html|index\.html|app\.css|app\.js|origin\.js|auth\/origin|fonts\/[\w-]+\.woff2|vendor\/markdown-it\.min\.js|fixtures\/.*\.json)$/.test(p)), "the origin was asked for " + own.join(" "));
+    assert.ok(own.every(p => /^\/(harness\.html|index\.html|app\.css|app\.js|origin\.js|marks\.json|auth\/origin|fonts\/[\w-]+\.woff2|vendor\/markdown-it\.min\.js|fixtures\/.*\.json)$/.test(p)), "the origin was asked for " + own.join(" "));
     assert.equal(r.loaders, 0, "a post draws no img, iframe, script, link, svg, object, embed, source, video or audio");
 
     // 390px: the table and the code scroll inside the post; the page does not scroll sideways.

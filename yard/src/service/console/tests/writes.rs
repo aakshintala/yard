@@ -1672,3 +1672,16 @@ fn a_pass_starting_its_job_as_stop_is_pressed_starts_it_before_the_park_then_sto
     assert_eq!(runs.last().unwrap().outcome.as_deref(), Some("claim_lost"));
     assert_eq!(park_reasons(&world, id), ["stopped"]);
 }
+
+/// A post that is missing or in another thread is a bad request; a database
+/// error on the lookup is not one: it stays a server failure.
+#[test]
+fn a_failed_post_lookup_is_a_server_error_not_a_bad_request() {
+    use super::super::writes::in_root;
+    use crate::store::StoreError;
+    assert!(!in_root(Err(StoreError::NoPost(9)), 1).unwrap());
+    assert!(!in_root(Err(StoreError::NotInTopic(9)), 1).unwrap());
+    let db = StoreError::from(rusqlite::Error::InvalidQuery);
+    let error = in_root(Err(db), 1).unwrap_err();
+    assert_eq!(super::super::writes::Refusal::from(error).status, 500);
+}

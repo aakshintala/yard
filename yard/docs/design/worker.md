@@ -29,7 +29,7 @@ One long-lived TCP connection per worker, opened by the worker to `yardd`'s addr
 | HTTP long-poll | Rejected. Needs an HTTP server and client without an async runtime, a second channel for results, and one request per git call. Its one gain, crossing proxies, does not apply on a tailnet. |
 | SSH-forwarded Unix socket | Rejected. The lane host would hold an SSH key for the box, which spec 4.9 forbids, and the tunnel is one more process to keep alive. |
 
-`yardd` listens only on the address in `[service] worker_listen`, which is the box's tailnet address. Each worker proves its host with a token: `register` carries it, `yardd` compares it in constant time with the file named by `[hosts.<name>] worker_token`, and a wrong token gets `refused` and a closed connection.
+`yardd` listens only on the address in `[service] worker_listen`, which is the box's tailnet address. Each worker proves its host with a token: `register` carries it, `yardd` resolves it in the tokens table as `worker:<host>` (identities.md, the amendment of 2026-12-06; until that amendment's ticket lands, and after it while no such token is issued, `yardd` compares it in constant time with the file named by `[hosts.<name>] worker_token`), and a wrong token gets `refused` and a closed connection.
 
 Until its token is proven the peer is anyone who can reach the address, so `yardd` limits what it accepts from it (#116):
 

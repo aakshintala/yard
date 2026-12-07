@@ -20,6 +20,7 @@ mod handoffs;
 mod import;
 mod issue_sync;
 mod lessons;
+mod marks;
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
@@ -86,6 +87,7 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
 };
+pub use marks::{MARK_CHANGED, MARKS_JSON, Mark, MarkChange, MarkSet, RoleMark, mark_set};
 pub use overrides::{
     OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
     pushed_source, ran_allowed, refused_twice,
