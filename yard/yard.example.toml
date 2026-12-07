@@ -400,8 +400,10 @@ worker_token_days = 30
 # lessons_matched_max_bytes = 8000
 # subject_max_bytes = 28000
 # decisions_max_bytes = 6000
+# journal_max_bytes = 4000
+# journal_session_max_bytes = 2000
 # factory_max_bytes = 4000
-# brief_max_bytes = 81920
+# brief_max_bytes = 98304
 # Every role holds every role command (docs/design/identities.md, section
 # 1). The one grant is workflows: a gh-token that may push workflow files.
 # Switchyard holds it by default; may gives it to another role and may_not
