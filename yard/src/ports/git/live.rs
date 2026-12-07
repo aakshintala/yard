@@ -42,7 +42,8 @@ pub struct LiveGit {
     pub timeout: Duration,
     /// The yard config the worktrees' credential helper reads. A check runs
     /// with a clean environment, so the helper is given the path on its
-    /// command line. Defaults to `$YARD_CONFIG`.
+    /// command line. `yardd` sets the config it was started with; `None`
+    /// by default, which leaves the helper to its environment.
     pub credential_config: Option<PathBuf>,
     /// The `yard` binary the helper runs, by absolute path: a check's `PATH`
     /// need not hold yard's directory. `None` runs `yard` by name.
@@ -91,15 +92,22 @@ impl LiveGit {
             worktrees: worktrees.into(),
             main: "main".to_string(),
             timeout: Duration::from_secs(600),
-            credential_config: std::env::var_os("YARD_CONFIG")
-                .filter(|path| !path.is_empty())
-                .and_then(|path| std::path::absolute(path).ok()),
+            credential_config: None,
             yard: None,
             url: None,
             token: None,
             github_token: None,
             identity: host_identity().to_vec(),
         }
+    }
+
+    /// `$YARD_CONFIG`, made absolute: the config a worker's helper reads
+    /// when the worker reaches `yardd` by its socket. `yardd`'s own git
+    /// never reads it: it has the config it was started with.
+    pub fn credential_config_from_env() -> Option<PathBuf> {
+        std::env::var_os("YARD_CONFIG")
+            .filter(|path| !path.is_empty())
+            .and_then(|path| std::path::absolute(path).ok())
     }
 
     /// Make sure `repo`'s clone holds `commit`, fetching `origin` with this
@@ -162,7 +170,8 @@ impl LiveGit {
     /// an answer after the file. The file is rewritten here whenever it
     /// differs from what yard writes, so a job's edit lasts until the next
     /// git process at most. On a host reached by URL, also `YARD_URL`, the
-    /// lane's `YARD_TOKEN` and no `YARD_CONFIG`. A `None` value removes the
+    /// lane's `YARD_TOKEN` and no `YARD_CONFIG`; with a config for the
+    /// helper and no URL, no `YARD_URL`. A `None` value removes the
     /// name. When the file cannot be written this is an error: nothing
     /// starts, rather than git running with a file yard did not write.
     pub fn env(&self) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
@@ -180,9 +189,16 @@ impl LiveGit {
             ("GIT_CONFIG_PARAMETERS", None),
             ("GIT_ASKPASS", None),
         ];
-        if let Some(url) = &self.url {
-            env.push(("YARD_URL", Some(url.into())));
-            env.push(("YARD_CONFIG", None));
+        match (&self.url, &self.credential_config) {
+            (Some(url), _) => {
+                env.push(("YARD_URL", Some(url.into())));
+                env.push(("YARD_CONFIG", None));
+            }
+            // The helper is given its config: it reaches `yardd` as that
+            // config says, never at a `YARD_URL` in `yardd`'s own
+            // environment, where it would have no token that works.
+            (None, Some(_)) => env.push(("YARD_URL", None)),
+            (None, None) => {}
         }
         // The lane's token goes out on either transport: a worker that
         // reaches `yardd` by socket holds none of its own, so the helper
@@ -2770,6 +2786,77 @@ mod tests {
             fs::read_to_string(&args).unwrap(),
             format!("--config\n{}\ncredential\nget\n", config.display())
         );
+    }
+
+    /// `yardd`'s own git, its adapter given the config `yardd` was started
+    /// with (`--config`), asks the helper with that config whatever
+    /// `yardd`'s environment holds: with no `YARD_CONFIG` in it, the helper
+    /// still has the config, and a `YARD_URL` in it never reaches the
+    /// helper, which would send `gh-token` to the network API with no token
+    /// that works there. The helper answers with the App's token, which is
+    /// what the push sends.
+    #[test]
+    fn yardds_git_asks_the_helper_with_its_config_with_and_without_yard_url() {
+        for url in [None, Some("http://127.0.0.1:7878")] {
+            let mut sandbox = Sandbox::new();
+            let config = sandbox.root.join("yard.toml");
+            sandbox.git.credential_config = Some(config.clone());
+            let bin = sandbox.root.join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            let asked = sandbox.root.join("asked");
+            let script = bin.join("yard");
+            sandbox.git.yard = Some(script.clone());
+            fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\ncat >/dev/null\n\
+                     {{ printf '%s\\n' \"$@\"; echo \"url=${{YARD_URL-unset}}\"; \
+                     echo \"config=${{YARD_CONFIG-unset}}\"; }} >{}\n\
+                     printf 'username=x-access-token\\npassword=ghs_app\\n'\n",
+                    asked.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+
+            // `yardd`'s environment: no `YARD_CONFIG`, perhaps a `YARD_URL`.
+            let mut fill = std::process::Command::new("git");
+            fill.args(["credential", "fill"])
+                .current_dir(&worktree.path)
+                .env_remove("YARD_CONFIG")
+                .env_remove("YARD_TOKEN")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped());
+            match url {
+                Some(url) => fill.env("YARD_URL", url),
+                None => fill.env_remove("YARD_URL"),
+            };
+            for (name, value) in sandbox.git.env().unwrap() {
+                match value {
+                    Some(value) => fill.env(name, value),
+                    None => fill.env_remove(name),
+                };
+            }
+            let mut fill = fill.spawn().unwrap();
+            std::io::Write::write_all(
+                &mut fill.stdin.take().unwrap(),
+                b"protocol=https\nhost=github.com\npath=example/widgets.git\n\n",
+            )
+            .unwrap();
+            let out = fill.wait_with_output().unwrap();
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.contains("password=ghs_app"), "{url:?}: {out}");
+            assert_eq!(
+                fs::read_to_string(&asked).unwrap(),
+                format!(
+                    "--config\n{}\ncredential\nget\nurl=unset\nconfig=unset\n",
+                    config.display()
+                ),
+                "{url:?}"
+            );
+        }
     }
 
     /// A home whose `.gitconfig` names a helper that records being asked

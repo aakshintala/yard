@@ -316,9 +316,10 @@ impl WorkerConfig {
                 refuse: self.refuse_harness.clone(),
                 ..Harnesses::default()
             },
-            credential_config: None,
+            credential_config: LiveGit::credential_config_from_env(),
             url: self.url.clone(),
             token: None,
+            api_url: None,
         }
     }
 
@@ -329,6 +330,7 @@ impl WorkerConfig {
     /// environment alone.
     pub(crate) fn host_git(&self, token: Option<&str>) -> crate::ports::git::live::LiveGit {
         let mut git = crate::ports::git::live::LiveGit::new(&self.clones, &self.worktrees);
+        git.credential_config = LiveGit::credential_config_from_env();
         git.yard = Some(self.yard.clone());
         git.url = self.url.clone();
         git.token = token.map(str::to_string);
@@ -1557,6 +1559,7 @@ impl Worker {
         };
         let mut bare = LiveGit::new(self.config.bare(), self.config.bare());
         bare.main = base_branch.to_string();
+        bare.credential_config = LiveGit::credential_config_from_env();
         bare.yard = Some(self.config.yard.clone());
         bare.url = self.config.url.clone();
         bare.token = Some(self.token.clone());

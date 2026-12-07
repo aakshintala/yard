@@ -941,6 +941,7 @@ impl Runner {
             )));
         }
         let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
+        git.credential_config = LiveGit::credential_config_from_env();
         git.main = base_branch.to_string();
         git.yard = Some(self.config.yard.clone());
         // The lane's token, never this host's own: a job can plant

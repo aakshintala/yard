@@ -881,6 +881,21 @@ pub(crate) mod testing {
             .unwrap()
     }
 
+    /// A running activation of `role` on a ticketless post subject.
+    /// Returns its id.
+    pub(crate) fn running_activation(store: &Store, role: &str) -> i64 {
+        let id = ended_activation(store, role, (0, 1), [None; 5], "h");
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET state = 'running', end_reason = NULL, ended_at = NULL
+                 WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .unwrap();
+        id
+    }
+
     /// Mark activation `id` as resuming `resumes`'s harness session, as a
     /// resume (`docs/design/roles.md`, section 10) will.
     pub(crate) fn set_resumed(store: &Store, id: i64, resumes: i64) {

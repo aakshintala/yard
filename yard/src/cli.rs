@@ -2290,7 +2290,7 @@ pub fn live_ports(
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
-    git.credential_config = config.source.clone().or(git.credential_config.take());
+    git.credential_config = config.source.clone();
     git.yard = Some(crate::ports::git::live::cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
@@ -2321,6 +2321,7 @@ pub fn live_ports(
         credential_config: config.source.clone(),
         url: None,
         token: None,
+        api_url: Some(config.job_api_url()),
     });
     Ok(LivePorts { git, github, jobs })
 }

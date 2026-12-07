@@ -312,8 +312,8 @@ pub struct LiveConfig {
     pub lease: Option<PathBuf>,
     /// The harnesses model jobs run in, and the ones this host refuses.
     pub harness: Harnesses,
-    /// The yard config the git credential helper reads on `yardd`'s own
-    /// host; `$YARD_CONFIG` when `None`.
+    /// The yard config the git credential helper reads: on `yardd`'s own
+    /// host the one it was started with; on a worker `$YARD_CONFIG`, if any.
     pub credential_config: Option<PathBuf>,
     /// On another host: the network API's address, which every job and git
     /// process gets as `YARD_URL` in place of a config path.
@@ -321,6 +321,20 @@ pub struct LiveConfig {
     /// The lane's token, which jobs and git get as `YARD_TOKEN` beside
     /// `url`. Never written to disk.
     pub token: Option<String>,
+    /// In `yardd`: the address of its own network API, which every job
+    /// with a lane token, an activation's too, gets as `YARD_URL` with no
+    /// `YARD_CONFIG`, so its `yard` reaches `yardd` as the lane and never
+    /// by the socket, where `yardd`'s own user is admin. `Err` says why the
+    /// config gives none, and such a job does not start. `None` on a
+    /// worker, whose `url` does this.
+    pub api_url: Option<Result<String, String>>,
+}
+
+/// What a job on `yardd`'s own host is given to reach it as its token
+/// says: the network API at `url`, and no `YARD_CONFIG`, which would send
+/// its `yard` to the socket, where `yardd`'s own user is admin.
+pub(crate) fn reach_at(command: &mut Command, url: &str) {
+    command.env("YARD_URL", url).env_remove("YARD_CONFIG");
 }
 
 /// `[harness]` as config sets it, the idle windows of a `builtin` one, and
@@ -589,10 +603,7 @@ impl LiveJobRunner {
     pub fn new(config: LiveConfig) -> LiveJobRunner {
         let mut git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
         git.yard = Some(crate::ports::git::live::cli_binary(&config.yard));
-        git.credential_config = config
-            .credential_config
-            .clone()
-            .or(git.credential_config.take());
+        git.credential_config = config.credential_config.clone();
         git.url = config.url.clone();
         git.token = config.token.clone();
         LiveJobRunner {
@@ -619,12 +630,43 @@ impl LiveJobRunner {
 
     /// `command` with `YARD_TOKEN` set to `token`, or removed when there is
     /// none, so a `check_env` that names it passes on nothing of yardd's.
-    fn with_lane_token(mut command: Command, token: Option<&LaneToken>) -> Command {
+    /// With a token, [`Self::reach_as_lane`] too.
+    fn with_lane_token(
+        &self,
+        mut command: Command,
+        token: Option<&LaneToken>,
+    ) -> Result<Command, PortError> {
         match token {
-            Some(token) => command.env("YARD_TOKEN", &token.0),
-            None => command.env_remove("YARD_TOKEN"),
+            Some(token) => {
+                command.env("YARD_TOKEN", &token.0);
+                self.reach_as_lane(&mut command)?;
+            }
+            None => {
+                command.env_remove("YARD_TOKEN");
+            }
         };
-        command
+        Ok(command)
+    }
+
+    /// Point a job that carries a lane token at `yardd`'s network API
+    /// (`YARD_URL`, no `YARD_CONFIG`), so its `yard` reaches `yardd` as the
+    /// lane whatever `yardd`'s own environment holds. With no address in
+    /// the config this fails with the reason, and the job does not start.
+    fn reach_as_lane(&self, command: &mut Command) -> Result<(), PortError> {
+        if let Some(url) = self.api_url()? {
+            reach_at(command, url);
+        }
+        Ok(())
+    }
+
+    /// The network API address a lane job gets: `None` on a worker, an
+    /// error when `yardd`'s config gives none.
+    fn api_url(&self) -> Result<Option<&str>, PortError> {
+        match &self.config.api_url {
+            None => Ok(None),
+            Some(Ok(url)) => Ok(Some(url)),
+            Some(Err(why)) => Err(failed(why.clone())),
+        }
     }
 
     fn forget_token(&self, key: &str) {
@@ -1362,7 +1404,7 @@ impl LiveJobRunner {
             let mut command = self.base_command(base, &dir, &checkout, &shell)?;
             // The base run uses its check's tools.
             self.tools_env(&mut command, &self.dir(key), &[]);
-            let command = Self::with_lane_token(command, self.lane_token(key).as_ref());
+            let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
             self.spawn_supervisor(&dir, command)?;
         }
         Ok(())
@@ -1491,6 +1533,14 @@ impl LiveJobRunner {
         }
         let refused = &self.config.harness.refuse;
         refuse(order, refused, &format!("job {key}"))?;
+        // A job that would reach `yardd` as admin is refused before its dir
+        // is written, so nothing of it is left to start later.
+        let tokened = order.token.is_some()
+            || self.config.token.is_some()
+            || order.env.iter().any(|(name, _)| name == "YARD_TOKEN");
+        if tokened {
+            self.api_url()?;
+        }
         let dir = self.dir(key);
         if !dir.exists() {
             // Checked before the job dir exists: a resume that cannot start
@@ -1535,11 +1585,16 @@ impl LiveJobRunner {
             tokens.insert(key.to_string(), token.clone());
         }
         // An activation's token is in its order's environment: no lane
-        // token to set, and none to remove.
+        // token to set, and none to remove, but it reaches `yardd` as its
+        // token says all the same.
         let mut command = if kind == JobKind::Activation {
+            let mut command = command;
+            if order.env.iter().any(|(name, _)| name == "YARD_TOKEN") {
+                self.reach_as_lane(&mut command)?;
+            }
             command
         } else {
-            Self::with_lane_token(command, token.as_ref())
+            self.with_lane_token(command, token.as_ref())?
         };
         // A model job names itself to `yard job end` by its key.
         if !matches!(kind, JobKind::Activation | JobKind::Check) {

@@ -38,6 +38,27 @@ impl Check {
     }
 }
 
+/// The address a job `yardd` starts as its own child reaches it at: failed
+/// when some host runs jobs in process and the config names none, since
+/// every such job would then be refused; not applicable when every host has
+/// a worker.
+fn job_api_check(config: &Config) -> Check {
+    let name = "network API address for jobs in process";
+    if !config.runs_in_process() {
+        return Check {
+            note: Some("not applicable: every host's jobs run in its worker".to_string()),
+            ..Check::new(name, Ok(()))
+        };
+    }
+    match config.job_api_url() {
+        Ok(url) => Check {
+            note: Some(url),
+            ..Check::new(name, Ok(()))
+        },
+        Err(why) => Check::new(name, Err(why)),
+    }
+}
+
 /// The brief files `prepare` reads: one per model job kind, the check
 /// repair section and the merge repair brief, and the activation preamble
 /// `yard activation brief` reads.
@@ -118,7 +139,9 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         format!("[console] signed_writes = {signed}"),
         Ok(()),
     ));
+    checks.push(job_api_check(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
+    git.credential_config = config.source.clone();
     git.timeout = Duration::from_secs(30);
     let path = jobs_path(config);
     let delegate = executable(&config.jobs.delegate, &path);
