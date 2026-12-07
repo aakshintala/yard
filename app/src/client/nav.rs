@@ -20,6 +20,8 @@ pub struct Nav {
     /// Each role's mark, for a role with no `direct` row.
     #[serde(default)]
     pub roles: std::collections::BTreeMap<String, Role>,
+    #[serde(default)]
+    pub owner: Owner,
 }
 
 impl Nav {
@@ -31,6 +33,25 @@ impl Nav {
                 .find(|d| d.role == role)
                 .and_then(|d| d.mark.as_ref())
         })
+    }
+
+    /// The content hash of the picture of `name`, a role or `owner`, when it has one.
+    pub fn picture(&self, name: &str) -> Option<&str> {
+        match name {
+            "owner" => self.owner.picture.as_deref(),
+            _ => self.roles.get(name)?.picture.as_deref(),
+        }
+    }
+
+    /// Each name with a picture, and its hash: the roles, then the owner.
+    pub fn pictures(&self) -> Vec<(&str, &str)> {
+        let roles = self
+            .roles
+            .iter()
+            .filter_map(|(name, r)| Some((name.as_str(), r.picture.as_deref()?)));
+        roles
+            .chain(self.owner.picture.as_deref().map(|h| ("owner", h)))
+            .collect()
     }
 }
 
@@ -91,6 +112,17 @@ pub struct Mark {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Role {
     pub mark: Mark,
+    /// The content hash of the role's picture (Amendment 2026-12-05 (6)).
+    #[serde(default)]
+    pub picture: Option<String>,
+}
+
+/// The owner's own entry.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Owner {
+    /// The content hash of the owner's picture.
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -125,5 +157,18 @@ mod tests {
         assert_eq!(nav.direct[0].last_at, None);
         assert_eq!(nav.direct[0].role, "surveyor");
         assert_eq!(nav.system.state, "running");
+        assert!(nav.pictures().is_empty(), "no picture in the fixture");
+    }
+
+    #[test]
+    fn nav_reads_the_pictures_hashes() {
+        let mut body: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        body["roles"]["design"]["picture"] = "d1".into();
+        body["owner"]["picture"] = "0a".into();
+        let nav: Nav = serde_json::from_value(body).unwrap();
+        assert_eq!(nav.picture("design"), Some("d1"));
+        assert_eq!(nav.picture("owner"), Some("0a"));
+        assert_eq!(nav.picture("surveyor"), None);
+        assert_eq!(nav.pictures(), [("design", "d1"), ("owner", "0a")]);
     }
 }

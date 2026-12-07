@@ -243,6 +243,9 @@ def selftest(root, doc):
         ("findings[].raised null", "tickets/t-44.json", lambda d: d["findings"][0].update(raised=None), "findings[].raised"),
         ("round_causes[].causes not a list", "tickets/t-44.json", lambda d: d["round_causes"][0].update(causes=None), "round_causes[].causes"),
         ("by_cause[].share missing", "rounds.json", lambda d: d["by_cause"][0].pop("share"), "by_cause[].share"),
+        ("parks[].p90_secs missing", "rounds.json", lambda d: d["parks"][0].pop("p90_secs"), "parks[].p90_secs"),
+        ("waits[].peak_tickets missing", "rounds.json", lambda d: d["waits"][0].pop("peak_tickets"), "waits[].peak_tickets"),
+        ("unassisted.total missing", "rounds.json", lambda d: d["unassisted"].pop("total"), "unassisted.total"),
     ]
     for label, fix, mutate, want in cases:
         errs = set_at(fix, mutate)

@@ -88,6 +88,25 @@ fn find(st: &mut State) -> Option<&mut Home> {
     })
 }
 
+/// The nav Home last read, when it has one.
+pub(super) fn nav(st: &mut State) -> Option<&Nav> {
+    match &find(st)?.read {
+        Read::Ready(lists) => Some(&lists.nav),
+        _ => None,
+    }
+}
+
+/// Holds `hash` as the owner's picture in the nav Home has, until the next read gives it.
+pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
+    if let Some(Home {
+        read: Read::Ready(lists),
+        ..
+    }) = find(st)
+    {
+        lists.nav.owner.picture = hash;
+    }
+}
+
 /// Home's lists, read again. What is drawn stays until the answer lands, except a failed read,
 /// which shows Loading.
 pub fn refresh(st: &mut State) {
@@ -141,6 +160,11 @@ fn reread(st: &mut State) {
         home.reading = None;
         match answer {
             Ok(mut lists) => {
+                let origin = home.origin.clone();
+                mark::want(st, &origin, &lists.nav);
+                let Some(home) = find(st) else {
+                    return;
+                };
                 if let Read::Ready(last) = &home.read {
                     lists.needs = lists.needs.or_else(|| last.needs.clone());
                     lists.system = lists.system.or_else(|| last.system.clone());
@@ -239,13 +263,21 @@ fn channel(nav: &Nav, work: Option<&str>) -> String {
     }
 }
 
-fn header(home: &Home, k: &Kit) -> El {
-    let mut out = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(2.0).child(
-        text("Yard")
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
-            .key("home-title"),
-    );
+/// The header: "Yard", the status line under it and, under 900 points, Settings beside it.
+fn header(home: &Home, settings: bool, k: &Kit) -> El {
+    let title = text("Yard")
+        .font(k.ty.body_medium)
+        .color(k.c.text_base)
+        .key("home-title");
+    let top = match settings {
+        true => row()
+            .w_full()
+            .center_y()
+            .child(title.grow(1.0))
+            .child(bar_button("home-settings", "Settings", super::settings::open, k)),
+        false => title,
+    };
+    let mut out = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(2.0).child(top);
     if let Read::Ready(Lists { system, .. }) = &home.read {
         out = out.child(match system {
             Some(s) => text(status(s))
@@ -300,7 +332,14 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
     };
     press_row(format!("owed-{id}"), t.title.clone(), open)
         .center_y()
-        .child(mark::view(nav.mark(&t.asked_by), &t.asked_by, 24.0, false, k))
+        .child(mark::view(
+            nav.mark(&t.asked_by),
+            nav.picture(&t.asked_by),
+            &t.asked_by,
+            24.0,
+            false,
+            k,
+        ))
         .child(
             col()
                 .grow(1.0)
@@ -455,7 +494,14 @@ fn roles(nav: &Nav, k: &Kit) -> El {
             _ => shown.clone(),
         };
         let mut line = press_row(format!("role-{}", d.role), label, open_stub(shown.clone()))
-            .child(mark::view(d.mark.as_ref(), &d.role, 22.0, d.reading, k))
+            .child(mark::view(
+                d.mark.as_ref(),
+                nav.picture(&d.role),
+                &d.role,
+                22.0,
+                d.reading,
+                k,
+            ))
             .child(
                 text(shown)
                     .font(if d.unread > 0 { k.ty.ui_medium } else { k.ty.ui })
@@ -637,7 +683,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool) -> El {
         .key("home")
         .w_full()
         .h_full()
-        .child(header(home, k))
+        .child(header(home, true, k))
         .child(list(home, body))
         .child(bar(k))
 }
@@ -675,7 +721,7 @@ pub fn column(home: &Home, k: &Kit) -> El {
         .key("home")
         .h_full()
         .fill(k.c.bg_base)
-        .child(header(home, k))
+        .child(header(home, false, k))
         .child(list(home, body))
         .child(
             col()
@@ -684,6 +730,14 @@ pub fn column(home: &Home, k: &Kit) -> El {
                 .child(
                     press_row("side-system".into(), "System".into(), open_stub("System".into()))
                         .child(text("System").font(k.ty.ui).color(k.c.text_base)),
+                )
+                .child(
+                    press_row(
+                        "side-settings".into(),
+                        "Settings".into(),
+                        super::settings::open,
+                    )
+                    .child(text("Settings").font(k.ty.ui).color(k.c.text_base)),
                 ),
         )
 }

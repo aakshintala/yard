@@ -20,6 +20,18 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "3"
+# Fits the owner's picture to yardd's limits before it is sent (t-367). Rune already builds it.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# The content hash `yardd` names a picture by is the SHA-256 of its bytes; a picture is checked
+# against it before it is kept. ureq's TLS already builds it.
+ring = "0.17"
+
+# The Mac's open panel and the iPhone's photo library (`src/platform/`), through the Objective-C
+# runtime. Rune's own open panel (`native-file-dialog`) does not build at this pin.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSURL", "NSError", "NSArray", "NSItemProvider", "block2"] }
+block2 = "0.6"
 
 # Cargo does not inherit a dependency's patches: Rune's README lists these, at the same commit.
 [patch.crates-io]
@@ -39,3 +51,17 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Fitting a photo unoptimised takes seconds; these decode, scale and encode it.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
