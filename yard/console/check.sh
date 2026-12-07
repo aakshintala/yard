@@ -2,12 +2,14 @@
 # Checks the console without a browser or a dependency:
 #   - app.js parses, and app.test.js runs it against a stub page (when node is installed);
 #   - browser.test.js runs the page in headless Chrome: no request leaves the origin, and a wide table and long code
-#     scroll inside the post at 390px (skipped, with a line saying so, when no Chrome is found);
+#     scroll inside the post at 390px, and a thread opens at and follows its newest post at 390px and 1280px
+#     (skipped, with a line saying so, when no Chrome is found);
 #   - every fixture parses and has every field docs/design/console-api.md names;
 #   - every ticket, role and topic in a list has its detail fixture;
 #   - a null appears only where the contract says "or null";
 #   - no fixture names a home directory;
-#   - app.css and index.html keep the zoom, wrapping and live-region rules (a text check, no browser);
+#   - app.css and index.html keep the zoom, wrapping and live-region rules, and a thread's header stays one row with its
+#     title on one line (a text check, no browser);
 #   - the vendored Markdown parser is the pinned file, by SHA-256, with its licence beside it;
 #   - bad fixtures, written to a temp directory, are rejected (self-test).
 set -euo pipefail
@@ -145,6 +147,11 @@ def check_page(css, html):
             errors.append(f"app.css: {sel} must set min-width: 0")
     if not any(re.fullmatch(r"a\.btn", sel) and re.search(r"display:\s*(block|flex|inline-flex)", b) for sels, b in rules(css) for sel in sels):
         errors.append("app.css: a.btn must set display to block, flex or inline-flex (min-height does not apply to an inline link)")
+    # A thread's header is one row, its title one line cut with an ellipsis (Amendment 2026-12-07 (16)).
+    if not any(".thread > header.one" in sels and re.search(r"flex-wrap:\s*nowrap", b) for sels, b in rules(css)):
+        errors.append("app.css: .thread > header.one must set flex-wrap: nowrap (the header is one row)")
+    if not any(".ttl" in sels and all(re.search(d, b) for d in (r"white-space:\s*nowrap", r"overflow:\s*hidden", r"text-overflow:\s*ellipsis")) for sels, b in rules(css)):
+        errors.append("app.css: .ttl must set white-space: nowrap, overflow: hidden and text-overflow: ellipsis (the title is one line)")
     foot = re.search(r"<[^>]*id=\"foot\"[^>]*>", html)
     if not foot or re.search(r"role=|aria-live", foot.group(0)):
         errors.append("index.html: #foot must exist and must not be a live region")
@@ -160,6 +167,8 @@ def selftest_page(css, html):
         ("no overflow-wrap", css.replace(".screen, .list { overflow-wrap: anywhere; }", ""), html, "overflow-wrap"),
         ("title can overflow", css.replace(".row .title { font-weight: 600; flex: 1; min-width: 0; }", ".row .title { flex: 1; }"), html, ".row .title"),
         ("link button inline", css.replace("a.btn { display: flex; align-items: center; }", ""), html, "a.btn"),
+        ("header wraps", css.replace(".thread > header.one { flex-wrap: nowrap;", ".thread > header.one { flex-wrap: wrap;"), html, "header.one"),
+        ("title wraps", css.replace("text-align: left; white-space: nowrap; overflow: hidden;", "text-align: left; overflow: hidden;"), html, ".ttl"),
         ("foot is a status", css, html.replace('id="foot"', 'id="foot" role="status"'), "#foot"),
         ("toast hidden", css, html.replace('id="toast"', 'id="toast" hidden'), "#toast"),
     ]

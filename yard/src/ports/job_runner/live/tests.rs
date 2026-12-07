@@ -152,6 +152,8 @@ impl Setup {
             url: None,
             token: None,
             api_url: None,
+            own_uid_sends: false,
+            send_dir: None,
         }
     }
 
@@ -4631,7 +4633,7 @@ fn a_check_gets_its_lane_token_in_its_environment_only() {
     assert!(!order.contains("yard_lane_check"), "{order}");
 }
 
-/// A stand-in `claude`: writes its argv, its stdin and the job env beside
+/// A stand-in `claude`: writes its argv, its first stdin line and the job env beside
 /// itself, runs `claude.pre` when there is one, prints `claude.stdout` and `claude.stderr`, holds while `claude.hold`
 /// exists, and exits with `claude.exit` (default 0).
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
@@ -4640,7 +4642,7 @@ n=$(( $(cat "$dir/claude.count" 2>/dev/null || echo 0) + 1 ))
 echo $n > "$dir/claude.count"
 printf '%s\n' "$@" > "$dir/claude-$n.argv"
 printf '%s %s' "$DELEGATE_JOB_ID" "$DELEGATE_JOB_CHAIN" > "$dir/claude-$n.env"
-cat > "$dir/claude-$n.stdin"
+head -n 1 > "$dir/claude-$n.stdin"
 [ -f "$dir/claude.pre" ] && . "$dir/claude.pre"
 [ -f "$dir/claude.stdout" ] && cat "$dir/claude.stdout"
 [ -f "$dir/claude.stderr" ] && cat "$dir/claude.stderr" >&2
@@ -4800,6 +4802,7 @@ fn a_builtin_job_is_held_by_the_supervisor() {
             harness_version: Some("2.1.337".to_string()),
             model_reported: Some("claude-haiku-5-5".to_string()),
             retries: Some(0),
+            sends_refused: Some(0),
             ..Usage::default()
         }
     );
@@ -4993,4 +4996,202 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
             ("CARGO_BUILD_JOBS", OsString::from("2"))
         ]
     );
+}
+
+/// The stand-in's `claude.pre` for a send test: the recorded stream up to
+/// its result, then one message line read from standard input into
+/// `claude.read` and replayed as the model given it, then the result.
+fn reading_one_message(setup: &Setup) {
+    let stream = recorded("clean-end.stdout");
+    let (result, before): (Vec<&str>, Vec<&str>) = stream
+        .lines()
+        .partition(|line| line.contains("\"type\":\"result\""));
+    fs::write(setup.bin("claude.before"), before.join("\n") + "\n").unwrap();
+    fs::write(setup.bin("claude.after"), result.join("\n") + "\n").unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\n\
+         IFS= read -r m\n\
+         printf '%s\\n' \"$m\" > \"$dir/claude.read\"\n\
+         printf '%s\\n' \"$m\" | sed 's/^{/{\"isReplay\":true,/'\n\
+         cat \"$dir/claude.after\"\n\
+         exit 0\n",
+    )
+    .unwrap();
+}
+
+/// Wait until the job's supervisor has its `ctl` and the session has begun.
+fn wait_for_session(dir: &Path) {
+    let until = Instant::now() + MINUTE;
+    while !dir.join("session").exists() || !dir.join("ctl").exists() {
+        assert!(
+            Instant::now() < until,
+            "no session: {:?}",
+            fs::read_to_string(dir.join("supervise.log"))
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const DECISION: &str = "[yard] decision P-1 by surveyor, while you work:\n\
+                        - P-1 by surveyor: Use the new crate.";
+
+/// harness.md section 2: where the worker and the jobs are different users,
+/// the supervisor takes a `send` only from a uid not its own. One from its
+/// own uid is closed unanswered and counted, and the session reads nothing.
+#[test]
+fn a_send_from_the_jobs_own_uid_is_refused_and_counted() {
+    let setup = Setup::new("sendown");
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.before"), init + "\n").unwrap();
+    // Whatever reaches standard input before the stop is kept.
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\ncat > \"$dir/claude.read\" &\n",
+    )
+    .unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let dir = setup.job_dir(key);
+    wait_for_session(&dir);
+
+    let refused = runner.send(&job, DECISION);
+    assert!(refused.is_err(), "{refused:?}");
+    runner.stop(key).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
+    assert_eq!(runner.result(&job).unwrap().usage.sends_refused, Some(1));
+}
+
+/// harness.md section 2: where the worker and the jobs are one user, the
+/// supervisor is started to take a `send` from its own uid, and a decision
+/// reaches the running session before its result.
+#[test]
+fn on_a_one_user_host_a_decision_reaches_the_running_session() {
+    let setup = Setup::new("send1");
+    reading_one_message(&setup);
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.own_uid_sends = true;
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+
+    assert_eq!(runner.send(&job, DECISION).unwrap(), harness::Sent::Sent);
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(setup.bin("claude.read")).unwrap()).unwrap();
+    assert_eq!(read["message"]["content"][0]["text"], DECISION);
+    assert_eq!(runner.result(&job).unwrap().usage.sends_refused, Some(0));
+    // The run is over: a later message is not taken.
+    assert_eq!(runner.send(&job, "late").unwrap(), harness::Sent::Ended);
+}
+
+/// The stand-in's `claude.pre` for a send test that reads two messages, each
+/// into `claude.read` and replayed, before the result.
+fn reading_two_messages(setup: &Setup) {
+    reading_one_message(setup);
+    let pre = fs::read_to_string(setup.bin("claude.pre")).unwrap();
+    let again = "IFS= read -r m\n\
+                 printf '%s\\n' \"$m\" >> \"$dir/claude.read\"\n\
+                 printf '%s\\n' \"$m\" | sed 's/^{/{\"isReplay\":true,/'\n";
+    // The first message is read after the stream before the result.
+    fs::write(
+        setup.bin("claude.pre"),
+        pre.replace("> \"$dir/claude.read\"\n", ">> \"$dir/claude.read\"\n")
+            .replace(
+                "cat \"$dir/claude.after\"",
+                &format!("{again}cat \"$dir/claude.after\""),
+            ),
+    )
+    .unwrap();
+}
+
+/// harness.md section 2, "The path": the supervisor also listens on a socket
+/// in the send directory, which the worker enters when it cannot enter the
+/// job's own directory, and takes a `send` there in the order it was
+/// written.
+#[test]
+fn a_send_through_the_send_socket_reaches_the_session_in_order() {
+    let setup = Setup::new("sendsock");
+    reading_two_messages(&setup);
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.own_uid_sends = true;
+    let sends = setup.root.join("sends");
+    config.send_dir = Some(sends.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+    let socket = sends.join(key);
+    assert!(socket.exists(), "no send socket at {}", socket.display());
+    assert!(
+        !socket.starts_with(setup.job_dir(key)),
+        "the send socket is in the job's own directory"
+    );
+
+    // Both are accepted before either is answered.
+    let first = builtin::post(&socket, "first").unwrap();
+    let second = builtin::post(&socket, "second").unwrap();
+    assert_eq!(first.answer().unwrap(), harness::Sent::Sent);
+    assert_eq!(second.answer().unwrap(), harness::Sent::Sent);
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read: Vec<String> = fs::read_to_string(setup.bin("claude.read"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            v["message"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(read, ["first", "second"]);
+    assert!(!socket.exists(), "the send socket outlives the run");
+}
+
+/// `[hosts.<name>] send_mid_run` false: a local runner answers `ended` too,
+/// and nothing reaches the session.
+#[test]
+fn a_local_runner_with_send_mid_run_off_answers_ended() {
+    let setup = Setup::new("sendoff");
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.before"), init + "\n").unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\ncat > \"$dir/claude.read\" &\n",
+    )
+    .unwrap();
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.own_uid_sends = true;
+    let runner = LiveJobRunner::new(config).with_send_mid_run(false);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+
+    assert_eq!(runner.send(&job, DECISION).unwrap(), harness::Sent::Ended);
+    runner.stop(key).unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
 }

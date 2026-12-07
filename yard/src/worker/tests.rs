@@ -43,6 +43,7 @@ impl AsRef<Path> for TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         stop_runner(&runner_socket_for(&self.0));
+        let _ = fs::remove_dir_all(runner_socket_for(&self.0).with_extension("send"));
         // The inner guard removes the dir as it drops, after this.
     }
 }
@@ -1701,6 +1702,7 @@ impl Lane {
             host: "lane-host".to_string(),
             policy: live.jobs,
             review: None,
+            send_mid_run: true,
         };
         Lane {
             worker,
@@ -2076,6 +2078,7 @@ fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     }
 }
 
@@ -2118,6 +2121,7 @@ fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let job = |key: &str| JobHandle(key.to_string());
     assert_eq!(
@@ -2144,6 +2148,7 @@ fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() 
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let started = Instant::now();
     assert_eq!(absent.wait_for(&job, Duration::from_secs(2)).unwrap(), None);
@@ -2288,6 +2293,7 @@ fn runner_with_files(
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config.live()),
         review: None,
+        send_mid_run: true,
     };
     (runner, dir)
 }
@@ -3084,6 +3090,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
         review: None,
+        send_mid_run: true,
     };
 
     let error = runner
@@ -3193,6 +3200,7 @@ impl crate::service::Lanes for DroppingLanes {
             host: "lane-host".to_string(),
             policy: live.jobs,
             review: None,
+            send_mid_run: true,
         };
         let git = crate::ports::git::remote::RemoteGit {
             lane_token: no_lane_token(),
@@ -3414,6 +3422,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             host: "lane-host".to_string(),
             policy: LiveJobRunner::new(worker_config(&dir, &addr, RIGHT).live()),
             review: None,
+            send_mid_run: true,
         };
         let jobs = ConnectAtStart {
             jobs: &remote,
@@ -3521,6 +3530,7 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let down = PortError::HostDown {
         host: "lane-host".to_string(),
@@ -4683,6 +4693,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
         host: "lane-host".to_string(),
         policy: live.jobs,
         review: None,
+        send_mid_run: true,
     };
     let git = crate::ports::git::remote::RemoteGit {
         lane_token: no_lane_token(),
@@ -5146,6 +5157,180 @@ fn after_a_restart_a_host_with_a_placed_ticket_is_down_from_the_start_and_alerts
     .unwrap_err();
     let allowed = started + config.service.worker_lease_secs as i64 * 1000 + 60_000;
     assert!(refused.contains(&allowed.to_string()), "{refused}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_host_card_closes_when_a_worker_for_the_host_registers() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-card-closes");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let started = shared.workers.started();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let alert_ms = config.service.host_alert_secs as i64 * 1000;
+    alert_down(&store, &config, &shared, started + alert_ms);
+    let root = store
+        .open_card("host lane-host")
+        .unwrap()
+        .expect("an open host card");
+    let card = store.post(root).unwrap();
+    assert!(
+        card.body
+            .starts_with("Lane-host has been unreachable since "),
+        "{}",
+        card.body
+    );
+    assert!(card.body.contains("1 ticket waits on it."), "{}", card.body);
+    assert!(card.body.contains("Ask switchyard: "), "{}", card.body);
+    assert!(!card.body.contains("yard host forget"), "{}", card.body);
+
+    let (_stream, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while shared.workers.get("lane-host").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker registered"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    alert_down(&store, &config, &shared, started + alert_ms + 1);
+    let topic = store.topic(root).unwrap();
+    assert!(!topic.open, "the card closed");
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        "Lane-host is reachable again"
+    );
+    assert_eq!(store.open_card("host lane-host").unwrap(), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_host_card_stands_after_a_restart_while_no_worker_has_registered() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-card-restart");
+    let shared = Shared::new(1);
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    // A card from before the restart; no ticket is placed on the host now
+    // and no worker has connected, so the host reads as not down.
+    let card = crate::store::cards::host_card(
+        "lane-host",
+        false,
+        crate::types::Timestamp(1),
+        crate::types::Timestamp(2),
+        1,
+        "switchyard",
+    )
+    .keyed("host lane-host");
+    let root = store
+        .write_card(crate::store::PostKind::Alert, "owner", None, None, &card)
+        .unwrap()
+        .id;
+    let started = shared.workers.started();
+    alert_down(&store, &config, &shared, started + 1);
+    assert!(store.topic(root).unwrap().open, "the card stands");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_host_alert_from_before_cards_had_a_detail_stands_and_closes_when_the_worker_registers() {
+    use crate::service::hosts::alert_down;
+    use crate::store::{NewPost, PostKind};
+    let dir = temp_dir("host-card-legacy");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let started = shared.workers.started();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    // The alert the build before cards wrote: no detail, no key line.
+    let old = store
+        .new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: "Host lane-host has had no worker for over 300 s (down since 1 ms since the \
+                   epoch). If it will not return, `yard host forget lane-host` parks its tickets."
+                .to_string(),
+        })
+        .unwrap();
+    assert_eq!(old.detail, None);
+    let alert_ms = config.service.host_alert_secs as i64 * 1000;
+    // Still down at the upgrade: the old alert stands and no second is written.
+    alert_down(&store, &config, &shared, started + alert_ms);
+    assert_eq!(store.open_card("host lane-host").unwrap(), None);
+    assert_eq!(
+        store
+            .open_card_or_legacy(
+                "host lane-host",
+                Some(&crate::store::cards::host_legacy_prefix("lane-host", false))
+            )
+            .unwrap(),
+        Some(old.id)
+    );
+    let alerts = store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(alerts.len(), 1, "no duplicate alert");
+
+    let (_stream, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while shared.workers.get("lane-host").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker registered"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    alert_down(&store, &config, &shared, started + alert_ms + 1);
+    let topic = store.topic(old.id).unwrap();
+    assert!(!topic.open, "the old alert closed");
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        "Lane-host is reachable again"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -6561,6 +6746,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let spec = JobSpec {
         quota: Default::default(),
@@ -6687,6 +6873,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
                     .with_check(&check),
             ),
             review: None,
+            send_mid_run: true,
         }
         .check_command()
         .unwrap()
@@ -6925,6 +7112,7 @@ fn the_review_router_reads_the_check_command_from_its_lane_runner() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -6957,6 +7145,7 @@ fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -6994,6 +7183,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -7080,6 +7270,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
             lane_token: Arc::new(|_| Ok(Some("a-lane-token".to_string()))),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -7287,6 +7478,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
         review: None,
+        send_mid_run: true,
     };
     let spec = JobSpec {
         quota: Default::default(),
@@ -7330,4 +7522,79 @@ fn refuse_harness_reaches_the_runner() {
     config.refuse_harness = vec!["claude".to_string()];
     assert_eq!(config.live().harness.refuse, ["claude"]);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A stand-in supervisor on `socket`: it reads each connection's line, in the
+/// order they were accepted, records it and answers `held`.
+fn listening_for_sends(socket: &Path) -> Arc<Mutex<Vec<String>>> {
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(socket);
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&lines);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            kept.lock().unwrap().push(line.trim().to_string());
+            let _ = writeln!(&stream, "held");
+        }
+    });
+    lines
+}
+
+/// harness.md section 2, "The path": the worker writes a `send` to the job's
+/// socket in the send directory, not to a `ctl` under `state`: where the
+/// runner is another user, `state` is a directory the worker cannot enter.
+#[test]
+fn a_send_goes_to_the_send_directory_and_not_to_state() {
+    let dir = temp_dir("send-dir");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    assert!(!config.state.exists(), "state exists: {:?}", config.state);
+    let key = "t-1-build-1-1";
+    let socket = config.send_dir().join(key);
+    let lines = listening_for_sends(&socket);
+    let worker = Worker::new(config).unwrap();
+    let ticket = worker.sends.ticket(key);
+    assert_eq!(
+        worker.send_to_job(key, "hello", ticket).unwrap(),
+        harness::Sent::Held
+    );
+    assert_eq!(*lines.lock().unwrap(), ["send \"hello\""]);
+    // A job with no supervisor listening has ended.
+    let gone = worker.sends.ticket("t-1-build-1-2");
+    assert_eq!(
+        worker.send_to_job("t-1-build-1-2", "hello", gone).unwrap(),
+        harness::Sent::Ended
+    );
+    let _ = fs::remove_file(&socket);
+}
+
+/// Two messages for one job reach its supervisor in the order they arrived,
+/// though the one that arrived second is the first to run.
+#[test]
+fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
+    let dir = temp_dir("send-order");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-build-1-1";
+    let socket = config.send_dir().join(key);
+    let lines = listening_for_sends(&socket);
+    let worker = Arc::new(Worker::new(config).unwrap());
+    let first = worker.sends.ticket(key);
+    let second = worker.sends.ticket(key);
+    let late = {
+        let worker = Arc::clone(&worker);
+        std::thread::spawn(move || worker.send_to_job(key, "second", second))
+    };
+    let early = {
+        let worker = Arc::clone(&worker);
+        std::thread::spawn(move || worker.send_to_job(key, "first", first))
+    };
+    early.join().unwrap().unwrap();
+    late.join().unwrap().unwrap();
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["send \"first\"", "send \"second\""]
+    );
+    let _ = fs::remove_file(&socket);
 }

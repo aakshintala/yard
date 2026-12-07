@@ -13,15 +13,19 @@ use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
 use crate::store::{
-    Activation, ActivationState, Ended, Exit, Started, Store, StoreError, Subject, TicketKind,
+    Activation, ActivationState, Ended, Exit, Started, Store, StoreError, Subject, SubjectKind,
+    TicketKind,
 };
 use crate::types::{TicketId, Tier};
 
-/// One pass: end what ended, then start what may start. Returns the ids
+/// One pass: queue the self-improvement runs that are due, end what
+/// ended, then start what may start. Returns the ids
 /// started. A row that cannot be ended or started is logged and left for
 /// the next tick; a start that fails before its job could launch ends the
 /// row `failed`, and one that fails after leaves it to be recovered by key.
 pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
+    // Each role's self-improvement run, when one is due (section 4).
+    store.queue_due_improve()?;
     for row in store.running_activations()? {
         if let Err(error) = end_if_over(store, config, jobs, &row) {
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
@@ -170,14 +174,23 @@ fn start(
     let read = |path: &Path| {
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     };
-    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
-    let triage = crate::brief::triage_for(store, config, &row.role, subject)?;
-    let brief = crate::brief::build(
-        store, &row.role, &role, subject, &preamble, &charter, &triage,
-    )
-    .map_err(|error| error.to_string())?;
+    let brief = match subject.kind {
+        // The self-improvement run has its own brief (section 4).
+        SubjectKind::Improve => {
+            let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+            crate::improve::build(store, &row.role, &role, &preamble, &charter)?
+        }
+        _ => {
+            let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+            let triage = crate::brief::triage_for(store, config, &row.role, subject)?;
+            crate::brief::build(
+                store, &row.role, &role, subject, &preamble, &charter, &triage,
+            )
+            .map_err(|error| error.to_string())?
+        }
+    };
     let text = brief.text();
     let name = model.recorded();
     let key = row.job_key();
@@ -358,7 +371,7 @@ mod tests {
                 .unwrap()
                 .into_iter()
                 .filter(|post| post.kind == PostKind::Alert)
-                .map(|post| post.body)
+                .map(|post| format!("{}\n\n{}", post.body, post.detail.unwrap_or_default()))
                 .collect()
         }
 
@@ -734,7 +747,8 @@ mod tests {
 
     #[test]
     fn the_day_turning_releases_held_starts_and_the_owner_is_alerted_once() {
-        let h = harness("max_tokens_per_day = 100\nmax_parallel = 4");
+        // No self-improvement run takes a start when the day turns.
+        let h = harness("max_tokens_per_day = 100\nmax_parallel = 4\nimprove_every_hours = 0");
         h.post("surveyor", ROLE, PostKind::Note, None);
         let [first] = h.tick().try_into().unwrap();
         h.store.stop_activation(first).unwrap();
@@ -758,7 +772,30 @@ mod tests {
         assert!(h.tick().is_empty());
         assert_eq!(h.row(started).end_reason, Some(EndReason::Settled));
         h.jobs.use_tokens(Some(10));
+        // The card stays open while the day lasts, and closes once it turns.
+        let root = |h: &Harness| {
+            let filter = PostFilter {
+                addressee: "owner",
+                after: 0,
+                kind: Some(PostKind::Alert),
+                open_questions: false,
+            };
+            h.store.read_posts(&filter).unwrap()[0].id
+        };
+        let card = root(&h);
+        h.store.close_token_caps().unwrap();
+        assert!(h.store.topic(card).unwrap().open);
         h.clock.advance(DAY);
+        h.store.close_token_caps().unwrap();
+        let topic = h.store.topic(card).unwrap();
+        assert!(!topic.open);
+        assert_eq!(
+            topic.replies.last().unwrap().body,
+            format!(
+                "A new day began: {} may work again",
+                crate::store::cards::cap(ROLE)
+            )
+        );
         let parks: Vec<Activation> = h
             .rows()
             .into_iter()
@@ -767,6 +804,87 @@ mod tests {
         // Queued order, one at a time per ticket.
         assert_eq!(h.tick(), vec![parks[0].id, parks[2].id]);
         assert_eq!(h.tick()[0], parks[1].id);
+    }
+
+    /// Roles ticket R8: when the day turns the role's self-improvement run
+    /// starts on its own brief, and settles only by posting its report.
+    #[test]
+    fn the_improve_run_starts_each_day_and_settles_by_its_report() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.tick();
+        assert!(h.row(first).end_reason.is_some());
+        h.jobs.hold(true);
+        h.clock.advance(DAY);
+        let [run] = h.tick().try_into().unwrap();
+        let row = h.row(run);
+        assert_eq!(row.subject, "improve");
+        let brief = h.jobs.started().last().unwrap().brief.clone();
+        assert!(
+            brief.starts_with("## How a self-improvement run works"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("## The last run's report\n\nNo earlier report."),
+            "{brief}"
+        );
+        assert_eq!(row.brief_bytes, Some(brief.len() as i64));
+        // A clean exit with no report is unsettled, and restarted once.
+        h.jobs.hold(false);
+        let [next] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(run).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.row(next).retry_of, Some(run));
+        // The restart posts its report, and settles.
+        let report = NewPost {
+            sender: ROLE.to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Report,
+            ticket: None,
+            reply_to: None,
+            body: "Wrote nothing.".to_string(),
+        };
+        // Stamped with the activation, as a post its token writes is.
+        let id = h.store.new_post(&report).unwrap().id;
+        crate::store::testing::execute(
+            &h.store,
+            "UPDATE posts SET activation = ?1 WHERE id = ?2",
+            [next, id],
+        );
+        h.tick();
+        assert_eq!(h.row(next).end_reason, Some(EndReason::Settled));
+    }
+
+    /// A run that posts its report and then fails is `failed`, and so is
+    /// not the last run: the next period does not start after it.
+    #[test]
+    fn an_improve_run_that_reports_and_then_fails_ends_failed() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.tick();
+        h.tick();
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.clock.advance(DAY);
+        let [run] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(run).subject, "improve");
+        let report = NewPost {
+            sender: ROLE.to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Report,
+            ticket: None,
+            reply_to: None,
+            body: "Half done.".to_string(),
+        };
+        let id = h.store.new_post(&report).unwrap().id;
+        crate::store::testing::execute(
+            &h.store,
+            "UPDATE posts SET activation = ?1 WHERE id = ?2",
+            [run, id],
+        );
+        h.tick();
+        assert_eq!(h.row(run).end_reason, Some(EndReason::Failed));
+        assert!(h.store.improve_period(ROLE).unwrap().report.is_none());
     }
 
     #[test]

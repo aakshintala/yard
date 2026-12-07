@@ -72,5 +72,6 @@
     }
   ],
   "title": "Renamed panes",
-  "tone": "warn"
+  "tone": "warn",
+  "labels": []
 }

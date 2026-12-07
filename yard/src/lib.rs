@@ -22,6 +22,7 @@ pub mod dispatcher;
 pub mod export;
 pub mod gauges;
 pub mod import;
+pub mod improve;
 pub mod ports;
 pub mod service;
 pub mod store;

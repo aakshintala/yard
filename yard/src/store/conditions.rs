@@ -22,7 +22,8 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{NewPost, PostKind};
+use super::cards::{Card, github_card, queued_card, wait_cleared};
+use super::posts::{NewPost, OWNER, PostKind};
 use super::{Store, StoreError};
 use crate::ports::job_runner::JobKind;
 use crate::types::{TicketId, Tier, Timestamp};
@@ -498,6 +499,19 @@ impl Store {
         after_minutes: u32,
         detail: Option<&str>,
     ) -> Result<bool, StoreError> {
+        self.condition_alert_since(name, after_minutes, detail, None)
+    }
+
+    /// [`Self::condition_alert`], with `since` the time the wait began
+    /// when it began before the condition opened: a queued check's own
+    /// clock. The owner's card gives how long since then.
+    pub fn condition_alert_since(
+        &self,
+        name: &str,
+        after_minutes: u32,
+        detail: Option<&str>,
+        since: Option<Timestamp>,
+    ) -> Result<bool, StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
         let row: Option<(i64, Option<i64>, Option<String>)> = self
@@ -540,8 +554,17 @@ impl Store {
             [&key],
             |row| row.get(0),
         )?;
-        let body = alert_body(name, open, tickets as usize, detail.as_deref());
-        let post = self.condition_post(name, PostKind::Alert, None, &body)?;
+        let began = since.map_or(opened, |since| since.0.min(opened));
+        let post = match self.owner_card(name, &key, began, tickets as usize, detail.as_deref())? {
+            Some(card) => {
+                self.write_card(PostKind::Alert, OWNER, None, None, &card)?
+                    .id
+            }
+            None => {
+                let body = alert_body(name, open, tickets as usize, detail.as_deref());
+                self.condition_post(name, PostKind::Alert, None, &body)?
+            }
+        };
         self.conn.execute(
             "UPDATE conditions SET alert = ?2, detail = ?3 WHERE key = ?1",
             params![key, post, detail],
@@ -678,7 +701,11 @@ impl Store {
         self.conn
             .execute("DELETE FROM conditions WHERE key = ?1", [key])?;
         if let Some(alert) = alert {
-            let body = clearing_note(name, minutes(opened, self.now().0));
+            let open_ms = (self.now().0 - opened).max(0);
+            let body = match condition_roles(name).0 {
+                OWNER => wait_cleared(name, open_ms),
+                _ => clearing_note(name, minutes(opened, self.now().0)),
+            };
             self.condition_post(name, PostKind::Note, Some(alert), &body)?;
         }
         Ok(true)
@@ -766,6 +793,42 @@ impl Store {
         Ok(first)
     }
 
+    /// The card for condition `name`, stored under `key` and open since
+    /// `opened`, when its role is the owner (console-api.md Amendment 14).
+    fn owner_card(
+        &self,
+        name: &str,
+        key: &str,
+        opened: i64,
+        waiting: usize,
+        detail: Option<&str>,
+    ) -> Result<Option<Card>, StoreError> {
+        if condition_roles(name).0 != OWNER {
+            return Ok(None);
+        }
+        let open_ms = (self.now().0 - opened).max(0);
+        let (kind, what) = name.split_once(':').unwrap_or((name, ""));
+        let card = match kind {
+            "github" => github_card(what, open_ms, waiting, detail),
+            "ci-queued" => {
+                let first: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT ticket FROM condition_holders WHERE key = ?1 ORDER BY ticket",
+                        [key],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                match first.map(|id| self.ticket(TicketId(id))).transpose()? {
+                    Some(ticket) => queued_card(&ticket.title, ticket.id, open_ms, waiting, detail),
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(card))
+    }
+
     /// The copy of alert `alert` that `to` was sent with it.
     fn alert_copy(&self, alert: i64, to: &str) -> Result<Option<i64>, StoreError> {
         Ok(self
@@ -824,7 +887,10 @@ mod tests {
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[1].kind, PostKind::Note);
         assert_eq!(posts[1].reply_to, Some(posts[0].id));
-        assert!(posts[1].body.contains("queued CI job"), "{}", posts[1].body);
+        assert_eq!(
+            posts[1].body,
+            "Yard is no longer waiting on the queued CI for r"
+        );
         // A later occurrence is a new condition and alerts again.
         store.condition_hold("ci-queued:r", a).unwrap();
         assert!(

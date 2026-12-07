@@ -176,12 +176,6 @@ fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
     })
 }
 
-/// The headline of the post recording an answer the owner gave in a role's
-/// session: the owner's own words, so not the recording role's.
-pub fn recorded_answer_headline(text: &str) -> String {
-    super::posts::fit_headline(&format!("Recorded as your answer: \"{}\"", text.trim()))
-}
-
 /// The headline of the alert to a role that the owner retracted an answer
 /// it recorded.
 pub const RETRACTED_HEADLINE: &str = "The owner took back an answer you recorded";
@@ -369,24 +363,10 @@ impl Store {
             reference: None,
             url: None,
         };
-        self.new_post_headed(
-            &NewPost {
-                sender: YARDD.to_string(),
-                addressee: Some("owner".to_string()),
-                kind: PostKind::Report,
-                ticket,
-                reply_to: None,
-                body: format!(
-                    "{} recorded by {} as your answer in its session, said at {}: \"{text}\"",
-                    decision.name(),
-                    said.recorded_by,
-                    super::commitments::format_at(said.said_at),
-                ),
-            },
-            &[],
-            &[],
-            Some(&recorded_answer_headline(text)),
-        )?;
+        let mut card =
+            super::cards::recorded_answer_card(said.recorded_by, text, said.said_at, now);
+        card.detail = Some(decision.name());
+        self.write_card(PostKind::Report, super::posts::OWNER, ticket, None, &card)?;
         if let Some(root) = &root {
             let body = format!("{} recorded your answer: \"{text}\"", said.recorded_by);
             self.topic_event(root, None, body)?;
@@ -823,12 +803,12 @@ mod tests {
             (report.sender.as_str(), report.addressee.as_str()),
             (YARDD, "owner")
         );
-        assert!(report.body.contains(&decision.name()));
+        assert_eq!(report.detail.as_deref(), Some(decision.name().as_str()));
         assert!(report.body.contains("\"Yes, install it.\""));
         assert_eq!(report.topic, None);
         assert_eq!(
             report.headline.as_deref(),
-            Some("Recorded as your answer: \"Yes, install it.\"")
+            Some("Surveyor recorded an answer as yours")
         );
     }
 
@@ -1118,7 +1098,7 @@ mod tests {
         assert_eq!(decision.text, "  Yes, install it.\n");
         assert_eq!(store.decisions(id).unwrap()[0].text, decision.text);
         let reports = store.posts_since(Timestamp(0)).unwrap();
-        assert!(reports[0].body.contains("\"  Yes, install it.\n\""));
+        assert!(reports[0].body.contains("\"Yes, install it.\""));
         words.text = " \n";
         assert!(store.record_owner_said(&words).is_err());
     }

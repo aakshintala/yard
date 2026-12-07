@@ -490,9 +490,23 @@ impl Store {
         after: AfterAppend,
     ) -> Result<(), StoreError> {
         match after {
-            AfterAppend::Nothing => {}
+            AfterAppend::Nothing => {
+                // A new head ends the failing-check card of the old one.
+                let head = match row.name.as_str() {
+                    "push.done" | "head.adopted" => row.payload["commit"].as_str(),
+                    _ => None,
+                };
+                if let Some(head) = head {
+                    self.close_red_checks(
+                        row.ticket,
+                        Some(head),
+                        "A new commit was pushed: the failing check was on the one before",
+                    )?;
+                }
+            }
             AfterAppend::Close(text) => {
                 self.close_park(row.ticket, &text)?;
+                self.close_red_checks(row.ticket, None, "The stop on the failing check ended")?;
             }
             AfterAppend::Keep { root, seen } => {
                 let now = &row.payload["seen"];
@@ -509,7 +523,7 @@ impl Store {
                         &root.addressee,
                         PostKind::Reply,
                         Some(root.id),
-                        body,
+                        (PARK_SEEN_HEADLINE, Some(format!("seen: {body}"))),
                         PARK_SEEN_HEADLINE,
                     )?;
                 }
@@ -524,31 +538,41 @@ impl Store {
                     let text = format!("closed: the ticket parked again with {reason}");
                     self.close_topic(old.id, YARDD, Some(&text))?;
                 }
-                let body = self.park_body(row, &reason, count, None)?;
+                if reason != "ci_failed" {
+                    self.close_red_checks(
+                        row.ticket,
+                        None,
+                        "The stop on the failing check ended: the ticket stopped for another reason",
+                    )?;
+                }
+                let detail = self.park_body(row, &reason, count, None)?;
+                let card = self.park_card(row.ticket, &reason, &taker, None, detail)?;
                 self.yardd_post(
                     Some(row.ticket),
                     &taker,
                     PostKind::Park,
                     None,
-                    &body,
-                    park_headline(&reason),
+                    (&card.body(), card.detail),
+                    &card.first,
                 )?;
             }
         }
         Ok(())
     }
 
-    /// Write a post from `yardd` with its template headline: a `park`
-    /// root, or a reply in one.
+    /// Write a post from `yardd` with its headline, its text and its
+    /// detail: a `park` root, or a reply in one.
     fn yardd_post(
         &self,
         ticket: Option<TicketId>,
         to: &str,
         kind: PostKind,
         topic: Option<i64>,
-        body: &str,
+        (body, detail): (&str, Option<String>),
         headline: &str,
     ) -> Result<Post, StoreError> {
+        // `body` and `detail` together keep the post size limit.
+        let detail = detail.map(|detail| super::cards::fit_detail(body, &detail, None));
         let post = self.insert_post(Post {
             id: 0,
             at: self.now(),
@@ -564,12 +588,35 @@ impl Store {
             decision: None,
             headline: Some(super::posts::fit_headline(headline)),
             quiet: false,
+            detail,
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
     }
 
-    /// The body of a park topic: the ticket and its title, the reason, the
+    /// The card of a park topic to `taker` (console-api.md Amendment 14),
+    /// with `detail` under "Show the detail".
+    fn park_card(
+        &self,
+        ticket: TicketId,
+        reason: &str,
+        taker: &str,
+        moved: Option<&super::cards::Moved>,
+        detail: String,
+    ) -> Result<super::cards::Card, StoreError> {
+        let title = self.ticket(ticket)?.title;
+        Ok(super::cards::park_card(
+            &title,
+            ticket,
+            park_headline(reason),
+            taker,
+            moved,
+            self.now(),
+            detail,
+        ))
+    }
+
+    /// The detail of a park topic: the ticket and its title, the reason, the
     /// step, `seen`, the logs, how often it parked with this reason, and
     /// the commands that end it.
     fn park_body(
@@ -703,15 +750,21 @@ impl Store {
             .iter()
             .filter(|event| stop_reason(&event.name, &event.payload).as_deref() == Some(&reason))
             .count();
-        let body = self.park_body(&stop, &reason, count, Some(root.id))?;
-        let body = format!("{body}\nmoved by {by}: {why}");
+        let detail = self.park_body(&stop, &reason, count, Some(root.id))?;
+        let detail = format!("{detail}\nmoved by {by}: {why}");
+        let moved = super::cards::Moved {
+            by: by.to_string(),
+            why: why.to_string(),
+            at: self.now(),
+        };
+        let card = self.park_card(ticket, &reason, to, Some(&moved), detail)?;
         self.yardd_post(
             Some(ticket),
             to,
             PostKind::Park,
             None,
-            &body,
-            park_headline(&reason),
+            (&card.body(), card.detail),
+            &card.first,
         )?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -832,7 +885,7 @@ impl Store {
                 &root.addressee,
                 PostKind::Reply,
                 Some(root.id),
-                &format!("Moved from {from} to {to} by {by}"),
+                (&format!("Moved from {from} to {to} by {by}"), None),
                 PARK_SEEN_HEADLINE,
             )?;
         }
@@ -945,12 +998,157 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::store::NewPost;
+    use crate::store::cards::Card;
     use crate::store::testing::{store, ticket};
+    use crate::store::{NewPost, OWNER};
 
     fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
         let payload = json!({"step": "build", "reason": reason, "seen": seen, "logs": []});
         store.append_event(id, "parked", &payload).unwrap()
+    }
+
+    #[test]
+    fn a_park_moved_to_the_owner_says_who_moved_it_and_why_with_both_controls() {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix the socket path", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        store
+            .move_park(id, OWNER, "flywheel", "only you can merge past it", || {
+                Ok(())
+            })
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        assert_eq!(root.addressee, OWNER);
+        let first = root.body.lines().next().unwrap();
+        assert!(
+            first.starts_with(&format!("Fix the socket path ({id}) is stopped: ")),
+            "{first}"
+        );
+        assert_eq!(root.headline.as_deref(), Some(first));
+        assert!(
+            root.body.contains("Flywheel handed it to you at ")
+                && root.body.contains(": only you can merge past it"),
+            "{}",
+            root.body
+        );
+        for control in crate::store::cards::park_controls() {
+            assert!(root.body.contains(&control), "{}", root.body);
+        }
+        let detail = root.detail.as_deref().unwrap();
+        assert!(
+            detail.contains("ci red") && detail.contains("moved by flywheel"),
+            "{detail}"
+        );
+        assert!(!root.body.contains("ci red"), "seen stays in the detail");
+    }
+
+    #[test]
+    fn a_park_moved_with_a_huge_reason_keeps_the_post_size_limit() {
+        use crate::store::cards::POST_MAX_BYTES;
+
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, "ci_failed", &"s".repeat(POST_MAX_BYTES * 2));
+        store
+            .move_park(
+                id,
+                OWNER,
+                "flywheel",
+                &"r".repeat(POST_MAX_BYTES * 2),
+                || Ok(()),
+            )
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        let detail = root.detail.as_deref().unwrap_or("");
+        assert!(
+            root.body.len() + detail.len() <= POST_MAX_BYTES,
+            "{} + {}",
+            root.body.len(),
+            detail.len()
+        );
+        for control in crate::store::cards::park_controls() {
+            assert!(root.body.contains(&control), "the controls stay whole");
+        }
+    }
+
+    #[test]
+    fn the_failing_check_card_closes_when_the_park_ends_or_the_head_changes() {
+        use crate::store::cards::{FailedCheck, red_check_card, red_check_key};
+
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        let card = |head: &str| {
+            let checks = [FailedCheck {
+                name: "test".into(),
+                url: None,
+            }];
+            let card = red_check_card(
+                "Fix it",
+                id,
+                (4, "https://github.com/o/r/pull/4"),
+                &checks,
+                "flywheel",
+                head,
+            );
+            store
+                .card_once(
+                    PostKind::Alert,
+                    OWNER,
+                    Some(id),
+                    &red_check_key(id, head),
+                    card,
+                )
+                .unwrap()
+                .expect("a new card")
+        };
+        let closed_with = |root: i64| {
+            let topic = store.topic(root).unwrap();
+            assert!(!topic.open);
+            topic.replies.last().unwrap().body.clone()
+        };
+
+        // The park ends: the card closes, saying so.
+        park(&store, id, "ci_failed", "red");
+        let first = card("aaa");
+        assert_eq!(
+            store.open_card(&red_check_key(id, "aaa")).unwrap(),
+            Some(first.id)
+        );
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert_eq!(closed_with(first.id), "The stop on the failing check ended");
+
+        // A new head: the old head's card closes; the new head's would stay.
+        park(&store, id, "ci_failed", "red again");
+        let second = card("bbb");
+        store
+            .append_event(id, "push.done", &json!({"commit": "bbb"}))
+            .unwrap();
+        assert!(
+            store.topic(second.id).unwrap().open,
+            "the card of the pushed head stays"
+        );
+        store
+            .append_event(id, "push.done", &json!({"commit": "ccc"}))
+            .unwrap();
+        assert_eq!(
+            closed_with(second.id),
+            "A new commit was pushed: the failing check was on the one before"
+        );
+        // Written once per head.
+        assert!(
+            store
+                .card_once(
+                    PostKind::Alert,
+                    OWNER,
+                    Some(id),
+                    &red_check_key(id, "bbb"),
+                    Card::default()
+                )
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// The taker of the ticket's open park topic, and that the event's
@@ -1146,7 +1344,8 @@ mod tests {
         park(&store, id, "job_failed", "  ");
         let replies = store.topic(root.id).unwrap().replies;
         assert_eq!(replies.len(), 1);
-        assert!(replies[0].body.contains("seen"), "{}", replies[0].body);
+        let detail = replies[0].detail.as_deref().unwrap_or_default();
+        assert!(detail.starts_with("seen"), "{detail}");
         // Blank again: unchanged, nothing new.
         park(&store, id, "job_failed", "  ");
         assert_eq!(store.topic(root.id).unwrap().replies.len(), 1);
@@ -1170,13 +1369,13 @@ mod tests {
         let replies = store.topic(root.id).unwrap().replies;
         assert_eq!(replies.len(), 1);
         assert_eq!(
-            (replies[0].sender.as_str(), replies[0].body.as_str()),
-            ("yardd", "second")
+            (replies[0].sender.as_str(), replies[0].detail.as_deref()),
+            ("yardd", Some("seen: second"))
         );
         assert_eq!(replies[0].headline.as_deref(), Some(PARK_SEEN_HEADLINE));
         assert_eq!(
             store.post(root.id).unwrap().headline.as_deref(),
-            Some("The build job failed")
+            Some("one (t-1) is stopped: The build job failed")
         );
         // The same `seen` again posts nothing.
         park(&store, id, "job_failed", "second");
@@ -1191,7 +1390,7 @@ mod tests {
         );
         assert_eq!(
             store.open_park(id).unwrap().unwrap().headline.as_deref(),
-            Some("Yard itself failed three times on this")
+            Some("one (t-1) is stopped: Yard itself failed three times on this")
         );
         assert_eq!(taker(&store, id, &row), "switchyard");
         let parks = store.parks().unwrap();
@@ -1227,7 +1426,11 @@ mod tests {
         assert!(closed.replies[0].body.contains("moved to surveyor"));
         let new = store.open_park(id).unwrap().unwrap();
         assert_eq!(new.addressee, "surveyor");
-        assert!(new.body.contains(&format!("moved from topic {}", old.id)));
+        let detail = new.detail.as_deref().unwrap_or_default();
+        assert!(
+            detail.contains(&format!("moved from topic {}", old.id)),
+            "{detail}"
+        );
         assert_eq!(store.parks().unwrap()[0].taker, "surveyor");
 
         // Not a role: refused. Not parked: refused, and nothing written.
@@ -1577,5 +1780,133 @@ mod tests {
         let store = store.with_routing(routing(&["switchyard"], &["switchyard"], &[]));
         store.route_backfilled().unwrap();
         assert_eq!(takers(&store), ["owner", "surveyor"]);
+    }
+
+    #[test]
+    fn a_failing_check_card_with_a_long_detail_keeps_its_key_and_the_size_limit() {
+        use crate::store::cards::{FailedCheck, POST_MAX_BYTES, red_check_card, red_check_key};
+
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, "ci_failed", "red");
+        let checks = [FailedCheck {
+            name: "test".into(),
+            url: None,
+        }];
+        let key = red_check_key(id, "aaa");
+        let seen = "x".repeat(POST_MAX_BYTES * 2);
+        let make = || {
+            red_check_card(
+                "Fix it",
+                id,
+                (4, "https://github.com/o/r/pull/4"),
+                &checks,
+                "flywheel",
+                &seen,
+            )
+        };
+        let post = store
+            .card_once(PostKind::Alert, OWNER, Some(id), &key, make())
+            .unwrap()
+            .expect("a new card");
+        let detail = post.detail.as_deref().unwrap();
+        assert!(
+            detail.ends_with(&format!("\ncard: {key}")),
+            "the key ends it"
+        );
+        assert!(post.body.len() + detail.len() <= POST_MAX_BYTES);
+        assert_eq!(store.open_card(&key).unwrap(), Some(post.id));
+        // Found again: not written twice, and closed when the head changes.
+        assert!(
+            store
+                .card_once(PostKind::Alert, OWNER, Some(id), &key, make())
+                .unwrap()
+                .is_none()
+        );
+        store
+            .append_event(id, "push.done", &json!({"commit": "bbb"}))
+            .unwrap();
+        assert!(!store.topic(post.id).unwrap().open);
+    }
+
+    #[test]
+    fn a_park_with_long_seen_text_keeps_the_post_size_limit() {
+        use crate::store::cards::POST_MAX_BYTES;
+
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, "ci_failed", &"y".repeat(POST_MAX_BYTES * 2));
+        let root = store.open_park(id).unwrap().unwrap();
+        let detail = root.detail.as_deref().unwrap();
+        assert!(
+            root.body.len() + detail.len() <= POST_MAX_BYTES,
+            "{} + {}",
+            root.body.len(),
+            detail.len()
+        );
+    }
+
+    #[test]
+    fn a_card_the_owner_closed_and_reopened_closes_itself_when_its_cause_ends() {
+        let (store, _) = store();
+        let key = "host lane-host";
+        let post = store
+            .card_once(
+                PostKind::Alert,
+                OWNER,
+                None,
+                key,
+                Card {
+                    first: "Lane-host is unreachable".into(),
+                    ..Card::default()
+                },
+            )
+            .unwrap()
+            .expect("a new card");
+        store.close_topic(post.id, OWNER, Some("done")).unwrap();
+        assert_eq!(store.open_card(key).unwrap(), None, "closed by the owner");
+        store.reopen_topic(post.id, OWNER, None).unwrap();
+        assert_eq!(store.open_card(key).unwrap(), Some(post.id), "reopened");
+        let closed = store.close_card(key, None, "It is back").unwrap();
+        assert!(closed.is_some());
+        assert!(!store.topic(post.id).unwrap().open);
+    }
+
+    #[test]
+    fn a_host_alert_from_before_cards_had_a_detail_is_found_and_closed() {
+        use crate::store::cards::host_legacy_prefix;
+
+        let (store, _) = store();
+        let old = store
+            .new_post(&NewPost {
+                sender: "yardd".into(),
+                addressee: Some(OWNER.into()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "Host lane-host has had no worker for over 600 s (down since 5 ms since \
+                       the epoch). If it will not return, `yard host forget lane-host` parks \
+                       its tickets."
+                    .into(),
+            })
+            .unwrap();
+        let key = "host lane-host";
+        assert_eq!(store.open_card(key).unwrap(), None, "only by its words");
+        let legacy = host_legacy_prefix("lane-host", false);
+        assert_eq!(
+            store.open_card_or_legacy(key, Some(&legacy)).unwrap(),
+            Some(old.id)
+        );
+        assert_eq!(
+            store
+                .open_card_or_legacy(key, Some(&host_legacy_prefix("other", false)))
+                .unwrap(),
+            None
+        );
+        store
+            .close_card(key, Some(&legacy), "Lane-host is reachable again")
+            .unwrap()
+            .expect("the old alert closes");
+        assert!(!store.topic(old.id).unwrap().open);
     }
 }

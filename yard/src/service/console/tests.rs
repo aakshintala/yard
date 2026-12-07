@@ -172,6 +172,7 @@ fn world_from(
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        time_zone: None,
         app_ids: Vec::new(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
@@ -193,6 +194,7 @@ fn world_from(
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+            time_zone: None,
             app_ids: Vec::new(),
         });
     }

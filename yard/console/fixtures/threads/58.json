@@ -32,6 +32,8 @@
       "sender": "coordinator",
       "kind": "alert",
       "text": "Fixed by pinning the time zone.",
+      "detail": null,
+      "card": false,
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "tags": [],
       "cc": [],

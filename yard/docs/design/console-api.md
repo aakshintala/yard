@@ -15,7 +15,7 @@ Status: slices 1 to 5 below are served; the rest is a proposal, 2026-12-02. The 
 - Lists come newest first, except where a table says otherwise.
 - Refresh: the app polls every 10 seconds, and every 5 seconds while a topic is open on screen, so a role's reply shows without a reload. It fetches the endpoints behind what is on screen (the current tab, or the open ticket, role, topic or archive) and `needs-you` for the tab badge. It stops while the page is hidden or a confirm sheet is open, and fetches at once when the page shows again or the owner changes tab. It redraws only when a response changed, and never over text the owner is typing: in a topic it redraws the posts and leaves the reply box alone. Rejected: server-sent events or a websocket. They need a second code path in `yardd` for a page one person reads; polling a handful of small reads is cheap.
 - Text entry: every place the owner writes is a plain `<textarea>`, with no key handlers of its own, autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it. A half-written reply is kept in `localStorage` under `yard.draft.<topic id>` (a new note under `yard.draft.note.<role>`) on every `input` event, restored when the topic opens again, and cleared when yardd accepts the write. Rejected: a chat stream. A topic view is a list of posts and one reply box.
-- Source words used below: "tickets", "events", "claims", "jobs", "runs", "slots", "reviews", "decisions" are the store tables of those names. "posts" is the board's table from issue #50 (`id`, `at`, `sender`, `addressee`, `kind`, `ticket`, `reply_to`, `body`). "memory" is state `yardd` holds only in memory (see contracts.md, Service). "not stored yet" means nothing holds it today; the ticket that adds it is in Tickets below.
+- Source words used below: "tickets", "events", "claims", "jobs", "runs", "slots", "reviews", "decisions" are the store tables of those names. "posts" is the board's table from issue #50 (`id`, `at`, `sender`, `addressee`, `kind`, `ticket`, `reply_to`, `body`, and `detail` from Amendment (14)). "memory" is state `yardd` holds only in memory (see contracts.md, Service). "not stored yet" means nothing holds it today; the ticket that adds it is in Tickets below.
 
 ## Layout and keys
 
@@ -117,6 +117,7 @@ Every open ticket plus the tickets closed today. Fixture: `fixtures/tickets.json
 | `tickets[].group` | `flight`, `parked`, `ready`, `done` | The tab's segment | `done`: tickets.state `closed` with `after_merge.done` or `close.requested` today. `parked`: live claim and last record `parked` or `spend.stopped`. `flight`: live claim otherwise. `ready`: `ready_list` |
 | `tickets[].position` | string | Where it is, in a few words | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
 | `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (questions, surveyor); `good`: done |
+| `tickets[].labels` | string array | The ticket's labels; `improve` marks one a self-improvement run filed (roles.md section 4) | tickets.labels |
 
 An open ticket that is blocked and unclaimed is in none of the groups and is left out.
 
@@ -126,7 +127,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `id`, `repo`, `title`, `group`, `position`, `tone` | | As in the list | As in the list |
+| `id`, `repo`, `title`, `group`, `position`, `tone`, `labels` | | As in the list | As in the list |
 | `host` | string or null | Host running it | runs.host of the newest run |
 | `pr` | integer or null | PR number | `open_pr.done`.pr |
 | `pr_url` | string or null | PR link | built from tickets.repo and `pr` |
@@ -630,6 +631,7 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | Closing | The root's author closes a topic; in a topic of two names its recipient may too. The owner may close any topic. A topic the owner started is closed only by the owner or by `idle_close_days`: a role says it is done and the owner closes. An answer to a root question closes the topic, so only one who may close it may give it. `idle_close_days` (`[console]`, default 14) closes an owner-started topic, or an alert from `yardd` to the owner, that has had no post for that many days and holds no unanswered question; an `event` does not count as a post. `yard commitment add --when topic:<id>:closed` is refused for a topic the owner started, and no park waits on one, so nothing a role does waits on a close the owner may never press |
 | Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd`. Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run and for a merge past a red check stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" (`<n>` counts the tickets that waited: held merges and heads waiting with `main_red`) into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Since ticket 15 an alert root is listed as a topic and left out of `alerts[]` |
 | Events | New kind `event`, written only by `yardd` inside a topic: a placement, a member added, a live session attached or detached, an owner answer a role recorded with a topic (`yard answer --owner-said` or `yard decision record --owner-said`: `<role> recorded your answer: "<text>"`), and the owner's retraction of one (`You retracted the answer <role> recorded`). Body is one plain sentence. It makes no one owe and starts nothing |
+| Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card of Amendment (14), kept apart from the body. A park topic's `reason`, `step`, `seen`, `logs` and count are its detail. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before; no migration rewrites them |
 | Editing | No post is edited or deleted, by anyone |
 
 ### Headlines
@@ -644,7 +646,9 @@ Rejected: `yardd` writing each headline with a model. It costs a job per post an
 
 A headline a role or a lane passes that is blank, over 140 bytes or holds a newline is refused. A lane's post is held to the role's rule until identities.md ticket 13 refuses a lane's `post`. `--headline` on a question is refused with an error saying a question's headline is its title, and on the owner's post with one saying the owner's posts carry none. The rule is in the activation preamble, `briefs/activation.md`, with one good and one bad example.
 
-`yardd`'s templates (D-116-1). Plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over 140 bytes is cut at a character boundary to at most 137 bytes with "…" appended.
+`yardd`'s templates (D-116-1). A post `yardd` addresses to `owner`, and a park topic, takes the first line of its card under Amendment (14): a ticket by its title with its id after, the filled-in parts cut longest first to fit, the template's words and the id never cut. The other templates: plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over 140 bytes is cut at a character boundary to at most 137 bytes with "…" appended.
+
+The `park` rows give the reason's headline; a park topic's headline is "<Title> (<id>) is stopped: <the reason's headline>".
 
 | Post | Headline |
 |---|---|
@@ -667,13 +671,13 @@ A headline a role or a lane passes that is blank, over 140 bytes or holds a newl
 | `park`, `pass_failed` | Yard itself failed three times on this |
 | `park`, `workflow_edit` | The change edits a workflow file |
 | `park`, any other reason | Work stopped and needs a decision |
-| A reply in a park topic: what the conductor saw changed | There is news on why this stopped |
+| A reply in a park topic: what the conductor saw changed | There is news on why this stopped; the new `seen` is its detail |
 | `due` | {role} has owed a reply here for {age}, `{age}` as the console prints ages ("2 hours", "3 days") |
-| `alert` | The alert's own first line when it is one line of at most 140 bytes; otherwise "Alert from {role}". An alert `yardd` raises itself uses a fixed sentence per cause, written where it is raised |
+| `alert` | The alert's own first line when it is one line of at most 140 bytes; otherwise "Alert from {role}". An alert `yardd` raises itself uses a fixed sentence per cause, written where it is raised; one to the owner is its card's first line (Amendment 14) |
 | `alert`, main red | Main is red, so merges are held |
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
-| `report` to the owner: a role recorded the owner's answer in session | Recorded as your answer: "{the owner's words}" |
+| `report` to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 | `closed` | The closing text when it is one line of at most 140 bytes; else "{role} closed this", "You closed this" for the owner, and "This thread is closed" for `yardd`
 
@@ -784,6 +788,8 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `question` | object or null | The root's question, as in `GET /api/topics/{id}`; `null` for a note or alert | the root's body |
 | `posts[].id`, `posts[].at`, `posts[].sender`, `posts[].kind`, `posts[].text` | | As in `GET /api/topics/{id}`; `kind` may also be `event`, `alert` or `park` | posts |
 | `posts[].headline` | string or null | The headline; `null` for the owner's posts and posts from before the column | posts.headline |
+| `posts[].detail` | string or null | What `yardd` keeps under "Show the detail" on a card (Amendment 14); `null` when none. The console draws it closed, in the fixed-width face, never as Markdown. Only this read carries it: `topics[].last`, the headline, a quote and search do not | posts.detail |
+| `posts[].card` | boolean | `true` for a post `yardd` wrote by the card rule (Amendment 14), whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
 | `posts[].tags`, `posts[].cc` | string[] | Names tagged and copied by this post | posts.tags, posts.cc |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
@@ -1878,12 +1884,12 @@ The permissions question was one case. `yardd` writes eight other kinds of post 
 |---|---|
 | The first line | What happened, as a sentence a person outside the factory can read. A ticket is named by its title, with its id after; a host and a repo by name. This line is the headline and the row under Needs you. Where it would pass the headline's 140 bytes, the parts filled in from data (a title, a check's name, a repo, a host, what a role was doing) are cut, the longest first, each at a character and ending with "…", until it fits; the template's own words and a ticket's id are never cut, and no template's fixed words with an id pass 100 bytes |
 | What it means | One sentence on what is stopped or at risk: "<n> tickets on it wait", "Yard will not merge it", "Its work waits until tomorrow" |
-| What you can do | Each way out as a control on the card with one line on its effect. A card with no control says "Nothing is needed from you" and who has it. Where that is always so the post is a `report`, which owes nothing, and not an `alert`. A card that names a role carries "Ask <role>", which starts a thread to that role with the card's first line quoted, so a report can be followed up too |
-| The evidence | The facts the first lines rest on, set out: check names, paths, counts. A time is the owner's local time and how long ago; a duration is in minutes, hours or days. Never a count of seconds or milliseconds, never a full commit id (seven characters, linked when the commit is on GitHub) |
+| What you can do | Each way out as a control on the card with one line on its effect: a line that starts "Ask <role>: " is drawn as that button. A card with no control says "Nothing is needed from you" and who has it. Where that is always so the post is a `report`, which owes nothing, and not an `alert`. A card that names a role carries "Ask <role>", which starts a thread to that role with the card's first line quoted, so a report can be followed up too |
+| The evidence | The facts the first lines rest on, set out: check names, paths, counts. A time is the owner's local time (the zone of `[console] time_zone`, by default the host's) and how long ago; a duration is in minutes, hours or days. Never a count of seconds or milliseconds, never a full commit id (seven characters, linked when the commit is on GitHub) |
 | The detail | A park's `seen` text, a command, a job's log names, a working directory and JSON go under "Show the detail", closed. Nothing above it depends on reading it |
 | Commands | A `yard` command is never the owner's way out. Where only a command does it, the card names the role that runs it, and the owner's reply reaches that role (above) |
 | Links | The ticket opens the ticket screen. A pull request and a failed check link to GitHub when they exist there |
-| When it ends | A card whose cause ends closes itself with one line saying so, as a wait's alert does today |
+| When it ends | A card whose cause ends closes itself with one line saying so, as a wait's alert does today. A card the owner closed and then reopened is open again, and closes itself like any other. A host card written before cards had a detail is found by its first words and closes the same way |
 
 The cards, by that rule:
 
@@ -1896,9 +1902,9 @@ The cards, by that rule:
 | A taker has left a park unanswered (parks.md, the stale alert) | "<Role> has not answered <title> (<id>) for <duration>" | "The ticket is stopped until someone takes it." Why it stopped, by the reason's headline. Control: "Hand to a role", with its effect |
 | Main is red (the root a later alert ticket writes; its closing line exists today) | "Main is red on <repo>: <check> failed" | "Merges are held until it is green." The check, linked, and the commit that turned it red. "Nothing is needed from you: <role> has it." It closes itself with "Main is green again; <n> merges were held" |
 | A pull request can merge only past a failing check | "<Title> (<id>) can merge only past a failing check" | The checks by name, linked. "Yard will not merge it. <Role> has the failure. Merging past it is yours alone, on GitHub", with the pull request's link |
-| A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The cap is the setting `max_tokens_per_day`, with a link to it in Settings |
+| A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The evidence names the cap as the link `[max_tokens_per_day](#settings)`, a route of the page (console-cards.md, Markdown in the page); this ticket draws no Settings screen, so until the Settings ticket (Amendment (13)) lands the link goes where the router sends a route it does not know. "Ask <role>" is carried for the capped role |
 | An activation ended badly twice | "<Role> failed twice on <what it was doing> and was not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, which looks at why, with "Ask <role>" |
-| Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." |
+| Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." and "Ask <role>" for the role that recorded it |
 | A ticket ran as main's fix while main was red | Unchanged (order.md gives it) | A report; nothing is needed |
 
 Whether the owner should get the host, GitHub, queued-check, token-cap and failed-activation cards at all, when a role is the one that acts on them, is settled in Amendment 15: a role gets them, and this table is what the owner reads when one is sent on.
@@ -1930,6 +1936,8 @@ Amendment 14 left one thing open: five cards `yardd` sends the owner describe fa
 | An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "switchyard"` |
 
 The post to the role is the post Amendment 14 describes, less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once, and it closes itself as before.
+
+One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names in place of one named in code. Only the role they go to changes: they are not among the five alerts below, so they get no owner card, hand-on or time limit (D-341-2). Rejected: keeping the condition's alert hard-coded to one role, which leaves a role name in code and gives the owner two cards for one fault.
 
 The role can answer it. Today only an alert to the owner is the root of a topic, so a role cannot reply to one sent to it. An alert from `yardd` to a role becomes a root too, with `yardd` and the role its members: the role's reply is its mark that it has the fault, and its notes on the fault stay with the alert. It starts one activation, not two: roles.md section 3 starts a `post` activation for an alert addressed to a role and a `topic` one for a topic opened to it, and this alert is both. This holds for every alert `yardd` sends a role, the condition alerts of parks.md section 1 included, and the clearing line is the `closed` post that ends the topic. Where `yardd` sees the cause end (a wait condition, a host that is down, a token cap, which ends when the day turns), only `yardd` closes the topic while the cause is open: a role's close is refused, saying the fault is still open, so the clearing line always has a topic to close and the owner's time limit keeps running. Every other alert to a role, a failed activation and worker.md's `tools_failed` among them, has no end `yardd` can see: its role closes it, and closing a failed-activation alert ends the owner's time limit. `yardd` also closes a failed-activation alert when an activation next starts on that subject. However a role's alert ends, by `yardd` or by its role, an owner's card made from it is closed with it, with the same line. The idle sweep (`idle_close_days`) leaves both alone while the cause is open: a host still down does not drop out of anyone's queue because nobody wrote on it. The owner may close their own card at any time, as they may any topic: that is the owner saying they have seen enough. It makes no new card, the role's alert stays open with the role, and when the cause ends `yardd` closes only what is still open and writes nothing on the card the owner closed. The `post` trigger owns it, and the topic trigger does not fire for a root that `yardd` wrote as an alert.
 
@@ -1972,3 +1980,66 @@ Done when:
 - [ ] The owner's reply on a handed-on card goes to the role that handed it on (test).
 - [ ] The pull request that builds ticket 50 (not the one that adds this amendment) edits contracts.md to carry the settings, the command, the root rule for an alert to a role and the three ways, in place of its lines that send these alerts to the owner and that make only an owner's alert a root; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
 
+
+## Amendment 2026-12-07 (16): a thread's header and reply; threads between roles
+
+A day of reading threads on a phone found three things. A fourth, the role control in every box, is the composer's, and is a later amendment.
+
+| Seen | Cause |
+|---|---|
+| The title takes a large part of the screen for as long as the thread is open | The header is pinned and holds the whole title, wrapped, and the members under it |
+| Every post carries a Reply control | "Each post has a visible Reply control" |
+| A thread between two roles could not be found, and when found most of each post was hidden | The lists hold only threads the owner is a member of. The "all threads" link went with the three columns. A thread the owner is not a member of shows each post's headline, with the body behind "Show the detail" |
+
+### The thread
+
+| Item | Rule |
+|---|---|
+| The header | One row at every width: Back below 900px, the title on one line and cut with an ellipsis, and the controls it has today (More below 900px). It stays pinned. The whole title, wrapped, and the member names are the first block of the thread's own scroll, above the first post, so they leave the screen as the owner reads down. Pressing the title in the header scrolls to that block |
+| Replying to one post | A post carries no visible Reply control below 900px. A long press on a post opens a sheet with Reply and Copy text. Reply selects the post as today: the box shows it quoted and the reply carries `reply_to`. From 900px the Reply control shows on the post when it is hovered or focused. At every width a post can take focus, and when it has focus the menu key, or Shift+F10, opens the same two actions, so a keyboard reaches them below 900px as above it |
+| A role's post in any open thread | Its body in full, with "Show more" past 2,000 bytes, the owner a member or not. The headline is what a list shows. A card from `yardd` keeps its own "Show the detail" (Amendment 14, "The detail"): that fold holds a command and log names, not the message. This replaces "In a thread the owner is not a member of, a role's post stays headline first" |
+
+Rejected: a header that shrinks as the thread scrolls. One fixed row does the same with no movement and nothing to time. Rejected: a swipe on a post for Reply, which a wide table or a code line inside a post already uses to scroll.
+
+### Threads between roles
+
+| Item | Rule |
+|---|---|
+| Which | A thread the owner is not a member of that holds at least one post written by a role, other than an `event`. A park or an alert from `yardd` that no role has written in is not one |
+| The read | `GET /api/topics?between=roles`: those threads, with the fields the other lists carry. With no `state` it gives open and done threads together, unlike the other lists, whose default is `open`; `state=open` or `state=closed` narrows it. The order is by the id of each thread's latest post that is not an `event`, highest first; post ids only grow, so no two threads tie. A page is 50 threads. `before=<post id>` gives the threads whose latest post has a lower id, and the answer carries `next_before`, the latest post's id of its last thread, or null at the end. A thread that gets a post between two pages moves to the top: it is not given twice, and if it had not been reached yet it is seen when the list is next read from the top, which the screen does on each refresh. It combines with `state`. It takes no search text: search (Amendment 11) finds these threads as it finds any other, the owner a member or not |
+| Where | "Between roles" is a row at the foot of Channels, above "Hidden channels". It opens a list drawn as a channel is, loading the next page when its end is reached: one entry per thread, the roles in it, its title and its latest post's headline |
+| Counts | It adds to no count, shows no unread mark and sends no notification. A thread in it never appears in Needs you |
+| Opening one | It opens as any thread, with every post in full. The owner's reply makes the owner a member, as today: the thread leaves this list and joins the owner's own |
+| A thread of a piece of work | Is in this list like any other. Its channel is unchanged: a stream's channel lists every thread, the owner a member or not, and any other channel lists the owner's threads only, as `GET /api/topics` gives today. The entry here names its piece of work |
+| A role that wants the owner to see a thread | Names the owner as a copy, `--cc owner`, which makes the owner a member. This list is for what a role did not think to copy |
+
+Rejected: listing these threads in the owner's own lists. They are the roles' working talk, several an hour, and would bury the threads that ask for the owner. Rejected: bringing back "all threads", which mixed the owner's threads with these.
+
+### Changes to this document
+
+- "Screen", "Each post has a visible Reply control": replaced by "Replying to one post" above.
+- Amendment (2) of 2026-12-05, "A post to the owner": its last sentence is replaced by "A role's post in any open thread".
+- Amendment (4) of 2026-12-05, "Thread header": the header is one row at every width.
+
+### Tickets
+
+### 51. The thread: a one-row header, Reply in a post's menu, every post in full
+
+Depends on: nothing.
+
+Done when:
+- [ ] The pinned header is one row at 390px and at 1280px, with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and pressing the header's title scrolls to it (tests at both widths with a title of 120 bytes).
+- [ ] Below 900px a post has no visible Reply control and a long press opens a sheet with Reply and Copy text; from 900px Reply shows on hover and focus; at 390px and at 1280px a focused post opens both actions by the menu key and by Shift+F10 (tests, the keyboard path at both widths). A reply made this way carries `reply_to` and shows the quoted post.
+- [ ] A role's post is drawn in full in a thread the owner is not a member of, with "Show more" past 2,000 bytes (test); a role's post has no "Show the detail" fold in an open thread, and a card from `yardd` keeps the one Amendment 14 gives it (test for both).
+- [ ] `console/check.sh` and the fixtures are updated.
+
+### 52. Threads between roles: the read and the list
+
+Depends on: ticket 41 (search), and ticket 51 for the thread it opens.
+
+Done when:
+- [ ] `GET /api/topics?between=roles` returns the threads the owner is not a member of that hold a post by a role, open and done, ordered by latest post, and leaves out a park or alert no role wrote in (tests for each case; a request with no `state` returns an open and a done thread, and `state=open` and `state=closed` each return one). `before` and `next_before` page it as the amendment gives: 120 threads read in three pages with none given twice, and a thread that gets a post between two pages is not repeated (tests).
+- [ ] "Between roles" is a row at the foot of Channels and opens the list; a thread in it adds to no count, has no unread mark and sends no notification (tests). Reaching the end of the list loads the next page with `next_before`, until it is null (test with 120 threads, each listed once).
+- [ ] The owner's reply in one makes the owner a member: the thread leaves the list and is in the owner's own (test).
+- [ ] Search (Amendment 11) returns a thread between roles for a word in its title or in a post (test).
+- [ ] The fixtures hold two such threads, one done; contracts.md carries the query.

@@ -343,6 +343,14 @@ pub struct Role {
     /// is detached (section 8).
     #[serde(default = "default_attach_stale_secs")]
     pub attach_stale_secs: u64,
+    /// The self-improvement run's period, in hours (section 4): a run is
+    /// due at each hour since the epoch this divides. `0` turns it off.
+    #[serde(default = "default_improve_every_hours")]
+    pub improve_every_hours: u64,
+    /// Hard cap on a self-improvement run's brief: its input budgets must
+    /// sum within it.
+    #[serde(default = "default_improve_brief_max_bytes")]
+    pub improve_brief_max_bytes: usize,
 }
 
 /// Any value: the key is there.
@@ -364,6 +372,14 @@ fn default_activation_max_minutes() -> u64 {
 
 fn default_attach_stale_secs() -> u64 {
     crate::store::ATTACH_STALE_SECS
+}
+
+fn default_improve_every_hours() -> u64 {
+    24
+}
+
+fn default_improve_brief_max_bytes() -> usize {
+    147_456
 }
 
 impl Default for Role {
@@ -390,6 +406,8 @@ impl Default for Role {
             max_parallel: default_max_parallel(),
             activation_max_minutes: default_activation_max_minutes(),
             attach_stale_secs: default_attach_stale_secs(),
+            improve_every_hours: default_improve_every_hours(),
+            improve_brief_max_bytes: default_improve_brief_max_bytes(),
         }
     }
 }
@@ -486,6 +504,15 @@ impl Role {
         ]
     }
 
+    /// Each input budget of a self-improvement run's brief, by name, in
+    /// brief order (section 4).
+    pub fn improve_budgets(&self) -> Vec<(&'static str, usize)> {
+        crate::improve::INPUTS
+            .iter()
+            .map(|input| (input.name, input.budget.unwrap_or(self.charter_max_bytes)))
+            .collect()
+    }
+
     /// Why the role's budgets or charter do not hold, if they do not.
     fn check(&self, name: &str) -> Result<(), String> {
         if self.effort_set {
@@ -522,6 +549,20 @@ impl Role {
                 "[roles.{name}]: the brief's part budgets ({listed}) sum to {sum}, \
                  more than brief_max_bytes {}",
                 self.brief_max_bytes
+            ));
+        }
+        let improve = self.improve_budgets();
+        let sum: u128 = improve.iter().map(|(_, bytes)| *bytes as u128).sum();
+        if sum > self.improve_brief_max_bytes as u128 {
+            let listed = improve
+                .iter()
+                .map(|(budget, bytes)| format!("{budget} {bytes}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "[roles.{name}]: the improve brief's input budgets ({listed}) sum to {sum}, \
+                 more than improve_brief_max_bytes {}",
+                self.improve_brief_max_bytes
             ));
         }
         for written in &self.wake_on {
@@ -722,6 +763,12 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// The time zone, an IANA name such as `Europe/Berlin`, that the times
+    /// on a card from `yardd` are written in (console-api.md Amendment 14).
+    /// Absent, the time zone of the host `yardd` runs on. `yardd` refuses to
+    /// start on a name the system's zone database does not hold.
+    #[serde(default)]
+    pub time_zone: Option<String>,
     /// The app identifiers `GET /.well-known/apple-app-site-association`
     /// lists under `webcredentials`, so a device lets the Yard app use the
     /// console's passkey (app.md, Sign-in). Empty, that path is 404.
@@ -1517,9 +1564,21 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Optional: whether a running job on this host is given messages
+    /// (`docs/design/harness.md` section 2, "The path"). False answers each
+    /// `ended`, so a decision or a note reaches the next brief instead.
+    /// Default true.
+    #[serde(default = "yes")]
+    pub send_mid_run: bool,
 }
 
 impl Host {
+    /// `host`'s `send_mid_run`; true for a host the config does not list,
+    /// such as the review worker's.
+    pub fn sends_mid_run(config: &Config, host: &str) -> bool {
+        config.hosts.get(host).is_none_or(|h| h.send_mid_run)
+    }
+
     /// The guards yardd keeps for this host when it runs in process.
     pub fn guards(&self) -> crate::gauges::Guards {
         crate::gauges::Guards {
@@ -2094,6 +2153,7 @@ impl Config {
                         max_parallel: role.max_parallel,
                         max_minutes: role.activation_max_minutes,
                         max_tokens_per_day: role.max_tokens_per_day,
+                        improve_every_hours: role.improve_every_hours,
                     };
                     (name.to_string(), activating)
                 })
@@ -2722,6 +2782,7 @@ mod tests {
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                send_mid_run: true,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -3516,6 +3577,19 @@ mod tests {
         );
         let raised = table("subject_max_bytes = 29000\nbrief_max_bytes = 82000\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
+        // The improve brief's input budgets, the charter's among them,
+        // hold to improve_brief_max_bytes (roles.md section 4).
+        let low = table("improve_brief_max_bytes = 129999\n");
+        let error = Config::parse(&low, dir.path()).unwrap_err().to_string();
+        assert!(error.contains("owner 16000"), "{error}");
+        assert!(error.contains("charter 12000"), "{error}");
+        assert!(
+            error.contains("sum to 130000, more than improve_brief_max_bytes 129999"),
+            "{error}"
+        );
+        let exact = table("improve_brief_max_bytes = 130000\nimprove_every_hours = 0\n");
+        let parsed = Config::parse(&exact, dir.path()).unwrap();
+        assert_eq!(parsed.role("coordinator").improve_every_hours, 0);
         // Two budgets at the largest integer a config holds refuse, naming
         // the budgets and the sum, rather than overflow the sum.
         let huge = i64::MAX;
@@ -3872,6 +3946,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn the_owners_time_zone_is_a_name_or_absent() {
+        let text = testing::text("yard.db");
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        let zone = |line: &str| {
+            Config::parse(&console(line), Path::new(""))
+                .unwrap()
+                .console
+                .unwrap()
+                .time_zone
+        };
+        assert_eq!(zone(""), None);
+        assert_eq!(
+            zone("time_zone = \"Europe/Berlin\"\n").as_deref(),
+            Some("Europe/Berlin")
+        );
     }
 
     #[test]
