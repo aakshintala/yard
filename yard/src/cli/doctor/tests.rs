@@ -71,6 +71,11 @@ fn install(dir: &Path) -> PathBuf {
             "check_env = []",
             &format!("check_env = []\npath = {path:?}"),
             1,
+        )
+        .replacen(
+            "# [console]\n# listen = \"127.0.0.1:7878\"\n",
+            "[console]\nlisten = \"127.0.0.1:7878\"\n",
+            1,
         );
     let config = dir.join("yard.toml");
     fs::write(&config, text).unwrap();
@@ -103,6 +108,7 @@ fn a_complete_install_passes_every_check() {
         "example/widgets check_tests: cd",
         "example/widgets check_tests: true",
         "[console] signed_writes = false",
+        "network API address for jobs in process",
     ] {
         assert!(names.contains(&name), "{name} not checked: {names:?}");
     }
@@ -486,5 +492,70 @@ fn each_harness_is_listed_with_its_program_and_version() {
         problems(&all_checks(&config)),
         ["[harness.claude] claude via builtin"]
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A config whose jobs run in process needs an address for its network
+/// API, which those jobs reach `yardd` at: with neither `[client] url` nor
+/// `[console] listen`, the doctor fails naming both. With every host on a
+/// worker, the check does not apply and passes.
+#[test]
+fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
+    let dir = temp_dir("no-api");
+    let path = install(&dir);
+    let name = "network API address for jobs in process";
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\n[console]\nlisten = "), "{text}");
+    let check = |config: &Config| {
+        all_checks(config)
+            .into_iter()
+            .find(|check| check.name == name)
+            .unwrap()
+    };
+
+    let listen = check(&Config::load(&path).unwrap());
+    assert_eq!(listen.problem, None);
+    assert_eq!(listen.note.as_deref(), Some("http://127.0.0.1:7878"));
+
+    let client = text.replacen(
+        "# url = \"https://box.example.ts.net\"",
+        "url = \"https://box.example.ts.net\"",
+        1,
+    );
+    fs::write(&path, &client).unwrap();
+    let url = check(&Config::load(&path).unwrap());
+    assert_eq!(url.note.as_deref(), Some("https://box.example.ts.net"));
+
+    let none = text.replacen("[console]\nlisten = \"127.0.0.1:7878\"\n", "", 1);
+    fs::write(&path, &none).unwrap();
+    let config = Config::load(&path).unwrap();
+    let missing = check(&config);
+    let problem = missing.problem.unwrap();
+    assert!(problem.contains("[client] url"), "{problem}");
+    assert!(problem.contains("[console] listen"), "{problem}");
+    assert_eq!(problems(&all_checks(&config)), [name]);
+    assert_eq!(
+        cli(["doctor".into(), "--config".into(), path.clone().into()]),
+        1
+    );
+
+    // Every host on a worker: no job runs in process.
+    let remote = none
+        .replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"worker.token\"\n",
+            1,
+        )
+        .replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    fs::write(&path, &remote).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert!(!config.runs_in_process());
+    let skipped = check(&config);
+    assert_eq!(skipped.problem, None);
+    assert!(skipped.note.unwrap().starts_with("not applicable"));
     let _ = fs::remove_dir_all(&dir);
 }

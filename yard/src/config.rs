@@ -2003,6 +2003,10 @@ pub enum ConfigError {
 /// it is held to a plain charset.
 const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
 
+/// Why a job `yardd` starts as its own child has no network API to reach.
+pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
+     on its own host reaches it at as its lane: set [client] url or [console] listen";
+
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
@@ -2020,6 +2024,29 @@ impl Config {
         self.hosts
             .get(host)
             .is_some_and(|host| host.worker_token.is_some())
+    }
+
+    /// Whether `yardd` starts some job as its own child: the service host,
+    /// or another host, has no `worker_token`.
+    pub fn runs_in_process(&self) -> bool {
+        std::iter::once(&self.service.host)
+            .chain(self.hosts.keys())
+            .any(|host| !self.remote(host))
+    }
+
+    /// The address a job `yardd` starts as its own child reaches its
+    /// network API at, as `YARD_URL`: `[client] url` when set, else
+    /// `http://` and `[console] listen`. With neither, why there is none:
+    /// such a job may not start, since its `yard` would otherwise reach the
+    /// socket as `yardd`'s own user, which is admin.
+    pub fn job_api_url(&self) -> Result<String, String> {
+        if let Some(url) = &self.client.url {
+            return Ok(url.clone());
+        }
+        match &self.console {
+            Some(console) => Ok(format!("http://{}", console.listen)),
+            None => Err(NO_JOB_API_URL.to_string()),
+        }
     }
 
     /// Why review trust (identities.md ticket 6) cannot hold under this
