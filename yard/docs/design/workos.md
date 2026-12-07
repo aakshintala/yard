@@ -133,7 +133,7 @@ What the Work OS needs that the coordination layer does not give today. Each nam
 | 4 | A role wakes on a date stored in a piece of work ("30 days before its due date"), and the wake moves when the date does | A role's commitment wakes it at a time (`at:`, `in:`) or every few hours or days (`every:`) (roles.md, section 2). Nothing ties a wake to a date held in a piece of work, so a changed due date leaves the old wake | Coordination |
 | 5 | More than one deployment on one machine | One state directory and one socket per config; untested twice on one host. Eval E5 runs a second `yardd`, the nearest test | Fiber's side is met: each deployment sets its own Fiber home. A Unix socket path on macOS is limited to 103 bytes, so each home's path is kept short. Coordination's side is open |
 | 6 | A card whose answer is an edited text ("Send, with my edits") | Cards carry choices and free text; an edit of a draft that then goes out is not a card kind | A Fiber gap too: its reply to an ask carries a decision, feedback and whether to remember it, and no edited arguments. Fiber needs a reply that carries them, so its log holds what was sent. Coordination adds the card kind |
-| 7 | Memory of people: who someone is, what they asked before, what was promised them | The journal holds a role's commitments; nothing is keyed by a person outside the team | Partly met: Fiber gives each deployment its own memory store. Keying it by person is the app's or coordination's |
+| 7 | Memory of people: who someone is, what they asked before, what was promised them | The journal holds a role's commitments; nothing is keyed by a person outside the team | Partly met: Fiber gives each deployment its own memory store. Keying it by person is coordination's: a person is a record any app may name, as a piece of work is, and each app adds its own notes to it |
 | 8 | More than one person: two people each with an identity, a passkey, their own lists and notifications, and a card that one, either or both must answer | One owner. identities.md has one owner identity; the console and the app are that owner's; a card is answered by the owner | Coordination |
 | 9 | Privacy between people: a thread, a piece of work and a role's memory of it seen by one person only, and a role that never carries what it read there into the other's threads | Every thread is the owner's to read; nothing hides a thread from a person, since there is only one | Coordination for threads and work; Fiber for a session that must not mix two people's private context (one session per person, or memory scoped by person) |
 | 10 | Acting for whom: a send or an approval made on one person's behalf, with that person's account and recorded as theirs | Every outward act is the factory's own (its GitHub App); the owner's answers are recorded as the owner's | Coordination records it; the connector picks the account |
@@ -142,10 +142,22 @@ Gaps 1, 2 and 4 are the coordination layer's line with apps. Gap 3 is mostly Fib
 
 ## 8. What this says about the line
 
-The four parts of section 3 were enough to describe the Work OS. Nothing in it needed a change to how threads, cards, roles, decisions or sessions work. What it needed was hooks: for events in (gap 1), for the app's own kinds of work (gap 2), and for the app's own permission rules (gap 3, held in Fiber). The line between coordination and the factory is in the right place. The work is to make those hooks, then to write the factory itself in the four parts, which proves the line by moving the ticket pipeline from coordination's core into an app.
+The four parts of section 3 were enough to describe the one-person Work OS. Nothing in it needed a change to how threads, cards, roles, decisions or sessions work. The shared case does need changes there: a thread and a session seen by one person only, and a card that one, either or both people must answer (gaps 8 and 9). What it needed was hooks: for events in (gap 1), for the app's own kinds of work (gap 2), and for the app's own permission rules (gap 3, held in Fiber). The line between coordination and the factory is in the right place. The work is to make those hooks, to widen threads, cards and sessions from one person to several, then to write the factory itself in the four parts, which proves the line by moving the ticket pipeline from coordination's core into an app.
 
 Rejected: treating the Work OS as a second factory with different ticket kinds. A request is not a ticket with a different label: it has no build step, its check is outside any repo, and its actions go to people.
 
 ## Tickets
 
-None from this document. Coordination is proven in yard first and built again in Fiber later, to Fiber's standards, once it has shown what it must be. So the coordination gaps (1, 2, 4, and 8 to 10) are yard's to design, each as its own design document with its tickets; gap 3's argument-scoped grants and gap 6's reply with edited arguments are Fiber tickets, and gap 6's card kind is coordination's. The shared assistant of section 6a is the second app that proves the layer, and gaps 8 to 10, which it alone needs, are designed first.
+None from this document. Coordination is proven in yard first and built again in Fiber later, to Fiber's standards, once it has shown what it must be. Each piece below is its own design document with its tickets.
+
+| Order | Design document | Gaps | Where |
+|---|---|---|---|
+| 1 | More than one person: identities, private threads and sessions, cards for one, either or both, acting on whose behalf | 8, 9, 10 | yard |
+| 2 | Pieces of work of an app's kinds, with states, checks and date wakes | 2, 4 | yard |
+| 3 | Events in: an app's connectors post to keyed threads | 1 | yard |
+| 4 | People as records, with each app's notes | 7 | yard |
+| 5 | A card that sends an edited draft | 6 (the card) | yard |
+| 6 | Two deployments on one host: state directory, socket and port per config, tested | 5 (coordination's half) | yard |
+| - | Grants scoped by a tool's arguments; a reply to an ask with edited arguments | 3, 6 (the reply) | Fiber tickets, not designs here |
+
+The shared assistant of section 6a is the second app that proves the layer, so the document it alone needs comes first.
