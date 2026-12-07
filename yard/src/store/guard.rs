@@ -77,6 +77,7 @@ impl Store {
                  UNION ALL
                  SELECT 'D-' || ticket_id || '-' || n, decided_by, at, text FROM decisions
                  WHERE ticket_id = ?1 AND decided_by = ?2 AND at > ?3 AND activation IS NOT ?4
+                   AND retracted_at IS NULL AND (kind != 'team' OR ratified_by IS NOT NULL)
                  ORDER BY 3, 1",
             )?;
             let found = statement

@@ -25,7 +25,8 @@ pub struct EarlierActivation {
 impl Store {
     /// The ended activations of `role` on `subject` (`<kind>:<id>`) or, when
     /// `ticket` is given, on `ticket` whatever their subject (the session
-    /// `Store::session_before` follows), newest first; with no subject, the
+    /// `Store::session_before` follows), newest first; a topic and its root
+    /// post being one subject, as `Store::session_before` has it; with no subject, the
     /// role's newest. The newest carries its final text, read
     /// from its log (the brief shows only that one's); the others, and one
     /// whose log cannot be read, carry none.
@@ -48,7 +49,10 @@ impl Store {
              FROM activations
              WHERE role = ?1 AND state = 'ended'
                AND (?2 IS NULL
-                    OR (subject_kind = ?2 AND subject_id IS ?3)
+                    OR (subject_id IS ?3
+                        AND (subject_kind = ?2
+                             OR (subject_kind IN ('post', 'topic')
+                                 AND ?2 IN ('post', 'topic'))))
                     OR (?4 AND ticket = ?5))
              ORDER BY ended_at DESC, id DESC",
         )?;

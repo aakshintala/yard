@@ -11198,6 +11198,33 @@ esac
     }
 
     #[test]
+    fn an_unratified_team_decision_does_not_refuse_an_answer_the_read_would_not_show() {
+        let mut world = parked_on_questions("guard-unratified");
+        world.activate_flywheel();
+        let answering = world.activation();
+        world.clock.advance(std::time::Duration::from_secs(1));
+        // A proposal no second role has ratified: `read --decisions` hides it.
+        world
+            .store
+            .record_decision(
+                TicketId(1),
+                crate::store::DecisionKind::Team,
+                "Cut it.",
+                None,
+                Some("flywheel"),
+                None,
+            )
+            .unwrap();
+        world
+            .yard_in(
+                answering,
+                "flywheel",
+                &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+            )
+            .unwrap();
+    }
+
+    #[test]
     fn a_settle_is_guarded_by_another_activations_decision_and_not_by_its_own() {
         let (mut world, open) = parked_on_round_limit("guard-settle", &["off by one"]);
         world.activate_flywheel();
@@ -11306,7 +11333,7 @@ esac
             .unwrap();
         let [line] = read.text.lines().collect::<Vec<_>>().try_into().unwrap();
         assert!(
-            line.starts_with("new: ") && line.contains("Their rule."),
+            line.starts_with("new: in example/widgets: ") && line.contains("Their rule."),
             "{line}"
         );
         decide_in_repo(&world, Some(id), "flywheel", "example/widgets", "Mine.").unwrap();

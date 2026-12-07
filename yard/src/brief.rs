@@ -265,18 +265,26 @@ pub fn build(
 pub struct Resuming {
     pub id: i64,
     pub end_reason: String,
+    pub started_at: Timestamp,
     pub ended_at: Timestamp,
+    /// The stable part's hash as that activation's brief had it, if recorded.
+    pub stable_hash: Option<String>,
 }
 
 /// The prompt a resumed session gets in place of `brief` (roles.md section
 /// 3, "Resume"): how long ago it last ran and the line to read again what it
 /// read before; what is new on its subject (a topic's posts since the
-/// session's last activation ended, else the subject part, the park
-/// included); then the brief's decisions, the factory now and the ask. No
+/// session's last activation ended, and the posts to the role that arrived
+/// while it ran and that it never picked up; else the subject part, the
+/// park included); then the lessons matching the subject, the brief's
+/// decisions, the factory now and the ask. The fixed part comes first, whole
+/// and marked as replacing the earlier one, when it changed since that
+/// activation's brief. No
 /// cap on the session's own context applies: only this prompt is budgeted,
 /// part by part as the brief is.
 pub fn resume_prompt(
     store: &Store,
+    name: &str,
     role: &Role,
     brief: &Brief,
     subject: Subject,
@@ -299,12 +307,26 @@ pub fn resume_prompt(
         last.end_reason,
         when(last.ended_at)
     );
+    if last.stable_hash.is_some() && last.stable_hash.as_deref() != Some(&brief.stable_hash()) {
+        text += "The fixed part of your brief changed. It replaces the earlier one:\n\n";
+        text += &brief.text()[..brief.stable_bytes];
+    }
     let new_posts = match (subject.kind, subject.id) {
         (SubjectKind::Topic, Some(id)) => {
             let topic = store.topic(id)?;
+            // A post that arrived while the session ran reached it only if it
+            // picked the post up, so one it did not is new as well.
+            let picked = store.pickups_in(topic.root.id)?;
+            let unseen = |post: &Post| {
+                post.at >= last.started_at
+                    && post.sender != name
+                    && !picked
+                        .get(&post.id)
+                        .is_some_and(|by| by.iter().any(|pickup| pickup.role == name))
+            };
             let entries: Vec<String> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
-                .filter(|post| post.at >= last.ended_at)
+                .filter(|post| post.at >= last.ended_at || unseen(post))
                 .map(|post| post_entry(post, Some(last.ended_at)))
                 .collect();
             (!entries.is_empty()).then(|| {
@@ -320,8 +342,13 @@ pub fn resume_prompt(
         Some(posts) => text += &posts,
         None => text += part("Subject"),
     }
-    for name in ["Decisions", "The factory now", "The ask"] {
-        text += part(name);
+    for part_name in [
+        "Lessons for this subject",
+        "Decisions",
+        "The factory now",
+        "The ask",
+    ] {
+        text += part(part_name);
     }
     Ok(text)
 }
@@ -1250,12 +1277,21 @@ pub fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, Sto
 }
 
 /// The `repo` decisions recorded since an activation last read decisions,
-/// in any repo, each marked new: what every form of `yard read
-/// --decisions` prints first for an activation (roles.md section 5).
+/// in any repo, each marked new and naming its repo: what every form of
+/// `yard read --decisions` prints first for an activation (roles.md
+/// section 5).
 pub fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String> {
     decisions
         .iter()
-        .map(|decision| format!("new: {}", repo_entry(decision)))
+        .map(|decision| {
+            let repo = decision
+                .post
+                .decision
+                .as_ref()
+                .and_then(|reach| reach.repo.as_deref())
+                .unwrap_or("?");
+            format!("new: in {repo}: {}", repo_entry(decision))
+        })
         .collect()
 }
 

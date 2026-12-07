@@ -985,11 +985,12 @@ impl Store {
     /// The ended activation of `row`'s session that `row` follows (section
     /// 10, "Sessions"): the role's newest on the same ticket when the
     /// subject has one, else on the same subject, a topic and its root post
-    /// being one. None for an `improve` run and a `wake_on` match with no
-    /// ticket, each its own session.
+    /// being one. None for an `improve` run and a firing of a commitment or
+    /// `wake_on` match with no ticket, each its own session.
     pub fn session_before(&self, row: &Activation) -> Result<Option<Activation>, StoreError> {
         let subject = row.subject()?;
-        if subject.kind == SubjectKind::Improve || (row.ticket.is_none() && subject.wake.is_some())
+        if subject.kind == SubjectKind::Improve
+            || (row.ticket.is_none() && subject.kind == SubjectKind::Due)
         {
             return Ok(None);
         }

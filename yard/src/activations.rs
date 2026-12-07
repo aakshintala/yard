@@ -290,10 +290,13 @@ fn start(
             let last = crate::brief::Resuming {
                 id: before.id,
                 end_reason: crate::cli::word(&before.end_reason).unwrap_or_default(),
+                started_at: before.started_at.unwrap_or(before.queued_at),
                 ended_at: before.ended_at.unwrap_or(before.queued_at),
+                stable_hash: before.stable_hash.clone(),
             };
-            let prompt = crate::brief::resume_prompt(store, &role, &brief, subject, &last)
-                .map_err(|error| error.to_string())?;
+            let prompt =
+                crate::brief::resume_prompt(store, &row.role, &role, &brief, subject, &last)
+                    .map_err(|error| error.to_string())?;
             match jobs.resume(&key, &from, &spec, &prompt) {
                 Ok(handle) => Some((handle, prompt)),
                 Err(error) => {
@@ -1244,6 +1247,114 @@ mod tests {
         assert!(brief.contains(&text), "{brief}");
         let row = h.row(next);
         assert_eq!((row.resumes, row.resumed), (Some(first), false));
+    }
+
+    #[test]
+    fn a_ticketless_every_fire_is_its_own_session_and_resumes_nothing() {
+        let h = harness("");
+        h.jobs.resumable();
+        h.store
+            .add_repeating_commitment(ROLE, "every:1h", "look at the queue", 30, Some(1))
+            .unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            h.clock.advance(Duration::from_secs(3_600));
+            h.store.fire_due().unwrap();
+            let [id] = h.tick().try_into().unwrap();
+            h.tick();
+            assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+            ids.push(id);
+        }
+        assert!(h.jobs.resumed().is_empty());
+        let second = h.row(ids[1]);
+        assert_eq!((second.resumes, second.resumed), (None, false));
+    }
+
+    #[test]
+    fn a_reply_to_an_owners_note_that_cannot_resume_starts_fresh_with_the_notes_final_text() {
+        let h = harness("");
+        h.jobs.hold(true);
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            "asked the owner which repo",
+        );
+        let root = h.post("owner", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(first).subject, format!("post:{root}"));
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Settled));
+        h.clock.advance(Duration::from_secs(60));
+        h.post("owner", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        let [next] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(next).subject, format!("topic:{root}"));
+        assert!(h.jobs.resumed().is_empty());
+        let brief = h.jobs.started().last().unwrap().brief.clone();
+        let text = format!("A-{first}'s final text:\nasked the owner which repo");
+        assert!(brief.contains(&text), "{brief}");
+    }
+
+    #[test]
+    fn a_post_that_arrived_while_the_session_ran_and_was_never_picked_up_is_in_the_resume_prompt() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.clock.advance(Duration::from_secs(60));
+        // Arrives while A-first runs; the role never reads it.
+        let during = h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.clock.advance(Duration::from_secs(60));
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        // The post that waited for A-first to end starts the resume.
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(
+            crate::brief::shown_posts(&prompt).contains(&during),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn a_resume_prompt_carries_the_matched_lessons_and_a_changed_fixed_part() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        std::fs::write(
+            h.config.role(ROLE).charter.unwrap(),
+            "# Flywheel\n\nLand tickets, newest rule first.\n",
+        )
+        .unwrap();
+        let new = NewLesson {
+            role: ROLE.to_string(),
+            kind: LessonKind::Fact,
+            scopes: vec!["kind:topic".to_string()],
+            evidence: format!("P-{root}"),
+            text: "quote every URL in zsh".to_string(),
+            replaces: None,
+        };
+        let lesson = h.store.add_lesson(&new, 8000).unwrap().id;
+        h.clock.advance(Duration::from_secs(3600));
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        let [next] = h.tick().try_into().unwrap();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(prompt.contains("quote every URL in zsh"), "{prompt}");
+        assert!(prompt.contains("newest rule first"), "{prompt}");
+        assert!(prompt.contains("replaces the earlier one"), "{prompt}");
+        assert!(h.row(next).lessons_applied.contains(&lesson));
     }
 
     /// Drive a park activation on a fresh ticket to `end`, then start the
