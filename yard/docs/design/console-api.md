@@ -374,6 +374,11 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `waits[].opened` | integer | Times it opened in the window; a span counts whole in the window it opened in, one that opened before the window is not counted (parks.md, section 5, D-158-4) | condition_spans.opened_at |
 | `waits[].open_secs` | integer | Whole seconds the spans that opened in the window were open, each to its close or, if open, to now, even past the window's end; nothing is clipped | condition_spans |
 | `waits[].peak_tickets` | integer | The most tickets it held at once, over the spans that opened in the window, each its own peak; never a peak from before the window | condition_spans.peak_tickets |
+| `held[].reason`, `held[].host` | string, string or null | Why tickets waited, and on which host when the reason has one (worker.md section 6b). Longest `total_secs` first | worker.md section 6b |
+| `held[].tickets` | integer | Distinct tickets held for the reason in the window | as above |
+| `held[].total_secs`, `held[].lane_secs` | integer | Whole seconds held, and lane-seconds held, clipped to the window: a stretch that crosses the window's start counts only its part inside it, so these and `unseen_secs` add up to the window (D-342-1) | as above |
+| `held[].median_secs`, `held[].p90_secs` | integer | Median and 90th percentile of the clipped stretches, nearest rank | as above |
+| `held[].peak_tickets` | integer | The most tickets held for the reason at once inside the window | as above |
 | `waits_from` | ms | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. No wait time before it is counted | migrations.applied_at, condition_spans_cut |
 | `unassisted.count` | integer | Tickets merged in the window with no park and no hand between claim and merge (parks.md, section 5 lists the records that count as a hand, a role's decision post among them) | events and decision posts between the first `claim.done` and `merge.done` |
 | `unassisted.total` | integer | Tickets merged in the window, as `tickets` | `merge.done` in the window |

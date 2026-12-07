@@ -226,7 +226,7 @@ Where it is read:
 | `GET /api/rounds` | `held[]`, over the window: per reason and host, the number of tickets, the total time, the median and 90th percentile stretch, and the most tickets waiting at once. An open row counts to now. Each row also gives `lane_secs`, the part of its total spent by tickets that held a lane while they waited, so a large `ci` or `job_cap` row reads as lanes held with no job. `unseen_secs` is the time not recorded in the window: the window from `held_from` to now, less the time recorded by the rule above, so the totals are not read as all the waiting there was. It sits beside `waits[]` (parks.md section 5), which counts conditions |
 | The System tab | A table from `held[]`, "Where waiting went", largest total first, with a last line, "Not recorded", and a link to the parks report beside it, since stopped tickets are not in this table |
 | `yard ticket show` and `GET /api/tickets/<id>` | The open row: `waiting: <reason> on <host> since <time>`, and in JSON `waiting: {reason, host, cause, detail, since}` or null |
-| `yard waits [--days <n>] [--repo <repo>] [--json]` | `held[]` as a table, for a role with no browser |
+| `yard waits [--days <n>] [--json]` | `held[]` as a table, for a role with no browser. `--days` defaults to 7, as `GET /api/rounds`, and is at most 90. No repo filter: `held[]` has no repo (D-342-1) |
 
 What a role does with it: a cap or a floor is raised when its reason leads the table and lowered when it never appears. The numbers also decide whether quota needs a rule of its own: `no_model` and `spend` are the quota's two marks here.
 
