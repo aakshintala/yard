@@ -376,7 +376,9 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `waits[].peak_tickets` | integer | The most tickets it held at once, over the spans that opened in the window, each its own peak; never a peak from before the window | condition_spans.peak_tickets |
 | `held[].reason`, `held[].host` | string, string or null | Why tickets waited, and on which host when the reason has one (worker.md section 6b). Longest `total_secs` first | worker.md section 6b |
 | `held[].tickets` | integer | Distinct tickets held for the reason in the window | as above |
-| `held[].total_secs`, `held[].lane_secs` | integer | Whole seconds held, and lane-seconds held, clipped to the window: a stretch that crosses the window's start counts only its part inside it, so these and `unseen_secs` add up to the window (D-342-1) | as above |
+| `held[].total_secs`, `held[].lane_secs` | integer | Ticket-seconds held: each stretch's seconds summed over tickets, so two tickets waiting together count twice and the total can pass the window's length. `lane_secs` is the part of `total_secs` spent by tickets that held a lane. Each stretch is clipped to the window: one that crosses the window's start counts only its part inside it (D-342-1) | as above |
+| `held_from` | ms | The window's start as read: the latest of the asked start, when recording began and the last daily delete (worker.md section 6b) | `yardd_runs`, the store |
+| `unseen_secs` | integer | Wall-clock seconds from `held_from` to now that no run recorded; the System tab's "Not recorded" line. It is not a part of any `held[]` total | `yardd_runs` |
 | `held[].median_secs`, `held[].p90_secs` | integer | Median and 90th percentile of the clipped stretches, nearest rank | as above |
 | `held[].peak_tickets` | integer | The most tickets held for the reason at once inside the window | as above |
 | `waits_from` | ms | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. No wait time before it is counted | migrations.applied_at, condition_spans_cut |
