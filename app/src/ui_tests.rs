@@ -824,3 +824,329 @@ fn a_pull_past_the_top_reads_again() {
     until(&mut rt, |st| st.landed == 2);
     assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
 }
+
+/// A console that serves the fixtures, each edited by `edit(path, body)` first, and answers 500
+/// to the paths in `failing`.
+struct Console {
+    edit: fn(&str, &mut serde_json::Value),
+    failing: Mutex<Vec<&'static str>>,
+}
+
+impl Console {
+    fn new(edit: fn(&str, &mut serde_json::Value)) -> Arc<Console> {
+        Arc::new(Console {
+            edit,
+            failing: Mutex::default(),
+        })
+    }
+
+    fn fail(&self, paths: &[&'static str]) {
+        *self.failing.lock().unwrap() = paths.to_vec();
+    }
+}
+
+impl Fetch for Console {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if self
+            .failing
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| url.ends_with(p))
+        {
+            return Ok(Answer {
+                status: 500,
+                body: String::new(),
+            });
+        }
+        let mut answer = Fake::console().get(url)?;
+        if let Ok(mut body) = serde_json::from_str(&answer.body) {
+            (self.edit)(url, &mut body);
+            answer.body = body.to_string();
+        }
+        Ok(answer)
+    }
+}
+
+fn unedited(_: &str, _: &mut serde_json::Value) {}
+
+/// Home over `fetch`, read once.
+fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt =
+        ui::app(Arc::clone(fetch) as _, kept(KEPT)).headless_runtime(size, Env::new(false, 2.0));
+    rt.frame(0.0);
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+/// Reads Home again and waits for the answer: the `n`th read to land.
+fn reread(rt: &mut Runtime<State>, n: u32) {
+    rt.update(|st, _| ui::home::refresh(st));
+    until(rt, |st| st.landed == n);
+}
+
+#[test]
+fn a_failed_needs_you_read_is_not_an_empty_inbox() {
+    for size in [PHONE, WIDE] {
+        let console = Console::new(unedited);
+        console.fail(&["/api/needs-you"]);
+        let mut rt = home_over(&console, size);
+        assert!(has(&rt, "needs-error"), "{:?}", texts(&rt));
+        assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
+        // Trying again, with the console back, reads it.
+        console.fail(&[]);
+        rt.click("needs-try-again");
+        until(&mut rt, |st| st.landed == 2);
+        assert!(has(&rt, "owed-2") || has(&rt, "needs-you"));
+        assert!(!has(&rt, "needs-error"));
+    }
+    // On the Mac the Needs you row reads again instead of opening an empty list.
+    let console = Console::new(unedited);
+    console.fail(&["/api/needs-you"]);
+    let mut rt = home_over(&console, WIDE);
+    assert!(has(&rt, "needs-error"), "the main column says so too");
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
+    assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
+}
+
+#[test]
+fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
+    let console = Console::new(unedited);
+    let mut rt = home_over(&console, PHONE);
+    assert!(has(&rt, "owed-2"));
+    console.fail(&["/api/needs-you"]);
+    reread(&mut rt, 2);
+    assert!(has(&rt, "owed-2") && !has(&rt, "needs-error"));
+    assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
+    // The nav is read all the same: it is the read that must answer.
+    let mut rt = home_over(&console, WIDE);
+    assert!(has(&rt, "needs-error"), "never read, so it says so");
+    console.fail(&[]);
+    reread(&mut rt, 2);
+    console.fail(&["/api/needs-you"]);
+    reread(&mut rt, 3);
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has(&rt, "owed-2"),
+        "the Needs you list is the last one read"
+    );
+}
+
+#[test]
+fn a_failed_system_read_says_so_or_keeps_the_last_status() {
+    let console = Console::new(unedited);
+    console.fail(&["/api/system"]);
+    let mut rt = home_over(&console, PHONE);
+    assert!(has(&rt, "home-status-error") && !has(&rt, "home-status"));
+    console.fail(&[]);
+    reread(&mut rt, 2);
+    assert!(has(&rt, "home-status") && !has(&rt, "home-status-error"));
+    console.fail(&["/api/system"]);
+    reread(&mut rt, 3);
+    assert!(has(&rt, "home-status") && !has(&rt, "home-status-error"));
+}
+
+fn on_the_address_screen_rt() -> Runtime<State> {
+    runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE)
+}
+
+#[test]
+fn the_deadline_moves_on_with_no_home_to_read() {
+    let mut rt = on_the_address_screen_rt();
+    assert!(has(&rt, "field"));
+    rt.frame(1.0 / 60.0);
+    let first = read(&mut rt, State::due).expect("a deadline is set");
+    rt.frame(first + 1.0);
+    let moved = read(&mut rt, State::due).expect("a deadline is set");
+    assert!(
+        moved > first + 1.0,
+        "{first} then {moved}: still in the past"
+    );
+    // The next frame does not take the same step again.
+    rt.frame(1.0 / 60.0);
+    assert_eq!(read(&mut rt, State::due), Some(moved));
+}
+
+/// A console whose first read waits at a gate, then answers from the fixtures like the rest.
+struct SlowFirst {
+    reads: AtomicUsize,
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl SlowFirst {
+    fn let_through(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+}
+
+impl Fetch for SlowFirst {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+            let open = self.open.lock().unwrap();
+            let (_open, timeout) = self
+                .opened
+                .wait_timeout_while(open, Duration::from_secs(10), |open| !*open)
+                .unwrap();
+            assert!(!timeout.timed_out(), "the gate was never opened");
+        }
+        Fake::console().get(url)
+    }
+}
+
+#[test]
+fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
+    let slow = Arc::new(SlowFirst {
+        reads: AtomicUsize::new(0),
+        open: Mutex::new(false),
+        opened: Condvar::new(),
+    });
+    let mut rt =
+        ui::app(Arc::clone(&slow) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
+    rt.frame(0.0);
+    rt.update(|st, _| ui::home::refresh(st));
+    while slow.reads.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Ten seconds pass with the first read still out.
+    rt.frame(10.5);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        slow.reads.load(Ordering::SeqCst),
+        1,
+        "no second batch while the first is out"
+    );
+    slow.let_through();
+    until(&mut rt, home_settled);
+    assert!(has(&rt, "needs-you"), "the first read's answer is drawn");
+    assert_eq!(
+        slow.reads.load(Ordering::SeqCst),
+        3,
+        "one batch of three reads"
+    );
+}
+
+/// The nav with `activity` set on two roles.
+fn active(path: &str, body: &mut serde_json::Value) {
+    if path.ends_with("/api/nav") {
+        body["direct"][0]["activity"] = "working".into();
+        body["direct"][1]["activity"] = "has_it".into();
+    }
+}
+
+/// The opacities of the spinner's dots on screen, `d0` to `d24`.
+fn dots(rt: &Runtime<State>) -> Vec<f32> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| {
+            e.key.as_deref().is_some_and(|k| {
+                k.strip_prefix('d')
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+            })
+        })
+        .map(|e| e.opacity)
+        .collect()
+}
+
+#[test]
+fn an_active_role_draws_an_indicator_and_no_words() {
+    let mut rt = home_over(&Console::new(active), PHONE);
+    assert!(has(&rt, "working-surveyor") && has(&rt, "has-it-flywheel"));
+    assert!(!has(&rt, "working-flywheel") && !has(&rt, "has-it-surveyor"));
+    assert!(
+        texts(&rt)
+            .iter()
+            .all(|t| !t.contains("working") && !t.contains("has_it") && !t.contains("has it")),
+        "{:?}",
+        texts(&rt)
+    );
+    // It moves for the role that is working.
+    rt.frame(0.1);
+    let before = dots(&rt);
+    assert_eq!(before.len(), 25, "one spinner");
+    rt.frame(0.35);
+    assert_ne!(dots(&rt), before, "the spinner moves");
+    // The name the row gives to a reader says the state.
+    let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.label).collect();
+    assert!(
+        labels.contains(&"Surveyor is working".to_owned()),
+        "{labels:?}"
+    );
+    assert!(labels.contains(&"Flywheel has it".to_owned()), "{labels:?}");
+    // A role that only holds the post has a still mark and no spinner.
+    fn holding(path: &str, body: &mut serde_json::Value) {
+        if path.ends_with("/api/nav") {
+            body["direct"][1]["activity"] = "has_it".into();
+        }
+    }
+    let mut rt = home_over(&Console::new(holding), PHONE);
+    assert!(has(&rt, "has-it-flywheel") && dots(&rt).is_empty());
+    rt.frame(0.35);
+    assert!(dots(&rt).is_empty());
+}
+
+#[test]
+fn roles_with_no_direct_thread_come_last() {
+    let rt = home_ready(PHONE);
+    let mut keys: Vec<(f32, String)> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| Some((e.rect[1], e.key?.strip_prefix("role-")?.to_owned())))
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let order: Vec<&str> = keys.iter().map(|(_, k)| k.as_str()).collect();
+    // The fixture's one Direct thread is with the coordinator.
+    assert_eq!(
+        order,
+        [
+            "coordinator",
+            "surveyor",
+            "flywheel",
+            "switchyard",
+            "design"
+        ]
+    );
+}
+
+/// The needs-you fixture with its three rows placed: a piece of work, a stream and General; and
+/// the nav with a hidden piece of work.
+fn placed_and_hidden(path: &str, body: &mut serde_json::Value) {
+    if path.ends_with("/api/needs-you") {
+        body["topics"][0]["work"] = "eval".into();
+        body["topics"][1]["work"] = "flaky-tests".into();
+        body["topics"][2]["work"] = serde_json::Value::Null;
+    }
+    if path.ends_with("/api/nav") {
+        let mut hidden = body["works"][0].clone();
+        hidden["slug"] = "secret".into();
+        hidden["name"] = "Secret".into();
+        hidden["hidden"] = true.into();
+        hidden["last_at"] = 1_796_300_000_000_i64.into();
+        body["works"].as_array_mut().unwrap().push(hidden);
+    }
+}
+
+#[test]
+fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
+    let rt = home_over(&Console::new(placed_and_hidden), PHONE);
+    let shown = texts(&rt);
+    for row in [
+        "Switchyard in Eval",
+        "Surveyor in Flaky tests",
+        "Flywheel in General",
+    ] {
+        assert!(shown.contains(&row.to_owned()), "{row}: {shown:?}");
+    }
+    assert!(has(&rt, "channel-eval") && has(&rt, "channel-flaky-tests"));
+    assert!(
+        !has(&rt, "channel-secret"),
+        "a hidden channel is not listed"
+    );
+    assert!(!shown.contains(&"Secret".to_owned()));
+    let rt = home_over(&Console::new(placed_and_hidden), WIDE);
+    assert!(has(&rt, "channel-eval") && !has(&rt, "channel-secret"));
+}

@@ -13,11 +13,11 @@ needs-you "" 12 59 875 158 bg=#e0e0e0 ink=#202020
 - "Flywheel in General" 62 193 738 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 810 182 61 12 bg=#e0e0e0 ink=#808080
 - "Roles" 0 217 899 32 bg=#e0e0e0 ink=#808080
-- "Surveyor" 48 258 835 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 48 296 835 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 334 835 20 bg=#e0e0e0 ink=#202020
-- "Coordinator" 48 372 820 20 bg=#e0e0e0 ink=#202020
-- "1" 878 376 5 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 48 258 820 20 bg=#e0e0e0 ink=#202020
+- "1" 878 262 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 296 835 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 334 835 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 372 835 20 bg=#e0e0e0 ink=#202020
 - "Design" 48 410 835 20 bg=#e0e0e0 ink=#202020
 - "Channels" 0 439 899 32 bg=#e0e0e0 ink=#808080
 - "#" 16 479 22 20 bg=#e0e0e0 ink=#808080

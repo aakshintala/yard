@@ -107,6 +107,12 @@ impl State {
         }
     }
 
+    /// When Home reads again by itself.
+    #[cfg(test)]
+    pub fn due(&self) -> Option<f64> {
+        self.due
+    }
+
     /// The origin kept from the last address that passed.
     pub fn kept(&self) -> Option<String> {
         self.prefs.get(ORIGIN)
@@ -234,8 +240,9 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     match st.due {
         Some(due) if now >= due => {
-            home::refresh(st);
-            changed = true;
+            // With no Home to read for (the address screen), the deadline still moves on.
+            st.due = Some(now + home::EVERY);
+            changed |= home::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}

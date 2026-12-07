@@ -6,11 +6,11 @@ needs-you "" 0 67 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 75 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 79 7 12 bg=#e0e0e0 ink=#806000
 - "Roles" 0 103 300 32 bg=#e0e0e0 ink=#808080
-- "Surveyor" 48 144 236 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 48 182 236 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 220 236 20 bg=#e0e0e0 ink=#202020
-- "Coordinator" 48 258 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 262 5 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 48 144 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 148 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 182 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 220 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 258 236 20 bg=#e0e0e0 ink=#202020
 - "Design" 48 296 236 20 bg=#e0e0e0 ink=#202020
 - "Channels" 0 325 300 32 bg=#e0e0e0 ink=#808080
 - "#" 16 365 22 20 bg=#e0e0e0 ink=#808080

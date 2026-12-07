@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{El, ScrollPos, ScrollSpec, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::stub::Stub;
 use super::{Screen, State, field, mark, needs};
@@ -19,12 +19,16 @@ use crate::client::system::{self, System, Trouble};
 pub const EVERY: f64 = 10.0;
 /// How far past the top a pull goes before it reads again, in points.
 const PULL: f32 = 64.0;
+/// How soon the timed read looks again when the last one has not landed.
+const RECHECK: f64 = 1.0;
 /// The card's rows before "<n> more".
 const CARD: usize = 5;
 
 pub struct Home {
     pub origin: String,
     pub read: Read,
+    /// The attempt of the read started last, until its answer lands.
+    reading: Option<u64>,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
     pull: Rc<Cell<f32>>,
     /// A pull reads once, and again only after the list is back at the top.
@@ -41,7 +45,8 @@ pub enum Read {
     Failed,
 }
 
-/// What Home draws. Needs you and System are drawn without when their read fails.
+/// What Home draws. A Needs you or System read that fails keeps the last one that landed; with
+/// none yet, each is drawn as unread, with its error.
 pub struct Lists {
     pub nav: Nav,
     pub needs: Option<NeedsYou>,
@@ -53,6 +58,7 @@ impl Home {
         Home {
             origin,
             read,
+            reading: None,
             pull: Rc::default(),
             armed: true,
             height: 0.0,
@@ -94,12 +100,30 @@ pub fn refresh(st: &mut State) {
     reread(st);
 }
 
+/// The read on the page's schedule. It waits while the last read has not landed: three reads in
+/// a row can take longer than [`EVERY`], and an answer superseded before it lands is never
+/// drawn. Returns whether a read started.
+pub(super) fn tick(st: &mut State) -> bool {
+    let attempt = st.attempt;
+    let Some(home) = find(st) else {
+        return false;
+    };
+    if home.reading == Some(attempt) {
+        st.due = Some(st.clock + RECHECK);
+        return false;
+    }
+    refresh(st);
+    true
+}
+
 /// Reads the lists again and changes nothing drawn until the answer lands. The nav is the read
-/// that must answer; Needs you and System are drawn without when theirs fails.
+/// that must answer; Needs you and System keep what they showed when theirs fails.
 fn reread(st: &mut State) {
+    let next = st.attempt + 1;
     let Some(home) = find(st) else {
         return;
     };
+    home.reading = Some(next);
     let origin = home.origin.clone();
     st.due = Some(st.clock + EVERY);
     let get = |fetch: &dyn crate::client::Fetch, origin: &str| {
@@ -114,8 +138,13 @@ fn reread(st: &mut State) {
         let Some(home) = find(st) else {
             return;
         };
+        home.reading = None;
         match answer {
-            Ok(lists) => {
+            Ok(mut lists) => {
+                if let Read::Ready(last) = &home.read {
+                    lists.needs = lists.needs.or_else(|| last.needs.clone());
+                    lists.system = lists.system.or_else(|| last.system.clone());
+                }
                 if let Some(n) = &lists.needs {
                     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
                     home.read = Read::Ready(lists);
@@ -198,10 +227,16 @@ pub fn status(s: &System) -> String {
     parts.join(" · ")
 }
 
-/// The channel a work's slug names, as a row writes it.
+/// The channel a row's `work` names, as it writes it: General only for none.
 fn channel(nav: &Nav, work: Option<&str>) -> String {
-    work.and_then(|w| nav.works.iter().find(|x| x.slug == w))
-        .map_or_else(|| "General".into(), |w| w.name.clone())
+    match work {
+        None => "General".into(),
+        Some(slug) => nav
+            .works
+            .iter()
+            .find(|w| w.slug == slug)
+            .map_or_else(|| slug.to_owned(), |w| w.name.clone()),
+    }
 }
 
 fn header(home: &Home, k: &Kit) -> El {
@@ -211,18 +246,19 @@ fn header(home: &Home, k: &Kit) -> El {
             .color(k.c.text_base)
             .key("home-title"),
     );
-    if let Read::Ready(Lists {
-        system: Some(s), ..
-    }) = &home.read
-    {
-        let warn = !s.trouble.is_empty();
-        out = out.child(
-            text(status(s))
+    if let Read::Ready(Lists { system, .. }) = &home.read {
+        out = out.child(match system {
+            Some(s) => text(status(s))
                 .font(k.ty.small)
-                .color(if warn { k.c.warning.fg } else { k.c.text_muted })
+                .color(if s.trouble.is_empty() { k.c.text_muted } else { k.c.warning.fg })
                 .wrap()
                 .key("home-status"),
-        );
+            None => text("Could not read the system status")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key("home-status-error"),
+        });
     }
     out
 }
@@ -302,14 +338,25 @@ fn open_needs(st: &mut State) {
     else {
         return;
     };
-    let owed = lists.needs.as_ref().map(|n| n.topics.clone()).unwrap_or_default();
-    let nav = lists.nav.clone();
+    // With no read of it, there is no list to open: read it again.
+    let Some(n) = &lists.needs else {
+        return refresh(st);
+    };
+    let (owed, nav) = (n.topics.clone(), lists.nav.clone());
     super::open_place(st, Screen::Needs(needs::Needs::new(owed, nav)));
 }
 
 /// The card: up to five owed threads and "<n> more", in yellow, the colour of what is owed.
 fn card(lists: &Lists, k: &Kit) -> El {
-    let owed = lists.needs.as_ref().map_or(&[][..], |n| &n.topics[..]);
+    let Some(needs) = &lists.needs else {
+        return col()
+            .key("needs-you")
+            .w_full()
+            .radius(10.0)
+            .fill(k.c.bg_deep)
+            .child(needs_failed(k));
+    };
+    let owed = &needs.topics[..];
     let mut card = col()
         .key("needs-you")
         .w_full()
@@ -345,17 +392,69 @@ fn card(lists: &Lists, k: &Kit) -> El {
     card
 }
 
+/// Needs you when its read has failed and none has landed: not an empty inbox.
+pub(super) fn needs_failed(k: &Kit) -> El {
+    col()
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(8.0)
+        .child(
+            text("Could not read Needs you")
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .key("needs-error"),
+        )
+        .child(
+            row().child(
+                Button::new("Try again")
+                    .on_press(refresh)
+                    .build(k)
+                    .key("needs-try-again"),
+            ),
+        )
+}
+
 fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| super::open_place(st, Screen::Stub(Stub::new(name.clone())))
 }
 
+/// A role's activity, drawn with no words: a spinner while it is `working`, a still dot while it
+/// only `has_it`. Nothing for any other state.
+fn activity(role: &str, state: &str, k: &Kit) -> Option<El> {
+    match state {
+        "working" => Some(
+            el().key(format!("working-{role}"))
+                .a11y_hidden()
+                .child(Spinner::new().size(14.0).color(k.c.text_muted).build(k)),
+        ),
+        "has_it" => Some(
+            el().key(format!("has-it-{role}"))
+                .w(14.0)
+                .h(14.0)
+                .center()
+                .a11y_hidden()
+                .child(el().w(6.0).h(6.0).radius(3.0).fill(k.c.text_muted)),
+        ),
+        _ => None,
+    }
+}
+
 /// One role: its mark with the dot of a session running, its name, bold when a direct thread
-/// with it is unread, its activity, and the count of those threads.
+/// with it is unread, the indicator of its activity, and the count of those threads. Roles with
+/// a direct thread come first, in the nav's order; those with none come last.
 fn roles(nav: &Nav, k: &Kit) -> El {
     let mut out = col().w_full().child(heading("Roles", k));
-    for d in &nav.direct {
+    let (with, without): (Vec<_>, Vec<_>) = nav.direct.iter().partition(|d| d.last_at.is_some());
+    for d in with.into_iter().chain(without) {
         let shown = name(&d.role);
-        let mut line = press_row(format!("role-{}", d.role), shown.clone(), open_stub(shown.clone()))
+        let state = d.activity.as_deref().unwrap_or_default();
+        let label = match state {
+            "working" => format!("{shown} is working"),
+            "has_it" => format!("{shown} has it"),
+            _ => shown.clone(),
+        };
+        let mut line = press_row(format!("role-{}", d.role), label, open_stub(shown.clone()))
             .child(mark::view(d.mark.as_ref(), &d.role, 22.0, d.reading, k))
             .child(
                 text(shown)
@@ -364,8 +463,8 @@ fn roles(nav: &Nav, k: &Kit) -> El {
                     .grow(1.0)
                     .truncate(),
             );
-        if let Some(a) = &d.activity {
-            line = line.child(text(a.clone()).font(k.ty.small).color(k.c.text_muted));
+        if let Some(a) = activity(&d.role, state, k) {
+            line = line.child(a);
         }
         if d.unread > 0 {
             line = line.child(count(d.unread, k));

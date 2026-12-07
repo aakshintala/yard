@@ -70,6 +70,10 @@ pub struct Direct {
     pub reading: bool,
     #[serde(default)]
     pub unread: u32,
+    /// The newest post in a Direct thread with the role; none when the owner has no thread
+    /// with it.
+    #[serde(default)]
+    pub last_at: Option<i64>,
     #[serde(default)]
     pub mark: Option<Mark>,
     /// `working`, `has_it`, or none.
@@ -117,6 +121,8 @@ mod tests {
         );
         assert_eq!(nav.mark("surveyor").unwrap().glyph, "key");
         assert_eq!(nav.direct[3].unread, 1);
+        assert_eq!(nav.direct[3].last_at, Some(1_796_214_180_000));
+        assert_eq!(nav.direct[0].last_at, None);
         assert_eq!(nav.direct[0].role, "surveyor");
         assert_eq!(nav.system.state, "running");
     }

@@ -87,10 +87,14 @@ pub fn view(n: &Needs, k: &Kit, back: bool) -> El {
 /// The main column on the Mac before a place is picked: Needs you, from Home's read.
 pub fn view_home(home: &Home, k: &Kit) -> El {
     match &home.read {
-        Read::Ready(lists) => {
-            let owed = lists.needs.as_ref().map_or(&[][..], |n| &n.topics[..]);
-            screen(owed, &lists.nav, k, false)
-        }
+        Read::Ready(lists) => match &lists.needs {
+            Some(n) => screen(&n.topics, &lists.nav, k, false),
+            None => col()
+                .key("needs")
+                .w_full()
+                .h_full()
+                .child(home::needs_failed(k)),
+        },
         _ => col().key("needs").w_full().h_full(),
     }
 }
