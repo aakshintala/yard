@@ -286,12 +286,34 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 
 | Field | Meaning |
 |---|---|
-| `parks[]` | Per reason: count, median and 90th percentile time from `parked` to `unparked` or close, and the share that parked again with the same reason |
+| `parks[]` | Per reason, most first: `{reason, count, median_secs, p90_secs, repeat_share}`. Every park that began in the window, on a merged ticket or not (by park time, as `description_notes`). A park runs from the `parked` record that stops the ticket to its `unparked`, `close.requested` or the `after_merge.done` that closes it (a ticket may close while parked); a repeated `parked` record while it is already parked is the same park. A `spend.stopped` begins no park here: it is a brake, and `unassisted` counts it. An open park is counted and runs to now. A repeat is a park whose ticket has an earlier, ended park with the same reason, at any time; `repeat_share` is repeats over count, in whole percent as `by_cause`. Durations are whole seconds, nearest rank |
 | `park_moves[]` | Per reason and pair of roles: how often `yard park move` sent it from the first to the second. A reason that mostly moves gets a new default taker |
-| `waits[]` | Per condition: times opened, total time open, most tickets held at once. A span counts in the window it opened in, whole: its full time open and its own peak, even past the window's end. A span that opened before the window does not count, and nothing is clipped, so a peak is never one from before the window (D-158-4) |
-| `unassisted` | Tickets merged with no `parked` and no `spend.stopped` record, and no write by a person or role between claim and merge, of all merged |
+| `waits[]` | Per condition, longest open first: `{condition, opened, open_secs, peak_tickets}`: times opened, total time open in whole seconds, most tickets held at once. A span counts in the window it opened in, whole: its full time open and its own peak, even past the window's end. A span that opened before the window does not count, and nothing is clipped, so a peak is never one from before the window (D-158-4) |
+| `waits_from` | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. Time before it is not counted |
+| `unassisted` | `{count, total}`: tickets merged with no park and no hand between claim and merge, of all merged in the window. The System tab prints "1 of 3" |
 
-`unassisted` is the number the project exists to raise. It is reported on the System tab beside the rounds table.
+`unassisted` is the number the project exists to raise. It is reported on the System tab beside the rounds table, with `parks[]` and `waits[]` under it.
+
+Waits are recorded in a table `condition_spans` (D-158-1, option (a)): `condition`, `opened_at`, `closed_at`, `peak_tickets`. A row is written when a condition opens, in the transaction that opens it; its peak is raised whenever its holders are written while it is open; `closed_at` is set when it closes. A condition open when the table was added gets a row with the time it opened, and the report cuts it at `waits_from`. Rejected: (b), counting from the open `conditions` rows, which drops every closed condition. Closed rows are deleted once a day when they closed more than `[store] wait_days` ago, and the delete's cut is kept in `condition_spans_cut` (one row, only moving forward, as `held_from` does in worker.md section 6b); `waits_from` is the latest of the window's start, the time the table was added and that cut. Neither `ticket_waits` nor the setting is built yet, so P4 runs the delete itself with the default, 90 days, as a constant; when `[store] wait_days` lands it replaces the constant and the delete joins `ticket_waits`'s.
+
+Assisted (D-158-1). A merged ticket is assisted when, between its first `claim.done` and its `merge.done`, it has a stop, or a record a person or role wrote that changes what the pipeline does with it. A record that only orders or labels it does not count.
+
+| Counts as a hand | Does not count |
+|---|---|
+| `parked`, `spend.stopped` (a stop) | `rounds.acknowledged` |
+| A decision post on the ticket by a role (`yard note`), or a decision recorded on it (`yard decide`), which the next brief carries: a post or a row, with no event | A decision post by `yardd`, or one whose reach is `repo` |
+| `unparked` (`yard unpark`, with or without a note or ruling) | `ticket.marked`, `ticket.not_harness`, `placement.moved` (a mark) |
+| `questions.answered` (`yard answer`) | `ticket.fixes_main`, `role.mark_changed` (labels) |
+| `findings.settled` (`yard settle`) | A priority, a block or unblock: these write no event on the ticket |
+| `park.moved` | A reply in its topic that no job reads: a post, not a record on the ticket |
+| `ticket.edited`, `ticket.body_changed` (a body edit) | Every record the conductor writes for itself: a step's `.done`, `wait_ci.rerun`, `job.retried`, `tier.raised` |
+| `tier.set` (a tier change) | |
+| `job.stopped` (a stop of its job) | |
+| `diagnose.again` (a rerun) | |
+| `head.adopted` (`yard adopt`), `override.ran` | |
+| `decision.retracted` | |
+
+A hold or release writes no event and is refused on a claimed ticket, and a steer of a running job has no record yet: each joins the left column when it gains one.
 
 ### 5a. Blocked time, by the ticket that blocks (amendment, 2026-12-07)
 
