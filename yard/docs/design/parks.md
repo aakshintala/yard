@@ -286,7 +286,7 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 |---|---|
 | `parks[]` | Per reason: count, median and 90th percentile time from `parked` to `unparked` or close, and the share that parked again with the same reason |
 | `park_moves[]` | Per reason and pair of roles: how often `yard park move` sent it from the first to the second. A reason that mostly moves gets a new default taker |
-| `waits[]` | Per condition: times opened, total time open, most tickets held at once |
+| `waits[]` | Per condition: times opened, total time open, most tickets held at once. A span counts in the window it opened in, whole: its full time open and its own peak, even past the window's end. A span that opened before the window does not count, and nothing is clipped, so a peak is never one from before the window (D-158-4) |
 | `unassisted` | Tickets merged with no `parked` and no `spend.stopped` record, and no write by a person or role between claim and merge, of all merged |
 
 `unassisted` is the number the project exists to raise. It is reported on the System tab beside the rounds table.
