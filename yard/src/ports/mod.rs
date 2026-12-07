@@ -18,12 +18,15 @@ pub enum HeldBy {
     /// A build slot: `cause` is the fixed word for what held it, `detail`
     /// its text with the figures.
     BuildSlot { cause: &'static str, detail: String },
-    /// The host's job cap: `ahead` names the ticket a free slot is kept for
+    /// A host's job cap: `ahead` names the ticket a free slot is kept for
     /// and the first key it is ahead on; `placed` whether this ticket holds
     /// a claim.
     JobCap {
         ahead: Option<(crate::types::TicketId, &'static str)>,
         placed: bool,
+        /// The host whose job slots refused: the review worker's for a
+        /// review routed there.
+        host: String,
     },
     /// A merge held while the repo's main is red.
     MainRed,

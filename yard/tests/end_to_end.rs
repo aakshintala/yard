@@ -3002,6 +3002,37 @@ fn a_job_with_a_handle_and_no_recorded_tools_version_gets_it_from_its_host() {
     );
 }
 
+/// A pass that finds its job still running after a restart, started before
+/// it, ends the ticket's wait row before it waits on the job: a job that
+/// runs is no wait (worker.md section 6b).
+#[test]
+fn a_pass_that_adopts_a_running_job_ends_the_tickets_wait_row() {
+    let world = World::new();
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let (ticket, _) = running_build(&world);
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Tick).holding(true);
+    assert!(world.store.wait_set(ticket, &waiting).unwrap());
+    let open_while_it_runs = Cell::new(true);
+    let started = |_: JobKind| Ok(());
+    let wait = || {
+        open_while_it_runs.set(world.store.open_wait(ticket).unwrap().is_some());
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+
+    world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+
+    assert!(!open_while_it_runs.get(), "the row ended before the wait");
+}
+
 #[test]
 fn a_close_stops_the_tickets_running_job_and_records_it_ended_before_removing_the_worktree() {
     let world = World::new();

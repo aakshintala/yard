@@ -248,6 +248,7 @@ fn every_wait_maps_to_its_reason() {
             held(HeldBy::JobCap {
                 ahead: None,
                 placed: true,
+                host: "mac".into(),
             }),
             false,
             Reason::JobCap,
@@ -257,6 +258,7 @@ fn every_wait_maps_to_its_reason() {
             held(HeldBy::JobCap {
                 ahead: None,
                 placed: false,
+                host: "mac".into(),
             }),
             false,
             Reason::JobCap,
@@ -266,6 +268,7 @@ fn every_wait_maps_to_its_reason() {
             held(HeldBy::JobCap {
                 ahead: Some((t(12), "priority")),
                 placed: true,
+                host: "mac".into(),
             }),
             false,
             Reason::Outranked,
@@ -290,6 +293,24 @@ fn every_wait_maps_to_its_reason() {
         let waiting = wait_waiting(&wait, queued, Some("box"));
         assert_eq!(waiting.reason, reason, "{wait:?}");
         assert_eq!(waiting.cause.as_deref(), cause, "{wait:?}");
+    }
+}
+
+/// A job cap's row names the host whose slots refused, not the host the
+/// pass runs on: a review sent to the review worker is its saturation.
+#[test]
+fn a_job_cap_row_names_the_pool_that_refused() {
+    for ahead in [None, Some((t(12), "priority"))] {
+        let wait = Wait::Held(
+            Duration::from_secs(60),
+            HeldBy::JobCap {
+                ahead,
+                placed: true,
+                host: "worker:review".into(),
+            },
+        );
+        let waiting = wait_waiting(&wait, false, Some("box"));
+        assert_eq!(waiting.host.as_deref(), Some("worker:review"), "{ahead:?}");
     }
 }
 

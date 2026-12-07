@@ -17,6 +17,8 @@ struct Waits {
     host: String,
     outcomes: Mutex<BTreeMap<TicketId, Vec<Outcome>>>,
     found: Mutex<Vec<(TicketId, Option<OpenWait>)>>,
+    /// A ticket another ticket blocks while its pass runs.
+    blocks: Mutex<BTreeMap<TicketId, TicketId>>,
 }
 
 impl Lanes for Waits {
@@ -32,6 +34,9 @@ impl Lanes for Waits {
                 .unwrap();
         }
         let run = store.start_run(id, &self.host).unwrap();
+        if let Some(by) = self.blocks.lock().unwrap().remove(&id) {
+            store.block(id, by).unwrap();
+        }
         let outcome = self
             .outcomes
             .lock()
@@ -86,6 +91,7 @@ fn rig(name: &str, lanes: u32) -> Rig {
         host: config.service.host.clone(),
         outcomes: Mutex::new(BTreeMap::new()),
         found: Mutex::new(Vec::new()),
+        blocks: Mutex::new(BTreeMap::new()),
     });
     let shared = Arc::new(Shared::new(1));
     let dispatcher =
@@ -154,6 +160,7 @@ fn job_cap() -> Outcome {
             HeldBy::JobCap {
                 ahead: None,
                 placed: true,
+                host: "lane-host".to_string(),
             },
         ),
     }
@@ -385,8 +392,11 @@ fn a_restart_ends_rows_at_the_last_sight_and_the_time_down_is_unseen() {
     let mut rig = rig("waits-restart", 1);
     let id = ticket(&rig.store, "a", &[]).id;
     rig.script(id, vec![ci(); 100]);
+    // Ticks inside the wait the pass set start no pass, and record that
+    // `yardd` was seen.
+    let half = rig.config.service.wait_secs as i64 / 2;
     rig.tick();
-    rig.advance(60);
+    rig.advance(half as u64);
     rig.tick();
     for _ in 0..2 {
         rig.advance(600);
@@ -399,18 +409,173 @@ fn a_restart_ends_rows_at_the_last_sight_and_the_time_down_is_unseen() {
         .unwrap();
         rig.advance(30);
         rig.tick();
-        rig.advance(60);
+        rig.advance(half as u64);
         rig.tick();
     }
 
     let rows = rig.rows(id);
     assert_eq!(reasons(&rows), ["ci", "ci", "ci"], "{rows:?}");
-    assert_eq!(rows[0].ended_at, Some(rig.at(60)));
-    assert_eq!(rows[1].started_at, rig.at(690));
-    assert_eq!(rows[1].ended_at, Some(rig.at(750)));
-    assert_eq!(rows[2].started_at, rig.at(1380));
+    assert_eq!(rows[0].ended_at, Some(rig.at(half)));
+    assert_eq!(rows[1].started_at, rig.at(half + 630));
+    assert_eq!(rows[1].ended_at, Some(rig.at(2 * half + 630)));
+    assert_eq!(rows[2].started_at, rig.at(2 * half + 1260));
     let report = rig.store.held_report(Timestamp(0)).unwrap();
     assert_eq!(report.unseen_secs, 2 * 630, "{report:?}");
     let total: i64 = report.held.iter().map(|line| line.total_secs).sum();
-    assert_eq!(total + report.unseen_secs, 1440, "the window adds up");
+    let window = 3 * half + 1260;
+    assert_eq!(total + report.unseen_secs, window, "the window adds up");
+}
+
+/// A pause leaves rows alone that a pause does not explain: a parked ticket
+/// keeps its claim and has no row, nor has a blocked one; a running pass's
+/// own row stays, and so does the lack of one for a model job still running.
+#[test]
+fn a_pause_gives_a_row_only_to_a_ticket_that_waits_on_a_limit() {
+    let mut rig = rig("waits-pause-eligible", 8);
+    let host = rig.config.service.host.clone();
+    let parked = rig.filler("parked");
+    rig.store
+        .append_event(
+            parked,
+            "parked",
+            &json!({"reason": "nothing_built", "step": "build"}),
+        )
+        .unwrap();
+    let blocked = rig.filler("blocked");
+    let blocker = ticket(&rig.store, "blocker", &[]).id;
+    rig.store.block(blocked, blocker).unwrap();
+    let running = rig.filler("running");
+    let jobbed = rig.filler("jobbed");
+    let waiting = rig.filler("waiting");
+    rig.shared.lock().paused = true;
+    // A pass at work, and a model job running.
+    rig.shared.lock().running.insert(running);
+    rig.shared.slots(&host).reserve_job(
+        "job",
+        None,
+        crate::service::gate::JobAsk {
+            ticket: Some(jobbed),
+            repo: rig.store.ticket(jobbed).unwrap().repo,
+            fix: false,
+        },
+    );
+    rig.tick();
+    // The pass at work holds a build slot's row.
+    rig.store
+        .wait_set(
+            running,
+            &Waiting::new(Reason::BuildSlot)
+                .on(&host)
+                .cause("full")
+                .holding(true),
+        )
+        .unwrap();
+    rig.advance(10);
+    rig.tick();
+
+    for id in [parked, blocked, jobbed] {
+        assert_eq!(rig.rows(id), [], "{id}");
+    }
+    let rows = rig.rows(running);
+    assert_eq!(reasons(&rows), ["build_slot"], "{rows:?}");
+    assert_eq!(rows[0].ended_at, None, "its pass's row is left open");
+    assert_eq!(reasons(&rig.rows(waiting)), ["paused"]);
+}
+
+/// After a restart a ticket let in whose model job still runs has no row:
+/// the job is no wait.
+#[test]
+fn a_ticket_let_in_with_its_model_job_running_has_no_row() {
+    let mut rig = rig("waits-adopted-job", 2);
+    let host = rig.config.service.host.clone();
+    let id = rig.filler("a");
+    rig.shared.slots(&host).reserve_job(
+        "job",
+        None,
+        crate::service::gate::JobAsk {
+            ticket: Some(id),
+            repo: rig.store.ticket(id).unwrap().repo,
+            fix: false,
+        },
+    );
+    rig.tick();
+    assert_eq!(rig.rows(id), [], "no tick row for a job that runs");
+}
+
+/// The next pass of a ticket whose pass ended in a wait ends that wait as it
+/// is let in: a second identical wait is a row of its own, and the time
+/// between is in neither.
+#[test]
+fn the_next_pass_ends_the_wait_the_last_one_ended_in() {
+    let mut rig = rig("waits-next-pass", 1);
+    let id = ticket(&rig.store, "a", &[]).id;
+    rig.script(id, vec![ci(), ci()]);
+    let retry = rig.config.service.wait_secs;
+
+    rig.tick();
+    rig.advance(retry);
+    rig.tick();
+
+    let rows = rig.rows(id);
+    assert_eq!(reasons(&rows), ["ci", "ci"], "{rows:?}");
+    assert_eq!(rows[0].ended_at, Some(rig.at(retry as i64)));
+    assert_eq!(rows[1].started_at, rig.at(retry as i64));
+    let found = rig.lanes.found.lock().unwrap().clone();
+    assert!(
+        found[1].1.is_none(),
+        "{found:?}: the row ended before the pass worked"
+    );
+}
+
+/// A placement failure meets a pass's wait before the retry time: the
+/// pass's row stays until then, and the failure replaces it after.
+#[test]
+fn a_placement_failure_waits_for_the_retry_time_of_the_pass_wait() {
+    let mut rig = rig("waits-placement-backoff", 1);
+    let id = ticket(&rig.store, "a", &[]).id;
+    // Placed on a host the config does not name: no host can take it.
+    rig.store
+        .append_event(id, PLACED, &json!({ "host": "gone" }))
+        .unwrap();
+    rig.tick();
+    assert_eq!(reasons(&rig.rows(id)), ["host"]);
+    rig.advance(1);
+    let waiting = Waiting::new(Reason::Github).holding(true);
+    rig.store.wait_set(id, &waiting).unwrap();
+    let retry = rig.clock.monotonic() + Duration::from_secs(100);
+    rig.shared.lock().not_before.insert(id, retry);
+
+    rig.advance(50);
+    rig.tick();
+    assert_eq!(
+        reasons(&rig.rows(id)),
+        ["host", "github"],
+        "before the retry"
+    );
+    assert!(
+        rig.shared.lock().unplaced.contains_key(&id),
+        "still unplaced"
+    );
+
+    rig.advance(60);
+    rig.tick();
+    assert_eq!(
+        reasons(&rig.rows(id)),
+        ["host", "github", "host"],
+        "after it"
+    );
+}
+
+/// A pass that ends in a wait after its ticket was blocked leaves no row:
+/// the block ended it, and the pass does not open another.
+#[test]
+fn a_pass_that_waits_after_its_ticket_was_blocked_opens_no_row() {
+    let mut rig = rig("waits-blocked-in-pass", 1);
+    let id = ticket(&rig.store, "a", &[]).id;
+    let blocker = ticket(&rig.store, "blocker", &[]).id;
+    rig.script(id, vec![ci()]);
+    rig.lanes.blocks.lock().unwrap().insert(id, blocker);
+    rig.tick();
+    assert!(rig.store.open_wait(id).unwrap().is_none());
+    assert!(rig.rows(id).iter().all(|row| row.ended_at.is_some()));
 }

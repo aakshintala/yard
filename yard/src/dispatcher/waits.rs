@@ -367,12 +367,18 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             HeldBy::MainRed => Waiting::new(Reason::MainRed),
             HeldBy::JobCap {
                 ahead: Some((ticket, key)),
+                host,
                 ..
-            } => on(Waiting::new(Reason::Outranked).cause(format!("{ticket} {key}"))),
+            } => Waiting::new(Reason::Outranked)
+                .on(host)
+                .cause(format!("{ticket} {key}")),
             HeldBy::JobCap {
                 ahead: None,
                 placed,
-            } => on(Waiting::new(Reason::JobCap).cause(placed_word(*placed))),
+                host,
+            } => Waiting::new(Reason::JobCap)
+                .on(host)
+                .cause(placed_word(*placed)),
         },
         Wait::HostDown(down) => Waiting::new(Reason::Host).on(down.clone()),
         Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),

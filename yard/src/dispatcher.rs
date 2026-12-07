@@ -168,6 +168,16 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         self.passes.retain(|pass| !pass.is_finished());
+        // The job slots given in the last tick no longer explain a refusal.
+        for host in self
+            .config
+            .hosts
+            .keys()
+            .map(String::as_str)
+            .chain([crate::store::REVIEW_WORKER])
+        {
+            self.shared.slots(host).begin_tick();
+        }
         let now = self.clock.now();
         let backup = self.backup(now);
         if let Err(error) = self.store.fire_due() {
@@ -847,6 +857,15 @@ impl Dispatcher {
             .collect();
         let mut seen = BTreeSet::new();
         let mut starting = Vec::new();
+        // The tickets with a pass at work or a model job running: each
+        // records its own waits, and has no row of the dispatcher's
+        // (worker.md section 6b).
+        let busy: BTreeSet<TicketId> = state
+            .running
+            .iter()
+            .copied()
+            .chain(self.running_jobs())
+            .collect();
         // Per host, the last ticket in lane order this tick let in to a lane:
         // one refused a lane on that host after it was outranked by it.
         let mut lane_given: BTreeMap<String, (TicketId, LaneKey)> = BTreeMap::new();
@@ -866,6 +885,10 @@ impl Dispatcher {
                     continue;
                 }
                 let is_ready = ready.iter().any(|(ready, _)| ready.id == id);
+                // A pass that ended in a wait keeps the row it opened until
+                // the time set for its retry, whatever is refused meanwhile
+                // (worker.md section 6b).
+                let backing_off = state.not_before.get(&id).is_some_and(|at| *at > now);
                 let pinned = match host {
                     Some(_) => None,
                     None => pinned(&self.store.events(id)?, &self.config),
@@ -875,7 +898,9 @@ impl Dispatcher {
                     // down, and is never run here instead.
                     Some(on) if !self.config.hosts.contains_key(&on) => {
                         let why = not_in_hosts(id, &on);
-                        rows.push((id, Some(Waiting::new(Reason::Host).on(&on).detail(&why))));
+                        if !backing_off {
+                            rows.push((id, Some(Waiting::new(Reason::Host).on(&on).detail(&why))));
+                        }
                         unplaced.insert(id, (ticket.repo.clone(), why));
                         continue;
                     }
@@ -891,7 +916,9 @@ impl Dispatcher {
                             Ok(_) => {}
                             Err(why) => {
                                 let placed = keys.get(&id).is_some_and(|key| !key.unplaced);
-                                rows.push((id, Some(why.waiting(placed))));
+                                if !backing_off {
+                                    rows.push((id, Some(why.waiting(placed))));
+                                }
                                 unplaced.insert(id, (ticket.repo.clone(), why.to_string()));
                                 continue;
                             }
@@ -923,12 +950,17 @@ impl Dispatcher {
                 // In backoff or paused, nothing starts; the unplaced list above
                 // stays current. A ticket in backoff keeps the row its pass
                 // wrote; one paused past its retry time waits on the pause.
-                if state.not_before.get(&id).is_some_and(|at| *at > now) {
+                if backing_off {
                     continue;
                 }
                 if state.paused {
-                    let holds = taking.contains(&id);
-                    rows.push((id, Some(Waiting::new(Reason::Paused).holding(holds))));
+                    // A parked, held or blocked ticket waits on no limit: it
+                    // has no row, and a pause gives it none.
+                    let row = match stands_down(&self.store, id, closing.contains(&id))? {
+                        true => None,
+                        false => Some(Waiting::new(Reason::Paused).holding(taking.contains(&id))),
+                    };
+                    rows.push((id, row));
                     continue;
                 }
                 // A ready ticket none of whose next steps' lists has quota to run
@@ -973,12 +1005,17 @@ impl Dispatcher {
                     if let Some(key) = keys.get(&id) {
                         lane_given.insert(on.clone(), (id, *key));
                     }
-                    // Let in with nothing holding it: it waits on the tick
-                    // until its job starts, now holding a lane.
-                    let open = self.store.open_wait(id)?;
-                    if open.is_none_or(|open| !open.holds_lane) {
-                        rows.push((id, Some(Waiting::new(Reason::Tick).on(on).holding(true))));
-                    }
+                    // Let in with nothing holding it. The wait its last pass
+                    // ended in is over: a ticket holding a lane has no row
+                    // while its pass runs (it opens its own if it waits
+                    // again, and a job it starts is no wait), and one that
+                    // took no lane waits on the tick until its job starts,
+                    // now holding one.
+                    let row = match self.store.open_wait(id)? {
+                        Some(open) if open.holds_lane => None,
+                        _ => Some(Waiting::new(Reason::Tick).on(on).holding(true)),
+                    };
+                    rows.push((id, row));
                 }
                 if let Err(why) = admitted {
                     let why = why.to_string();
@@ -1010,6 +1047,9 @@ impl Dispatcher {
         })();
         // Written before the passes start, so a pass's own row comes after.
         for (id, row) in rows {
+            if busy.contains(&id) {
+                continue;
+            }
             let written = match row {
                 Some(waiting) => self.store.wait_set(id, &waiting).map(|_| ()),
                 None => self.store.wait_end(id).map(|_| ()),
@@ -1033,6 +1073,18 @@ impl Dispatcher {
         }
         state.unplaced = unplaced;
         Ok(launched)
+    }
+
+    /// The tickets with a model job holding a job slot on any host, the
+    /// review worker's included.
+    fn running_jobs(&self) -> BTreeSet<TicketId> {
+        self.config
+            .hosts
+            .keys()
+            .map(String::as_str)
+            .chain([crate::store::REVIEW_WORKER])
+            .flat_map(|host| self.shared.slots(host).job_tickets())
+            .collect()
     }
 
     /// The row for a ticket admission refused with `why`: `None` ends its
@@ -2340,6 +2392,14 @@ impl Dispatcher {
     }
 }
 
+/// Whether `id` is parked, held, or blocked by an open ticket: it waits on
+/// no limit, and has no row of `ticket_waits` (worker.md section 6b). A
+/// close runs past a hold and its blockers, as admission lets it.
+fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {
+    Ok(stopped(&store.events(id)?).is_some()
+        || (!closing && (store.is_held(id)? || !store.open_blockers(id)?.is_empty())))
+}
+
 /// Record why the ticket waits after its pass (worker.md section 6b): a
 /// pass that ended in a wait opens the row with its reason, or keeps it
 /// when the reason is the same; one that went on ends it; one that failed
@@ -2387,9 +2447,17 @@ fn record_wait(
             }
         }
     };
-    let holds = store.is_claimed(id)? && takes_lane(&store, id)?;
-    store.wait_set(id, &waiting.holding(holds))?;
-    Ok(())
+    // The pass took time: its ticket may have been held, blocked or parked
+    // since, and its record ended the row. Checked and written together.
+    store.joined(|| {
+        if stands_down(&store, id, false)? {
+            store.wait_end(id)?;
+            return Ok(());
+        }
+        let holds = store.is_claimed(id)? && takes_lane(&store, id)?;
+        store.wait_set(id, &waiting.holding(holds))?;
+        Ok(())
+    })
 }
 
 /// What to tell the operator when a pass ended in [`Wait::NoModel`]: the

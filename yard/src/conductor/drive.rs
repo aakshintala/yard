@@ -4213,6 +4213,11 @@ impl Conductor<'_> {
             self.record_tools(job.id, &handle)?;
             break (job, handle);
         };
+        // A job runs, started now or found running after a restart: the
+        // ticket waits on nothing (worker.md section 6b).
+        if let Err(error) = self.store.wait_end(spec.ticket) {
+            eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
+        }
         let key = job.key.clone();
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
@@ -5653,6 +5658,7 @@ mod tests {
         let job_cap = HeldBy::JobCap {
             ahead: None,
             placed: true,
+            host: "mac".to_string(),
         };
         assert_eq!(
             limited("yardd", wait, job_cap.clone()),
