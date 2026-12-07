@@ -32,6 +32,8 @@
       "sender": "flywheel",
       "kind": "alert",
       "text": "One sighting so far. Watching it.",
+      "detail": null,
+      "card": false,
       "headline": "One sighting so far. Watching it.",
       "tags": [],
       "cc": [],

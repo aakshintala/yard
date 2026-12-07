@@ -15,7 +15,8 @@
 //! `localhost` on its port, or the host of `[console] origin`; anything else
 //! gets 421, so a page that rebinds its DNS name to this address reads
 //! nothing. Any other method also needs `Origin` to be one of those, over
-//! `http` or, for the configured origin, as given; else 403. A client has
+//! `http` or, for the configured origin, as given; else 403, unless the
+//! request carries its session as `Authorization: Bearer`. A client has
 //! [`Console::timeout`] to send its whole request, then as long again to
 //! read the whole answer, however it spaces its bytes.
 
@@ -67,6 +68,9 @@ const STUCK_MS: i64 = 60 * 60 * 1000;
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
 pub const COMMAND: &str = "/v1/command";
+
+/// The file a device reads to let the Yard app use the console's passkey.
+const APP_SITE_ASSOCIATION: &str = "/.well-known/apple-app-site-association";
 
 /// The owner's picture: `POST` sets it from the body's bytes, `DELETE`
 /// clears it (console-api.md, Amendment 2026-12-05 (6)).
@@ -161,13 +165,17 @@ struct Request<'a> {
     /// The `X-Yard-Challenge` header: the one-use challenge of a write made
     /// with `[console] signed_writes` off.
     challenge: Option<&'a str>,
-    /// The value of the session cookie.
+    /// The session's value: the `Authorization: Bearer` token when the
+    /// request carries one, else the session cookie's.
     session: Option<&'a str>,
     /// `Sec-Fetch-Dest` and `Sec-Fetch-Site`: where the browser puts the
     /// answer, and whose page asked.
     fetch: (Option<&'a str>, Option<&'a str>),
     /// `X-Yard-File-Name`: an upload's name, percent-encoded UTF-8.
     file_name: Option<&'a str>,
+    /// Whether the session came as a bearer token. Its request was not
+    /// held to the `Origin` rule, and no answer to it sets a cookie.
+    bearer: bool,
     body: &'a [u8],
 }
 
@@ -417,9 +425,18 @@ impl Console {
             return;
         }
         let api = path.starts_with("/api/") || path.starts_with("/auth/");
+        // A request with a bearer token is that token's alone: the cookie
+        // is not read, and a token that is no live session is 401 whatever
+        // cookie came with it. A live one is not held to the `Origin` rule,
+        // which guards a browser's cookie: a page on another site cannot
+        // add this header without a preflight, which yardd never grants.
+        let bearer = bearer(authorization.as_deref());
         let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
-        } else if method != "GET"
+        } else if let Some(Err(refusal)) = bearer.map(|token| self.live(token)) {
+            refusal.answer()
+        } else if bearer.is_none()
+            && method != "GET"
             && method != "HEAD"
             // A browser's report from a sealed file carries no console
             // `Origin`: it is taken without one, and changes nothing but
@@ -436,7 +453,8 @@ impl Console {
                 content_type: content_type.as_deref(),
                 assertion: assertion.as_deref(),
                 challenge: challenge.as_deref(),
-                session: session.as_deref(),
+                session: bearer.or(session.as_deref()),
+                bearer: bearer.is_some(),
                 fetch: (fetch_dest.as_deref(), fetch_site.as_deref()),
                 file_name: file_name.as_deref(),
                 body: &body,
@@ -538,6 +556,7 @@ impl Console {
             "/" => Answer::asset("text/html; charset=utf-8", INDEX),
             "/app.js" => Answer::asset("text/javascript; charset=utf-8", APP_JS),
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
+            APP_SITE_ASSOCIATION => self.app_site_association(),
             "/marks.json" => {
                 Answer::asset("application/json; charset=utf-8", crate::store::MARKS_JSON)
             }
@@ -655,6 +674,17 @@ impl Console {
         }
     }
 
+    /// `GET /.well-known/apple-app-site-association`: the app identifiers
+    /// of `[console] app_ids` under `webcredentials`; 404 while it is unset.
+    fn app_site_association(&self) -> Answer {
+        match self.config.console.as_ref().map(|c| &c.app_ids) {
+            Some(apps) if !apps.is_empty() => {
+                Answer::json(200, &json!({ "webcredentials": { "apps": apps } }))
+            }
+            _ => Answer::error(404, false),
+        }
+    }
+
     /// Answer `POST /v1/command`: the socket's `Request`, without `token`,
     /// as JSON, and `Authorization: Bearer <token>`. The answer is the
     /// socket's `Response`: 200 once the token is accepted, whatever the
@@ -686,11 +716,7 @@ impl Console {
             answer.allow = Some("POST");
             return answer;
         }
-        let bearer = authorization
-            .and_then(|value| value.split_once(' '))
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, token)| token.trim())
-            .filter(|token| !token.is_empty());
+        let bearer = bearer(authorization).filter(|token| !token.is_empty());
         let Some(bearer) = bearer else {
             return error(401, "unauthorized");
         };
@@ -1035,6 +1061,16 @@ impl Console {
             "trouble": trouble,
         }))
     }
+}
+
+/// The token of an `Authorization: Bearer` header, blank when it names
+/// none; `None` for no header or another scheme.
+fn bearer(authorization: Option<&str>) -> Option<&str> {
+    let value = authorization?;
+    let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then_some(token.trim())
 }
 
 /// The query string of a request target: what follows `?`, before `#`.

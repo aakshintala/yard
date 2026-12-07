@@ -10,7 +10,8 @@ use crate::store::{NewTicket, TicketKind};
 use crate::types::Tier;
 
 struct World {
-    dir: PathBuf,
+    /// Removed when the world drops, pass or fail.
+    dir: crate::testing::TempDir,
     /// The console's config, for a test that calls it directly.
     config: Config,
     addr: SocketAddr,
@@ -105,12 +106,6 @@ impl Lanes for Stops {
     }
 }
 
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 fn world(name: &str, timeout: Duration) -> World {
     world_at(name, timeout, None, None, "")
 }
@@ -165,14 +160,12 @@ fn world_from(
     passkeys: Option<bool>,
     text: &str,
 ) -> World {
-    let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::TempDir::new("console", name);
     let mut config = Config::parse(text, &dir).unwrap();
     // An upload here takes any disk: a test machine may have little free.
     for host in config.hosts.values_mut() {
         host.disks.push(crate::gauges::DiskFloor {
-            path: dir.clone(),
+            path: dir.to_path_buf(),
             min_free_gb: 0,
         });
     }
@@ -190,6 +183,8 @@ fn world_from(
         files_max_total_bytes: 5_000_000_000,
         file_kinds: crate::store::FileKind::ALL.to_vec(),
         file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
+        time_zone: None,
+        app_ids: Vec::new(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -214,6 +209,8 @@ fn world_from(
             files_max_total_bytes: 5_000_000_000,
             file_kinds: crate::store::FileKind::ALL.to_vec(),
             file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
+            time_zone: None,
+            app_ids: Vec::new(),
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -285,6 +282,29 @@ fn only_the_console_assets_are_served_with_cache_control_no_cache() {
     assert_eq!(header(&missing, "cache-control"), None);
     let post = send(world.addr, b"POST / HTTP/1.1\r\n\r\n");
     assert_eq!(header(&post, "cache-control"), None, "{post}");
+}
+
+/// The app is called Yard wherever a name is shown: the tab, the header and
+/// the home screen, and no screen text calls it the console
+/// (console-cards.md, The name).
+#[test]
+fn the_served_pages_name_the_app_yard() {
+    let world = world("name", Duration::from_secs(5));
+    let index = body(&get(world.addr, "/")).to_string();
+    assert!(index.contains("<title>Yard</title>"), "{index}");
+    let enrol = body(&get(world.addr, "/enrol")).to_string();
+    assert!(
+        enrol.contains("<title>Yard: register a passkey</title>"),
+        "{enrol}"
+    );
+    for page in [&index, &enrol] {
+        assert!(page.contains(r#"<meta name="apple-mobile-web-app-title" content="Yard">"#));
+        assert!(!page.to_lowercase().contains("console"), "{page}");
+    }
+    // The header is drawn by the script into the nav column.
+    let script = body(&get(world.addr, "/app.js")).to_string();
+    assert!(script.contains(r##"$("#nav").innerHTML = `<h1>Yard</h1>"##));
+    assert!(script.contains(r#"document.title = n ? `(${n}) Yard` : "Yard";"#));
 }
 
 #[test]
@@ -991,4 +1011,37 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         check_env: Vec::new(),
     });
     assert_eq!(caps(), (json!(1), json!(0)));
+}
+
+#[test]
+fn the_app_site_association_lists_app_ids_and_is_404_while_unset() {
+    let world = world_with(
+        "aasa",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net"),
+    );
+    let path = "/.well-known/apple-app-site-association";
+    assert_eq!(status(&get(world.addr, path)), "404");
+
+    let mut config = world.config.clone();
+    let apps = [
+        "ABCDE12345.com.example.yard",
+        "ABCDE12345.com.example.other",
+    ];
+    config.console.as_mut().unwrap().app_ids = apps.map(str::to_string).to_vec();
+    let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let answer = get(addr, path);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(header(&answer, "content-type"), Some("application/json"));
+    let file: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(file, json!({ "webcredentials": { "apps": apps } }));
 }

@@ -841,7 +841,12 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .chain(&topic.replies)
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
-            post_json(post, &answers, &topic, &pickups, on)
+            let mut value = post_json(post, &answers, &topic, &pickups, on);
+            // A card from `yardd` stores a detail, empty when it has none:
+            // that, and not the detail, says it is a card.
+            value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
+            value["card"] = json!(post.detail.is_some());
+            value
         })
         .collect();
     let continues = match topic.root.reply_to.map(|id| store.topic(id)) {
@@ -1071,6 +1076,7 @@ mod tests {
                     max_parallel: 4,
                     max_minutes: 60,
                     max_tokens_per_day: None,
+                    improve_every_hours: 0,
                 },
             );
         }

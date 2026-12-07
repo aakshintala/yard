@@ -8068,7 +8068,14 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
     let store = Store::open(&world.config().database, world.clock.clone())
         .unwrap()
         .with_routing(world.config().park_routing());
-    let subject = yard::store::Subject::parse("improve").unwrap();
+    let surveyor = role_token(&world, "surveyor");
+    let args = [
+        "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "look",
+    ];
+    let Response::Ok(root) = ask_as(&world, &args, role_uid(), Some(&surveyor)) else {
+        panic!("the topic was not opened");
+    };
+    let subject = yard::store::Subject::parse(&format!("post:{}", root.text)).unwrap();
     let id = store
         .start_activation("coordinator", subject, "admin")
         .unwrap()
@@ -8110,6 +8117,116 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
         output.text.contains("unprompted notes 1"),
         "{}",
         output.text
+    );
+    let _ = std::fs::remove_file(&charter);
+}
+
+/// Roles ticket R8: under identities enforcement an `improve` activation's
+/// token runs only the run's writes. `unpark` is refused, a topic to
+/// `owner` is opened and a topic to another role is refused; each refusal
+/// is a `refusals` row; a ticket it files records the activation and shows
+/// the label `improve` in `yard ticket list`.
+#[test]
+fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
+    let charter =
+        std::env::temp_dir().join(format!("yard-improve-charter-{}.md", std::process::id()));
+    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
+    let world = enforcing_with(
+        "improve-scope",
+        &format!(
+            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        ),
+    );
+    let store = Store::open(&world.config().database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config().park_routing());
+    let subject = yard::store::Subject::parse("improve").unwrap();
+    let id = store
+        .start_activation("coordinator", subject, "admin")
+        .unwrap()
+        .id;
+    let started = yard::store::Started {
+        key: "act-1".to_string(),
+        model: None,
+        family: None,
+        brief_bytes: 0,
+        stable_bytes: 0,
+        stable_hash: "0".repeat(16),
+        lessons_applied: vec![],
+        lessons_left_out: vec![],
+    };
+    store.mark_running(id, &started).unwrap();
+    let hash = yard::service::actor::hash("yard_activation_1");
+    store
+        .issue_activation_token(id, "coordinator", &hash, Timestamp(i64::MAX))
+        .unwrap();
+    let parked = world.ticket("parked", TicketKind::Task);
+    let ask = |args: &[&str]| ask_as(&world, args, role_uid(), Some("yard_activation_1"));
+    let topic = |to: &str| {
+        let text = "t-1 should have been a repo decision";
+        ask(&[
+            "post",
+            "--from",
+            "coordinator",
+            "--to",
+            to,
+            "--kind",
+            "note",
+            "--text",
+            text,
+        ])
+    };
+
+    let error = refusal(ask(&["unpark", &parked.to_string(), "--by", "coordinator"]));
+    assert!(error.contains("improve activation may not"), "{error}");
+    let opened = topic("owner");
+    assert!(matches!(opened, Response::Ok(_)), "{opened:?}");
+    let error = refusal(topic("surveyor"));
+    assert!(error.contains("improve activation posts only"), "{error}");
+
+    let period = store.improve_period("coordinator").unwrap();
+    let groups = store.improve_refusals("coordinator", &period).unwrap();
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    assert!(
+        groups.iter().any(|group| group.contains("(R-1; unpark)")),
+        "{groups:?}"
+    );
+    assert!(
+        groups.iter().any(|group| group.contains("; post)")),
+        "{groups:?}"
+    );
+    assert!(
+        groups
+            .iter()
+            .all(|group| group.contains(&format!("A-{id}"))),
+        "{groups:?}"
+    );
+
+    let filed = ask(&[
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "A defect",
+    ]);
+    assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
+    let ticket = world
+        .store
+        .list_tickets()
+        .unwrap()
+        .into_iter()
+        .find(|ticket| ticket.title == "A defect")
+        .unwrap();
+    assert_eq!(ticket.activation, Some(id));
+    assert_eq!(ticket.labels, vec!["improve".to_string()]);
+    let listed = world.ask(&["ticket", "list"]);
+    assert!(
+        listed.text.contains("A defect\tlabels: improve"),
+        "{}",
+        listed.text
     );
     let _ = std::fs::remove_file(&charter);
 }

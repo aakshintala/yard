@@ -200,6 +200,15 @@ impl Server {
         caller: Result<Caller, CliError>,
         gone: &mut dyn FnMut() -> bool,
     ) -> Response {
+        // The activation whose token sent the command: a refusal is
+        // recorded against it (roles.md section 4).
+        let activation = match &caller {
+            Ok(Caller {
+                token: Presented::Valid(token),
+                ..
+            }) => token.activation_id,
+            _ => None,
+        };
         let result = caller.and_then(|caller| {
             refuse_reserved(&request.command)?;
             if let Err(refusal) = self.admit(&request.command, &caller) {
@@ -232,7 +241,23 @@ impl Server {
         });
         match result {
             Ok(output) => Response::Ok(output),
-            Err(error) => Response::Error(error.to_string()),
+            Err(error) => {
+                let error = error.to_string();
+                if let Some(activation) = activation {
+                    let recorded = Store::open_configured(&self.config, self.clock.clone())
+                        .and_then(|store| {
+                            store.record_refusal(
+                                activation,
+                                &command_words(&request.command),
+                                &error,
+                            )
+                        });
+                    if let Err(failed) = recorded {
+                        eprintln!("yardd: recording A-{activation}'s refusal: {failed}");
+                    }
+                }
+                Response::Error(error)
+            }
         }
     }
 
@@ -297,6 +322,19 @@ impl Server {
             || (caller.token == Presented::Bad && (on || authz::always_applied(command)))
         {
             return Err(CliError::Service("unauthorized".to_string()));
+        }
+        // An `improve` activation's token permits only the run's reads and
+        // writes (roles.md section 4).
+        if on
+            && let Presented::Valid(token) = &caller.token
+            && let Some(activation) = token.activation_id
+        {
+            let store = Store::open_configured(&self.config, self.clock.clone())?;
+            if store.activation(activation)?.subject == "improve"
+                && let Some(refusal) = crate::improve::refusal(&store, &name, command)
+            {
+                return Err(CliError::Service(refusal));
+            }
         }
         // A lane sets no priority, whatever `--by` it types, under every
         // `enforce` value.
@@ -1496,6 +1534,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Miss { .. }
         | Command::Session { .. }
         | Command::Activation { .. }
+        | Command::Improve { .. }
         | Command::Job { .. }
         | Command::Tools { .. }
         | Command::Host { .. }
@@ -1538,6 +1577,35 @@ fn command_word(command: &Command) -> String {
         Ok(serde_json::Value::Object(map)) => map.keys().next().cloned().unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// The command's words down to its subcommand: `ticket new`, `unpark`.
+fn command_words(command: &Command) -> String {
+    let mut words = Vec::new();
+    let mut value = serde_json::to_value(command).unwrap_or_default();
+    loop {
+        match value {
+            serde_json::Value::String(word) => {
+                words.push(word);
+                break;
+            }
+            serde_json::Value::Object(mut map) => {
+                let Some(word) = map.keys().next().cloned() else {
+                    break;
+                };
+                words.push(word.clone());
+                // The fields of a subcommand sit under `command`.
+                value = match map.remove(&word) {
+                    Some(serde_json::Value::Object(mut fields)) => {
+                        fields.remove("command").unwrap_or_default()
+                    }
+                    _ => serde_json::Value::Null,
+                };
+            }
+            _ => break,
+        }
+    }
+    words.join(" ")
 }
 
 /// `commitment add` and `lesson add`: their `--role` is the row's owner.

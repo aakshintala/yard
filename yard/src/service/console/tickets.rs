@@ -253,6 +253,8 @@ fn summary(read: &Read) -> Value {
         "group": read.group.map(Group::word),
         "position": position,
         "tone": tone,
+        // A ticket a self-improvement run filed carries `improve`.
+        "labels": read.ticket.labels,
     })
 }
 

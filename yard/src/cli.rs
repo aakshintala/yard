@@ -599,6 +599,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ActivationCommand,
     },
+    /// The self-improvement run's inputs.
+    Improve {
+        #[command(subcommand)]
+        command: ImproveCommand,
+    },
     /// Stop a ticket's running jobs, move a job to other tools, or show a
     /// job. yardd only.
     Job {
@@ -1616,13 +1621,28 @@ fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ImproveCommand {
+    /// Print one input of the role's self-improvement run for the current
+    /// period, whole, with no budget: what a "left out" line leaves out.
+    Inputs {
+        #[arg(long)]
+        role: String,
+        /// owner, misses, parks, retries, refusals, cost, activations,
+        /// repeating, commitments, cross, reach, lessons or report.
+        #[arg(long)]
+        input: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActivationCommand {
     /// Print the brief an activation of the role would get for the subject,
     /// starting nothing and recording nothing.
     Brief {
         #[arg(long)]
         role: String,
-        /// topic:<root>, post:<id>, park:<event seq> or due:<commitment>.
+        /// topic:<root>, post:<id>, park:<event seq>, due:<commitment> or improve.
         #[arg(long)]
         subject: String,
     },
@@ -1805,9 +1825,23 @@ fn activation_command(
         std::fs::read_to_string(path)
             .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))
     };
-    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = crate::store::Subject::parse(subject)?;
+    if subject.kind == crate::store::SubjectKind::Improve {
+        let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+        let brief = crate::improve::build(store, role, &settings, &preamble, &charter)
+            .map_err(CliError::Usage)?;
+        let text = brief.text();
+        let value = json!({
+            "brief": text,
+            "brief_bytes": text.len(),
+            "stable_bytes": brief.stable_bytes,
+            "lessons_applied": brief.lessons_applied,
+            "lessons_left_out": brief.lessons_left_out,
+        });
+        return Output::raw(value, text);
+    }
+    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &charter, &triage,
@@ -2457,6 +2491,9 @@ pub fn live_ports(
         credential_config: config.source.clone(),
         url: None,
         token: None,
+        // yardd runs these jobs itself, as their own user: a one-user host.
+        own_uid_sends: true,
+        send_dir: None,
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -2727,6 +2764,12 @@ pub fn execute_store_on(
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Activation { command } => activation_command(command, store, config),
+        Command::Improve {
+            command: ImproveCommand::Inputs { role, input },
+        } => {
+            let text = crate::improve::input_text(store, role, input).map_err(CliError::Usage)?;
+            Output::raw(json!({ "role": role, "input": input, "text": text }), text)
+        }
         Command::Job {
             command: JobCommand::Stop { .. },
         } => Err(CliError::NeedsService("job stop")),
@@ -4244,8 +4287,17 @@ fn session_answer_line(answer: &crate::store::SessionAnswer) -> String {
     )
 }
 
+/// A post's text as the CLI prints it: the body, then a blank line and the
+/// detail when it has one.
+fn post_text(post: &Post) -> String {
+    match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
+        Some(detail) => format!("{}\n\n{detail}", post.body),
+        None => post.body.clone(),
+    }
+}
+
 /// One post: id, at, sender, addressee, kind, ticket or `-`, reply_to or `-`,
-/// and the body escaped, tab-separated.
+/// and the body and detail ([`post_text`]) escaped, tab-separated.
 fn post_line(post: &Post) -> String {
     let ticket = post
         .ticket
@@ -4258,7 +4310,7 @@ fn post_line(post: &Post) -> String {
         post.sender,
         post.addressee,
         post.kind.word(),
-        escape(&post.body)
+        escape(&post_text(post))
     )
 }
 
@@ -4990,6 +5042,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
+    if let Some(park) = store.open_park(id)? {
+        text += &format!("\n\n{}", post_text(&park));
+    }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
         text += &format!(
@@ -5061,10 +5116,19 @@ fn priority_text(ticket: &Ticket, effective: &Effective) -> String {
     text
 }
 
+/// `yard ticket list`: a line per ticket, with its labels when it has any,
+/// so a ticket a self-improvement run filed shows `improve`.
 fn tickets(tickets: Vec<Ticket>) -> Result<Output, CliError> {
     let text = tickets
         .iter()
-        .map(ticket_line)
+        .map(|ticket| match ticket.labels.is_empty() {
+            true => ticket_line(ticket),
+            false => format!(
+                "{}\tlabels: {}",
+                ticket_line(ticket),
+                ticket.labels.join(",")
+            ),
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Output::new(tickets, text)
@@ -5117,6 +5181,7 @@ mod tests {
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState, Pick};
     use crate::store::Cause;
+    use crate::testing::TempDir;
     use crate::types::Timestamp;
 
     /// A quote of a line that still shows each of `open`, as a Verifier
@@ -5142,7 +5207,7 @@ mod tests {
         let mut world = World::new("cli-files");
         for host in world.config.hosts.values_mut() {
             host.disks.push(crate::gauges::DiskFloor {
-                path: world.dir.clone(),
+                path: world.dir.to_path_buf(),
                 min_free_gb: 0,
             });
         }
@@ -5190,7 +5255,7 @@ mod tests {
     /// A temp directory with a config file and its database, the fakes, and
     /// a clock the test controls.
     struct World {
-        dir: PathBuf,
+        dir: TempDir,
         config: Config,
         store: Store,
         github: FakeGitHub,
@@ -5279,16 +5344,9 @@ mod tests {
         }
     }
 
-    impl Drop for World {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("yard-cli-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A dir of the test's own, removed when the guard drops, pass or fail.
+    fn temp_dir(name: &str) -> TempDir {
+        let dir = TempDir::new("cli", name);
         // A check run under `dir` must not start the machine's sccache.
         crate::ports::job_runner::live::no_rustc_wrapper(&dir);
         dir
@@ -8258,6 +8316,60 @@ mod tests {
     }
 
     #[test]
+    fn show_and_read_print_a_parks_text_then_a_blank_line_then_its_detail() {
+        let world = World::new("park-detail");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let payload =
+            json!({"step": "build", "reason": "job_failed", "seen": "error: boom", "logs": []});
+        world
+            .store
+            .append_event(TicketId(1), "parked", &payload)
+            .unwrap();
+        let park = world.store.open_park(TicketId(1)).unwrap().unwrap();
+        let detail = park.detail.clone().expect("a park carries its detail");
+        assert!(detail.contains("error: boom"), "{detail}");
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .ends_with(&format!("\n\n{}\n\n{detail}", park.body)),
+            "{}",
+            shown.text
+        );
+        let line = post_line(&park);
+        let text = unescape(line.split('\t').nth(7).unwrap());
+        assert_eq!(text, format!("{}\n\n{detail}", park.body));
+    }
+
+    #[test]
+    fn wait_returns_a_park_with_its_blank_line_and_detail_in_the_text_field() {
+        let world = World::new("park-wait-detail");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let payload =
+            json!({"step": "build", "reason": "job_failed", "seen": "error: boom", "logs": []});
+        world
+            .store
+            .append_event(TicketId(1), "parked", &payload)
+            .unwrap();
+        let park = world.store.open_park(TicketId(1)).unwrap().unwrap();
+        let detail = park.detail.clone().unwrap();
+        let taker = park.addressee.clone();
+        let out = world
+            .yard(&["wait", "--for", &taker, "--after", "0", "--timeout", "1"])
+            .unwrap();
+        let row = out
+            .text
+            .lines()
+            .find(|line| line.starts_with(&format!("{}\t", park.id)))
+            .unwrap_or_else(|| panic!("{}", out.text));
+        // A row is one line: the field reverses to the body, a blank line, the detail.
+        assert_eq!(
+            unescape(row.split('\t').nth(7).unwrap()),
+            format!("{}\n\n{detail}", park.body)
+        );
+    }
+
+    #[test]
     fn show_puts_the_filer_after_the_whole_tier_line() {
         let world = World::new("raised-filer");
         world.new_ticket("Typo", &["--by", "surveyor"]);
@@ -9906,6 +10018,7 @@ esac
             cc: Vec::new(),
             headline: None,
             quiet: false,
+            detail: None,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();

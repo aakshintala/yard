@@ -542,7 +542,7 @@ pub fn authorize(
             _ => refuse("read the archive: only a role, the owner or admin may"),
         },
         // A read of what a role's activation would be told.
-        Command::Activation { .. } => match who {
+        Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("print, list, start or stop activations"),

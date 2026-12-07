@@ -35,6 +35,8 @@
       "sender": "owner",
       "kind": "note",
       "text": "The page on localhost still talks about passkeys that can't work there.",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
