@@ -197,7 +197,7 @@ impl LiveGit {
         let git_dir = PathBuf::from(self.git(path, &["rev-parse", "--absolute-git-dir"])?);
         let file = git_dir.join("yard-park-bundle");
         let name = bundle_ref(ticket);
-        let written = {
+        {
             let _clone = self.lock_clone_of(&worktree)?;
             self.git(path, &["update-ref", &name, &commit.0])?;
             let file_text = super::path_text(&file)?;
@@ -214,8 +214,7 @@ impl LiveGit {
             });
             let _ = fs::remove_file(&file);
             read
-        };
-        written
+        }
     }
 
     /// The worker's half, on an adapter whose `clones` root is the worker's
