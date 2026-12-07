@@ -20,6 +20,10 @@ use crate::types::TicketId;
 /// (parks.md section 4).
 const WAIT_GRACE_MS: i64 = 60_000;
 
+/// An `away` that stands for every address: a host's worker has not
+/// connected since `yardd` started, so which waiters are on it is not known.
+pub const ANY_REMOTE: &str = "*";
+
 /// The five alerts a role acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlertKind {
@@ -78,7 +82,9 @@ pub struct Raise {
     /// The role the card is about, when it is about one.
     pub subject: Option<String>,
     /// For a host's alert, the address its worker connected from: a
-    /// `yard wait` from there does not count as connected.
+    /// `yard wait` from there does not count as connected. [`ANY_REMOTE`]
+    /// when that address is not known (no worker of the host has connected
+    /// since `yardd` started): then no `yard wait` from an address counts.
     pub away: Option<String>,
 }
 
@@ -220,9 +226,24 @@ impl Store {
     }
 
     /// Whether an activation of `role` can start now on a post from
-    /// `yardd`: it has activations on and a `max_tokens_per_day` it is
-    /// under. A role with none may not be started by `yardd`.
+    /// `yardd`: the job runner is there ([`Store::set_runner_up`]), it has
+    /// activations on and a `max_tokens_per_day` it is under, and none of
+    /// its activations ended badly twice and was left unrestarted. A role
+    /// with no cap may not be started by `yardd`.
     pub fn can_start(&self, role: &str) -> Result<bool, StoreError> {
+        if !self.runner_up.get() {
+            return Ok(false);
+        }
+        let prefix = super::activations::failed_prefix(role);
+        let failed: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM role_alerts
+               WHERE kind = ?1 AND ended_at IS NULL AND substr(key, 1, length(?2)) = ?2)",
+            params![AlertKind::ActivationFailed.word(), prefix],
+            |row| row.get(0),
+        )?;
+        if failed {
+            return Ok(false);
+        }
         let Some(cap) = self
             .routing
             .activating
@@ -240,8 +261,8 @@ impl Store {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM waiters WHERE name = ?1
                AND (closed_at IS NULL OR closed_at >= ?2)
-               AND (?3 IS NULL OR addr IS NULL OR addr <> ?3))",
-            params![name, self.now().0 - WAIT_GRACE_MS, away],
+               AND (?3 IS NULL OR addr IS NULL OR (?3 <> ?4 AND addr <> ?3)))",
+            params![name, self.now().0 - WAIT_GRACE_MS, away, ANY_REMOTE],
             |row| row.get(0),
         )?)
     }
@@ -273,13 +294,19 @@ impl Store {
         Ok(())
     }
 
-    /// `yardd` started: no wait of an earlier run is open.
+    /// `yardd` started: the connection of each wait an earlier run left open
+    /// is gone, so none counts as connected, not even for the grace after.
     pub fn waiters_reset(&self) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE waiters SET closed_at = ?1 WHERE closed_at IS NULL",
-            [self.now().0],
-        )?;
+        self.conn
+            .execute("DELETE FROM waiters WHERE closed_at IS NULL", [])?;
         Ok(())
+    }
+
+    /// Whether the job runner that starts activations is up: `yardd`'s
+    /// dispatcher says each tick, from whether `[service] host` is
+    /// connected. A store that is never told reads it as up.
+    pub fn set_runner_up(&self, up: bool) {
+        self.runner_up.set(up);
     }
 
     /// Write the owner's card of alert `id`, its "what it means" opening
@@ -407,55 +434,64 @@ impl Store {
     /// written on it for `minutes`, counted from the alert or the role's
     /// last post on it, whichever is later. Returns the cards written.
     pub fn alert_owner_quiet(&self, minutes: u32) -> Result<Vec<Post>, StoreError> {
-        let now = self.now().0;
-        let due: Vec<(i64, String, i64, Option<i64>)> = self
+        let ids: Vec<i64> = self
             .conn
             .prepare(
-                "SELECT a.id, a.role, a.at,
-                        (SELECT MAX(p.at) FROM posts p WHERE p.topic = a.post AND p.sender = a.role)
-                 FROM role_alerts a
-                 WHERE a.ended_at IS NULL AND a.owner IS NULL AND a.post IS NOT NULL
-                 ORDER BY a.id",
+                "SELECT id FROM role_alerts
+                 WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL ORDER BY id",
             )?
-            .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
+            .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let mut written = Vec::new();
-        for (id, role, at, last) in due {
-            let since = last.map_or(at, |last| last.max(at));
-            if now - since < i64::from(minutes) * 60_000 {
-                continue;
-            }
-            let had = duration_words(now - at);
-            let opening = match last {
-                Some(last) => format!(
-                    "{} has had this for {had} and last answered {} ago.",
-                    cap(&role),
-                    duration_words(now - last)
-                ),
-                None => format!(
-                    "{} has had this for {had} and has not answered.",
-                    cap(&role)
-                ),
-            };
-            let post = self.joined(|| {
-                // Under the write lock: a hand-on or an end since the read
-                // leaves it.
-                let still: bool = self.conn.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM role_alerts
-                       WHERE id = ?1 AND ended_at IS NULL AND owner IS NULL)",
-                    [id],
-                    |row| row.get(0),
-                )?;
-                match still {
-                    true => self.owner_card_of(id, &opening, None).map(Some),
-                    false => Ok(None),
-                }
-            })?;
-            written.extend(post);
+        for id in ids {
+            written.extend(self.quiet_card(id, minutes)?);
         }
         Ok(written)
+    }
+
+    /// The owner's card of alert `id`, when it is still due: read under the
+    /// write lock, so a reply, a hand-on or an end since the list was made
+    /// decides it as it stands now.
+    pub(crate) fn quiet_card(&self, id: i64, minutes: u32) -> Result<Option<Post>, StoreError> {
+        self.joined(|| {
+            let Some(alert) = self
+                .conn
+                .query_row(
+                    &format!(
+                        "SELECT {ROW} FROM role_alerts
+                         WHERE id = ?1 AND ended_at IS NULL AND owner IS NULL"
+                    ),
+                    [id],
+                    row_alert,
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let Some(root) = alert.post else {
+                return Ok(None);
+            };
+            let last: Option<i64> = self.conn.query_row(
+                "SELECT MAX(at) FROM posts WHERE topic = ?1 AND sender = ?2",
+                params![root, alert.role],
+                |row| row.get(0),
+            )?;
+            let now = self.now().0;
+            let since = last.map_or(alert.at, |last| last.max(alert.at));
+            if now - since < i64::from(minutes) * 60_000 {
+                return Ok(None);
+            }
+            let role = cap(&alert.role);
+            let had = duration_words(now - alert.at);
+            let opening = match last {
+                Some(last) => format!(
+                    "{role} has had this for {had} and last answered {} ago.",
+                    duration_words(now - last)
+                ),
+                None => format!("{role} has had this for {had} and has not answered."),
+            };
+            self.owner_card_of(id, &opening, None).map(Some)
+        })
     }
 
     /// Refuse `by`'s close of `root` while the fault it reports is open: a

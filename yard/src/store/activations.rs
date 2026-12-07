@@ -29,7 +29,12 @@ fn token_cap_key(role: &str, day: &str) -> String {
 /// The key of the failed-activation alert of `role` on `subject`: the
 /// next activation that starts on it ends the alert.
 fn failed_key(role: &str, subject: Subject) -> String {
-    format!("activation-failed {role} {subject}")
+    format!("{}{subject}", failed_prefix(role))
+}
+
+/// What every failed-activation key of `role` starts with.
+pub(super) fn failed_prefix(role: &str) -> String {
+    format!("activation-failed {role} ")
 }
 
 /// The default `attach_stale_secs` (section 8).

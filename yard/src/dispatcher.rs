@@ -169,6 +169,11 @@ impl Dispatcher {
         if let Err(error) = self.store.close_token_caps() {
             eprintln!("yardd: closing token-cap cards of past days: {error}");
         }
+        self.store.set_runner_up(connected(
+            &self.config,
+            &self.shared,
+            &self.config.service.host,
+        ));
         self.activate();
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");

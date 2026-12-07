@@ -6,7 +6,7 @@ use crate::conductor::ParkReason;
 use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::job_runner::Usage;
-use crate::store::alerts::{AlertKind, Raise};
+use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
 use crate::store::cards::{host_back, host_card, host_legacy_prefix};
 use crate::store::{EventRow, REVIEW_WORKER, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
@@ -124,6 +124,7 @@ fn down_key(host: &str) -> String {
 /// per time it went down, and close the card of each host whose worker
 /// has registered since (console-api.md Amendment 14).
 pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
+    store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
     let review = REVIEW_WORKER.to_string();
     let hosts = config.hosts.keys().chain(std::iter::once(&review));
     for host in hosts {
@@ -192,7 +193,13 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
                     card,
                     ticket: None,
                     subject: None,
-                    away: shared.workers.addr(host),
+                    // After a restart, before the worker has registered, the
+                    // host's address is not known: no waiter from an address
+                    // counts.
+                    away: shared
+                        .workers
+                        .addr(host)
+                        .or_else(|| Some(ANY_REMOTE.to_string())),
                 })
                 .map(|_| ()),
             Err(error) => Err(error),

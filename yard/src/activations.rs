@@ -2082,6 +2082,73 @@ mod tests {
         }
 
         #[test]
+        fn a_role_the_job_runner_cannot_start_is_not_there() {
+            let h = routed("host = \"flywheel\"");
+            h.store.set_runner_up(false);
+            let card = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(card.addressee, "owner");
+            assert!(
+                card.body
+                    .contains("Flywheel would have had this and is not running."),
+                "{}",
+                card.body
+            );
+            assert!(h.rows().is_empty());
+            // A connected waiter still reaches it.
+            h.store.waiter_opened(ROLE, None).unwrap();
+            let alert = raise(&h, AlertKind::Host, "host other", None);
+            assert_eq!(alert.addressee, ROLE);
+        }
+
+        #[test]
+        fn a_role_whose_activations_failed_twice_and_were_not_restarted_is_not_there() {
+            let h = harness("[alerts]\nhost = \"flywheel\"\n");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            h.post("surveyor", ROLE, PostKind::Note, None);
+            h.tick();
+            h.tick();
+            assert!(h.tick().is_empty());
+            let [failed] = to(&h, "switchyard").try_into().unwrap();
+            assert!(failed.body.starts_with("Flywheel failed twice on "));
+            // Its budget is whole, yet it cannot start: the owner has it.
+            let card = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(card.addressee, "owner");
+            assert!(
+                card.body
+                    .contains("Flywheel would have had this and is not running."),
+                "{}",
+                card.body
+            );
+            // Once its role closes the failed alert it can start again.
+            h.store
+                .close_topic(failed.id, "switchyard", Some("Fixed the charter"))
+                .unwrap();
+            let alert = raise(&h, AlertKind::Host, "host other", None);
+            assert_eq!(alert.addressee, ROLE);
+        }
+
+        #[test]
+        fn a_reply_after_the_sweep_read_its_list_restarts_the_time() {
+            let h = routed("host = \"flywheel\"");
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            let id = h.store.alert_of_post(alert.id).unwrap().unwrap().id;
+            h.clock.advance(Duration::from_secs(61 * 60));
+            // The alert was due when the sweep listed it; the role's reply
+            // committed before the sweep took the write lock.
+            reply(&h, ROLE, alert.id);
+            assert!(h.store.quiet_card(id, 60).unwrap().is_none());
+            assert!(to(&h, "owner").is_empty());
+            h.clock.advance(Duration::from_secs(61 * 60));
+            let card = h.store.quiet_card(id, 60).unwrap().expect("due again");
+            assert!(
+                card.body
+                    .contains("Flywheel has had this for 2 hours and last answered 1 hour ago."),
+                "{}",
+                card.body
+            );
+        }
+
+        #[test]
         fn a_role_hands_its_alert_on_and_the_owners_reply_reaches_it() {
             let h = harness("");
             h.store.waiter_opened("switchyard", None).unwrap();
