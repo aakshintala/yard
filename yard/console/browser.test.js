@@ -235,7 +235,19 @@ wait("the box and the posts", () => D().querySelector("#thread #reply-text") && 
   fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait("the new post", () => items().length > n, () => {
     const now = D().querySelector("#thread #reply-text");
     out.arrived = { same: now === ta, focused: D().activeElement === ta, value: ta.value, start: ta.selectionStart, end: ta.selectionEnd, dir: ta.selectionDirection };
-    put(ta, ""); done();
+    // Reopened from the list, a multi-line draft fills the box at once, though on the phone the column was hidden as it was drawn.
+    put(ta, Array.from({ length: 5 }, (_, i) => "draft " + (i + 1)).join("\\n"));
+    if (!"${hash}".includes("topic")) { put(ta, ""); return done(); }
+    const back = W().location.hash;
+    W().location.hash = "needs";
+    wait("the list", () => !D().querySelector("#thread #reply-text"), () => {
+      W().location.hash = back;
+      wait("the reopened box", () => D().querySelector("#thread #reply-text") && D().querySelector("#thread #reply-text").getClientRects().length, () => {
+        const t2 = D().querySelector("#thread #reply-text");
+        out.reopened = { lines: (t2.getBoundingClientRect().height - extra) / line, value: t2.value };
+        put(t2, ""); done();
+      });
+    });
   }); });
 });
 </script>`;
@@ -598,6 +610,7 @@ function olderPage(d) {
           assert.equal(h.scrolls, scrolls, at + `the box with ${n} lines ${scrolls ? "scrolls" : "does not scroll"}` + show);
           assert.ok(Math.abs(h.moved) <= 1, at + `the posts stay where they were as the box takes ${n} lines` + show);
         }
+        if (v.reopened) assert.ok(Math.abs(v.reopened.lines - 5) < 0.1, at + "a five-line draft reopened from the list fills a box five lines high" + show);
         assert.ok(v.arrived.same && v.arrived.focused, at + "the post is drawn and the box keeps its focus" + show);
         assert.deepEqual([v.arrived.value, v.arrived.start, v.arrived.end, v.arrived.dir], ["half a thought\nand the rest of it", 5, 12, "forward"], at + "the text, cursor and selection are as they were" + show);
       }

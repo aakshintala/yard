@@ -1254,6 +1254,7 @@ function applyRoute({ view, open }) {
     older.length = 0; older.next = undefined; older.start = undefined;
     renderOpen(true);
     syncLock();
+    fitBox();   // on the phone the column was hidden while renderOpen drew it, so a restored draft is sized only now
     const col = $("#thread");
     if (open) col.scrollTop = 0;
     if (open && !wide()) { const b = col.querySelector("[data-back]"); if (b) b.focus({ preventScroll: true }); }
