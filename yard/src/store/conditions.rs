@@ -515,6 +515,20 @@ impl Store {
         if open < i64::from(after_minutes) {
             return Ok(false);
         }
+        // A quota alert names the readings as they stand when it is posted,
+        // not as the last `quota_keep` read them: a reset moved since is
+        // written in this transaction (t-352).
+        let stored = match name.starts_with("quota:") {
+            true => {
+                self.quota_detail(name)?;
+                self.conn.query_row(
+                    "SELECT detail FROM conditions WHERE key = ?1",
+                    [&key],
+                    |row| row.get(0),
+                )?
+            }
+            false => stored,
+        };
         let detail = detail.map(str::to_string).or(stored);
         // A red main's alert names its failed checks: with none read yet, it
         // waits for the read, which the dispatcher retries every tick.
@@ -1111,6 +1125,31 @@ mod tests {
                 .unwrap();
             assert_eq!(detail(&store).as_deref(), Some(both.as_str()));
         }
+    }
+
+    /// t-352 review: a reset moved after the last pass and before the alert
+    /// is posted is the one the alert names.
+    #[test]
+    fn a_quota_alert_names_the_reset_as_it_stands_when_posted() {
+        let (store, clock) = store();
+        let small = ticket(&store, "small", &[]).id;
+        store.quota_depleted("p-x", Timestamp(10_000_000)).unwrap();
+        let old = store.quota_view().unwrap().out["p-x"].clone();
+        let name = "quota:build";
+        store
+            .quota_keep(name, &[(small, vec![old.clone()])], |_| true)
+            .unwrap();
+        store.quota_depleted("p-x", Timestamp(30_000_000)).unwrap();
+        let now = store.quota_view().unwrap().out["p-x"].clone();
+        assert_ne!(now, old);
+
+        clock.advance(std::time::Duration::from_secs(40 * 60));
+        assert!(store.condition_alert(name, 30, None).unwrap());
+
+        let alerts = posts_to(&store, "flywheel");
+        let body = &alerts.last().unwrap().body;
+        assert!(body.contains(&format!("{now} ({small})")), "{body}");
+        assert!(!body.contains(&old), "{body}");
     }
 
     /// t-352 review: a provider still out with a new reset keeps its holder
