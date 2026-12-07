@@ -560,7 +560,8 @@ mod tests {
         clock.advance(minute);
         store.condition_close("new").unwrap();
         clock.advance(minute);
-        let cut = Timestamp(store.now().0 - 2 * 60_000 + 1);
+        // The cut falls after `old` closed and before `open` and `new` opened.
+        let cut = Timestamp(store.now().0 - 8 * 60_000);
         // Only `old` closed before the cut; `open` is not closed.
         assert_eq!(store.prune_condition_spans(cut).unwrap(), 1);
         let (waits, from) = store.wait_report(Timestamp(0)).unwrap();

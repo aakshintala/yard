@@ -46,7 +46,7 @@ pub struct OpenCondition {
 
 /// The migration that added `condition_spans`: the report counts no wait
 /// time before it ran.
-const SPANS_MIGRATION: &str = "202612071000_condition_spans";
+const SPANS_MIGRATION: &str = "202612071200_condition_spans";
 
 /// One condition's line of `waits[]` (parks.md section 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
