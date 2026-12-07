@@ -2394,6 +2394,9 @@ impl Conductor<'_> {
         }
         brief.push_str("\n\n## Amendments\n\n");
         brief.push_str(&amendments(self.store, ticket.id)?);
+        brief.push_str("\n## Messages from yard\n\n");
+        brief.push_str(crate::sends::HOW_IT_ARRIVES);
+        brief.push('\n');
         // A job whose start is recorded but whose process never ran (the
         // conductor died between) is started again with this brief.
         let handed: Vec<i64> = self
@@ -3927,7 +3930,7 @@ impl Conductor<'_> {
         let started = self
             .store
             .append_held_at_start(self.held(spec.ticket), |ticket, rows| {
-                let started = self.rebrief(spec, ticket)?;
+                let mut started = self.rebrief(spec, ticket)?;
                 // The marks are read again here, in the transaction: a mark
                 // set since the pick above leaves the job unstarted, and the
                 // next pick reads it.
@@ -3937,6 +3940,7 @@ impl Conductor<'_> {
                 {
                     return Ok((None, None));
                 }
+                self.mark_briefed(job, &mut started)?;
                 let event = match model {
                     Some((model, skipped, list)) => Event::JobModelPicked {
                         job: job.id,
@@ -3961,6 +3965,37 @@ impl Conductor<'_> {
                 Ok((Some(started), Some(row)))
             })?;
         Ok(started)
+    }
+
+    /// In the transaction that starts `job`: record from when a decision
+    /// that comes into force is sent to it running (`docs/design/harness.md`
+    /// section 2), and put the notes to the lane no job has read under
+    /// `## Notes` at the head of an author-side job's brief, once. A decision
+    /// whose Amendments line its brief lacks came into force after the brief
+    /// was built, and is sent with those after it.
+    fn mark_briefed(
+        &self,
+        job: &crate::store::Job,
+        started: &mut JobSpec,
+    ) -> Result<(), StoreError> {
+        if !crate::store::takes_decisions(started.kind) {
+            return Ok(());
+        }
+        let now = self.store.now();
+        let briefed = amendment_items(self.store, started.ticket)?
+            .iter()
+            .filter(|item| !started.brief.contains(&item.line))
+            .map(|item| item.in_force_at)
+            .min()
+            .map_or(now, |at| at.min(now));
+        self.store.set_job_briefed(job.id, briefed)?;
+        if crate::store::author_side(started.kind) {
+            let notes = self.store.take_lane_notes(started.ticket, &job.key)?;
+            if !notes.is_empty() {
+                started.brief = format!("{}{}", notes_section(&notes), started.brief);
+            }
+        }
+        Ok(())
     }
 
     /// Keep `host:<name>:harness` (D-164-1): a ticket marked `host:<name>`
@@ -5499,17 +5534,71 @@ fn override_section(found: &serde_json::Value) -> String {
 /// one line each, or "None.": a post a later decision replaced is left out,
 /// so a lane never reads both the ruling and its correction.
 fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
-    let mut text = String::new();
+    let mut text: String = amendment_items(store, ticket)?
+        .iter()
+        .map(|item| format!("{}\n", item.line))
+        .collect();
+    if text.is_empty() {
+        text.push_str("None.\n");
+    }
+    Ok(text)
+}
+
+/// The `## Notes` section an author-side brief opens with: the notes to the
+/// lane no job has read (`docs/design/harness.md` section 2).
+fn notes_section(notes: &[crate::store::Post]) -> String {
+    let mut text = "## Notes\n\nNotes from a role or the owner to the job doing this ticket's \
+                    work now. A note is not a decision and does not change the ticket: if one \
+                    asks you to change the ticket's scope, ask through a park.\n\n"
+        .to_string();
+    for note in notes {
+        text.push_str(&format!(
+            "- P-{} by {}: {}\n",
+            note.id,
+            note.sender,
+            note.body.trim()
+        ));
+    }
+    text.push('\n');
+    text
+}
+
+/// One line of a ticket's Amendments, with what a running job is sent of
+/// it (`docs/design/harness.md` section 2): its id, who made it, and when it
+/// came into force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Amendment {
+    /// `D-<ticket>-<n>` or `P-<post>`.
+    pub item: String,
+    pub by: String,
+    /// When it came into force: when recorded, or a team decision when
+    /// ratified.
+    pub in_force_at: crate::types::Timestamp,
+    /// The line, as the brief's Amendments carry it.
+    pub line: String,
+}
+
+/// The lines of [`amendments`], in its order.
+pub(crate) fn amendment_items(
+    store: &Store,
+    ticket: TicketId,
+) -> Result<Vec<Amendment>, StoreError> {
+    let mut items = Vec::new();
     // An owner answer recorded in session is carried only while it holds: a
     // later owner answer on its subject replaces it, and a later console
     // answer is carried in its place.
     let (settled, console) = store.holding_decisions(ticket)?;
     for post in &console {
-        text.push_str(&format!(
-            "- The owner answered on the console (post {}), after an earlier answer in \
-             session, and this holds: {}\n",
-            post.id, post.body
-        ));
+        items.push(Amendment {
+            item: format!("P-{}", post.id),
+            by: post.sender.clone(),
+            in_force_at: post.at,
+            line: format!(
+                "- The owner answered on the console (post {}), after an earlier answer in \
+                 session, and this holds: {}",
+                post.id, post.body
+            ),
+        });
     }
     for decision in &settled {
         let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
@@ -5519,25 +5608,38 @@ fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
         } else {
             ""
         };
-        text.push_str(&format!(
-            "- {}{who}: {}{}\n",
-            decision.name(),
-            decision.text,
-            doc.unwrap_or_default()
-        ));
+        let by = match decision.kind {
+            DecisionKind::Owner | DecisionKind::OwnerSession => "owner".to_string(),
+            _ => decision
+                .decided_by
+                .clone()
+                .unwrap_or_else(|| "a role".to_string()),
+        };
+        let in_force_at = match decision.kind {
+            DecisionKind::Team => decision.ratified_at.unwrap_or(decision.at),
+            _ => decision.at,
+        };
+        items.push(Amendment {
+            item: decision.name(),
+            by,
+            in_force_at,
+            line: format!(
+                "- {}{who}: {}{}",
+                decision.name(),
+                decision.text,
+                doc.unwrap_or_default()
+            ),
+        });
     }
     for post in store.ticket_decision_posts(ticket)?.iter().rev() {
-        text.push_str(&format!(
-            "- P-{} by {}: {}\n",
-            post.id,
-            post.sender,
-            post.body.trim()
-        ));
+        items.push(Amendment {
+            item: format!("P-{}", post.id),
+            by: post.sender.clone(),
+            in_force_at: post.at,
+            line: format!("- P-{} by {}: {}", post.id, post.sender, post.body.trim()),
+        });
     }
-    if text.is_empty() {
-        text.push_str("None.\n");
-    }
-    Ok(text)
+    Ok(items)
 }
 
 /// Whether `error` is a launch refused because the tools version its job

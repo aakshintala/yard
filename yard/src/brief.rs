@@ -326,8 +326,12 @@ pub fn resume_prompt(
                         .get(&post.id)
                         .is_some_and(|by| by.iter().any(|pickup| pickup.role == name))
             };
+            // A post delivered to the session while it ran is not repeated
+            // (`docs/design/harness.md` section 2).
+            let delivered = store.delivered_to_activation(last.id)?;
             let entries: Vec<String> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
+                .filter(|post| !delivered.contains(&format!("P-{}", post.id)))
                 .filter(|post| post.at >= last.ended_at || unseen(post))
                 .map(|post| post_entry(post, Some(last.ended_at)))
                 .collect();
@@ -1826,6 +1830,14 @@ fn triage_ask(subject: Subject) -> Part {
          other open threads, reply in this thread saying which; tag who should answer in one \
          line; do not answer for them. Stop once you have posted."
     );
+    // The posts of these subjects reach a running session
+    // (`docs/design/harness.md` section 2, "How it arrives").
+    let body = match subject.kind {
+        SubjectKind::Topic | SubjectKind::Post | SubjectKind::Park => {
+            format!("{body}\n\n{}", crate::sends::HOW_IT_ARRIVES_ACTIVATION)
+        }
+        _ => body,
+    };
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);
     part.text = format!("{}\n", part.text.trim_end());
     part

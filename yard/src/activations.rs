@@ -958,7 +958,7 @@ mod tests {
         h.post("owner", "", PostKind::Reply, Some(topic));
         h.post(ROLE, "", PostKind::Reply, Some(topic));
         let [row] = h.rows().try_into().unwrap();
-        assert!(row.again);
+        assert!(waits_to_be_sent(&h.store, &row), "{row:?}");
         // It ends unsettled with the park still there: one restart.
         h.jobs.hold(false);
         let [restart] = h.tick().try_into().unwrap();
@@ -1319,6 +1319,57 @@ mod tests {
             crate::brief::shown_posts(&prompt).contains(&during),
             "{prompt}"
         );
+    }
+
+    /// harness.md section 2 (H6): a post in the subject of a running
+    /// activation is sent to it and starts no second; the next boundary
+    /// prompt does not repeat it, and still carries a decision on the
+    /// subject's ticket, recorded before that post, that the session was
+    /// never shown.
+    #[test]
+    fn a_post_delivered_mid_run_is_not_repeated_and_an_earlier_unshown_decision_still_is() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let root = h.post_on("surveyor", ROLE, t1);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.clock.advance(Duration::from_secs(60));
+        // Outside the subject: not sent, and shown at the next boundary.
+        let decision = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Decision,
+            ticket: Some(t1),
+            reply_to: None,
+            body: "Use the new crate.".to_string(),
+        };
+        h.store.new_post(&decision).unwrap();
+        h.clock.advance(Duration::from_secs(60));
+        let during = h.post("surveyor", "", PostKind::Reply, Some(root));
+        let key = h.row(first).job_key();
+        let [send] = h.store.sends_for(&key).unwrap().try_into().unwrap();
+        assert_eq!(send.item, format!("P-{during}"));
+        crate::sends::deliver_job(&h.store, &key, &|_, _, _| Ok(harness::Sent::Sent)).unwrap();
+        assert_eq!(h.store.sends_for(&key).unwrap()[0].state, "sent");
+        assert!(!h.row(first).again);
+
+        // Read in that run: its end starts nothing for it.
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        assert_eq!(h.rows().len(), 1);
+
+        h.clock.advance(Duration::from_secs(60));
+        let later = h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        let shown = crate::brief::shown_posts(&prompt);
+        assert!(shown.contains(&later), "{prompt}");
+        assert!(!shown.contains(&during), "{prompt}");
+        assert!(prompt.contains("Use the new crate."), "{prompt}");
     }
 
     #[test]
@@ -1832,6 +1883,18 @@ mod tests {
         assert!(brief.contains(&format!("- A-{earlier} (topic:")), "{brief}");
     }
 
+    /// Whether a post waits to be sent to running activation `row`
+    /// (`docs/design/harness.md` section 2): it is read in that run, so it
+    /// does not mark the row to run again unless it is never delivered.
+    fn waits_to_be_sent(store: &Store, row: &Activation) -> bool {
+        !row.again
+            && store
+                .sends_for(&row.job_key())
+                .unwrap()
+                .iter()
+                .any(|send| send.state == "pending")
+    }
+
     #[test]
     fn an_event_that_came_while_it_ran_starts_another_though_it_settled() {
         let h = harness("");
@@ -1839,7 +1902,7 @@ mod tests {
         let root = h.post("surveyor", ROLE, PostKind::Note, None);
         let [id] = h.tick().try_into().unwrap();
         h.post("surveyor", "", PostKind::Reply, Some(root));
-        assert!(h.row(id).again);
+        assert!(waits_to_be_sent(&h.store, &h.row(id)));
         h.post(ROLE, "", PostKind::Reply, Some(root));
         h.store.close_topic(root, ROLE, Some("done")).unwrap();
         h.jobs.hold(false);
@@ -1998,7 +2061,8 @@ mod tests {
         assert_eq!(h.row(id).subject, format!("post:{note}"));
         h.post("owner", "", PostKind::Reply, Some(note));
         let [row] = h.rows().try_into().unwrap();
-        assert!(row.again, "the reply is an event on the running subject");
+        // The reply is an event on the running subject, sent to it.
+        assert!(waits_to_be_sent(&h.store, &row), "{row:?}");
         assert_eq!(h.tick().len(), 0);
         assert_eq!(h.rows().len(), 1);
     }
@@ -2025,7 +2089,7 @@ mod tests {
         let root = h.post("surveyor", ROLE, PostKind::Note, None);
         let [id] = h.tick().try_into().unwrap();
         h.post("surveyor", "", PostKind::Reply, Some(root));
-        assert!(h.row(id).again);
+        assert!(waits_to_be_sent(&h.store, &h.row(id)));
         h.store.attach_topic(root, ROLE).unwrap();
         h.jobs.hold(false);
         assert!(h.tick().is_empty());
@@ -2103,7 +2167,7 @@ mod tests {
         assert_eq!(h.row(retry).retry_of, Some(first));
         h.jobs.hold(true);
         h.post("surveyor", "", PostKind::Reply, Some(root));
-        assert!(h.row(retry).again);
+        assert!(waits_to_be_sent(&h.store, &h.row(retry)));
         h.jobs.hold(false);
         let [follow_up] = h.tick().try_into().unwrap();
         assert_eq!(h.row(retry).end_reason, Some(EndReason::Unsettled));

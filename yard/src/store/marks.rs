@@ -642,7 +642,12 @@ mod tests {
             .iter()
             .find(|(name, _)| name.ends_with("_post_detail"))
             .unwrap();
-        let before: Vec<_> = all[..upto].iter().chain([detail]).copied().collect();
+        // And `posts.lane`, which H6's migration adds.
+        let sends = all
+            .iter()
+            .find(|(name, _)| name.ends_with("_sends"))
+            .unwrap();
+        let before: Vec<_> = all[..upto].iter().chain([detail, sends]).copied().collect();
         store.migrate_with(&before).unwrap();
         let note = |body: &str| crate::store::NewPost {
             sender: "owner".to_string(),
