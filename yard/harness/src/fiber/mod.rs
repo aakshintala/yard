@@ -237,6 +237,11 @@ pub(crate) fn attempt(
         on(&Event::Session(id));
     }
     let out = outcome(result, spec.resume.as_deref(), ended);
+    // The hub's stream is not read for the model's text as it goes: its
+    // final text is what the model said.
+    if !out.text.is_empty() {
+        on(&Event::Said(out.text.clone()));
+    }
     if out.usage != Usage::default() {
         on(&Event::Usage(out.usage));
     }

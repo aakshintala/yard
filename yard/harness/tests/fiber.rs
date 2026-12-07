@@ -236,7 +236,8 @@ fn a_clean_end() {
     // The hub's own amount, which it marks as its estimate.
     assert_eq!(done.cost_usd, Some(0.000603378));
     assert!(done.cost_estimated);
-    assert_eq!(events[0], Event::Session(SESSION.into()));
+    assert!(matches!(events[0], Event::Told(_)));
+    assert_eq!(events[1], Event::Session(SESSION.into()));
     assert!(events.contains(&Event::Usage(done.usage)));
 
     let cmds = commands(&hub);

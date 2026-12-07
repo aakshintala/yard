@@ -190,6 +190,9 @@ pub(crate) fn attempt(
     if killed.is_some() {
         signal(pid, libc::SIGKILL);
     }
+    for ev in parser.flush() {
+        on(&ev);
+    }
     let clean = child.wait().map(|s| s.success()).unwrap_or(false);
     let stderr = {
         let kept = kept.lock().unwrap_or_else(|e| e.into_inner());

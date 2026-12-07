@@ -1,0 +1,492 @@
+//! The session log as stored (`docs/design/harness.md`, section 3): one
+//! `session_runs` row per run of a session and its `session_events`, with a
+//! full-text index over their text.
+//!
+//! A batch of events is stored only when it starts at the number the run
+//! expects next, so a sender that restarted, or a `yardd` that did, is told
+//! where to send from and nothing is lost or stored twice.
+
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{Store, StoreError, TicketState, text};
+use crate::ports::job_runner::JobKind;
+use crate::types::{TicketId, Timestamp};
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// A `session_runs` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionRun {
+    pub id: i64,
+    /// The job's key.
+    pub job: String,
+    pub session_id: Option<String>,
+    pub ticket: Option<TicketId>,
+    /// The role, for an activation.
+    pub role: Option<String>,
+    pub kind: String,
+    /// `author` or `review`, for a ticket's job.
+    pub side: Option<String>,
+    pub outside: bool,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+    /// How many secrets were removed from its events.
+    pub removed: i64,
+    /// How many events were stored: the number the next one gets.
+    pub events: i64,
+    /// When its events were deleted by age; the row stays.
+    pub pruned_at: Option<Timestamp>,
+}
+
+/// A `session_events` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionEvent {
+    pub run: i64,
+    pub n: i64,
+    pub at: Timestamp,
+    pub kind: String,
+    pub text: String,
+    pub meta: Value,
+}
+
+const RUN_COLUMNS: &str = "id, job, session_id, ticket, role, kind, side, outside, harness, model, \
+     started_at, ended_at, removed, events, pruned_at";
+
+fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
+    Ok(SessionRun {
+        id: row.get(0)?,
+        job: row.get(1)?,
+        session_id: row.get(2)?,
+        ticket: row.get::<_, Option<i64>>(3)?.map(TicketId),
+        role: row.get(4)?,
+        kind: row.get(5)?,
+        side: row.get(6)?,
+        outside: row.get(7)?,
+        harness: row.get(8)?,
+        model: row.get(9)?,
+        started_at: Timestamp(row.get(10)?),
+        ended_at: row.get::<_, Option<i64>>(11)?.map(Timestamp),
+        removed: row.get(12)?,
+        events: row.get(13)?,
+        pruned_at: row.get::<_, Option<i64>>(14)?.map(Timestamp),
+    })
+}
+
+/// Which side of a ticket a job's kind is on.
+fn side(kind: Option<JobKind>) -> Option<&'static str> {
+    match kind? {
+        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions => Some("author"),
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify => Some("review"),
+        JobKind::Check | JobKind::Activation => None,
+    }
+}
+
+impl Store {
+    /// Store `events`, numbered from `from`, for the job keyed `job`, when
+    /// `from` is the number its run expects next. Returns the number the
+    /// next batch must start at: past this batch when it was stored, else
+    /// the one expected, which the sender sends again from. The run's row
+    /// is made with the first batch.
+    pub fn log_append(&self, job: &str, from: u64, events: &[Value]) -> Result<u64, StoreError> {
+        let tx = self.transaction()?;
+        let first_at = events
+            .first()
+            .and_then(|e| e.get("at"))
+            .and_then(Value::as_i64)
+            .unwrap_or(self.now().0);
+        let run = match self.session_run(job)? {
+            Some(run) => run,
+            None => self.new_session_run(job, Timestamp(first_at))?,
+        };
+        let expected = u64::try_from(run.events).unwrap_or(0);
+        if from != expected || events.is_empty() {
+            return Ok(expected);
+        }
+        let mut removed = 0;
+        let mut ended = None;
+        for (i, event) in events.iter().enumerate() {
+            let n = from + i as u64;
+            let at = event
+                .get("at")
+                .and_then(Value::as_i64)
+                .unwrap_or(self.now().0);
+            let kind = event
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let body = event
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mut meta = event.clone();
+            if let Some(map) = meta.as_object_mut() {
+                for key in ["kind", "at", "text"] {
+                    map.remove(key);
+                }
+            } else {
+                meta = Value::Object(Default::default());
+            }
+            removed += meta.get("removed").and_then(Value::as_i64).unwrap_or(0);
+            if kind == "end" {
+                ended = Some(at);
+            }
+            let result = meta
+                .get("result")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            self.conn.execute(
+                "INSERT INTO session_events (run, n, at, kind, text, meta)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![run.id, n as i64, at, kind, body, meta.to_string()],
+            )?;
+            let id = self.conn.last_insert_rowid();
+            self.conn.execute(
+                "INSERT INTO session_events_fts (rowid, text, result) VALUES (?1, ?2, ?3)",
+                params![id, body, result],
+            )?;
+        }
+        let next = from + events.len() as u64;
+        self.conn.execute(
+            "UPDATE session_runs SET events = ?2, removed = removed + ?3,
+                 ended_at = COALESCE(?4, ended_at),
+                 session_id = COALESCE(session_id,
+                     (SELECT session_id FROM jobs WHERE key = session_runs.job))
+             WHERE id = ?1",
+            params![run.id, next as i64, removed, ended],
+        )?;
+        tx.commit()?;
+        Ok(next)
+    }
+
+    /// The run row for `job`, from what the store knows of the job: its
+    /// `jobs` row and ticket, or its activation.
+    fn new_session_run(&self, job: &str, started_at: Timestamp) -> Result<SessionRun, StoreError> {
+        let kind = crate::worker::key_kind(job);
+        let ticket = crate::worker::key_ticket(job)
+            .and_then(|t| t.trim_start_matches("t-").parse::<i64>().ok())
+            .filter(|t| *t > 0);
+        let row: Option<(Option<String>, Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT model, harness, session_id FROM jobs WHERE key = ?1",
+                [job],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let activation: Option<(String, Option<String>, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT role, model, ticket FROM activations WHERE key = ?1",
+                [job],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (model, harness, session_id) = row.unwrap_or_default();
+        let role = activation.as_ref().map(|a| a.0.clone());
+        let model = model.or_else(|| activation.as_ref().and_then(|a| a.1.clone()));
+        let ticket = ticket.or_else(|| activation.as_ref().and_then(|a| a.2));
+        let outside: bool = match ticket {
+            Some(ticket) => self
+                .conn
+                .query_row(
+                    "SELECT outside FROM tickets WHERE id = ?1",
+                    [ticket],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(false),
+            None => false,
+        };
+        let kind_name = kind.map_or_else(|| "unknown".to_string(), |k| k.to_string());
+        self.conn.execute(
+            "INSERT INTO session_runs (job, session_id, ticket, role, kind, side, outside,
+                 harness, model, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                job,
+                session_id,
+                ticket,
+                role,
+                kind_name,
+                side(kind),
+                outside,
+                harness,
+                model,
+                started_at.0
+            ],
+        )?;
+        self.session_run(job)?
+            .ok_or(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+    }
+
+    /// The run of the job keyed `job`, if any of its events was stored.
+    pub fn session_run(&self, job: &str) -> Result<Option<SessionRun>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {RUN_COLUMNS} FROM session_runs WHERE job = ?1"),
+                [job],
+                row_run,
+            )
+            .optional()?)
+    }
+
+    /// The host the run that started the job keyed `job` ran on; none for
+    /// a key with no `jobs` row, such as an activation's.
+    pub fn job_host(&self, job: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT runs.host FROM jobs JOIN runs ON runs.id = jobs.run_id
+                 WHERE jobs.key = ?1",
+                [job],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The number the next event of the job keyed `job` gets: 0 before any.
+    pub fn log_next(&self, job: &str) -> Result<u64, StoreError> {
+        Ok(self
+            .session_run(job)?
+            .map_or(0, |run| u64::try_from(run.events).unwrap_or(0)))
+    }
+
+    /// The events of run `run`, in order.
+    pub fn session_events(&self, run: i64) -> Result<Vec<SessionEvent>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT run, n, at, kind, text, meta FROM session_events WHERE run = ?1 ORDER BY n",
+        )?;
+        let events = statement
+            .query_map([run], |row| {
+                let meta: String = row.get(5)?;
+                Ok(SessionEvent {
+                    run: row.get(0)?,
+                    n: row.get(1)?,
+                    at: Timestamp(row.get(2)?),
+                    kind: row.get(3)?,
+                    text: row.get(4)?,
+                    meta: serde_json::from_str(&meta).unwrap_or(Value::Null),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(events)
+    }
+
+    /// The run and number of each event whose text matches the full-text
+    /// query `words`, newest first; with `results`, a tool's result is
+    /// searched too.
+    pub fn search_session_events(
+        &self,
+        words: &str,
+        results: bool,
+    ) -> Result<Vec<(i64, i64)>, StoreError> {
+        let query = match results {
+            true => words.to_string(),
+            false => format!("text : ({words})"),
+        };
+        let mut statement = self.conn.prepare(
+            "SELECT e.run, e.n FROM session_events_fts f
+             JOIN session_events e ON e.id = f.rowid
+             WHERE session_events_fts MATCH ?1
+             ORDER BY e.at DESC, e.id DESC",
+        )?;
+        let found = statement
+            .query_map([query], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(found)
+    }
+
+    /// Delete the events of each run past `keep_days`, keeping its row and
+    /// counts. A run of a ticket that is open is kept whatever its age, and
+    /// one of a closed ticket until [`KEEP_AFTER_CLOSE_DAYS`] after the
+    /// ticket closed: its last event, since a close records one and nothing
+    /// follows it. Returns how many runs lost their events.
+    ///
+    /// [`KEEP_AFTER_CLOSE_DAYS`]: crate::session_log::KEEP_AFTER_CLOSE_DAYS
+    pub fn prune_session_log(&self, keep_days: u64) -> Result<usize, StoreError> {
+        let now = self.now().0;
+        let days = |n: u64| i64::try_from(n).unwrap_or(i64::MAX / DAY_MS) * DAY_MS;
+        let before = now.saturating_sub(days(keep_days));
+        let closed_before = now.saturating_sub(days(crate::session_log::KEEP_AFTER_CLOSE_DAYS));
+        let tx = self.transaction()?;
+        let runs: Vec<i64> = {
+            let mut statement = self.conn.prepare(
+                "SELECT r.id FROM session_runs r
+                 LEFT JOIN tickets t ON t.id = r.ticket
+                 WHERE r.pruned_at IS NULL
+                   AND COALESCE(r.ended_at, r.started_at) < ?1
+                   AND (t.id IS NULL
+                        OR (t.state = ?2
+                            AND COALESCE((SELECT MAX(at) FROM events e
+                                          WHERE e.ticket_id = t.id), 0) < ?3))",
+            )?;
+            statement
+                .query_map(
+                    params![before, text(&TicketState::Closed)?, closed_before],
+                    |row| row.get(0),
+                )?
+                .collect::<Result<_, _>>()?
+        };
+        for run in &runs {
+            self.conn.execute(
+                "DELETE FROM session_events_fts
+                 WHERE rowid IN (SELECT id FROM session_events WHERE run = ?1)",
+                [run],
+            )?;
+            self.conn
+                .execute("DELETE FROM session_events WHERE run = ?1", [run])?;
+            self.conn.execute(
+                "UPDATE session_runs SET pruned_at = ?2 WHERE id = ?1",
+                params![run, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(runs.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{store, ticket};
+    use serde_json::json;
+
+    fn events(from: u64, count: u64) -> Vec<Value> {
+        (from..from + count)
+            .map(|i| json!({"kind": "said", "at": 1_000 + i as i64, "text": format!("event {i}")}))
+            .collect()
+    }
+
+    /// A batch is stored only from the number expected; a sender told
+    /// another number sends from it, and nothing is stored twice.
+    #[test]
+    fn a_batch_is_stored_only_from_the_number_expected() {
+        let (store, _) = store();
+        let job = "t-0-activation-5-9";
+        assert_eq!(store.log_next(job).unwrap(), 0);
+        assert_eq!(store.log_append(job, 0, &events(0, 3)).unwrap(), 3);
+        // A repeat of the first batch, as from a restarted sender.
+        assert_eq!(store.log_append(job, 0, &events(0, 3)).unwrap(), 3);
+        // A gap, as after a batch lost on the way.
+        assert_eq!(store.log_append(job, 5, &events(5, 1)).unwrap(), 3);
+        assert_eq!(store.log_append(job, 3, &events(3, 3)).unwrap(), 6);
+        let run = store.session_run(job).unwrap().unwrap();
+        let stored = store.session_events(run.id).unwrap();
+        let texts: Vec<&str> = stored.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "event 0", "event 1", "event 2", "event 3", "event 4", "event 5"
+            ]
+        );
+        assert_eq!(run.kind, "activation");
+        assert_eq!(run.ticket, None);
+    }
+
+    /// The removals are summed onto the run, the end ends it, and a tool's
+    /// result is searched only when asked for.
+    #[test]
+    fn removals_are_counted_and_results_searched_apart() {
+        let (store, _) = store();
+        let t = ticket(&store, "a", &[]);
+        let job = format!("t-{}-build-100-1", t.id.0);
+        let batch = [
+            json!({"kind": "told", "at": 1, "text": "build the widget", "removed": 1}),
+            json!({"kind": "tool", "at": 2, "name": "Bash", "text": "{\"command\":\"ls\"}",
+                "result": "zebrafile", "failed": false, "left_out": 0, "removed": 2}),
+            json!({"kind": "end", "at": 3, "status": "DONE", "text": ""}),
+        ];
+        assert_eq!(store.log_append(&job, 0, &batch).unwrap(), 3);
+        let run = store.session_run(&job).unwrap().unwrap();
+        assert_eq!(run.removed, 3);
+        assert_eq!(run.ended_at, Some(Timestamp(3)));
+        assert_eq!(run.ticket, Some(t.id));
+        assert_eq!(run.side.as_deref(), Some("author"));
+        assert_eq!(
+            store.search_session_events("widget", false).unwrap(),
+            [(run.id, 0)]
+        );
+        assert!(
+            store
+                .search_session_events("zebrafile", false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store.search_session_events("zebrafile", true).unwrap(),
+            [(run.id, 1)]
+        );
+        let tool = &store.session_events(run.id).unwrap()[1];
+        assert_eq!(tool.meta["result"], "zebrafile");
+        assert_eq!(tool.meta["name"], "Bash");
+    }
+
+    /// Past `keep_days` a run of a closed ticket loses its events and
+    /// keeps its row; one of an open ticket keeps both.
+    #[test]
+    fn old_runs_of_closed_tickets_lose_their_events_and_keep_their_rows() {
+        let (store, clock) = store();
+        let open = ticket(&store, "open", &[]);
+        let closed = ticket(&store, "closed", &[]);
+        store.close_ticket(closed.id).unwrap();
+        let of_open = format!("t-{}-build-1-1", open.id.0);
+        let of_closed = format!("t-{}-build-1-2", closed.id.0);
+        let batch = [
+            json!({"kind": "said", "at": 1_000, "text": "kept words"}),
+            json!({"kind": "end", "at": 1_001, "status": "DONE", "text": "", "removed": 1}),
+        ];
+        store.log_append(&of_open, 0, &batch).unwrap();
+        store.log_append(&of_closed, 0, &batch).unwrap();
+
+        // Within `keep_days`: nothing goes.
+        clock.advance(std::time::Duration::from_secs(89 * 86_400));
+        assert_eq!(store.prune_session_log(90).unwrap(), 0);
+
+        clock.advance(std::time::Duration::from_secs(2 * 86_400));
+        assert_eq!(store.prune_session_log(90).unwrap(), 1);
+        let gone = store.session_run(&of_closed).unwrap().unwrap();
+        assert!(store.session_events(gone.id).unwrap().is_empty());
+        assert_eq!((gone.events, gone.removed), (2, 1));
+        assert!(gone.pruned_at.is_some());
+        // The index lost them too.
+        let kept = store.session_run(&of_open).unwrap().unwrap();
+        assert_eq!(
+            store.search_session_events("kept", false).unwrap(),
+            [(kept.id, 0)]
+        );
+        assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
+        assert_eq!(kept.pruned_at, None);
+        // A late repeat of a pruned run's batch stores nothing.
+        assert_eq!(store.log_append(&of_closed, 0, &batch).unwrap(), 2);
+        assert!(store.session_events(gone.id).unwrap().is_empty());
+    }
+
+    /// A ticket closed recently keeps its runs for 30 days after the close,
+    /// however old they are.
+    #[test]
+    fn a_run_of_a_ticket_closed_lately_is_kept_30_days() {
+        let (store, clock) = store();
+        let t = ticket(&store, "t", &[]);
+        let job = format!("t-{}-fix-1-1", t.id.0);
+        store
+            .log_append(
+                &job,
+                0,
+                &[json!({"kind": "said", "at": 1_000, "text": "x"})],
+            )
+            .unwrap();
+        clock.advance(std::time::Duration::from_secs(100 * 86_400));
+        store.close_ticket(t.id).unwrap();
+        // A close records its event, whose time is the close's.
+        store.append_event(t.id, "closed", &json!({})).unwrap();
+        assert_eq!(store.prune_session_log(90).unwrap(), 0);
+        clock.advance(std::time::Duration::from_secs(31 * 86_400));
+        assert_eq!(store.prune_session_log(90).unwrap(), 1);
+    }
+}

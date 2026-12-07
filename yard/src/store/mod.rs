@@ -40,6 +40,8 @@ mod roles;
 mod rounds;
 mod runs;
 mod service;
+mod session_log;
+pub use session_log::{SessionEvent, SessionRun};
 mod slots;
 mod tickets;
 mod tokens;

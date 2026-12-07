@@ -70,6 +70,20 @@ pub enum Event {
     Usage(Usage),
     /// The harness compacted the session's context.
     Compacted { before: u64, after: u64 },
+    /// What the session was given, whole: an attempt's prompt, the status
+    /// instruction included.
+    Told(String),
+    /// The model's text, whole. Its private reasoning is never an event.
+    Said(String),
+    /// A tool call and its result, whole: who stores them cuts them. A call
+    /// the run ended before it answered has an empty result.
+    Tool {
+        name: String,
+        /// The call's input as the stream gives it, JSON.
+        input: String,
+        result: String,
+        failed: bool,
+    },
 }
 
 /// How a run's process ended.
@@ -281,6 +295,7 @@ pub fn run_with_clock(
     let mut retries = 0;
     let mut retried_401 = false;
     let last = loop {
+        on(&Event::Told(attempt.prompt.clone()));
         let out = process::attempt(&attempt, handle, clock, on);
         usage.add(&out.usage);
         reported = reported.zip(out.cost_usd).map(|(a, b)| a + b);
