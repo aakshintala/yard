@@ -103,7 +103,7 @@ The parser also reports a compaction when the stream shows one. roles.md reads t
 
 When no harness is left on `delegate`: `[jobs] delegate`, `worker.toml`'s `delegate`, the `doctor` check for it and the `delegate` part of a tools version (worker.md section 9) are removed by H10.
 
-`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn (below).
+`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn by H9 (below). R11 uses them until then (D-196-4).
 
 ### A role's helper jobs
 
