@@ -433,6 +433,12 @@ impl Console {
         let bearer = bearer(authorization.as_deref());
         let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
+        } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
+        {
+            // A write to a path with no route is 404 before any session,
+            // bearer or challenge check: refused as wanting a sign-in or a
+            // challenge, it reads as a broken sign-in.
+            writes::Refusal::new(404, "not_found").answer()
         } else if let Some(Err(refusal)) = bearer.map(|token| self.live(token)) {
             refusal.answer()
         } else if bearer.is_none()
@@ -479,8 +485,8 @@ impl Console {
         if path == FILES_BLOCKED {
             return self.file_blocked(method, body);
         }
-        // Every write passes here before anything else about it is looked
-        // at, but its tier: its target, its route, its content type.
+        // Every write passes here before anything else about it is
+        // looked at, but its tier: its target, its route, its content type.
         let by = match api && !read {
             true => match self.admit(request) {
                 Ok(by) => Some(by),
@@ -1071,6 +1077,49 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
     scheme
         .eq_ignore_ascii_case("bearer")
         .then_some(token.trim())
+}
+
+/// Whether [`Console::route`] answers anything at `/api/` path `path`, by
+/// its shape alone: a write, or a read a write to which is 405.
+fn routed(path: &str) -> bool {
+    const READS: [&str; 9] = [
+        "/api/system",
+        "/api/status",
+        "/api/activity",
+        "/api/tickets",
+        "/api/roles",
+        "/api/rounds",
+        "/api/needs-you",
+        "/api/topics",
+        "/api/nav",
+    ];
+    #[cfg(test)]
+    if path == TEST_WRITE {
+        return true;
+    }
+    writes::Target::of(path).is_some()
+        || path == PICTURE
+        || READS.contains(&path)
+        || path
+            .strip_prefix("/api/actions/")
+            .is_some_and(|action| actions::ACTIONS.contains(&action))
+        || path
+            .strip_prefix("/api/tickets/")
+            .is_some_and(|id| id.parse::<TicketId>().is_ok())
+        || path
+            .strip_prefix("/api/topics/")
+            .is_some_and(|id| id.parse::<i64>().is_ok())
+        || path.strip_prefix("/api/roles/").is_some_and(|rest| {
+            let name = rest.strip_suffix("/activations").unwrap_or(rest);
+            one_segment(name)
+        })
+        || path.strip_prefix("/api/direct/").is_some_and(one_segment)
+        || path.strip_prefix(PICTURES).is_some_and(one_segment)
+}
+
+/// Whether `name` is one non-empty path segment.
+fn one_segment(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/')
 }
 
 /// The query string of a request target: what follows `?`, before `#`.
