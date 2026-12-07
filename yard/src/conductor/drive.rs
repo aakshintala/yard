@@ -1115,6 +1115,41 @@ impl Conductor<'_> {
     /// without the review and verify records the review worker did not
     /// write, so the head they judged is reviewed again (identities.md
     /// ticket 6).
+    /// A diagnose brief after a capture or a reopen: what the earlier
+    /// diagnoses ruled out, and each capture ticket with its PR, whose
+    /// output the job reads (`docs/design/move.md`, section 4a).
+    fn with_earlier(&self, brief: String, facts: &Facts) -> Result<String, ConductorError> {
+        if facts.captures.is_empty() && !facts.reopened {
+            return Ok(brief);
+        }
+        let mut section = String::from("\n\n## Earlier diagnoses\n\n");
+        section.push_str(
+            "Earlier diagnoses of this ticket found no cause. Do not check again what they \
+             ruled out unless the new evidence points there.\n",
+        );
+        if facts.ruled_out.is_empty() {
+            section.push_str("\nRuled out: nothing recorded.\n");
+        } else {
+            section.push_str("\nRuled out:\n");
+            for cause in &facts.ruled_out {
+                section.push_str(&format!("- {cause}\n"));
+            }
+        }
+        if !facts.captures.is_empty() {
+            section.push_str(
+                "\nThese tickets added code to capture more evidence when the failure is \
+                 next seen. Read what they capture, and read that output in the new sighting \
+                 on the issue and in its CI logs:\n",
+            );
+            for capture in &facts.captures {
+                let pr = Facts::fold(&self.events(*capture)?).pr;
+                let pr = pr.map_or_else(|| "no PR yet".to_string(), |pr| format!("PR #{pr}"));
+                section.push_str(&format!("- {capture} ({pr})\n"));
+            }
+        }
+        Ok(format!("{brief}{section}"))
+    }
+
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
         let rows = crate::store::counting(self.store.events(ticket)?, self.store.review_trusted()?);
         let read = |row| {
@@ -1408,8 +1443,9 @@ impl Conductor<'_> {
                 authors: authors.clone(),
                 builder: None,
                 // A diagnosis a role ran again walks the `deep` list
-                // (review-rounds.md, section 2b; D-155-1).
-                tier: match (kind, facts.diagnosed_again) {
+                // (review-rounds.md, section 2b; D-155-1); one after a
+                // capture or a reopen walks the ordinary one (move.md, 4a).
+                tier: match (kind, facts.diagnose_deep) {
                     (JobKind::Diagnose, true) => Tier::Deep,
                     _ => self.tier(ticket.id, step)?,
                 },
@@ -1519,6 +1555,7 @@ impl Conductor<'_> {
             }
             Step::Diagnose => {
                 let worktree = need(&facts.worktree, "a worktree")?;
+                let brief = self.with_earlier(brief, facts)?;
                 let (job, result) = job(JobKind::Diagnose, worktree, brief, Vec::new())?;
                 let JobOutput::Diagnosis(verdict) = result.output else {
                     return Err(unusable(step, JobKind::Diagnose, result));
@@ -2423,10 +2460,19 @@ impl Conductor<'_> {
                 format!("- {} ({by}): {}", decision.name(), decision.text)
             })
             .collect();
-        let link = ticket
-            .github_issue
-            .filter(|_| !ticket.internal)
-            .map(|issue| format!("Closes #{issue}"));
+        // A capture ticket's PR names its parent's issue and closes nothing:
+        // the parent waits on the next sighting (move.md, section 4a).
+        let link = match ticket.github_issue.filter(|_| !ticket.internal) {
+            Some(issue) => Some(format!("Closes #{issue}")),
+            None => match self.store.capture_parent(ticket.id)? {
+                Some(parent) => self
+                    .store
+                    .ticket(parent)?
+                    .github_issue
+                    .map(|issue| format!("Refs #{issue}")),
+                None => None,
+            },
+        };
         let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
         Ok(describe::render(&describe::Parts {
             link,

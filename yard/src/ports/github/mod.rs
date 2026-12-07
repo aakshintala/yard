@@ -8,7 +8,7 @@ pub mod redact;
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
+use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,6 +464,19 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// Open a closed issue again. Opening an open one succeeds.
+    fn reopen_issue(&self, _repo: &str, _issue: IssueNumber) -> Result<(), PortError> {
+        Err(writes_no_issues())
+    }
+
+    /// How many different commits of the base branch have at least one
+    /// workflow run on that branch, created at or after `since`, that
+    /// finished `success` or `failure`: what a quiet close counts
+    /// (`docs/design/move.md`, section 4a).
+    fn base_runs_since(&self, _repo: &str, _since: Timestamp) -> Result<u32, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// The repo's issues, open and closed, pull requests left out, that
     /// changed at or after `since` (all of them with `None`), the least
     /// recently changed first, every page.
@@ -703,6 +716,14 @@ impl GitHub for ForTicket<'_> {
 
     fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
         self.scoped(|github| github.issue_state(repo, issue))
+    }
+
+    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        self.scoped(|github| github.reopen_issue(repo, issue))
+    }
+
+    fn base_runs_since(&self, repo: &str, since: Timestamp) -> Result<u32, PortError> {
+        self.scoped(|github| github.base_runs_since(repo, since))
     }
 
     fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {

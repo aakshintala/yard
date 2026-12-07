@@ -1373,3 +1373,177 @@ fn an_edit_before_triage_made_before_the_issue_closed_becomes_the_body() {
     assert_eq!(store.close_requested().unwrap(), vec![id]);
     assert_eq!(store.ticket(id).unwrap().body, "Edited, then closed.");
 }
+
+const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// [`config`] with the repo's `quiet_close` set to `rule` (TOML).
+fn quiet_config(rule: &str) -> Config {
+    config_with(
+        &format!("[\"bug\", \"area:*\"]\nquiet_close = {rule}"),
+        Some("yard"),
+        "surveyor",
+    )
+}
+
+/// A ticket for issue 1 under its `sighting` hold.
+fn sighting_held(store: &Store, github: &FakeGitHub) -> TicketId {
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(store, github).made[0];
+    store.hold(id, &Hold::Sighting).unwrap();
+    id
+}
+
+fn quiet_poll(store: &Store, github: &FakeGitHub, rule: &str) -> Result<Polled, SyncError> {
+    poll(store, &quiet_config(rule), github, REPO, &same)
+}
+
+fn close_reasons(store: &Store, id: TicketId) -> Vec<String> {
+    named(store, id, "close.requested")
+        .iter()
+        .map(|payload| payload["reason"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Finish the close of `id` as the after-merge job does with no merge: the
+/// issue closed on GitHub, the ticket closed.
+fn finish_close(store: &Store, github: &FakeGitHub, id: TicketId) {
+    github.close_by(IssueNumber(1), "yard-bot");
+    store
+        .append_event(id, "after_merge.issue_closed", &json!({}))
+        .unwrap();
+    store.close_ticket(id).unwrap();
+}
+
+#[test]
+fn a_sighting_hold_closes_quiet_once_its_days_and_base_runs_are_met() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    let rule = "{ days = 2, base_runs = 3 }";
+    github.set_base_runs(Some(3));
+    clock.advance(DAY);
+    let polled = quiet_poll(&store, &github, rule).unwrap();
+    assert!(polled.quiet.is_empty());
+    // Not asked before the days are met.
+    assert!(github.base_runs_asked().is_empty());
+    clock.advance(DAY);
+    let polled = quiet_poll(&store, &github, rule).unwrap();
+    assert_eq!(polled.quiet, vec![id]);
+    assert_eq!(
+        github.base_runs_asked(),
+        vec![crate::types::Timestamp(1_000)]
+    );
+    assert_eq!(close_reasons(&store, id), vec![crate::store::QUIET]);
+    assert_eq!(store.close_requested().unwrap(), vec![id]);
+    // One request.
+    quiet_poll(&store, &github, rule).unwrap();
+    assert_eq!(close_reasons(&store, id).len(), 1);
+}
+
+#[test]
+fn base_runs_are_asked_at_most_once_a_day_and_both_conditions_must_hold() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    let rule = "{ days = 1, base_runs = 3 }";
+    github.set_base_runs(Some(2));
+    clock.advance(DAY);
+    assert!(quiet_poll(&store, &github, rule).unwrap().quiet.is_empty());
+    github.set_base_runs(Some(3));
+    clock.advance(DAY / 2);
+    assert!(quiet_poll(&store, &github, rule).unwrap().quiet.is_empty());
+    assert_eq!(github.base_runs_asked().len(), 1);
+    clock.advance(DAY / 2);
+    assert_eq!(quiet_poll(&store, &github, rule).unwrap().quiet, vec![id]);
+    assert_eq!(github.base_runs_asked().len(), 2);
+}
+
+#[test]
+fn a_failed_ask_for_base_runs_closes_nothing() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    github.set_base_runs(None);
+    clock.advance(2 * DAY);
+    assert!(quiet_poll(&store, &github, "{ days = 1, base_runs = 1 }").is_err());
+    assert!(close_reasons(&store, id).is_empty());
+}
+
+#[test]
+fn days_alone_close_quiet_when_base_runs_is_absent_and_no_rule_closes_nothing() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    clock.advance(3 * DAY);
+    assert!(run_poll(&store, &github).quiet.is_empty());
+    let polled = quiet_poll(&store, &github, "{ days = 3 }").unwrap();
+    assert_eq!(polled.quiet, vec![id]);
+    assert!(github.base_runs_asked().is_empty());
+}
+
+#[test]
+fn a_hold_set_again_starts_the_quiet_clock_over() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    let rule = "{ days = 2 }";
+    clock.advance(DAY);
+    github.add_comment(IssueNumber(1), comment(1, "tester", "Seen it again."));
+    quiet_poll(&store, &github, rule).unwrap();
+    store.hold(id, &Hold::Sighting).unwrap();
+    clock.advance(DAY);
+    assert!(quiet_poll(&store, &github, rule).unwrap().quiet.is_empty());
+    clock.advance(DAY);
+    assert_eq!(quiet_poll(&store, &github, rule).unwrap().quiet, vec![id]);
+}
+
+#[test]
+fn a_sighting_reopens_a_ticket_closed_quiet_and_its_issue() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    clock.advance(DAY);
+    quiet_poll(&store, &github, "{ days = 1 }").unwrap();
+    finish_close(&store, &github, id);
+    github.add_comment(IssueNumber(1), comment(1, "tester", "Back again."));
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Open);
+    assert_eq!(named(&store, id, "ticket.reopened").len(), 1);
+    assert_eq!(github.reopened(), vec![IssueNumber(1)]);
+    assert_eq!(named(&store, id, "issue.reopened").len(), 1);
+    // The reopened issue is no close request, and is reopened once.
+    run_poll(&store, &github);
+    assert_eq!(close_reasons(&store, id), vec![crate::store::QUIET]);
+    assert_eq!(github.reopened(), vec![IssueNumber(1)]);
+    assert!(store.holds(id).unwrap().is_empty());
+}
+
+#[test]
+fn a_sighting_does_not_reopen_a_ticket_closed_another_way() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &json!({"reason": "done", "by": "surveyor"}),
+        )
+        .unwrap();
+    finish_close(&store, &github, id);
+    github.add_comment(IssueNumber(1), comment(1, "tester", "Back again."));
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
+    assert!(named(&store, id, "ticket.reopened").is_empty());
+    assert!(github.reopened().is_empty());
+}
+
+#[test]
+fn quiet_close_requires_days() {
+    let text = crate::config::testing::text("yard.db").replacen(
+        "[repos.\"example/widgets\"]\n",
+        "[repos.\"example/widgets\"]\nquiet_close = { base_runs = 2 }\n",
+        1,
+    );
+    assert!(Config::parse(&text, Path::new("etc")).is_err());
+}

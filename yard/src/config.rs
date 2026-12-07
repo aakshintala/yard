@@ -998,6 +998,11 @@ pub struct Repo {
     /// ends the ticket's `sighting` hold (move.md section 3).
     #[serde(default)]
     pub sighting_logins: Vec<String>,
+    /// `quiet_close = { days, base_runs }` (move.md section 4a): a ticket
+    /// whose `sighting` hold has lasted both closes with reason `quiet`.
+    /// Absent: no quiet close.
+    #[serde(default)]
+    pub quiet_close: Option<QuietClose>,
     /// The repo's milestones in release order (order.md section 3). Within
     /// a priority level a ready ticket in an earlier one starts first; one
     /// with no milestone, or one not listed, starts after every listed one.
@@ -1034,6 +1039,19 @@ pub struct Repo {
 
 fn default_receipt_days() -> u32 {
     3
+}
+
+/// `[repos.<repo>] quiet_close` (move.md section 4a). `days` is required;
+/// `base_runs` absent is 0, days alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuietClose {
+    /// Whole days since the sighting hold was set.
+    pub days: u32,
+    /// Different commits of the base branch with a workflow run on it that
+    /// finished `success` or `failure` since the hold was set.
+    #[serde(default)]
+    pub base_runs: u32,
 }
 
 /// `[repos.<repo>.export]` (move.md section 8).
@@ -3037,6 +3055,7 @@ mod tests {
             only_label: None,
             team_logins: Vec::new(),
             sighting_logins: Vec::new(),
+            quiet_close: None,
             milestones: Vec::new(),
             import: Import::default(),
             export: Export::default(),

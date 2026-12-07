@@ -34,6 +34,17 @@ pub struct Facts {
     /// The record holds a `diagnose.again`: the diagnosis that follows it
     /// runs on the `diagnose` step's `deep` list, and no role may ask again.
     pub diagnosed_again: bool,
+    /// The next diagnosis runs on the `deep` list: a `diagnose.again` came
+    /// after the last `capture.filed` and `ticket.reopened`.
+    pub diagnose_deep: bool,
+    /// The capture tickets a role filed on the ticket's `cause_not_found`
+    /// parks (`yard ticket capture`), oldest first.
+    pub captures: Vec<crate::types::TicketId>,
+    /// Every cause a diagnosis that found none ruled out, oldest first,
+    /// each once: the next diagnosis's brief carries them.
+    pub ruled_out: Vec<String>,
+    /// A sighting opened the ticket again after a `quiet` close.
+    pub reopened: bool,
     /// The last diagnosis confirmed a cause that fails only where the local
     /// check does not run (`local: false`), and no role has waived its
     /// proof since: the fix merges only once a CI job proves it.
@@ -476,6 +487,13 @@ impl Facts {
                 Event::Diagnosed {
                     report, verdict, ..
                 } => {
+                    if let Some(Diagnosis::NotFound { ruled_out }) = verdict {
+                        for cause in ruled_out {
+                            if !facts.ruled_out.contains(cause) {
+                                facts.ruled_out.push(cause.clone());
+                            }
+                        }
+                    }
                     facts.diagnosis = Some(report.clone());
                     facts.verdict = verdict.clone();
                     facts.cause_ruled = false;
@@ -494,9 +512,43 @@ impl Facts {
                     facts.verdict = None;
                     facts.cause_ruled = false;
                     facts.diagnosed_again = true;
+                    facts.diagnose_deep = true;
                     facts.proof_needed = false;
                     facts.ci_job = None;
                 }
+                // A capture is a ruling that more evidence is needed: the
+                // diagnosis runs again, on the ordinary list, once the next
+                // sighting ends the hold the capture set.
+                Event::CaptureFiled { capture, .. } => {
+                    facts.diagnosis = None;
+                    facts.verdict = None;
+                    facts.cause_ruled = false;
+                    facts.diagnose_deep = false;
+                    facts.proof_needed = false;
+                    facts.ci_job = None;
+                    facts.captures.push(*capture);
+                }
+                // A quiet close undone: the ticket starts again at its claim
+                // and diagnosis. What a role may do once stays done.
+                Event::TicketReopened { .. } => {
+                    facts = Facts {
+                        questions_asked: facts.questions_asked,
+                        questions: std::mem::take(&mut facts.questions),
+                        questions_answered: facts.questions_answered,
+                        diagnosed_again: facts.diagnosed_again,
+                        captures: std::mem::take(&mut facts.captures),
+                        ruled_out: std::mem::take(&mut facts.ruled_out),
+                        raised: facts.raised,
+                        acknowledged: facts.acknowledged,
+                        fixes: facts.fixes,
+                        reopened: true,
+                        ..Facts::default()
+                    };
+                    last_park = None;
+                    park_step = None;
+                    close_parked = false;
+                }
+                Event::IssueReopened { .. } => {}
                 Event::Built { commit, .. } => {
                     facts.answering = None;
                     facts.rerun_unchanged = false;
@@ -1952,6 +2004,73 @@ mod tests {
         assert!(Facts::fold(&events).diagnosed_again);
         events.push(diagnosed(2, not_found("the parser")));
         assert_eq!(bug(&events), stop);
+    }
+
+    /// move.md section 4a: a capture ends the `cause_not_found` park and the
+    /// diagnosis runs again on the ordinary list; a second cause not found
+    /// parks again, and `diagnose.again` is still unused.
+    #[test]
+    fn a_capture_runs_the_diagnosis_again_on_the_ordinary_list() {
+        let bug = |events: &[Event]| position(TicketKind::Bug.into(), events, None).position;
+        let mut events = vec![
+            claimed(),
+            asked(&[]),
+            diagnosed(1, not_found("the parser")),
+            parked(Step::Diagnose, ParkReason::CauseNotFound),
+            Event::CaptureFiled {
+                capture: crate::types::TicketId(2),
+                by: "surveyor".to_string(),
+            },
+            unparked(None),
+        ];
+        assert_eq!(bug(&events), Position::Run(Step::Diagnose));
+        let facts = Facts::fold(&events);
+        assert!(!facts.diagnose_deep && !facts.diagnosed_again);
+        assert_eq!(facts.captures, [crate::types::TicketId(2)]);
+        events.push(diagnosed(2, not_found("the lock")));
+        let stop = park(
+            Step::Diagnose,
+            ParkReason::CauseNotFound,
+            "no cause found; ruled out: the lock | the cache".to_string(),
+        );
+        assert_eq!(bug(&events), stop);
+        assert_eq!(
+            Facts::fold(&events).ruled_out,
+            ["the parser", "the cache", "the lock"]
+        );
+    }
+
+    /// move.md section 4a: a ticket reopened after a quiet close starts at
+    /// its claim and then diagnoses, no park left, with what was ruled out
+    /// and a used `diagnose.again` kept.
+    #[test]
+    fn a_reopened_ticket_diagnoses_again_keeping_its_record() {
+        let bug = |events: &[Event]| position(TicketKind::Bug.into(), events, None).position;
+        let mut events = vec![
+            claimed(),
+            asked(&[]),
+            diagnosed(1, not_found("the parser")),
+            parked(Step::Diagnose, ParkReason::CauseNotFound),
+            Event::DiagnoseAgain {
+                by: "surveyor".to_string(),
+            },
+            unparked(None),
+            diagnosed(2, not_found("the lock")),
+            parked(Step::Diagnose, ParkReason::CauseNotFound),
+            Event::CloseRequested {
+                reason: crate::store::QUIET.to_string(),
+                by: "yardd".to_string(),
+            },
+            Event::TicketReopened {
+                by: "yardd".to_string(),
+            },
+        ];
+        assert_eq!(bug(&events), Position::Run(Step::Claim));
+        events.push(claimed());
+        assert_eq!(bug(&events), Position::Run(Step::Diagnose));
+        let facts = Facts::fold(&events);
+        assert!(facts.reopened && facts.diagnosed_again && !facts.diagnose_deep);
+        assert_eq!(facts.ruled_out, ["the parser", "the cache", "the lock"]);
     }
 
     /// A confirmed cause that fails only where the local check does not

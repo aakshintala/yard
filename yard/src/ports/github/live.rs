@@ -1222,6 +1222,15 @@ impl ListedIssue {
     }
 }
 
+/// `at` as GitHub's `YYYY-MM-DDTHH:MM:SSZ`, rounded up to the minute: a
+/// search from it takes nothing before `at`, and leaves out what came in the
+/// rest of `at`'s minute.
+fn github_time(at: Timestamp) -> String {
+    let up = Timestamp(at.0.saturating_add(59_999));
+    let minute = crate::store::format_at(up);
+    format!("{}:00Z", minute.trim_end_matches('Z'))
+}
+
 fn query(pairs: &[(&str, &str)]) -> String {
     let pairs: Vec<String> = pairs
         .iter()
@@ -1954,6 +1963,55 @@ impl GitHub for LiveGitHub {
             "open" => IssueState::Open,
             _ => IssueState::Closed,
         })
+    }
+
+    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        self.call(
+            App::Agents,
+            repo,
+            "PATCH",
+            "/repos/{owner}/{repo}/issues/{issue_number}",
+            &format!("/repos/{repo}/issues/{issue}"),
+            Some(&json!({ "state": "open" })),
+        )?
+        .expect_ok(&format!("reopen #{issue}"))?;
+        Ok(())
+    }
+
+    /// The base branch's workflow runs created since `since`, every page;
+    /// those that finished `success` or `failure` are counted once a commit.
+    fn base_runs_since(&self, repo: &str, since: Timestamp) -> Result<u32, PortError> {
+        #[derive(Deserialize)]
+        struct Run {
+            head_sha: String,
+            status: String,
+            conclusion: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Runs {
+            workflow_runs: Vec<Run>,
+        }
+        let branch = &self.config.base_branch;
+        let created = format!(">={}", github_time(since));
+        let runs = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/actions/runs",
+            &format!(
+                "/repos/{repo}/actions/runs?{}",
+                query(&[("branch", branch), ("created", &created)])
+            ),
+            &format!("list the CI runs on {branch}"),
+            |runs: Runs| runs.workflow_runs,
+        )?;
+        let commits: std::collections::BTreeSet<String> = runs
+            .into_iter()
+            .filter(|run| {
+                run.status == "completed"
+                    && matches!(run.conclusion.as_deref(), Some("success" | "failure"))
+            })
+            .map(|run| run.head_sha)
+            .collect();
+        Ok(u32::try_from(commits.len()).unwrap_or(u32::MAX))
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {

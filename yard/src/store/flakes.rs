@@ -1,0 +1,177 @@
+//! Flake tickets (`docs/design/move.md`, section 4a): a capture ticket filed
+//! on a `cause_not_found` park, the quiet close of a ticket whose sighting
+//! hold has lasted, and its reopening on the next sighting.
+
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+
+use super::{EventRow, Hold, Moved, NewTicket, Store, StoreError, Ticket, TicketState};
+use crate::types::{TicketId, Timestamp};
+
+/// The close reason of a ticket whose sighting hold lasted the repo's
+/// `quiet_close` days and base-branch runs.
+pub const QUIET: &str = "quiet";
+
+/// The event a capture appends on its parent.
+pub const CAPTURE_FILED: &str = "capture.filed";
+
+/// The event a sighting appends on a ticket closed [`QUIET`] that it opens.
+pub const TICKET_REOPENED: &str = "ticket.reopened";
+
+/// The event the poll appends once the issue of a reopened ticket is open
+/// on GitHub again.
+pub const ISSUE_REOPENED: &str = "issue.reopened";
+
+/// An open ticket's `sighting` hold, as the quiet close reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SightingHeld {
+    pub ticket: TicketId,
+    /// When the hold was set. A sighting ends the hold, so no sighting on
+    /// the issue is newer while the hold stands: this is the quiet clock's
+    /// start.
+    pub since: Timestamp,
+    /// When `yardd` last asked GitHub for the base-branch runs since then.
+    pub runs_asked_at: Option<Timestamp>,
+}
+
+impl Store {
+    /// File `new` as the capture ticket of `parent`, filed by `by`, and in
+    /// the same transaction append `capture.filed` and `unparked` to the
+    /// parent and put its `sighting` hold. `check` reads the parent's record
+    /// inside the transaction; when it refuses, nothing is written. The
+    /// parent's claim is not checked: `check` finds it parked, and a parked
+    /// ticket keeps its claim and runs no job; the hold keeps the next pass
+    /// off it.
+    pub fn capture(
+        &self,
+        parent: TicketId,
+        new: &NewTicket,
+        by: &str,
+        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
+    ) -> Result<(Ticket, Vec<EventRow>), StoreError> {
+        let tx = self.transaction()?;
+        if self.ticket(parent)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(parent));
+        }
+        check(&self.events(parent)?).map_err(|reason| StoreError::Refused {
+            ticket: parent,
+            reason,
+        })?;
+        self.insert_hold(parent, &Hold::Sighting)?;
+        let capture = self.new_ticket_moved_by(Some(by), new, &Moved::default())?;
+        let filed = json!({ "capture": capture.id, "by": by });
+        let unparked = json!({ "by": by });
+        let rows = vec![
+            self.append_event(parent, CAPTURE_FILED, &filed)?,
+            self.append_event(parent, crate::dispatcher::UNPARKED, &unparked)?,
+        ];
+        tx.commit()?;
+        Ok((capture, rows))
+    }
+
+    /// The ticket whose `capture.filed` names `capture`, when one does.
+    pub fn capture_parent(&self, capture: TicketId) -> Result<Option<TicketId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT ticket_id FROM events
+                 WHERE name = ?1 AND json_extract(payload, '$.capture') = ?2
+                 ORDER BY seq LIMIT 1",
+                params![CAPTURE_FILED, capture.to_string()],
+                |row| row.get(0).map(TicketId),
+            )
+            .optional()?)
+    }
+
+    /// The open tickets of `repo` that carry a `sighting` hold, by id.
+    pub fn sighting_held(&self, repo: &str) -> Result<Vec<SightingHeld>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT holds.ticket_id, holds.set_at, holds.runs_asked_at FROM holds
+             JOIN tickets ON tickets.id = holds.ticket_id
+             WHERE holds.kind = 'sighting' AND tickets.repo = ?1 AND tickets.state = ?2
+             ORDER BY holds.ticket_id",
+        )?;
+        let held = statement
+            .query_map(params![repo, super::text(&TicketState::Open)?], |row| {
+                Ok(SightingHeld {
+                    ticket: TicketId(row.get(0)?),
+                    since: Timestamp(row.get(1)?),
+                    runs_asked_at: row.get::<_, Option<i64>>(2)?.map(Timestamp),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(held)
+    }
+
+    /// Record that `yardd` asked GitHub for the base-branch runs of
+    /// `ticket`'s sighting hold now.
+    pub fn runs_asked(&self, ticket: TicketId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE holds SET runs_asked_at = ?2 WHERE ticket_id = ?1 AND kind = 'sighting'",
+            params![ticket.0, self.now().0],
+        )?;
+        Ok(())
+    }
+
+    /// Ask for `ticket` to close [`QUIET`], by `yardd`, when it is open and
+    /// still holds its `sighting` hold, in one transaction. Returns whether
+    /// it asked.
+    pub fn close_quiet(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let tx = self.transaction()?;
+        let held = self.holds(ticket)?.contains(&Hold::Sighting);
+        if !held || self.ticket(ticket)?.state == TicketState::Closed {
+            return Ok(false);
+        }
+        let close = json!({ "reason": QUIET, "by": super::YARDD });
+        self.append_event(ticket, "close.requested", &close)?;
+        tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Whether `ticket` is closed and its last close was [`QUIET`].
+    pub fn closed_quiet(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        if self.ticket(ticket)?.state != TicketState::Closed {
+            return Ok(false);
+        }
+        Ok(last_close_reason(&self.events(ticket)?).as_deref() == Some(QUIET))
+    }
+
+    /// Open again a ticket closed [`QUIET`]: state `open` and
+    /// `ticket.reopened` by `by`, in the caller's transaction or its own.
+    /// Any other ticket is left as it is. Returns whether it opened it.
+    pub fn reopen_quiet(&self, ticket: TicketId, by: &str) -> Result<bool, StoreError> {
+        self.joined(|| {
+            if !self.closed_quiet(ticket)? {
+                return Ok(false);
+            }
+            self.conn.execute(
+                "UPDATE tickets SET state = ?2 WHERE id = ?1",
+                params![ticket.0, super::text(&TicketState::Open)?],
+            )?;
+            self.append_event(ticket, TICKET_REOPENED, &json!({ "by": by }))?;
+            Ok(true)
+        })
+    }
+
+    /// Whether `ticket` was reopened and its issue not yet opened again on
+    /// GitHub.
+    pub fn issue_reopen_owed(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let events = self.events(ticket)?;
+        Ok(events
+            .iter()
+            .rev()
+            .find(|event| matches!(event.name.as_str(), TICKET_REOPENED | ISSUE_REOPENED))
+            .is_some_and(|event| event.name == TICKET_REOPENED))
+    }
+}
+
+/// The reason of the last `close.requested` in `events`.
+fn last_close_reason(events: &[EventRow]) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .find(|event| event.name == "close.requested")
+        .and_then(|event| event.payload.get("reason").and_then(Value::as_str))
+        .map(str::to_string)
+}

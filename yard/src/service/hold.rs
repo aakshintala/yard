@@ -158,6 +158,18 @@ impl GitHub for HoldMerges<'_> {
         self.github.issue_state(repo, issue)
     }
 
+    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        self.github.reopen_issue(repo, issue)
+    }
+
+    fn base_runs_since(
+        &self,
+        repo: &str,
+        since: crate::types::Timestamp,
+    ) -> Result<u32, PortError> {
+        self.github.base_runs_since(repo, since)
+    }
+
     fn upsert_comment(
         &self,
         repo: &str,

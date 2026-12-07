@@ -50,6 +50,8 @@ pub struct Polled {
     pub made: Vec<TicketId>,
     /// Topics opened with outside comments.
     pub topics: Vec<i64>,
+    /// Tickets asked to close `quiet`.
+    pub quiet: Vec<TicketId>,
 }
 
 /// Text as it reads once it has gone through the redactor.
@@ -122,7 +124,54 @@ pub fn poll(
     if let Some(cursor) = cursor {
         store.set_poll_since(repo, &cursor, settings.only_label.as_deref())?;
     }
+    polled.quiet = quiet_close(store, settings, github, repo)?;
     Ok(polled)
+}
+
+/// Ask for a `quiet` close of each open ticket of `repo` whose `sighting`
+/// hold has lasted the repo's `quiet_close` days and base-branch runs
+/// (`docs/design/move.md`, section 4a). The clock starts when the hold was
+/// set: a sighting ends the hold, so none on the issue is newer while it
+/// stands. GitHub is asked for the runs only for a ticket whose days are
+/// met, at most once a day a ticket; when an ask fails nothing closes on
+/// this pass.
+pub fn quiet_close(
+    store: &Store,
+    settings: &Repo,
+    github: &dyn GitHub,
+    repo: &str,
+) -> Result<Vec<TicketId>, SyncError> {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+    let Some(rule) = settings.quiet_close else {
+        return Ok(Vec::new());
+    };
+    let now = store.now();
+    let mut due = Vec::new();
+    for held in store.sighting_held(repo)? {
+        if now.0.saturating_sub(held.since.0).div_euclid(DAY_MS) < i64::from(rule.days) {
+            continue;
+        }
+        if rule.base_runs > 0 {
+            if held
+                .runs_asked_at
+                .is_some_and(|at| now.0.saturating_sub(at.0) < DAY_MS)
+            {
+                continue;
+            }
+            store.runs_asked(held.ticket)?;
+            if github.base_runs_since(repo, held.since)? < rule.base_runs {
+                continue;
+            }
+        }
+        due.push(held.ticket);
+    }
+    let mut closed = Vec::new();
+    for ticket in due {
+        if store.close_quiet(ticket)? {
+            closed.push(ticket);
+        }
+    }
+    Ok(closed)
 }
 
 /// Bring one issue that has a ticket into the store, and put yard's side
@@ -156,6 +205,9 @@ fn ticketed(
             .any(|comment| settings.sighting_logins.contains(&comment.author))
         {
             store.clear_hold(id, Some(&Hold::Sighting))?;
+            // A sighting opens a ticket closed `quiet` again, its record
+            // intact (move.md, section 4a); no other close.
+            store.reopen_quiet(id, YARDD)?;
         }
         outside_topic(store, settings, &store.ticket(id)?, issue, &new)
     })?;
@@ -164,10 +216,21 @@ fn ticketed(
     if ticket.internal {
         return Ok(topic);
     }
+    let mut state = found.state;
+    // The issue of a reopened ticket opens with it. Recorded once done, so
+    // a failed write is tried again on the next poll.
+    if ticket.state == TicketState::Open && store.issue_reopen_owed(id)? {
+        if state == IssueState::Closed {
+            github.reopen_issue(repo, issue.number)?;
+        }
+        let reopened = serde_json::json!({ "issue": issue.number });
+        store.append_event(id, crate::store::ISSUE_REOPENED, &reopened)?;
+        state = IssueState::Open;
+    }
     let closed = ticket.state == TicketState::Closed;
     if closed {
         // Reopened on GitHub: the ticket stays closed, so the issue does.
-        if found.state == IssueState::Open && closed_issue(store, id)? {
+        if state == IssueState::Open && closed_issue(store, id)? {
             github.close_issue(repo, issue.number, close_how(store, id)?)?;
         }
         // A ticket sent back to the old tools has left yard's hands.
@@ -210,7 +273,7 @@ fn ticketed(
     store.set_published(id, &published(&ticket))?;
     // The text is dealt with first: an edit made before the close is taken
     // in or kept, and the poll's cursor moves past it.
-    if !closed && found.state == IssueState::Closed {
+    if !closed && state == IssueState::Closed {
         close_from_github(store, id, found)?;
     }
     Ok(topic)
