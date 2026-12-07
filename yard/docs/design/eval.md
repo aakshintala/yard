@@ -177,17 +177,17 @@ The `yard` arm runs on a second `yardd`, started for the run, and not on the one
 |---|---|
 | Binary | Built from the recorded commit into its own directory. The real `yardd`'s deploys do not touch it |
 | Directory | Its own directory, with its own config file. Database, clones, worktrees, job state, backups and socket are relative paths in that config, so all of them fall inside it. Nothing of it is under the real `yardd`'s directory |
-| Repos | The config names the `yard` arm's ten mirrors and no other repo |
+| Repos | The config names only `yard`-arm mirrors of this run: the smoke pair's first, then each pair's as it is made, and the new pair's when a reserve takes a dropped ticket's place. No other repo is ever named. Adding a mirror is a change to the repo list alone, which the freeze allows; the binary and every other setting stay as recorded |
 | Reaching it | The CLI with `--config` naming the eval's config, which reaches its socket. `[console] listen`, when set, is a loopback port the real `yardd` does not use |
-| Tokens | Its store is its own, so its role and lane tokens are issued by it and mean nothing to the real `yardd`, and the reverse. `[identity]` is set as the real `yardd`'s is at the recorded commit |
+| Tokens | Its store is its own, so its role and lane tokens are issued by it and mean nothing to the real `yardd`, and the reverse. `[identity]` is set as the real `yardd`'s is at the recorded commit, but never with enforcement on: this instance's jobs run inside it, which `yardd` refuses under enforcement, and section 11 does not need enforcement |
 | GitHub | The agents App and the reviewer App, which section 3 installs on the `yard` arm's mirrors. The config names the same key files as the real config; a token either App gives is for one repo |
 | Roles | The `yard` arm's roles are this instance's activations, from the charter drafts. Their parks and cards stay in its store and reach no board of the real repos |
 | Host and caps | One host, the one the pairs run on, with no worker: its jobs run inside it. `lanes = 2`, the `yard` arm's half of two pairs, and `builds = 1`. The two instances do not know of each other, so for the run's length the real `yardd`'s caps on that host are lowered by the 4 lanes of section 8 and by 1 build, with `yard caps` |
 | Quota | Both instances draw on the same subscriptions. Each reads quota for itself; the eval's spend shows to the real `yardd` only as less quota |
 | Start and end | Started before the smoke pair and stopped when the run ends. Its directory is kept until the evidence of section 3 is merged, then removed. No service is installed for it |
-| Measuring | The collection script of E3 reads this instance's store, by its config |
+| Measuring | The collection script of E3 is given this instance's database file: `measure.py row --arm yard --db <file>` |
 
-UNVERIFIED: that two `yardd` processes of different commits run on one machine without sharing anything outside their directories. Before the smoke pair the second instance is started and `yard status` is read from both; anything the two share (a lock, a temporary path, a build cache server) is filed as a bug and fixed before the commit is recorded.
+UNVERIFIED: that two `yardd` processes of different commits run on one machine without sharing anything outside their directories. Before the smoke pair a second instance is started from a candidate commit and `yard status` is read from both. Anything the two share (a lock, a temporary path, a build cache server) is filed as a bug and fixed, and the check is run again on the commit that holds the fix. The commit that passes is the one recorded, and the run's instance is built from it.
 
 Rejected: one `yardd`, frozen for the run. It keeps one board and one set of caps, and costs yard a week or more of undeployed merges while the switch is being built. Rejected: the eval's tickets in the real store with only the binary pinned. The store's schema moves with the binary, and the eval's tickets and parks would sit on the board the roles work from.
 
@@ -283,7 +283,7 @@ A lane cannot do the draw itself: it may not mark issues on the product repo, fi
 
 Blocked on E1 to E4 and on section 11. No lane does this ticket: it is a run that the role that runs `yardd` drives, with the triage role, and it has no build job. It is closed by hand with the evidence's pull request. Done when:
 
-- [ ] The second `yardd` of section 8.2 is started at the recorded commit, and `yard status` reads from both instances, before the smoke pair.
+- [ ] The check of section 8.2 has passed on the recorded commit, and the run's second `yardd` is built from that commit and started, before the smoke pair.
 
 - [ ] Before either arm starts, the triage role has run the draw with E4's tools, in this order: it names the cutoff, lists what the pool leaves out and sizes the pool; it draws; it writes each drawn issue's frozen text; it marks the 10 and the reserves on the product repo, and writes the frozen text of any issue that takes another's place at the mark; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
 - [ ] The run ends by removing the mark from the product repo.
