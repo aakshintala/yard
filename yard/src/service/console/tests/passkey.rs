@@ -820,6 +820,38 @@ fn an_unrouted_write_with_a_session_is_not_found_not_an_auth_error() {
             }
         }
     }
+    // A bearer token that is no live session does not come first, and nor
+    // does a valid session at a nested path under a prefix with routes.
+    for path in [
+        "/api/topics/1/summary",
+        "/api/nothing",
+        "/api/roles/flywheel/nothing",
+        "/api/roles/flywheel/activations/more",
+        "/api/direct/flywheel/nothing",
+        "/api/pictures/a/b",
+        "/api/pictures/",
+    ] {
+        let expired = send_with(
+            world.addr,
+            None,
+            "POST",
+            path,
+            "{}",
+            "Authorization: Bearer expired\r\n",
+        );
+        assert_eq!(status(&expired), "404", "bearer {path}: {expired}");
+        let answer = request(
+            world.addr,
+            Some(phone.session.as_str()),
+            "POST",
+            path,
+            "{}",
+            None,
+        );
+        assert_eq!(status(&answer), "404", "{path}: {answer}");
+        let value: Value = serde_json::from_str(body(&answer)).unwrap();
+        assert_eq!(value["error"], json!("not_found"), "{answer}");
+    }
     // A path that has a route still meets its tier first.
     refused_with(
         &request(world.addr, None, "POST", "/api/topics/1/reply", "{}", None),

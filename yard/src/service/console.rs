@@ -393,6 +393,12 @@ impl Console {
         let bearer = bearer(authorization.as_deref());
         let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
+        } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
+        {
+            // A write to a path with no route is 404 before any session,
+            // bearer or challenge check: refused as wanting a sign-in or a
+            // challenge, it reads as a broken sign-in.
+            writes::Refusal::new(404, "not_found").answer()
         } else if let Some(Err(refusal)) = bearer.map(|token| self.live(token)) {
             refusal.answer()
         } else if bearer.is_none()
@@ -429,12 +435,7 @@ impl Console {
         } = *request;
         let api = path.starts_with("/api/");
         let read = method == "GET" || method == "HEAD";
-        // A write to a path with no route is 404 before any tier: refused
-        // as wanting a session or a challenge, it reads as a broken sign-in.
-        if api && !read && !routed(path) {
-            return writes::Refusal::new(404, "not_found").answer();
-        }
-        // Every other write passes here before anything else about it is
+        // Every write passes here before anything else about it is
         // looked at, but its tier: its target, its route, its content type.
         let by = match api && !read {
             true => match self.admit(request) {
@@ -1053,9 +1054,17 @@ fn routed(path: &str) -> bool {
         || path
             .strip_prefix("/api/topics/")
             .is_some_and(|id| id.parse::<i64>().is_ok())
-        || path.starts_with("/api/roles/")
-        || path.starts_with("/api/direct/")
-        || path.starts_with(PICTURES)
+        || path.strip_prefix("/api/roles/").is_some_and(|rest| {
+            let name = rest.strip_suffix("/activations").unwrap_or(rest);
+            one_segment(name)
+        })
+        || path.strip_prefix("/api/direct/").is_some_and(one_segment)
+        || path.strip_prefix(PICTURES).is_some_and(one_segment)
+}
+
+/// Whether `name` is one non-empty path segment.
+fn one_segment(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/')
 }
 
 /// The query string of a request target: what follows `?`, before `#`.
