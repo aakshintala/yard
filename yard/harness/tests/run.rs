@@ -18,7 +18,8 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// A scratch directory with a stand-in harness. Attempt N prints
-/// `N.stdout`, writes its argv to `N.argv`, its stdin to `N.stdin` and
+/// `N.stdout`, writes its argv to `N.argv`, the first line of its stdin
+/// (the prompt, as a stream-json line) to `N.stdin` and
 /// `$PROBE` to `N.env`, then
 /// runs `N.sh` when there is one.
 fn fake() -> PathBuf {
@@ -36,7 +37,7 @@ d="$(dirname "$0")"
 n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
 echo $n > "$d/count"
 printf '%s\n' "$@" > "$d/$n.argv"
-cat > "$d/$n.stdin"
+head -n 1 > "$d/$n.stdin"
 printf '%s' "${PROBE:-}" > "$d/$n.env"
 [ -f "$d/$n.stdout" ] && cat "$d/$n.stdout"
 [ -f "$d/$n.sh" ] && . "$d/$n.sh"
@@ -73,6 +74,17 @@ fn spec(dir: &Path) -> Spec {
     }
 }
 
+/// The prompt attempt `n` was given: the text of its first stdin line.
+fn prompt_of(dir: &Path, n: u32) -> String {
+    let line = std::fs::read_to_string(dir.join(format!("{n}.stdin"))).unwrap();
+    let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(line["type"], "user", "{line}");
+    line["message"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 fn stream(name: &str) -> String {
     std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/streams/{name}.stdout")),
@@ -96,7 +108,7 @@ fn a_clean_run_reports_the_harness_cost_and_carries_the_env() {
     let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
     assert!(argv.contains("--session-id\n"), "{argv}");
     assert!(!argv.contains("do it"), "{argv}");
-    let stdin = std::fs::read_to_string(dir.join("1.stdin")).unwrap();
+    let stdin = prompt_of(&dir, 1);
     assert!(stdin.starts_with("do it"), "{stdin}");
     assert!(stdin.contains("STATUS: NEEDS_CONTEXT."), "{stdin}");
 }
@@ -113,7 +125,7 @@ fn a_long_brief_goes_in_on_stdin_and_the_effort_on_argv() {
     s.effort = Some("high".into());
     let done = harness::run(&s, &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "DONE");
-    let stdin = std::fs::read_to_string(dir.join("1.stdin")).unwrap();
+    let stdin = prompt_of(&dir, 1);
     assert!(stdin.starts_with(&s.prompt));
     let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
     assert!(argv.contains("--effort\nhigh\n"), "{argv}");

@@ -495,6 +495,10 @@ pub struct RemoteJobRunner {
     /// pushed head each order names, for its runner to fetch into a
     /// checkout of its own. `None` for a lane host's worker.
     pub review: Option<String>,
+    /// `[hosts.<name>] send_mid_run`: false answers every `send` `ended`
+    /// without asking the worker, so a decision or a note reaches the next
+    /// brief (`docs/design/harness.md` section 2, "The path").
+    pub send_mid_run: bool,
 }
 
 /// Whether a job of `kind` is the review worker's once trust is on: a
@@ -616,6 +620,10 @@ impl JobRunner for ReviewRouter<'_> {
 
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         self.by_key(&job.0).reported_tokens(job)
+    }
+
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        self.by_key(&job.0).send(job, text)
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
@@ -890,6 +898,32 @@ impl JobRunner for RemoteJobRunner {
         Ok(connection
             .wait_finished(&job.0, timeout)
             .map(|ended| ended.state))
+    }
+
+    /// The worker writes the message to the job's supervisor and answers
+    /// with its word. A host with `send_mid_run` false, or a job seen to end,
+    /// is answered `ended` here.
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if !self.send_mid_run {
+            return Ok(harness::Sent::Ended);
+        }
+        let connection = self.connection()?;
+        if connection.lock_finished().contains_key(key) {
+            return Ok(harness::Sent::Ended);
+        }
+        let (key, text) = (key.to_string(), text.to_string());
+        match connection.call(|id| Message::Send { id, key, text })? {
+            Message::Reply { ok, .. } => match ok.as_str() {
+                Some("sent") => Ok(harness::Sent::Sent),
+                Some("held") => Ok(harness::Sent::Held),
+                Some("ended") => Ok(harness::Sent::Ended),
+                _ => Err(failed(format!("unexpected answer to send: {ok}"))),
+            },
+            Message::Error { error, .. } => Err(error.into_port(PORT)),
+            other => Err(failed(format!("unexpected reply to send: {other:?}"))),
+        }
     }
 
     /// What the job has reported so far, asked of its worker: a job that

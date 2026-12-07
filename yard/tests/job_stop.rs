@@ -321,6 +321,8 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         credential_config: None,
         url: None,
         token: None,
+        own_uid_sends: false,
+        send_dir: None,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         delegate,
         path: None,
