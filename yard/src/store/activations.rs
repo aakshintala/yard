@@ -29,6 +29,15 @@ fn token_cap_key(role: &str, day: &str) -> String {
 /// The key of the failed-activation alert of `role` on `subject`: the
 /// next activation that starts on it ends the alert.
 fn failed_key(role: &str, subject: Subject) -> String {
+    // A topic and its root post are one subject, as `session_before` and
+    // `queue_activation` read them: both are keyed as the topic.
+    let subject = match subject.kind {
+        SubjectKind::Post => Subject {
+            kind: SubjectKind::Topic,
+            ..subject
+        },
+        _ => subject,
+    };
     format!("{}{subject}", failed_prefix(role))
 }
 

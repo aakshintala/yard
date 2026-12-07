@@ -2635,6 +2635,30 @@ mod tests {
         }
 
         #[test]
+        fn a_start_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
+            let h = harness("[alerts]\nactivation_failed = \"switchyard\"\n");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let root = h.post("owner", ROLE, PostKind::Note, None);
+            h.jobs
+                .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+            let [first] = h.tick().try_into().unwrap();
+            let [second] = h.tick().try_into().unwrap();
+            assert!(h.tick().is_empty());
+            assert_eq!(h.row(first).subject, format!("post:{root}"));
+            assert_eq!(h.row(second).subject, format!("post:{root}"));
+            let [failed] = to(&h, "switchyard").try_into().unwrap();
+            assert!(failed.body.starts_with("Flywheel failed twice on "));
+            // The owner's reply starts the role on the same subject, written
+            // as the topic: a topic and its root post are one.
+            h.post(ROLE, "", PostKind::Reply, Some(root));
+            h.post("owner", "", PostKind::Reply, Some(root));
+            h.jobs.hold(true);
+            let [third] = h.tick().try_into().unwrap();
+            assert_eq!(h.row(third).subject, format!("topic:{root}"));
+            assert!(closing(&h, failed.id).is_some());
+        }
+
+        #[test]
         fn a_reply_after_the_sweep_read_its_list_restarts_the_time() {
             let h = routed("host = \"flywheel\"");
             let alert = raise(&h, AlertKind::Host, "host box", None);

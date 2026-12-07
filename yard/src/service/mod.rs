@@ -824,9 +824,7 @@ impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         // The conductor's claims are held to the host marks as the workers
         // say now which hosts take only marked tickets.
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
-            .with_held_tokens(self.tokens.clone())
-            .with_only_marked(dispatcher::only_marked_hosts(&self.config, shared));
+        let store = self.pass_store(shared)?;
         let repo = store.ticket(ticket)?.repo;
         let mut live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, &self.config);
@@ -1154,6 +1152,21 @@ fn live_ports(
 }
 
 impl LiveLanes {
+    /// The store a pass writes through. An alert it raises (GitHub down, a
+    /// check queued too long) is routed by whether the job runner on
+    /// `[service] host` is connected, so it is told as the dispatcher's is.
+    fn pass_store(&self, shared: &Shared) -> Result<Store, StoreError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
+            .with_held_tokens(self.tokens.clone())
+            .with_only_marked(dispatcher::only_marked_hosts(&self.config, shared));
+        store.set_runner_up(dispatcher::connected(
+            &self.config,
+            shared,
+            &self.config.service.host,
+        ));
+        Ok(store)
+    }
+
     fn lane_token(&self) -> LaneToken {
         lane_token_from(&self.config, &self.lane_tokens)
     }
@@ -1735,6 +1748,44 @@ mod tests {
         let git = lanes.git(&host, LiveGit::new(&dir, &dir)).unwrap();
         let error = git.current_head(&worktree).unwrap_err();
         assert!(matches!(error, PortError::HostDown { .. }), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pass_store_knows_whether_the_job_runner_that_starts_activations_is_connected() {
+        let dir = temp_dir("pass-store");
+        let charter = dir.join("charter.md");
+        std::fs::write(&charter, "# Flywheel\n").unwrap();
+        let roles = format!(
+            "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 100\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        );
+        let local = crate::config::testing::text("yard.db") + &roles;
+        // The same service host, run by a worker no one has connected.
+        let remote = local
+            .replacen(
+                "builds = 1\n",
+                "builds = 1\nworker_token = \"keys/lane.token\"\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        let lanes = |text: &str| LiveLanes {
+            config: Config::parse(text, &dir).unwrap(),
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
+            lane_tokens: LaneTokens::default(),
+        };
+        let shared = Shared::new(1);
+        let up = lanes(&local).pass_store(&shared).unwrap();
+        assert!(up.can_start("flywheel").unwrap());
+        let down = lanes(&remote).pass_store(&shared).unwrap();
+        assert!(!down.can_start("flywheel").unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
