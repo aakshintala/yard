@@ -27,7 +27,8 @@ pub enum LessonCommand {
         /// alone.
         #[arg(long, required = true)]
         scope: Vec<String>,
-        /// What it was learned from: P-<post>, E-<event seq> or M-<miss>.
+        /// What it was learned from: P-<post>, E-<event seq>, M-<miss>,
+        /// A-<activation>, J-<journal line> or R-<refusal>.
         #[arg(long)]
         evidence: String,
         /// The lesson: one line, at most 400 bytes.
@@ -45,7 +46,8 @@ pub enum LessonCommand {
         /// The new scopes; repeat for each.
         #[arg(long, required = true)]
         scope: Vec<String>,
-        /// What shows the need: P-<post>, E-<event seq> or M-<miss>.
+        /// What shows the need: P-<post>, E-<event seq>, M-<miss>,
+        /// A-<activation>, J-<journal line> or R-<refusal>.
         #[arg(long)]
         evidence: String,
     },
@@ -57,7 +59,8 @@ pub enum LessonCommand {
         /// Why it is retired.
         #[arg(long)]
         why: String,
-        /// What shows it: P-<post>, E-<event seq> or M-<miss>.
+        /// What shows it: P-<post>, E-<event seq>, M-<miss>,
+        /// A-<activation>, J-<journal line> or R-<refusal>.
         #[arg(long)]
         evidence: Option<String>,
     },

@@ -6,7 +6,8 @@
       "title": "Fade the abandoned-extension notice after 10 s",
       "group": "flight",
       "position": "waiting on CI",
-      "tone": "normal"
+      "tone": "normal",
+      "labels": []
     },
     {
       "id": "t-44",
@@ -14,7 +15,10 @@
       "title": "Replay a Mac lane's events after a network break",
       "group": "flight",
       "position": "review round 2",
-      "tone": "normal"
+      "tone": "normal",
+      "labels": [
+        "improve"
+      ]
     },
     {
       "id": "t-47",
@@ -22,7 +26,8 @@
       "title": "Scrollback search keeps the current match in view",
       "group": "flight",
       "position": "building",
-      "tone": "normal"
+      "tone": "normal",
+      "labels": []
     },
     {
       "id": "t-52",
@@ -30,7 +35,8 @@
       "title": "Back up the store with VACUUM INTO every hour",
       "group": "flight",
       "position": "fixing 2 review findings",
-      "tone": "normal"
+      "tone": "normal",
+      "labels": []
     },
     {
       "id": "t-49",
@@ -38,7 +44,8 @@
       "title": "Renamed panes show their new name in the tab",
       "group": "parked",
       "position": "parked: waiting on your answer",
-      "tone": "warn"
+      "tone": "warn",
+      "labels": []
     },
     {
       "id": "t-38",
@@ -46,7 +53,8 @@
       "title": "Ready list skips tickets whose claim lease expired",
       "group": "parked",
       "position": "parked: merge conflict in 2 files",
-      "tone": "bad"
+      "tone": "bad",
+      "labels": []
     },
     {
       "id": "t-55",
@@ -54,7 +62,8 @@
       "title": "Copy mode: select a whole word on double press",
       "group": "ready",
       "position": "ready, next on the box",
-      "tone": "normal"
+      "tone": "normal",
+      "labels": []
     },
     {
       "id": "t-56",
@@ -62,7 +71,8 @@
       "title": "Show a version skew between the box and a Mac lane host",
       "group": "ready",
       "position": "ready",
-      "tone": "normal"
+      "tone": "normal",
+      "labels": []
     },
     {
       "id": "t-58",
@@ -70,7 +80,8 @@
       "title": "Status bar shows the git branch of the focused pane",
       "group": "ready",
       "position": "ready, needs a plan first",
-      "tone": "normal"
+      "tone": "normal",
+      "labels": []
     },
     {
       "id": "t-42",
@@ -78,7 +89,8 @@
       "title": "Lane hosts connect out to yardd for launch orders",
       "group": "done",
       "position": "merged, PR #50",
-      "tone": "good"
+      "tone": "good",
+      "labels": []
     },
     {
       "id": "t-40",
@@ -86,7 +98,8 @@
       "title": "Keep pane focus after closing a split",
       "group": "done",
       "position": "merged, PR #5296",
-      "tone": "good"
+      "tone": "good",
+      "labels": []
     },
     {
       "id": "t-39",
@@ -94,7 +107,8 @@
       "title": "Base-commit check uses the right commit",
       "group": "done",
       "position": "merged, PR #48",
-      "tone": "good"
+      "tone": "good",
+      "labels": []
     },
     {
       "id": "t-36",
@@ -102,7 +116,8 @@
       "title": "Fix flaky resize test on narrow terminals",
       "group": "done",
       "position": "merged, PR #5291",
-      "tone": "good"
+      "tone": "good",
+      "labels": []
     },
     {
       "id": "t-35",
@@ -110,7 +125,8 @@
       "title": "Log every GitHub call with its ticket",
       "group": "done",
       "position": "merged, PR #46",
-      "tone": "good"
+      "tone": "good",
+      "labels": []
     },
     {
       "id": "t-33",
@@ -118,7 +134,8 @@
       "title": "Doc: how tab titles are chosen for unnamed panes",
       "group": "done",
       "position": "merged, PR #5288",
-      "tone": "good"
+      "tone": "good",
+      "labels": []
     }
   ]
 }
