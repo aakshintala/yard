@@ -192,7 +192,7 @@ impl Store {
                 .map(String::from)
         };
         match charter {
-            Some(own) if own != author => self
+            Some(own) if own != author || own_area().is_none() => self
                 .routing
                 .roles
                 .iter()
@@ -289,9 +289,8 @@ impl Store {
     /// D-211-1 2). A ratification comes only from the role the decision is
     /// addressed to, of a major decision not yet ratified, objected or
     /// replaced, and goes to the author. An objection comes from any role
-    /// but the author, to a decision not replaced; it goes to the author,
-    /// or to the ratifier once a major decision is ratified, and the same
-    /// role's second objection goes to the third role.
+    /// but the author, to a decision not replaced; it goes to the author
+    /// (P-1565), and the same role's second objection goes to the third role.
     pub(super) fn verdict_addressee(
         &self,
         new: &NewPost,
@@ -368,12 +367,8 @@ impl Store {
                         return Ok(third.to_string());
                     }
                 }
-                let ratified = root.decision.as_ref().is_some_and(|reach| reach.major)
-                    && standing == DecisionStanding::Stands;
-                Ok(match ratified && sender != ratifier {
-                    true => ratifier.to_string(),
-                    false => root.sender.clone(),
-                })
+                // The author owes the reply, minor or ratified alike (P-1565).
+                Ok(root.sender.clone())
             }
         }
     }
@@ -660,6 +655,23 @@ mod tests {
     }
 
     #[test]
+    fn a_role_with_no_own_area_default_gets_the_charter_default() {
+        let (store, _) = store();
+        let charters: BTreeMap<String, PathBuf> = ["coordinator", "surveyor", "flywheel"]
+            .iter()
+            .map(|role| (role.to_string(), PathBuf::from(format!("/etc/yard/{role}.md"))))
+            .collect();
+        let store = store.with_routing(ParkRouting {
+            charters,
+            roles: vec!["coordinator".into(), "surveyor".into(), "flywheel".into()],
+            ..ParkRouting::default()
+        });
+        let new = decision("coordinator", None, None, &charter_diff("coordinator.md"));
+        let post = post(&store, &new).unwrap();
+        assert_eq!(post.addressee, "surveyor");
+    }
+
+    #[test]
     fn a_major_decision_starts_its_ratifier_who_owes_until_it_ratifies() {
         let store = roles_store();
         let post = decide(&store, "surveyor", Some("flywheel"), Some(major())).unwrap();
@@ -931,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn an_objection_to_a_ratified_major_decision_makes_its_ratifier_owe() {
+    fn an_objection_to_a_ratified_major_decision_makes_its_author_owe() {
         let store = roles_store();
         let post = decide(&store, "surveyor", Some("flywheel"), Some(major())).unwrap();
         reply(
@@ -948,8 +960,8 @@ mod tests {
             &format!("OBJECTION {}", post.id),
         )
         .unwrap();
-        assert_eq!(objection.addressee, "flywheel");
-        assert_eq!(owes(&store, post.id).as_deref(), Some("flywheel"));
+        assert_eq!(objection.addressee, "surveyor");
+        assert_eq!(owes(&store, post.id).as_deref(), Some("surveyor"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
@@ -1035,5 +1047,31 @@ mod tests {
                 .any(|decision| decision.post.id == objected.id)
         );
         write(Some(objected.id));
+    }
+
+    #[test]
+    fn a_second_major_decision_replacing_the_same_one_is_refused_while_the_first_awaits() {
+        let store = roles_store();
+        let old = decide(&store, "surveyor", Some("flywheel"), None).unwrap();
+        let replacing = |sender: &str, to: &str| {
+            let ticket = old.ticket;
+            let mut new = decision(sender, Some(to), ticket, "Read at: none.\nNew rule.");
+            new.ticket = ticket;
+            store.new_post_with(
+                &new,
+                &[],
+                &[],
+                Some(HEADLINE),
+                (None, None),
+                Some(&NewReach {
+                    major: true,
+                    replaces: Some(old.id),
+                    ..NewReach::default()
+                }),
+            )
+        };
+        replacing("flywheel", "surveyor").unwrap();
+        let error = refusal(replacing("switchyard", "surveyor"));
+        assert!(error.contains("awaits its ratifier"), "{error}");
     }
 }

@@ -271,6 +271,7 @@ impl Store {
                     "--replaces P-{id}: not a live repo decision in {repo}"
                 )));
             }
+            self.refuse_replaced(id)?;
         }
         Ok(Reach {
             reach: ReachKind::Repo,
@@ -306,9 +307,28 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        match by {
-            Some(by) => Err(refused(format!(
+        if let Some(by) = by {
+            return Err(refused(format!(
                 "--replaces P-{id}: P-{by} already replaced it"
+            )));
+        }
+        // A replacement still awaiting its ratifier also holds the place: two
+        // could otherwise both be ratified and both stand.
+        let pending: Option<i64> = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT m.id FROM posts m WHERE m.replaces = ?1 AND NOT {} AND NOT {} LIMIT 1",
+                    super::major::stands("m"),
+                    super::major::objected("m")
+                ),
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match pending {
+            Some(by) => Err(refused(format!(
+                "--replaces P-{id}: P-{by} already replaces it and awaits its ratifier"
             ))),
             None => Ok(()),
         }

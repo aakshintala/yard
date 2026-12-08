@@ -770,16 +770,17 @@ impl Store {
         };
         let objections = pairs("objection", false)?;
         let conditioned = pairs("ratified", true)?;
-        let mut statement = self.conn.prepare(
+        let mut statement = self.conn.prepare(&format!(
             "SELECT 'P-' || p.id FROM posts p
              WHERE p.kind = 'decision' AND p.sender = ?1 AND p.major = 1
                AND date(p.at / 1000, 'unixepoch') = ?2
                AND EXISTS (SELECT 1 FROM posts o WHERE o.topic = p.id AND o.verdict = 'objection')
-               AND EXISTS (SELECT 1 FROM posts n WHERE n.replaces = p.id
+               AND EXISTS (SELECT 1 FROM posts n WHERE n.replaces = p.id AND {}
                              AND n.id > (SELECT MIN(o.id) FROM posts o
                                          WHERE o.topic = p.id AND o.verdict = 'objection'))
              ORDER BY p.id",
-        )?;
+            super::major::stands("n")
+        ))?;
         let replaced = statement
             .query_map(params![role, day], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
@@ -1270,7 +1271,15 @@ mod tests {
         let objection = reply("switchyard", objected, format!("OBJECTION {objected}\nNo."));
         let minor = decide(false, None);
         let on_minor = reply("flywheel", minor, format!("OBJECTION {minor}\nWhy?"));
-        decide(true, Some(objected));
+        // A replacement that stands counts; one awaiting its ratifier does not.
+        decide(false, Some(objected));
+        let pending_objected = decide(true, None);
+        reply(
+            "switchyard",
+            pending_objected,
+            format!("OBJECTION {pending_objected}"),
+        );
+        decide(true, Some(pending_objected));
         let rows = store
             .quality_days(&["surveyor"], &[], &["1970-01-01".to_string()])
             .unwrap();
@@ -1279,7 +1288,8 @@ mod tests {
             row.objections,
             [
                 format!("P-{objection} on P-{objected}"),
-                format!("P-{on_minor} on P-{minor}")
+                format!("P-{on_minor} on P-{minor}"),
+                format!("P-{} on P-{pending_objected}", pending_objected + 1),
             ]
         );
         assert_eq!(row.conditioned, [format!("P-{with} on P-{conditioned}")]);
