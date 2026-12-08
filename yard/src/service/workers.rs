@@ -736,7 +736,7 @@ mod tests {
     fn register(addr: &str, host: &str, token: &str) -> String {
         let mut stream = TcpStream::connect(addr).unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(60)))
+            .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let message = Message::Register {
             host: host.to_string(),
@@ -779,7 +779,7 @@ mod tests {
         };
         let mut stream = TcpStream::connect(&addr).unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(60)))
+            .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         stream.write_all(message.line().as_bytes()).unwrap();
         let mut line = String::new();
