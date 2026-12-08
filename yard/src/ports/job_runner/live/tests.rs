@@ -460,7 +460,9 @@ fn nearest_dir(path: &Path) -> PathBuf {
 /// Wait for `path` to appear, failing the test after a deadline. It blocks
 /// on a watch of the nearest directory above it, taken before each look.
 fn wait_for_file(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // The wait wakes on the file itself, so a long limit costs a passing
+    // test nothing and holds on a host under a full lane load.
+    let deadline = Instant::now() + 2 * MINUTE;
     loop {
         let watch = DirWatch::new(&nearest_dir(path));
         if path.exists() {
@@ -3938,15 +3940,16 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
     setup.record("DONE", "Done.");
     fs::write(setup.bin("claude.hold"), "").unwrap();
     let mut config = setup.config();
-    // Long enough for the stub to start under a loaded host: a limit the
-    // job passes before the harness runs kills it before it writes its stdin.
     config.job_timeout = Some(Duration::from_secs(10));
     let runner = LiveJobRunner::new(config);
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-    wait_for_file(&setup.bin("claude-1.stdin"));
 
-    // Nobody waits: the supervisor stops the harness at the limit.
+    // Nobody waits: the supervisor stops the held harness at the limit. The
+    // test waits for the end itself, not for the harness to start: the limit
+    // counts from before the harness runs, so on a loaded host it can pass
+    // before the stub writes its stdin. A harness that never held would end
+    // some other way than `timeout`.
     wait_for_file(&setup.job_dir(key).join("exit"));
     assert!(setup.job_dir(key).join("timeout").exists());
     assert_eq!(

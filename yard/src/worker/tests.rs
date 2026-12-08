@@ -1694,8 +1694,13 @@ impl Lane {
             true => drop(serving.run()),
             false => drop(serving.connect_once()),
         });
-        wait_until("the worker to register", || {
+        // A launch finds the host down until yardd has read the worker's
+        // first `capacity`, which follows its registration.
+        wait_until("the worker to register and send its capacity", || {
             shared.lock().awaiting.is_empty()
+                && workers
+                    .get("lane-host")
+                    .is_some_and(|c| c.capacity().is_some())
         });
 
         let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
