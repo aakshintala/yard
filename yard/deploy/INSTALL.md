@@ -44,7 +44,7 @@ sudo install -d -o yard -g yard -m 0750 \
 sudo install -d -o yard -g yard -m 0700 /srv/backup/yard   # on the second disk
 ```
 
-## 4. Toolchain and delegate
+## 4. Toolchain and harnesses
 
 On the box, jobs run as `yard-lane` and get its toolchain and logins (section 9); this section is for a single-host install, whose jobs run in `yardd`. Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PATH` has neither of the programs below.
 
@@ -56,9 +56,9 @@ On the box, jobs run as `yard-lane` and get its toolchain and logins (section 9)
   ```
 
   Its `cargo` is then in `/var/lib/yard/.cargo/bin`.
-- `delegate`: install it in `/usr/local/bin` (its own instructions), then log the `yard` user in to each harness it runs (spec 4.6, owner's steps), for example `sudo -u yard -H <harness> login`.
+- Each harness: install its program where `[jobs] path` finds it (its own instructions), then log the `yard` user in to it (spec 4.6, owner's steps), for example `sudo -u yard -H <harness> login`.
 
-Each model runs in the harness its `[harness.<name>]` table in `yard.toml` names. A harness with `via = "delegate"` (the example's) runs through `delegate run`. With `via = "builtin"`, `yard supervise` starts the harness itself, so `delegate`'s own settings no longer apply to it, including any harness `delegate` refuses on a host. Before you change any harness to `via = "builtin"`, set `refuse_harness` in each lane host's `worker.toml` (section 9) to the harnesses that host must not run, and restart its worker. `yard doctor` prints each harness's program and the version it reports.
+Each model runs in the harness its `[harness.<name>]` table in `yard.toml` names, and `yard supervise` starts that harness itself. A host that must not run a harness lists it in `refuse_harness` in its `worker.toml` (section 9). `yard doctor` prints each harness's program and the version it reports.
 
 ## 5. GitHub Apps
 
@@ -142,7 +142,7 @@ sudo systemctl enable --now yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
 
-The drop-in is for a config that sets `[service] socket_group` (the box, as above). On a single-host install, skip its two lines. yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), `delegate` and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
+The drop-in is for a config that sets `[service] socket_group` (the box, as above). On a single-host install, skip its two lines. yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), each harness's program and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
 
 ## 9. The worker and its runner
 
@@ -158,7 +158,7 @@ sudo install -d -o yard-lane -g yard-lane -m 0700 \
   /var/lib/yard-lane/clones /var/lib/yard-lane/worktrees /var/lib/yard-lane/jobs /var/lib/yard-lane/tmp
 ```
 
-Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). `yard-lane` is in `yard-clients` (section 2), so that clone's credential helper reads `/etc/yard/yard.toml` and reaches the socket. Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install `delegate` in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
+Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). `yard-lane` is in `yard-clients` (section 2), so that clone's credential helper reads `/etc/yard/yard.toml` and reaches the socket. Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install each harness's program in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
 
 ```sh
 sudo loginctl enable-linger yard-lane
@@ -191,7 +191,7 @@ Edit it. Set at least:
 | `clones` | `/var/lib/yard-lane/clones` |
 | `worktrees` | `/var/lib/yard-lane/worktrees` |
 
-If a harness must not run on this host, list it in `refuse_harness` now, before any harness is set to `via = "builtin"` (section 4). Then add these three lines, which the example leaves commented out:
+If a harness must not run on this host, list it in `refuse_harness` now (section 4). Then add these three lines, which the example leaves commented out:
 
 ```toml
 runner = "/run/yard-runner/runner.sock"
@@ -299,7 +299,7 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
    url = "<url>"
    ```
 
-7. The lane user's tools. As `yard-lane`, install the toolchain (section 4, with its home in place of `/var/lib/yard`), `delegate` in `/usr/local/bin`, and log each harness in; keep its user session with `sudo loginctl enable-linger yard-lane`, as above. The runner unit's `PATH` has `/var/lib/yard-lane/.cargo/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` only. A harness installed per user, under `~/.local/bin`, needs a drop-in that extends it, and `TMPDIR` should be the lane user's own tmp directory, not the shared `/tmp`:
+7. The lane user's tools. As `yard-lane`, install the toolchain (section 4, with its home in place of `/var/lib/yard`), each harness's program in `/usr/local/bin`, and log each harness in; keep its user session with `sudo loginctl enable-linger yard-lane`, as above. The runner unit's `PATH` has `/var/lib/yard-lane/.cargo/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` only. A harness installed per user, under `~/.local/bin`, needs a drop-in that extends it, and `TMPDIR` should be the lane user's own tmp directory, not the shared `/tmp`:
 
    ```sh
    sudo install -d -m 755 /etc/systemd/system/yard-runner.service.d
@@ -428,7 +428,7 @@ worker_token = "/etc/yard/mac-worker.token"
 
 On the Mac, as the owner:
 
-1. Build `yard` from the commit the box runs, and install it where the config below names it. A worker whose version differs from `yardd`'s is refused. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install `delegate` and log each harness in.
+1. Build `yard` from the commit the box runs, and install it where the config below names it. A worker whose version differs from `yardd`'s is refused. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install each harness's program and log each harness in.
 
 ```sh
 cargo build --release
@@ -450,7 +450,6 @@ yardd = "100.64.0.1:7879"
 host = "mac"
 token_file = "worker.token"
 yard = "/usr/local/bin/yard"
-delegate = "delegate"
 state = "jobs"
 check_tmp = "tmp"
 clones = "clones"

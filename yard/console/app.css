@@ -100,18 +100,35 @@ a { color: var(--owner); }
 .thread h2 { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 700; }
 .thread .where { color: var(--quiet); font-size: 14px; margin: 3px 0 0; }
 .thread > header > div { flex: 1 1 260px; min-width: 0; }
-.thread .tools { display: flex; gap: 8px; flex: none; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
-/* A thread's header is one row at every width (Amendment 2026-12-07 (16)): the title on one line, cut with an ellipsis;
-   the controls never wrap to a second row, and scroll sideways in a column too narrow for them. */
-.thread > header.one { flex-wrap: nowrap; align-items: center; padding-top: 12px; padding-bottom: 12px; }
+/* A thread's bar is one quiet row at every width (Amendment 2026-12-07 (19)): the place, the title on one line cut with
+   an ellipsis, the members' marks and ⋯. No rule under it and no outlined control; a soft shadow once the thread is
+   scrolled from its top (app.js sets .scrolled). */
+.thread > header.one { flex-wrap: nowrap; align-items: center; gap: 12px; padding-top: 10px; padding-bottom: 10px; border-bottom: 0; position: relative; z-index: 3; background: var(--sheet); }
+.thread > header.one.scrolled { box-shadow: 0 2px 8px rgba(0, 0, 0, .08); }
 .thread > header.one > div { flex: 1 1 0; min-width: 8em; }
-.thread > header.one h2 { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
-.thread > header.one .tools { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }   /* from the start, so every control scrolls into reach */
+.thread > header.one h2 { display: flex; align-items: center; min-width: 0; white-space: nowrap; font-size: 18px; }
+.place { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--quiet); font-weight: 400; text-decoration: none; }
+.place:hover { color: var(--ink); text-decoration: underline; }
+.sep { flex: none; color: var(--quiet); font-weight: 400; white-space: pre; }
 .ttl { flex: 1 1 auto; min-width: 0; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
-/* The thread's first block: the whole title, wrapped, and the members. It scrolls away with the posts. */
+.people { flex: none; position: relative; display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; border-radius: 8px; padding: 4px 6px; color: var(--quiet); font-size: 14px; font-variant-numeric: tabular-nums; }
+.people:hover { background: var(--ballast); color: var(--ink); }
+.people .marks { display: flex; }
+.people .mark { box-shadow: 0 0 0 2px var(--sheet); background-color: var(--sheet); }
+.people .mark:not(.glyph) { background-color: var(--role); }
+.people .mark + .mark { margin-left: -7px; }
+.people .tip { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 4; width: max-content; max-width: 320px; padding: 6px 10px; border-radius: 6px; background: var(--ink); color: var(--sheet); font-size: 13px; line-height: 1.35; text-align: left; white-space: normal; }
+.people:hover .tip, .people:focus-visible .tip { display: block; }
+.dots { flex: none; color: var(--ink); font-size: 20px; line-height: 1; }
+/* The whole title, wrapped, under the bar while its title is pressed. */
+.fullpanel { position: absolute; top: 100%; left: var(--col-pad, 16px); right: var(--col-pad, 16px); margin: 0; padding: 12px 16px; background: var(--sheet); border-radius: 0 0 10px 10px; box-shadow: 0 8px 16px rgba(0, 0, 0, .12); font-size: 18px; font-weight: 700; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
+.fullpanel[hidden] { display: none; }
+.peoplelist { list-style: none; margin: 0; padding: 0; }
+.peoplelist li { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.sheetplace { margin-top: 0; }
+/* The thread's first block: the ticket and the continuation lines. It scrolls away with the posts. */
 .intro { margin: 0 0 22px; }
-.fulltitle { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; overflow-wrap: anywhere; }
-.sum.more, .swipe, .rowmenu { display: none; }   /* phone only: More in a thread's header, and the actions a swipe uncovers on a row */
+.swipe, .rowmenu { display: none; }   /* phone only: the actions a swipe uncovers on a row */
 .back { display: none; background: none; border: 0; padding: 0 8px 0 0; font-size: 16px; color: var(--owner); font-weight: 700; }
 .sum { background: none; border: 1px solid var(--ink); border-radius: 8px; padding: 6px 12px; font-size: 14px; white-space: nowrap; }
 .posts { flex: 1; overflow: auto; padding: 22px 28px 8px; overflow-wrap: anywhere; }
@@ -150,6 +167,9 @@ summary { list-style: none; cursor: pointer; color: var(--owner); font-size: 14p
 summary::-webkit-details-marker { display: none; }
 details[open] summary .more { display: none; }
 details:not([open]) summary .less { display: none; }
+/* Text cut short (a long post, a code excerpt): "Show more" after the first part; open, "Show less" at the foot of the rest. */
+.fold { margin-top: 4px; }
+.foldbtn { display: block; background: none; border: 0; padding: 4px 0; min-height: 44px; cursor: pointer; color: var(--owner); font: inherit; font-size: 14px; font-weight: 700; text-align: left; }
 .body { margin-top: 8px; font-size: 15px; color: #33423B; border-left: 3px solid var(--rule); padding-left: 12px; }
 .body a { font-weight: 700; }
 .reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
@@ -178,15 +198,29 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 /* A question's card, under the asking post's text. Yellow edges it only while the owner owes it. */
 .question { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px 4px; margin: 6px 0 4px; }
 .question.owed { border-color: var(--lamp); box-shadow: 0 0 0 1px var(--lamp), inset 5px 0 0 var(--lamp); }
-.qlabel { color: var(--quiet); font-size: 13px; }
+.qlabel { color: var(--quiet); font-size: 13px; display: flex; align-items: center; gap: 8px; }
 .question .head { font-size: 18px; font-weight: 700; margin-bottom: 10px; }
 .question .ctx { margin: 0 0 12px; padding-left: 20px; font-size: 15px; }
-.opt { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 8px; margin: 0 0 12px; }
-.opt .k { font-weight: 700; }
-.opt p { margin: 0; }
-.opt .pro, .opt .con { font-size: 15px; color: #33423B; }
-.opt .rec, .recw { font-size: 14px; font-weight: 700; }
-.recw { margin: 0 0 8px; }
+/* Prose in a card keeps 68 characters at most (Amendment 2026-12-07 (20)). */
+.question .head, .question .ctx, .opt .ob, .recw, .qnote { max-width: 68ch; }
+/* An option: its key in a small filled square and its label as a heading, its prose inset 28px; a hairline between options. */
+.opt { margin: 0; padding: 10px 0 12px; }
+.opt + .opt { border-top: 1px solid var(--rule); }
+.opt .oh { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+.opt .k { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; background: var(--ink); color: var(--card); font-size: 12px; font-weight: 700; }
+.opt .ob { padding-left: 28px; font-size: 15px; }
+.opt .ob .md p { margin: 0 0 6px; }
+/* The recommendation, on the recommended option: one line in the accent colour. */
+.opt .rec { color: var(--owner); margin: 0 0 6px; }
+.recw { font-size: 14px; margin: 0 0 8px; }
+.question .qshow { margin-left: auto; background: none; border: 1px solid var(--rule); border-radius: 6px; padding: 2px 10px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
+/* Answered, folded to one row: a tick, the question, the option chosen in a green chip, and Show. */
+.question.folded { padding: 8px 14px; }
+.qrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.qrow .head { font-size: 15px; margin: 0; flex: 1 1 12em; min-width: 0; }
+.qtick svg { display: block; fill: none; stroke: var(--owner); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.qchip { font-size: 13px; font-weight: 700; color: var(--owner-ink); background: var(--owner); border-radius: 6px; padding: 1px 8px; }
+.qnote { font-size: 15px; margin: 6px 0 2px 26px; }
 .question .picks { margin: 4px 0 6px; }
 .question .answered { margin: 4px 0 8px; font-size: 15px; }
 /* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
@@ -209,7 +243,7 @@ pre.detail { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width
 .sysgrid li .said p { color: var(--ink); margin: 0 0 6px; }
 .opt .chose { display: inline-block; font-size: 13px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 6px; padding: 0 6px; margin-left: 6px; background: var(--sheet); }
 /* Answered: the options not chosen are dimmed. */
-.question.done .opt:not(.chosen), .question.done .opt:not(.chosen) .pro, .question.done .opt:not(.chosen) .con { color: var(--quiet); }
+.question.done .opt:not(.chosen) .oh, .question.done .opt:not(.chosen) .ob { color: var(--quiet); }
 
 .composer { border-top: 1px solid var(--rule); padding: 14px 28px 18px; background: var(--sheet); position: relative; }
 .picks { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; align-items: center; }
@@ -221,6 +255,29 @@ pre.detail { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width
   min-height: calc(2 * 1.4em + 23px); max-height: calc(8 * 1.4em + 23px); }   /* two lines to eight, then it scrolls: 1.4em a line, 20px of padding, 3px of border */
 textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus { border-color: var(--owner); outline: none; }   /* a switch, checkbox or radio has no border to change, so it keeps the global outline */
 .send { background: var(--owner); color: var(--owner-ink); border: 0; border-radius: 10px; padding: 11px 18px; font-weight: 700; }
+/* Files in the box (Amendment 2026-12-06 (12)): the attach control beside the text, each file a line above it with its
+   remove control; a refused or gone file says why. */
+.attach { background: var(--sheet); border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; display: inline-flex; gap: 6px; align-items: center; }
+.attach::before { content: "+" / ""; font-weight: 700; }   /* a glyph a screen reader skips: the name is "Attach" */
+.cfiles { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cfiles li { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
+.cfiles .fname { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfiles .fsize { color: var(--quiet); flex: none; }
+.cfiles .fwhy { color: var(--red); min-width: 0; }
+.cfiles .x { margin-left: auto; flex: none; }
+.cfoot .unsure { color: var(--red); margin: 0 0 4px; }
+/* Files in a post: images in a row that wraps, each at most 360px tall and the post's width, its box sized from its width
+   and height before it loads; any other file a row with its kind, name and size. */
+.files { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; max-width: 100%; }
+.imgs { display: flex; flex-wrap: wrap; gap: 8px; align-self: stretch; }   /* the post's width, which each image's 100% is of */
+.files .img { display: block; aspect-ratio: var(--w) / var(--h); width: min(100%, calc(360px * var(--w) / var(--h)), calc(var(--w) * 1px)); border-radius: 8px; overflow: hidden; background: var(--ballast); border: 1px solid var(--rule); }
+.files .img img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.files .file { display: flex; gap: 10px; align-items: center; max-width: 100%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--card); color: inherit; text-decoration: none; }
+.files a.file:hover { border-color: var(--owner); }
+.files .kind { font-size: 12px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 4px; padding: 0 5px; flex: none; }
+.files .fname { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files .fsize { color: var(--quiet); font-size: 13px; flex: none; }
+.files .gone { margin: 0; color: var(--quiet); font-style: normal; border-style: dashed; }
 .hint { margin: 8px 0 0; font-size: 13px; color: var(--quiet); }
 .starts { margin: 8px 0 0; font-size: 14px; }
 .notice { margin: 0 0 10px; font-size: 14px; color: var(--quiet); }
@@ -361,13 +418,12 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .thread h2 { font-size: 19px; }
   .thread > header { flex-wrap: nowrap; align-items: center; }
   .thread > header > div { flex: 1 1 0; }
-  .thread > header .tools { display: none; }
+  .thread > header.one { position: sticky; }   /* pinned over the page, which scrolls under 900px */
   .thread > header.one > div { min-width: 0; }
-  .fulltitle { font-size: 19px; }
-  .intro { scroll-margin-top: 96px; }   /* below the pinned header */
+  .thread > header .place, .thread > header .sep, .thread > header .people { display: none; }   /* in ⋯'s sheet */
+  .thread > header.one h2 { font-size: 17px; }
   .post .reply { display: none; }
   .posts .post { -webkit-touch-callout: none; }
-  .sum.more { display: inline-flex; align-items: center; flex: none; }
   /* Every post reads at one size, the phone's reading size; code keeps the size it had (.88 of 15px). */
   .post .text, .post .head, .post .body { font-size: 17px; }
   .post .body .md code { font-size: 13.2px; }
@@ -378,6 +434,8 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .archbar { padding: 12px 16px 16px; position: sticky; bottom: 0; background: var(--sheet); }
   .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice, .reply { min-height: 44px; }
   .x { min-width: 44px; min-height: 44px; }
+  .attach { min-height: 44px; padding: 10px; }
+  .attach .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* the glyph alone on a phone; the name stays for a screen reader */
   .ico { min-width: 44px; height: 44px; }
   /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left and Done on the right. */
   .rowacts { display: none; }
@@ -405,5 +463,5 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .threads, .trow .t { background: var(--ballast); }
   .t:hover, .work button:hover { background: var(--card); }
   .md code, .md pre { background: rgba(255, 255, 255, .08); }
-  .body, .opt .pro, .opt .con { color: var(--ink); }
+  .body { color: var(--ink); }
 }
