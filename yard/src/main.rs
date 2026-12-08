@@ -65,6 +65,9 @@ fn main() -> ExitCode {
                 false if output.raw => write!(std::io::stdout(), "{}", output.text),
                 false => writeln!(std::io::stdout(), "{}", output.text),
             };
+            // Out of the buffer too: a write into a closed pipe that stdout
+            // only held is an error here, before anything is recorded.
+            let printed = printed.and_then(|()| std::io::stdout().flush());
             match printed {
                 // A restore is recorded once its text is out: if this
                 // process dies first, yardd sees a compaction nothing

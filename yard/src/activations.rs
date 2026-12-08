@@ -4113,6 +4113,7 @@ mod tests {
         h.clock.advance(Duration::from_secs(2 * 60 * 60));
         h.jobs.use_usage(Usage {
             cache_write_tokens: Some(30_000),
+            cost_usd: Some(2.0),
             ..Usage::default()
         });
         let late = h.settled_park(t1);
@@ -4132,7 +4133,8 @@ mod tests {
             }]
         );
         assert_eq!(day.park_answer_median_ms, Some(90_000.0));
-        assert!(day.cost_by_kind.is_empty() || day.cost_by_kind.contains_key("ticket"));
+        // The priced figure of section 6, summed per kind of session.
+        assert_eq!(day.cost_by_kind.get("ticket"), Some(&2.0));
     }
 
     // Findings on R16: an unrestored compaction is stopped while it runs.
