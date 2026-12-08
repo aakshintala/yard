@@ -2872,6 +2872,32 @@ fn yard_run_through_the_service_goes_through_admission() {
     assert!(run_through(&world, "t-2").is_ok());
 }
 
+/// worker.md 6b: an explicit pass ends the wait the last pass ended in, as
+/// a tick's does: the second wait is a row of its own, and the time of the
+/// explicit pass is in neither.
+#[test]
+fn an_explicit_pass_ends_the_wait_the_last_pass_ended_in() {
+    let mut world = World::new("run-ends-wait");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(
+        world.store.open_wait(a).unwrap().unwrap().reason,
+        "ci_queued"
+    );
+
+    world.clock.advance(WAIT);
+    let again = run_through(&world, "t-1").unwrap();
+    assert_eq!(again.code, cli::EXIT_WAIT);
+
+    let rows: Vec<_> = (world.store.wait_rows(a).unwrap().into_iter())
+        .filter(|row| row.reason == "ci_queued")
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].ended_at, Some(rows[1].started_at), "{rows:?}");
+    assert!(rows[1].ended_at.is_none());
+}
+
 #[test]
 fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_runner_has() {
     let world = World::new("recover");

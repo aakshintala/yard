@@ -87,6 +87,7 @@ impl GitHub for HoldMerges<'_> {
                 port: "yardd",
                 wait: self.wait,
                 message: format!("merges into {repo} are held: CI on its main is red"),
+                held_by: crate::ports::HeldBy::MainRed,
             });
         }
         drop(state);
@@ -250,6 +251,17 @@ mod tests {
         let held = hold.merge("example/widgets", pr, &head).unwrap_err();
         assert!(
             matches!(held, PortError::RateLimited { wait, .. } if wait.as_secs() == 60),
+            "{held}"
+        );
+        // The wait names its limit: the red main (worker.md 6b).
+        assert!(
+            matches!(
+                held,
+                PortError::RateLimited {
+                    held_by: crate::ports::HeldBy::MainRed,
+                    ..
+                }
+            ),
             "{held}"
         );
 

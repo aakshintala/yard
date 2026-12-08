@@ -63,6 +63,9 @@ pub struct Config {
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
+    /// How long the store keeps what it records.
+    #[serde(default)]
+    pub store: StoreSettings,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -132,6 +135,29 @@ impl Default for Waits {
             ci_minutes: default_ci_minutes(),
         }
     }
+}
+
+/// `[store]` (`docs/design/settings.md`): how long the store keeps what it
+/// records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSettings {
+    /// Days a closed row of `ticket_waits` or `condition_spans` is kept:
+    /// from 1 to 90, the longest window `GET /api/rounds` takes.
+    #[serde(default = "default_wait_days")]
+    pub wait_days: u32,
+}
+
+impl Default for StoreSettings {
+    fn default() -> StoreSettings {
+        StoreSettings {
+            wait_days: default_wait_days(),
+        }
+    }
+}
+
+fn default_wait_days() -> u32 {
+    90
 }
 
 /// `[quota]` (`docs/design/models.md`, section 2): the limit messages a
@@ -2478,6 +2504,12 @@ impl Config {
             .check_families()
             .map_err(serde::de::Error::custom)?;
         config.quota.check().map_err(serde::de::Error::custom)?;
+        if !(1..=90).contains(&config.store.wait_days) {
+            return Err(serde::de::Error::custom(format!(
+                "[store] wait_days is {}: it is from 1 to 90",
+                config.store.wait_days
+            )));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -3876,6 +3908,20 @@ mod tests {
         let zero = full.replace("absent_minutes = 30", "absent_minutes = 0");
         let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
         assert!(error.contains("absent_minutes"), "{error}");
+    }
+
+    #[test]
+    fn store_wait_days_defaults_to_90_and_takes_1_to_90() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.store.wait_days, 90);
+        for (days, ok) in [(0, false), (1, true), (30, true), (90, true), (91, false)] {
+            let text = full.replace("wait_days = 90", &format!("wait_days = {days}"));
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.store.wait_days == days, "{days}"),
+                Err(error) => assert!(!ok && error.to_string().contains("wait_days"), "{days}"),
+            }
+        }
     }
 
     #[test]

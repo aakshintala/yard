@@ -436,7 +436,7 @@ impl Server {
                         holder(&on)
                     )));
                 }
-                admit(
+                let on = admit(
                     &store,
                     &self.config,
                     &*self.lanes,
@@ -446,6 +446,10 @@ impl Server {
                     &mut Default::default(),
                 )?
                 .map_err(|reason| CliError::Service(format!("{ticket} not run: {reason}")))?;
+                // Let in: the wait its last pass ended in is over, as on a
+                // tick (worker.md section 6b).
+                let row = dispatcher::admitted_row(&store, *ticket, &on)?;
+                dispatcher::write_wait(&store, *ticket, row.as_ref())?;
                 drop(store);
                 let report = pass(
                     &*self.lanes,
@@ -1238,6 +1242,9 @@ fn record_gh_token(
 
 /// The token [`gh_token`] hands out, or the outcome its row records and the
 /// error: `unconfigured`, `refused` or `github_error`.
+// `PortError::Unavailable` now carries `HeldBy` (worker.md 6b), which grows
+// `CliError` to just under the lint's limit; the outcome word tips it over.
+#[allow(clippy::result_large_err)]
 fn issue_gh_token(
     config: &Config,
     actor: &actor::Actor,
@@ -1626,6 +1633,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::GhToken { .. }
         | Command::Credential { .. }
         | Command::Pipeline { .. }
+        | Command::Waits { .. }
         | Command::Check { .. } => None,
     }
 }

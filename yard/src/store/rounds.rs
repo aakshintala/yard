@@ -66,7 +66,7 @@ pub const ASSISTED: &[&str] = &[
 ];
 
 /// The value at percentile `p` (of 100) of `sorted`, by nearest rank.
-fn nearest_rank(sorted: &[i64], p: usize) -> i64 {
+pub(super) fn nearest_rank(sorted: &[i64], p: usize) -> i64 {
     let rank = (sorted.len() * p).div_ceil(100).max(1);
     sorted[rank - 1]
 }

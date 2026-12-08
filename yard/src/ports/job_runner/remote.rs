@@ -593,6 +593,7 @@ impl ReviewRouter<'_> {
                 port: "yardd",
                 wait: Duration::ZERO,
                 message: REROUTED.to_string(),
+                held_by: crate::ports::HeldBy::Port,
             });
         }
         if !review {

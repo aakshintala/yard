@@ -1,0 +1,387 @@
+use std::time::Duration;
+
+use super::*;
+use crate::ports::github::PrWait;
+use crate::ports::job_runner::JobKind;
+
+fn t(n: i64) -> TicketId {
+    TicketId(n)
+}
+
+#[test]
+fn every_refusal_maps_to_its_reason_and_keeps_its_text() {
+    let host = || "box".to_string();
+    let cases: Vec<(Refusal, Option<Reason>, &str)> = vec![
+        (Refusal::Paused, Some(Reason::Paused), "launching is paused"),
+        (
+            Refusal::PassRunning(t(1)),
+            Some(Reason::Pass),
+            "a pass over t-1 is running",
+        ),
+        (
+            Refusal::JobNotStopped(t(1)),
+            Some(Reason::Pass),
+            "has not stopped yet",
+        ),
+        (
+            Refusal::NotInHosts {
+                id: t(1),
+                host: host(),
+            },
+            Some(Reason::Host),
+            "which is not in [hosts]",
+        ),
+        (
+            Refusal::Unregistered(host()),
+            Some(Reason::Host),
+            "has not registered",
+        ),
+        (
+            Refusal::Disconnected(host()),
+            Some(Reason::Host),
+            "is not connected",
+        ),
+        (
+            Refusal::PlacedElsewhere {
+                id: t(1),
+                pinned: host(),
+                asked: "mac".into(),
+            },
+            Some(Reason::Host),
+            "t-1 is placed on box, not mac",
+        ),
+        (
+            Refusal::HostNotInHosts(host()),
+            Some(Reason::Host),
+            "host box is not in [hosts]",
+        ),
+        (
+            Refusal::NotListed {
+                host: host(),
+                repo: "a/b".into(),
+            },
+            Some(Reason::Host),
+            "box does not list a/b",
+        ),
+        (
+            Refusal::Marked {
+                host: host(),
+                bar: "box takes only marked".into(),
+            },
+            Some(Reason::Host),
+            "box takes only marked",
+        ),
+        (
+            Refusal::Stopped {
+                id: t(1),
+                by: "parked".into(),
+            },
+            None,
+            "t-1 is stopped by parked: yard unpark it first",
+        ),
+        (Refusal::Held(t(1)), None, "t-1 is held"),
+        (
+            Refusal::Blocked {
+                id: t(1),
+                by: vec![t(2), t(3)],
+            },
+            None,
+            "t-1 is blocked by t-2, t-3: it runs once they close",
+        ),
+        (
+            Refusal::LaneCap {
+                host: host(),
+                lanes: 2,
+            },
+            Some(Reason::LaneCap),
+            "all 2 lanes on box are taken",
+        ),
+        (
+            Refusal::RepoLanes {
+                host: host(),
+                repo: "a/b".into(),
+                most: 1,
+            },
+            Some(Reason::RepoLanes),
+            "a/b has its 1 lanes on box",
+        ),
+        (
+            Refusal::Unread(host()),
+            Some(Reason::Host),
+            "box has sent no reading",
+        ),
+        (
+            Refusal::Guard {
+                host: host(),
+                limit: Limit::Disk,
+                why: "low".into(),
+            },
+            Some(Reason::Disk),
+            "box is past its disk floor: low",
+        ),
+        (
+            Refusal::Guard {
+                host: host(),
+                limit: Limit::Memory,
+                why: "low".into(),
+            },
+            Some(Reason::Memory),
+            "box is past its memory floor: low",
+        ),
+        (
+            Refusal::Sweep {
+                host: host(),
+                repo: "a/b".into(),
+            },
+            Some(Reason::Sweep),
+            "a sweep keeps a/b to itself",
+        ),
+        (
+            Refusal::Spend {
+                id: t(1),
+                host: host(),
+            },
+            Some(Reason::Spend),
+            "the spend brake stopped t-1",
+        ),
+    ];
+    for (refusal, reason, text) in cases {
+        assert_eq!(refusal.reason(), reason, "{refusal:?}");
+        assert!(refusal.to_string().contains(text), "{refusal}");
+    }
+}
+
+#[test]
+fn every_placement_refusal_maps_to_its_reason() {
+    let held = |why| Unplaced::HeldFor {
+        marked: "mac".into(),
+        why,
+    };
+    let cases = [
+        (
+            Unplaced::Guard {
+                host: "box".into(),
+                limit: Limit::Disk,
+                why: "low".into(),
+            },
+            Reason::Disk,
+            "box is past its disk floor: low",
+        ),
+        (
+            Unplaced::Guard {
+                host: "box".into(),
+                limit: Limit::Memory,
+                why: "low".into(),
+            },
+            Reason::Memory,
+            "box is past its memory floor: low",
+        ),
+        (
+            held(HeldFor::NotInHosts),
+            Reason::Host,
+            "held for host mac: it is not in [hosts]",
+        ),
+        (held(HeldFor::Down), Reason::Host, "held for host mac: down"),
+        (
+            held(HeldFor::NotListed("a/b".into())),
+            Reason::Host,
+            "held for host mac: it does not list a/b",
+        ),
+        (
+            held(HeldFor::Bar("barred".into())),
+            Reason::Host,
+            "held for host mac: barred",
+        ),
+        (
+            held(HeldFor::NoLane),
+            Reason::LaneCap,
+            "held for host mac: no lane",
+        ),
+        (
+            Unplaced::OnlyMarked { repo: "a/b".into() },
+            Reason::Host,
+            "every connected host that lists a/b takes only tickets marked for it",
+        ),
+        (
+            Unplaced::Unread("box".into()),
+            Reason::Host,
+            "box has sent no reading",
+        ),
+        (
+            Unplaced::NoHost { repo: "a/b".into() },
+            Reason::Host,
+            "no connected host lists a/b",
+        ),
+    ];
+    for (unplaced, reason, text) in cases {
+        assert_eq!(unplaced.reason(), reason, "{unplaced:?}");
+        assert!(unplaced.to_string().contains(text), "{unplaced}");
+    }
+    let lane = held(HeldFor::NoLane).waiting(true);
+    assert_eq!(lane.cause.as_deref(), Some("placed"));
+    assert_eq!(lane.host.as_deref(), Some("mac"));
+}
+
+#[test]
+fn every_wait_maps_to_its_reason() {
+    let secs = Duration::from_secs(60);
+    let held = |held_by| Wait::Held(secs, held_by);
+    let cases = [
+        (Wait::Pr(PrWait::NoChecks), false, Reason::Github, None),
+        (Wait::PrNotRead, false, Reason::Github, None),
+        (Wait::MergeRefused("no".into()), false, Reason::Merge, None),
+        (Wait::ChecksPending, false, Reason::Ci, None),
+        (Wait::ChecksPending, true, Reason::CiQueued, None),
+        (Wait::RateLimited(secs), false, Reason::Github, None),
+        (held(HeldBy::Port), false, Reason::OwnLimit, None),
+        (
+            held(HeldBy::BuildSlot {
+                cause: "full",
+                detail: "all taken".into(),
+            }),
+            false,
+            Reason::BuildSlot,
+            Some("full"),
+        ),
+        (held(HeldBy::MainRed), false, Reason::MainRed, None),
+        (
+            held(HeldBy::JobCap {
+                ahead: None,
+                placed: true,
+                host: "mac".into(),
+            }),
+            false,
+            Reason::JobCap,
+            Some("placed"),
+        ),
+        (
+            held(HeldBy::JobCap {
+                ahead: None,
+                placed: false,
+                host: "mac".into(),
+            }),
+            false,
+            Reason::JobCap,
+            Some("unplaced"),
+        ),
+        (
+            held(HeldBy::JobCap {
+                ahead: Some((t(12), "priority")),
+                placed: true,
+                host: "mac".into(),
+            }),
+            false,
+            Reason::Outranked,
+            Some("t-12 priority"),
+        ),
+        (Wait::HostDown("mac".into()), false, Reason::Host, None),
+        (Wait::NoTools("mac".into()), false, Reason::NoTools, None),
+        (Wait::PassRunning, false, Reason::Pass, None),
+        (Wait::Rerun, false, Reason::Ci, None),
+        (Wait::FailedRunNotDone, false, Reason::Ci, None),
+        (Wait::NoModel("none".into()), false, Reason::NoModel, None),
+        (
+            Wait::Quota(JobKind::Build, vec!["out".into()]),
+            false,
+            Reason::NoModel,
+            Some("build"),
+        ),
+        (Wait::MainRed("lint".into()), false, Reason::MainRed, None),
+        (Wait::StaleConflict, false, Reason::Github, None),
+    ];
+    for (wait, queued, reason, cause) in cases {
+        let waiting = wait_waiting(&wait, queued, Some("box"));
+        assert_eq!(waiting.reason, reason, "{wait:?}");
+        assert_eq!(waiting.cause.as_deref(), cause, "{wait:?}");
+    }
+}
+
+/// A job cap's row names the host whose slots refused, not the host the
+/// pass runs on: a review sent to the review worker is its saturation.
+#[test]
+fn a_job_cap_row_names_the_pool_that_refused() {
+    for ahead in [None, Some((t(12), "priority"))] {
+        let wait = Wait::Held(
+            Duration::from_secs(60),
+            HeldBy::JobCap {
+                ahead,
+                placed: true,
+                host: "worker:review".into(),
+            },
+        );
+        let waiting = wait_waiting(&wait, false, Some("box"));
+        assert_eq!(waiting.host.as_deref(), Some("worker:review"), "{ahead:?}");
+    }
+}
+
+fn key(id: i64) -> LaneKey {
+    LaneKey {
+        level: Some(Priority::Normal),
+        not_fix: true,
+        fixes_main_at: None,
+        unplaced: true,
+        resumed: None,
+        at: id as usize,
+        urgent_at: None,
+        milestone: usize::MAX,
+        id: t(id),
+    }
+}
+
+#[test]
+fn a_lane_winner_is_ahead_on_the_first_key_that_differs() {
+    let loser = key(2);
+    let cases = [
+        (
+            LaneKey {
+                level: Some(Priority::Urgent),
+                ..key(1)
+            },
+            "priority",
+        ),
+        (
+            LaneKey {
+                not_fix: false,
+                fixes_main_at: Some(Timestamp(5)),
+                ..key(1)
+            },
+            "main_fix",
+        ),
+        (
+            LaneKey {
+                unplaced: false,
+                resumed: Some(Timestamp(5)),
+                ..key(1)
+            },
+            "placed",
+        ),
+        (
+            LaneKey {
+                urgent_at: Some(Timestamp(5)),
+                ..key(1)
+            },
+            "urgent_time",
+        ),
+        (
+            LaneKey {
+                milestone: 0,
+                ..key(1)
+            },
+            "milestone",
+        ),
+        (key(1), "id"),
+    ];
+    for (winner, word) in cases {
+        assert!(winner.order() < loser.order(), "{word}");
+        assert_eq!(winner.ahead_on(&loser), word);
+    }
+    // Two placed tickets: the one waiting longer goes first.
+    let placed = |id, since| LaneKey {
+        unplaced: false,
+        resumed: Some(Timestamp(since)),
+        ..key(id)
+    };
+    let (early, late) = (placed(2, 5), placed(1, 9));
+    assert!(early.order() < late.order());
+    assert_eq!(early.ahead_on(&late), "waited_longer");
+}
