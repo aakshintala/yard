@@ -380,8 +380,12 @@ wait("the page", () => D().querySelector(${JSON.stringify(hash.includes("/topic/
   out.entries = [...d.querySelectorAll("#list .t")].filter(shown).map(t => { const kids = [...t.children].filter(k => shown(k) && k.tagName !== "TIME"), last = t.querySelector(".root"), lc = cs(last), mk = t.querySelector(":scope > .mark");
     return { above: Math.round((Math.min(...kids.map(k => box(k).top)) - box(t).top - parseFloat(cs(t).borderTopWidth)) * 10) / 10,
       below: Math.round((box(t).bottom - Math.max(...kids.map(k => box(k).bottom))) * 10) / 10,
-      mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, lines: Math.round(box(last).height / parseFloat(lc.lineHeight) * 10) / 10, cut: last.scrollHeight > last.clientHeight + 1 }; });
+      mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, lines: Math.round(box(last).height / parseFloat(lc.lineHeight) * 10) / 10, cut: (() => { const h = box(last).height; last.style.webkitLineClamp = "unset"; const full = box(last).height; last.style.webkitLineClamp = ""; return full > h + 1; })() }; });
   out.listWidth = box(d.getElementById("list")).width;
+  const ps = d.getElementById("posts");
+  if (ps) { const mk = (cls, html) => { const e = d.createElement("div"); e.className = cls; e.innerHTML = html; ps.appendChild(e); return e; };
+    const ev = mk("event", "an event"), d1 = mk("day", "Tomorrow"), c = mk("post cont", "<div></div><div>a post right after midnight</div>"), p2 = mk("post", "<div></div><div>last</div>"), d2 = mk("day", "Next day");
+    out.synth = { eventToDay: Math.round((box(d1).top - box(ev).bottom) * 10) / 10, dayToCont: Math.round((box(c).top - box(d1).bottom) * 10) / 10, postToDay: Math.round((box(d2).top - box(p2).bottom) * 10) / 10 }; }
   done();
 });
 </script>`;
@@ -1052,6 +1056,8 @@ function olderPage(d) {
           for (const side of [d.before, d.after]) assert.ok(side.line === "1px" && side.style === "solid" && side.w > 20, at + "a hairline each side of a day line" + show);
           assert.equal(d.below, 4, at + "4px below a day line" + show);
         }
+        assert.equal(v.synth.eventToDay, 14, at + "14px between an event line and the day line after it" + show);
+        assert.equal(v.synth.dayToCont, 4, at + "a post continuing its writer's, right after a day line, is 4px below it" + show);
         assert.equal(v.days[1].above, 14, at + "14px between a post and the day line after it" + show);
       }
       if (w >= 900 || hash === "needs") {
