@@ -354,6 +354,8 @@ pub struct Harnesses {
     pub idle_secs: u64,
     pub tool_idle_secs: u64,
     pub refuse: Vec<String>,
+    /// `[session_log]`'s removals and cuts.
+    pub session_log: crate::session_log::LogRules,
 }
 
 impl Harnesses {
@@ -370,6 +372,7 @@ impl Harnesses {
             effort: effort.map(String::from),
             idle_secs: self.idle_secs,
             tool_idle_secs: self.tool_idle_secs,
+            session_log: self.session_log.clone(),
         })
     }
 }
@@ -389,6 +392,10 @@ pub struct HarnessOrder {
     pub effort: Option<String>,
     pub idle_secs: u64,
     pub tool_idle_secs: u64,
+    /// `[session_log]`'s removals and cuts, which the supervisor applies to
+    /// the events it writes. The defaults in older orders.
+    #[serde(default)]
+    pub session_log: crate::session_log::LogRules,
 }
 
 /// A `--model` argument as the model and the `:<effort>` an entry may add.

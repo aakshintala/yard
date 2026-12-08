@@ -584,6 +584,14 @@ impl Store {
                 usage.sends_refused,
             ],
         )?;
+        // A run stored while the job ran holds what the job row knew then:
+        // the session and harness are known only now.
+        self.conn.execute(
+            "UPDATE session_runs
+             SET session_id = COALESCE(session_id, ?2), harness = COALESCE(harness, ?3)
+             WHERE job = (SELECT key FROM jobs WHERE id = ?1)",
+            params![job.0, usage.session_id, usage.harness],
+        )?;
         Ok(())
     }
 

@@ -2702,6 +2702,7 @@ pub fn live_ports(
             idle_secs: config.jobs.idle_secs,
             tool_idle_secs: config.jobs.tool_idle_secs,
             refuse: Vec::new(),
+            session_log: config.session_log.rules(),
         },
         credential_config: config.source.clone(),
         url: None,
