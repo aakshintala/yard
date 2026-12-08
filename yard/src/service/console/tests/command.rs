@@ -119,10 +119,11 @@ fn command(argv: &[&str]) -> Command {
 
 /// Whether two answers are one. Each world stamps its own start from the real
 /// clock, so a time in ms since the epoch (13 digits or more: `down_since`, in
-/// the value and in its text) is the same time with other digits, and so is
-/// an error that quotes the clock, as `host forget` does.
+/// the value and in its text) is the same time with other digits. Shorter
+/// numbers, such as the ticket in a refusal's `lane:t-1`, stay as they are.
 fn same(socket: &Response, http: &Response) -> bool {
-    let collapse = |text: &str, from: usize| {
+    let flat = |response: &Response| {
+        let text = serde_json::to_string(response).unwrap();
         let mut flat = String::new();
         let mut run = String::new();
         for c in text.chars().chain(std::iter::once(' ')) {
@@ -130,7 +131,7 @@ fn same(socket: &Response, http: &Response) -> bool {
                 run.push(c);
                 continue;
             }
-            if run.len() >= from {
+            if run.len() >= 13 {
                 flat.push('#');
             } else {
                 flat.push_str(&run);
@@ -141,11 +142,17 @@ fn same(socket: &Response, http: &Response) -> bool {
         flat.pop();
         flat
     };
-    let flat = |response: &Response| match response {
-        Response::Error(error) => collapse(&serde_json::to_string(error).unwrap(), 1),
-        ok => collapse(&serde_json::to_string(ok).unwrap(), 13),
-    };
     flat(socket) == flat(http)
+}
+
+#[test]
+fn only_clock_values_are_the_same_with_other_digits() {
+    let refused = |who: &str| Response::Error(format!("lane:{who} may not do that"));
+    assert!(same(&refused("t-1"), &refused("t-1")));
+    assert!(!same(&refused("t-1"), &refused("t-2")));
+    let down = |ms: u64| Response::Error(format!("down since {ms} by lane:t-1"));
+    assert!(same(&down(1_700_000_000_000), &down(1_800_000_000_000)));
+    assert!(!same(&down(1_700_000_000_000), &down(12)));
 }
 
 /// The example config with `enforce = "on"` and its GitHub App pointed at
