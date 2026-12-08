@@ -95,6 +95,10 @@ const BLOCKED_MAX: usize = 4 * 1024;
 const VIEWER: &str = "/files/";
 /// The viewer page's policy: it frames only its own origin.
 const VIEWER_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'";
+/// The viewer's sign-in page: its own script, which signs in with the passkey
+/// and reloads. It frames nothing.
+const VIEWER_SIGN_IN_CSP: &str =
+    "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'";
 /// An image's and a PDF's policy: nothing loads, and it runs sealed.
 const SEALED_CSP: &str = "default-src 'none'; sandbox";
 
@@ -104,6 +108,7 @@ const TEST_WRITE: &str = "/api/test/write";
 
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
+const VIEWER_JS: &str = include_str!("../../console/viewer.js");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
 /// The Markdown parser, vendored: `check.sh` pins its SHA-256.
 const MARKDOWN_JS: &str = include_str!("../../console/vendor/markdown-it.min.js");
@@ -569,6 +574,7 @@ impl Console {
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
+            "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
             "/vendor/markdown-it.min.js" => {
                 Answer::asset("text/javascript; charset=utf-8", MARKDOWN_JS)
             }
