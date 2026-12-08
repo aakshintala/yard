@@ -452,10 +452,14 @@ const one = (id, then) => {
   less.scrollIntoView({ block: "center" });
   const v = clear(), r = R(less);
   if (r.top < v.top || r.bottom > v.bottom) { const b = getComputedStyle(posts()).overflowY === "auto" ? posts() : D().scrollingElement; b.scrollTop += r.bottom - v.bottom + 4; }
-  const at = pos(), moreWouldShow = R(rest).top >= clear().top;   // where Show more comes back
+  // What the app sees when it decides: Show more's box, measured at once after the fold flips (the browser may move the
+  // thread itself as the folded part comes back, so the position before the press says nothing).
+  let seenAt = null, wasClear = null;
+  const get = more.getBoundingClientRect.bind(more);
+  more.getBoundingClientRect = () => { const r = get(); if (!seenAt) { seenAt = pos(); const v = clear(); wasClear = r.height > 0 && r.top >= v.top - 1 && r.bottom <= v.bottom + 1; } return r; };
   o.atFoot = { lessInView: fully(less) };
   less.focus(); less.click();
-  o.after = { moreShown: seen(more), restShown: seen(rest), moreInView: fully(more), focus: D().activeElement === more, moved: pos() !== at, needed: !moreWouldShow };
+  o.after = { moreShown: seen(more), restShown: seen(rest), moreInView: fully(more), focus: D().activeElement === more, moved: seenAt !== null && pos() !== seenAt, needed: wasClear === false };
   then();
 };
 wait("the thread", () => [76, 78, 79].every(id => D().querySelector("#post-" + id + " .fold")) && posts(), () => one(79, () => one(76, () => one(78, () => done()))));
@@ -739,13 +743,14 @@ function olderPage(d) {
       assert.equal(v.box, "reply-text", at + "and puts the cursor in the box" + show);
     }
     // Text cut short at both widths (D-362-1): "Show less" at the foot of what it opened; closing brings "Show more" into view.
+    let scrolled = false;
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/fold.html?w=${w}`, "--virtual-time-budget=20000");
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m && m[1], `${w}px: the fold harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), show = " " + m[1];
       assert.ok(!v.error, `${w}px: ` + v.error + show);
-      for (const [id, what, label] of [[79, "a long post taller than the screen", "Show more"], [76, "a long post that fits", "Show more"], [78, "a code excerpt", "9 more lines"]]) {
+      for (const [id, what, label] of [[79, "a long post taller than the screen", "Show more"], [76, "a long post with a short rest", "Show more"], [78, "a code excerpt", "9 more lines"]]) {
         const x = v[id], at = `${what} at ${w}px: `;
         assert.deepEqual(x.closed.more, { tag: "BUTTON", type: "button", tab: 0, disabled: false, expanded: "false", label }, at + "closed, a button that Tab reaches, aria-expanded false" + show);
         assert.ok(x.closed.moreShown && !x.closed.restShown && !x.closed.lessShown && x.closed.afterFirstPart, at + "closed, the control follows the first part and the rest is hidden" + show);
@@ -756,9 +761,15 @@ function olderPage(d) {
         assert.ok(x.atFoot.lessInView, at + "Show less is pressed where it stands" + show);
         assert.ok(x.after.moreShown && !x.after.restShown && x.after.moreInView && x.after.focus, at + "closed again, its control is fully in view and has focus" + show);
       }
-      assert.ok(v[79].open.restTaller && v[79].after.needed && v[79].after.moved, `${w}px: the tall post's Show more would be above the screen, so it scrolls` + show);
-      for (const id of [76, 78]) assert.ok(!v[id].after.needed && !v[id].after.moved, `${w}px: post ${id}'s control is already in view, so nothing scrolls` + show);
+      // Opened, the whole body takes the place of the folded part (D-373-1), so where "Show more" lands after closing is the
+      // browser's to say and differs by width; what the app decides is fixed: it scrolls when, and only when, the control it
+      // finds right after the fold flips is not fully clear of the header and the composer.
+      assert.ok(v[79].open.restTaller, `${w}px: the tall post's opened body is taller than the screen` + show);
+      for (const id of [76, 78, 79]) assert.ok(v[id].after.moved === v[id].after.needed, `${w}px: post ${id} scrolls when its Show more is not in view, and only then` + show);
+      assert.ok(!v[78].after.needed, `${w}px: the code excerpt's control is already in view, so nothing scrolls` + show);
+      scrolled ||= [76, 79].some(id => v[id].after.needed);
     }
+    assert.ok(scrolled, "a long post's Show more, brought into view by Show less, is scrolled to in one case at least");
     console.log("ok   headless Chrome: at 390px and 1280px a long post and a code excerpt open with Show less after their last line, and Show less brings Show more into view, scrolling only when it is not");
     // Quoting a part of a post at both widths (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {

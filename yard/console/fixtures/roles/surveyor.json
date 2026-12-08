@@ -23,7 +23,7 @@
         "ratified_at": null,
         "ratified_by": null
       },
-      "id": 14,
+      "id": 17,
       "kind": "decision",
       "lines": [
         "D-58-1: t-58 gets a plan before a lane takes it."
@@ -34,7 +34,7 @@
     {
       "at": 1796212320000,
       "decision": null,
-      "id": 13,
+      "id": 16,
       "kind": "report",
       "lines": [
         "t-58 touches 2 modules: status bar, git watcher",
@@ -46,7 +46,7 @@
     {
       "at": 1796202120000,
       "decision": null,
-      "id": 9,
+      "id": 12,
       "kind": "report",
       "lines": [
         "Triage: 3 issues in; 2 ticketed (t-55, t-58), 1 duplicate of t-47"
@@ -61,7 +61,7 @@
         "ratified_at": null,
         "ratified_by": "flywheel"
       },
-      "id": 8,
+      "id": 11,
       "kind": "decision",
       "lines": [
         "D-39-1: the base run uses the base branch's tip."

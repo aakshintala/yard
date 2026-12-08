@@ -643,7 +643,12 @@ mod tests {
             .iter()
             .find(|(name, _)| name.ends_with("_post_detail"))
             .unwrap();
-        let before: Vec<_> = all[..upto].iter().chain([detail]).copied().collect();
+        // `posts.major` likewise (roles.md R19).
+        let major = all
+            .iter()
+            .find(|(name, _)| name.ends_with("_major_decisions"))
+            .unwrap();
+        let before: Vec<_> = all[..upto].iter().chain([detail, major]).copied().collect();
         store.migrate_with(&before).unwrap();
         let note = |body: &str| crate::store::NewPost {
             sender: "owner".to_string(),

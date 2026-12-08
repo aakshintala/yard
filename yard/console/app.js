@@ -862,9 +862,9 @@ function wholeChange(diffs, key = "") {
    that control is gone and "Show less" sits at the foot of the rest, so a reader who has read to the end folds it there
    (D-362-1). Each is a button whose aria-expanded tells the state. A yardd card's detail keeps its own <details>. */
 const foldId = key => `fold-${String(key).replace(/[^A-Za-z0-9_-]/g, "_")}`;
-function foldHtml(key, more, rest) {
+function foldHtml(key, more, rest, whole = false) {
   const open = state.unfolded.has(key), k = esc(key), id = esc(foldId(key));
-  return `<div class="fold"><button type="button" class="foldbtn" data-fold="${k}" data-fold-to="open" aria-expanded="false" aria-controls="${id}"${open ? " hidden" : ""}>${esc(more)}</button>`
+  return `<div class="fold"${whole ? " data-whole" : ""}><button type="button" class="foldbtn" data-fold="${k}" data-fold-to="open" aria-expanded="false" aria-controls="${id}"${open ? " hidden" : ""}>${esc(more)}</button>`
     + `<div class="foldrest" id="${id}"${open ? "" : " hidden"}>${rest}<button type="button" class="foldbtn" data-fold="${k}" data-fold-to="close" aria-expanded="true" aria-controls="${id}">Show less</button></div></div>`;
 }
 /* The part of the thread's scrolling box that the sticky header and the composer do not cover, in viewport px. */
@@ -884,6 +884,9 @@ function toggleFold(b) {
   const more = fold.querySelector(':scope > [data-fold-to="open"]'), rest = fold.querySelector(":scope > .foldrest");
   if (open) state.unfolded.add(key); else state.unfolded.delete(key);
   more.hidden = open; rest.hidden = !open;
+  // A long post's rest is its whole body: open, it takes the place of the folded part before the fold.
+  const head = fold.dataset && fold.dataset.whole !== undefined ? fold.previousElementSibling : null;
+  if (head) head.hidden = open;
   if (open) { const less = rest.querySelector(':scope > [data-fold-to="close"]'); if (less) less.focus({ preventScroll: true }); return; }
   if (canMeasure()) {
     const { box, top, bottom } = clearArea(more), by = scrollToShow(more.getBoundingClientRect(), top, bottom);
@@ -924,8 +927,10 @@ function tickHtml(p) {
   const label = (all ? lines : ["Sent", ...lines]).join("\n");
   return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
 }
-/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more".
-   A cut inside a fenced code block closes the fence before it and opens it again after, so both halves stay code. */
+/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, never inside a
+   character, and "Show more". "Show more" opens the whole body, rendered once as one Markdown document, never the rest as
+   a second piece: text after the cut stays in its list item, quote or fence (D-373-1). The folded part closes a fence the
+   cut falls in, so it renders as code; an open list or quote in it simply ends at the cut. */
 const TEXT_CUT = 2000, utf8 = s => new TextEncoder().encode(s).length;
 /* The fence still open at the end of the text, or null: { prefix, mark, line }. CommonMark: a fence of three or more
    backticks or tildes, indented at most three spaces, inside any depth of blockquote (the prefix of ">" markers); it
@@ -949,11 +954,12 @@ function longText(text, ids, key = "") {
   let n = 0, bytes = 0;
   for (const ch of text) { const b = utf8(ch); if (bytes + b > TEXT_CUT) break; bytes += b; n += ch.length; }
   const nl = text.lastIndexOf("\n", n - 1), cut = nl > 0 && text[n] !== "\n" ? nl : n;
-  let head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\n+/, "");
+  let head = text.slice(0, cut).replace(/\s+$/, "");
   const fence = openFence(head);
-  if (fence) { head += "\n" + fence.prefix + fence.mark; rest = fence.line + "\n" + rest; }
-  else rest = rest.replace(/^\s+/, "");
-  return `${mdHtml(head, ids, "text")}${foldHtml(key, "Show more", mdHtml(rest, ids, "text"))}`;
+  if (fence) head += "\n" + fence.prefix + fence.mark;
+  // Open, the whole body (one Markdown document, D-373-1) takes the place of the folded part, so the folded part is hidden.
+  const shown = mdHtml(head, ids, "text");
+  return `${state.unfolded.has(key) ? shown.replace('<div class="text md"', '<div class="text md" hidden') : shown}${foldHtml(key, "Show more", mdHtml(text, ids, "text"), true)}`;
 }
 /* Event lines: small, grey and centred. They are not posts, so they also end a run of one writer's posts. */
 const isLine = p => p.kind === "event" || p.kind === "closed";
