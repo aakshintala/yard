@@ -354,6 +354,40 @@ mod tests {
         );
     }
 
+    /// The same mixed outcome, but the retry attaches a new channel before
+    /// anything takes the waiting messages: they are written in the order
+    /// they were sent.
+    #[test]
+    fn mixed_written_then_failed_is_written_in_order_to_the_next_channel() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let inbox = Arc::new(Inbox::default());
+        let writes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&writes);
+        inbox.attach(Box::new(move |_| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }));
+        let _one = inbox.submit("one");
+        while writes.load(Ordering::SeqCst) < 1 {
+            std::thread::yield_now();
+        }
+        assert_eq!(inbox.submit("two").recv().unwrap(), Sent::Held);
+        inbox.detach();
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let kept = Arc::clone(&lines);
+        inbox.attach(Box::new(move |t| {
+            kept.lock().unwrap().push(t.to_string());
+            Ok(())
+        }));
+        while lines.lock().unwrap().len() < 2 {
+            std::thread::yield_now();
+        }
+        assert_eq!(*lines.lock().unwrap(), vec!["one", "two"]);
+    }
+
     /// A turn that failed in a way the run resumes from leaves the inbox
     /// open for the resumed attempt.
     #[test]
