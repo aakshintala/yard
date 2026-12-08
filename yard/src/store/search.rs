@@ -45,6 +45,8 @@ pub const QUERY_TABLES: &[&str] = &[
     "activations",
     "sessions",
     "misses",
+    "session_runs",
+    "session_events",
 ];
 
 /// Tables that hold who may act and how: tokens, sign-ins, passkeys and the
@@ -62,6 +64,19 @@ pub const IDENTITY_TABLES: &[&str] = &[
 
 /// The view a role's query reads its own journal lines through.
 pub const JOURNAL_VIEW: &str = "journal_own";
+
+/// The views a role's query reads the session log through: every run but
+/// one in the owner's standing topic with another role, and their events
+/// (harness.md section 3).
+pub const SESSION_RUNS_VIEW: &str = "session_runs_readable";
+pub const SESSION_EVENTS_VIEW: &str = "session_events_readable";
+
+/// The tables a role reads only through a view, and the view.
+const GUARDED: [(&str, &str); 3] = [
+    ("journal", JOURNAL_VIEW),
+    ("session_runs", SESSION_RUNS_VIEW),
+    ("session_events", SESSION_EVENTS_VIEW),
+];
 
 /// The kinds of record `yard search` reads.
 pub const SEARCH_KINDS: &[&str] = &["post", "decision", "journal", "lesson", "commitment"];
@@ -111,7 +126,7 @@ pub struct QueryTable {
 
 /// `words` as an FTS5 query: each word a quoted phrase, all required, so
 /// no word is read as FTS5 syntax.
-fn fts_query(words: &str) -> Option<String> {
+pub(super) fn fts_query(words: &str) -> Option<String> {
     let phrases: Vec<String> = words
         .split_whitespace()
         .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
@@ -128,27 +143,31 @@ fn quoted(text: &str) -> String {
 /// told apart by its name alone, and a query may give a subquery any name
 /// (`WITH journal_own AS (SELECT * FROM journal)`), so the name that
 /// unlocks the read must be one the query cannot write.
-fn hidden_view() -> Result<String, StoreError> {
+fn hidden_view(view: &str) -> Result<String, StoreError> {
     use ring::rand::SecureRandom;
     let mut bytes = [0u8; 16];
     ring::rand::SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| StoreError::Lookup("no random bytes for the query's view".to_string()))?;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("journal_own_{hex}"))
+    Ok(format!("{view}_{hex}"))
 }
 
+/// The hidden view of each table of [`GUARDED`], in its order: the only
+/// view a role's read of that table is allowed from.
+type Hidden = [String; 3];
+
 /// Why the authorizer refused `action`, or None when it allows it.
-/// `journal_reader` is the role a caller's journal reads are held to;
-/// None reads any line. `hidden` is the view only through which such a
-/// caller reads `journal`.
+/// `journal_reader` is the role a caller's journal and session log reads
+/// are held to; None reads any row. `hidden` holds the views only through
+/// which such a caller reads each table of [`GUARDED`].
 ///
 /// `stored` is every table and view name in the store's schemas, in lower
 /// case: a name read in no database that is not one of them is a CTE.
 fn refused(
     context: &AuthContext<'_>,
     journal_reader: Option<&str>,
-    hidden: &str,
+    hidden: &Hidden,
     stored: &HashSet<String>,
 ) -> Option<String> {
     let only = "yard query runs one SELECT and nothing else";
@@ -163,8 +182,9 @@ fn refused(
         AuthAction::Read { table_name, .. } => {
             let table = table_name.to_ascii_lowercase();
             let db = context.database_name;
-            // The two views of the journal, which the connection defined.
-            if (table == JOURNAL_VIEW || table == hidden) && db.is_none_or(|db| db == "temp") {
+            // The views of the guarded tables, which the connection defined.
+            let view = GUARDED.iter().any(|(_, view)| table == *view) || hidden.contains(&table);
+            if view && db.is_none_or(|db| db == "temp") {
                 return None;
             }
             if let Some(db) = db.filter(|db| *db != "main") {
@@ -177,13 +197,18 @@ fn refused(
                     "{table_name} is an identity table: yard query never reads it"
                 ));
             }
-            if table == "journal" {
+            if let Some(at) = GUARDED.iter().position(|(guarded, _)| table == *guarded) {
+                let view = GUARDED[at].1;
+                let what = match at {
+                    0 => "journal lines",
+                    _ => "the session log",
+                };
                 return match (journal_reader, context.accessor) {
                     (None, _) => None,
-                    (Some(_), Some(view)) if view == hidden => None,
+                    (Some(_), Some(accessor)) if accessor == hidden[at] => None,
                     (Some(_), _) => Some(format!(
-                        "a role reads journal lines only through the view {JOURNAL_VIEW}, \
-                         which holds its own lines: SELECT … FROM {JOURNAL_VIEW}"
+                        "a role reads {what} only through the view {view}, \
+                         which holds what it may read: SELECT … FROM {view}"
                     )),
                 };
             }
@@ -341,8 +366,11 @@ impl Store {
             if columns.is_empty() {
                 continue;
             }
-            let name = match (*table, &reader) {
-                ("journal", Some(_)) => JOURNAL_VIEW,
+            let name = match (
+                GUARDED.iter().find(|(guarded, _)| guarded == table),
+                &reader,
+            ) {
+                (Some((_, view)), Some(_)) => view,
                 _ => table,
             };
             tables.push(QueryTable {
@@ -440,14 +468,34 @@ fn run_query(
         // The view is defined before the authorizer is set, in the
         // connection's own temporary schema; the store's file is not
         // written. A role's view holds its own lines, the owner's every line.
-        let hidden = hidden_view()?;
-        let rows = match &reader {
-            Some(role) => format!("WHERE role = {}", quoted(role)),
-            None => String::new(),
+        // The session log's views leave out, for a role, each run in the
+        // owner's standing topic with another role (harness.md section 3).
+        let hidden: Hidden = [
+            hidden_view(JOURNAL_VIEW)?,
+            hidden_view(SESSION_RUNS_VIEW)?,
+            hidden_view(SESSION_EVENTS_VIEW)?,
+        ];
+        let [journal, runs, events] = &hidden;
+        let (rows, readable) = match &reader {
+            Some(role) => (
+                format!("WHERE role = {}", quoted(role)),
+                format!(
+                    "WHERE NOT EXISTS (SELECT 1 FROM main.activations a
+                         JOIN main.sessions s ON s.id = a.session_id
+                         WHERE a.key = r.job AND s.kind = 'dm' AND s.role != {})",
+                    quoted(role)
+                ),
+            ),
+            None => (String::new(), String::new()),
         };
         conn.execute_batch(&format!(
-            "CREATE TEMP VIEW {hidden} AS SELECT * FROM main.journal {rows};
-             CREATE TEMP VIEW {JOURNAL_VIEW} AS SELECT * FROM {hidden};
+            "CREATE TEMP VIEW {journal} AS SELECT * FROM main.journal {rows};
+             CREATE TEMP VIEW {JOURNAL_VIEW} AS SELECT * FROM {journal};
+             CREATE TEMP VIEW {runs} AS SELECT r.* FROM main.session_runs r {readable};
+             CREATE TEMP VIEW {SESSION_RUNS_VIEW} AS SELECT * FROM {runs};
+             CREATE TEMP VIEW {events} AS SELECT e.* FROM main.session_events e
+                 WHERE e.run IN (SELECT id FROM {runs});
+             CREATE TEMP VIEW {SESSION_EVENTS_VIEW} AS SELECT * FROM {events};
              PRAGMA query_only = 1;"
         ))?;
         let stored: HashSet<String> = conn
@@ -808,6 +856,87 @@ mod tests {
         assert_eq!(texts(&owner, "SELECT text FROM journal_own").len(), 2);
         let lane = owner.with_caller("lane:3");
         assert!(matches!(lane.query("SELECT 1"), Err(StoreError::Lookup(_))));
+    }
+
+    /// H8: a role or the owner lists the session log's two tables through
+    /// their views; a role's view leaves out another role's run in the
+    /// owner's standing topic, and no join reaches the tables past it.
+    #[test]
+    fn a_role_queries_the_session_log_through_its_views() {
+        let (store, _files) = on_disk("session-log");
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO sessions (role, kind, key, created_at)
+                     VALUES ('surveyor', 'dm', 'dm:surveyor', 0);
+                 INSERT INTO activations (role, subject_kind, state, key, queued_at, session_id)
+                     VALUES ('surveyor', 'post', 'queued', 't-0-activation-5-9', 0,
+                             last_insert_rowid());",
+            )
+            .unwrap();
+        let said = |text: &str| [serde_json::json!({"kind": "said", "at": 1_000, "text": text})];
+        store
+            .log_append("t-0-activation-5-9", 0, &said("private"))
+            .unwrap();
+        let t = ticket(&store, "t", &[]);
+        store
+            .log_append(&format!("t-{}-build-1-1", t.id.0), 0, &said("open"))
+            .unwrap();
+        let texts = |store: &Store, sql: &str| -> Vec<serde_json::Value> {
+            store
+                .query(sql)
+                .unwrap()
+                .rows
+                .into_iter()
+                .map(|mut row| row.remove(0))
+                .collect()
+        };
+        let role = store.with_caller("flywheel");
+        assert_eq!(
+            texts(&role, "SELECT text FROM session_events_readable"),
+            vec![serde_json::json!("open")]
+        );
+        assert_eq!(
+            texts(&role, "SELECT kind FROM session_runs_readable"),
+            vec![serde_json::json!("build")]
+        );
+        for sql in [
+            "SELECT * FROM session_runs",
+            "SELECT * FROM session_events",
+            "SELECT * FROM session_events_readable e JOIN session_events x ON x.run != e.run",
+            "WITH session_runs_readable AS (SELECT * FROM session_runs) \
+             SELECT * FROM session_runs_readable",
+        ] {
+            let refused = refusal(&role, sql);
+            assert!(
+                refused.contains("only through the view"),
+                "{sql}: {refused}"
+            );
+        }
+        let names: Vec<String> = role
+            .query_schema()
+            .unwrap()
+            .into_iter()
+            .map(|table| table.name)
+            .collect();
+        assert!(
+            names.contains(&"session_runs_readable".to_string()),
+            "{names:?}"
+        );
+        assert!(!names.contains(&"session_runs".to_string()), "{names:?}");
+        // The role whose standing topic it is reads it; the owner reads it
+        // through the view or the table.
+        let surveyor = role.with_caller("surveyor");
+        assert_eq!(
+            texts(&surveyor, "SELECT text FROM session_events_readable").len(),
+            2
+        );
+        let owner = surveyor.with_caller("owner");
+        assert_eq!(texts(&owner, "SELECT text FROM session_events").len(), 2);
+        assert_eq!(
+            texts(&owner, "SELECT id FROM session_runs_readable").len(),
+            2
+        );
     }
 
     #[test]

@@ -14,6 +14,7 @@ const state = {
   panel: null,                 // the open panel above the box: { kind: "role" | "chan", at: where its @ or # stands, mark: the marked row }
   ask: null, continues: null,  // ask: { role, quote } a card's Ask <role> starts a thread with
   shown: new Set(),            // topics whose summary is shown
+  unfolded: new Set(),         // answered questions unfolded with Show, and folds (a long post, a code excerpt) opened, by key; a poll keeps them, leaving the thread clears them
   everyone: new Set()          // topics whose header lists every member, not only the active ones
 };
 const data = {};   // endpoint name -> parsed JSON
@@ -150,6 +151,7 @@ async function refresh() {
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
       renderFoot();
+      Object.keys(unsure).forEach(k => { if (unsure[k].failed) readBack(k); });   // a read-back that could not read tries again
       if (![...names].some(n => errors[n])) retryPictures();   // yardd answered every read: a picture that failed may be asked for again
     } while (again);
   } finally { loading = false; }
@@ -205,9 +207,13 @@ async function oneUse(path, body) {
   if (j.assertion !== true) return { "X-Yard-Challenge": j.id };
   return { "X-Yard-Assertion": btoa(JSON.stringify(await passkey(j.publicKey))) };
 }
-/* Resolves to yardd's reply when it accepted the write, else false. */
+/* Resolves to yardd's reply when it accepted the write, else false. `noAnswer` is true after a false that came when the
+   request had left and nothing came back (a timeout, a lost connection): the write may have happened. */
+let noAnswer = false;
 async function send(path, body, done, signed, sheet) {
+  noAnswer = false;
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
+  let left = false;
   try {
     const url = new URL(`api/${path}`, location.href);
     let text = JSON.stringify(body);
@@ -219,7 +225,9 @@ async function send(path, body, done, signed, sheet) {
         if (h === null) throw new Error("not signed in");
         Object.assign(headers, h);
       }
+      left = true;
       const r = await fetch(url, { method: "POST", headers, body: text });
+      left = false;
       const j = await r.json().catch(() => ({}));
       if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
       // 409 confirm: a sheet that asked for it lists the reasons itself and asks again; any other write asks here.
@@ -236,7 +244,7 @@ async function send(path, body, done, signed, sheet) {
       refresh();
       return j;
     }
-  } catch (e) { toast(`Not sent: ${e.message}`); return false; }
+  } catch (e) { noAnswer = left; toast(`Not sent: ${e.message}`); return false; }
 }
 
 /* ---------- helpers ---------- */
@@ -410,10 +418,10 @@ md.core.ruler.push("post_ref", s => {
 });
 /* Text a role or the owner wrote, as Markdown, in a div of class cls. ids: the posts on screen, which a #<id> jumps to in place. */
 const mdHtml = (text, ids, cls) => `<div class="${cls ? cls + " " : ""}md">${md.render(String(text == null ? "" : text), { ids })}</div>`;
-/* Markdown led by a plain label ("For:") in its first paragraph. */
+/* Markdown led by a label, given as HTML, in its first paragraph. */
 function labelled(label, text, ids, cls) {
   const h = md.render(String(text == null ? "" : text), { ids });
-  return `<div class="${cls} md">${h.startsWith("<p>") ? `<p>${esc(label)} ${h.slice(3)}` : `<p>${esc(label)}</p>${h}`}</div>`;
+  return `<div class="${cls} md">${h.startsWith("<p>") ? `<p>${label} ${h.slice(3)}` : `<p>${label}</p>${h}`}</div>`;
 }
 /* Which ticket ids yardd holds: true or false once it answered, null while asking. An id stays text until it is known;
    one yardd did not hold is asked again at each refresh, since the ticket may be opened while the page stays open. */
@@ -824,39 +832,123 @@ function fitBox() {
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
 
 /* ---------- the open thread ---------- */
-/* A question's card, under the asking post's text: the question, its context and options, the recommendation, then the
-   answer buttons while the owner owes it. Edged in yellow only while owed; answered, the edge goes and the card shows the
-   answer chosen. The writer's mark, name and time are the post's, above the card. */
+/* A question's answer: its post, the option it chose when its text starts "<key>." or "<key>," for an option's key, and
+   what it says after that prefix (and after the option's label, on the prefix's line), which shows under the folded
+   card as a note does. An answer in words matches no option (D-390-1). */
+function answerOf(p, ctx) {
+  const ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
+  if (!ans) return null;
+  const text = String(ans.text || "");
+  // The option whose key opens the text, longest key first; a key is any string yard post took.
+  let opt = null, m = null;
+  for (const o of [...p.question.options].sort((a, b) => String(b.key).length - String(a.key).length)) {
+    const k = String(o.key), at = text.length - text.trimStart().length;
+    if (!k || !text.startsWith(k, at)) continue;
+    const d = /^\s*([.,])/.exec(text.slice(at + k.length));
+    if (d) { opt = o; m = { len: at + k.length + d[0].length, mark: d[1] }; break; }
+  }
+  if (!opt) return { ans, opt: null, note: "" };
+  let rest = text.slice(m.len).replace(/^[ \t]+/, "");
+  // Only the console's own "<key>. <label>" carries the label; after a comma the words are the writer's.
+  if (m.mark === "." && firstLine(rest).trim() === String(opt.label).trim()) rest = rest.slice(firstLine(rest).length);
+  return { ans, opt, note: rest.trim() };
+}
+/* The answer posts a thread does not draw: each matched an option and shows on its question's card. */
+const foldedAnswers = ctx => new Set(ctx.posts.filter(p => p.question).map(p => answerOf(p, ctx)).filter(a => a && a.opt).map(a => a.ans.id));
+/* A recommendation drawn on its option leaves off a leading "<key>." that names it. */
+function recText(rec, key) {
+  const t = String(rec == null ? "" : rec).trimStart();
+  return t.startsWith(`${key}.`) ? t.slice(key.length + 1).trimStart() : t;
+}
+/* One option: its key in a small filled square and its label as a heading; under it, inset, the recommendation when it is
+   the recommended one, then its prose. An option with body draws body only; an older one draws its for, then its against
+   lines, as plain paragraphs with no label. */
+function optionHtml(o, p, ctx, a) {
+  const chosen = !!a && !!a.opt && a.opt.key === o.key;
+  const rec = o.recommended ? labelled(`<b>${esc(nameOf(p.sender))} recommends this.</b>`, recText(p.question.recommendation, o.key), ctx.ids, "rec") : "";
+  const paras = Array.isArray(o.body) && o.body.length ? o.body : [...(o.for || []), ...(o.against || [])];
+  return `<div class="opt${chosen ? " chosen" : ""}"><p class="oh"><span class="k">${esc(o.key)}</span><b>${esc(o.label)}</b>${chosen ? `<span class="chose">${a.ans.sender === "owner" ? "Your answer" : `${esc(nameOf(a.ans.sender))}'s answer`}</span>` : ""}</p>
+      <div class="ob">${rec}${paras.map(x => mdHtml(x, ctx.ids)).join("")}</div></div>`;
+}
+/* A question's card, under the asking post: the question in bold, the context, each option with the recommendation on the
+   recommended one, then the answer buttons while the owner owes it (console-api.md Amendment 20). Edged in yellow only
+   while owed. Answered, it folds to one row: a tick, the question, the option chosen in a green chip, and Show, which
+   unfolds it and becomes Hide; the answer's own post is not drawn, and a note given with it shows under the row. The
+   writer's mark, name and time are the post's, above the card. */
 function questionHtml(p, t, ctx) {
-  const q = p.question, ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
+  const q = p.question, a = answerOf(p, ctx), answered = p.answered != null;
   const toOwner = p.kind === "question" && p.to === "owner", addressee = p.to || "a role";
-  const chose = ans ? firstLine(ans.text).split(".")[0].trim() : null;
-  const label = ans ? `${ans.sender === "owner" ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
-  const opts = q.options.map(o => `<div class="opt${o.key === chose ? " chosen" : ""}"><span class="k">${esc(o.key)}</span><div>
-      <p><b>${esc(o.label)}</b>${o.key === chose ? `<span class="chose">${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}</span>` : ""}</p>
-      ${o.for.map(x => labelled("For:", x, ctx.ids, "pro")).join("")}${o.against.map(x => labelled("Against:", x, ctx.ids, "con")).join("")}
-      ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
+  const note = a && a.note ? mdHtml(a.note, ctx.ids, "qnote") : "";
+  const aria = `Question for ${toOwner ? "you" : esc(addressee)}${answered ? ", answered" : ""}`;
+  const toggle = open => `<button type="button" class="qshow" data-unfold="${esc(p.id)}" aria-expanded="${open}">${open ? "Hide" : "Show"}</button>`;
+  if (answered && !state.unfolded.has(p.id)) {
+    const chip = a && a.opt ? `<span class="qchip">${esc(a.opt.key)}. ${esc(a.opt.label)}</span>` : "";
+    return `<section class="question done folded" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}><div class="qrow"><span class="qtick" role="img" aria-label="Answered"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg></span><p class="head">${headHtml(headOf(p))}</p>${chip}${toggle(false)}</div>${note}</section>`;
+  }
+  const ans = a && a.ans;
+  const label = ans ? `${ans.sender === "owner" ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : answered ? "Answered" : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
+  const opts = q.options.map(o => optionHtml(o, p, ctx, a)).join("");
+  // With no option flagged, a recommendation is one block after the options; it is never dropped (D-390-1).
+  const recw = !q.options.some(o => o.recommended) && String(q.recommendation || "").trim() ? mdHtml(q.recommendation, ctx.ids, "recw") : "";
   // The answer buttons sit in the card, after its last line, and only on the question the owner owes; an answered card shows the answer there.
-  const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = q.options.find(o => o.key === chose);
+  const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = a && a.opt;
   const latest = !!open && open.id === p.id;
-  const owed = toOwner && p.answered == null && p.sender !== "owner" && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes("owner");
+  const owed = toOwner && !answered && p.sender !== "owner" && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes("owner");
   const answer = latest ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
-    : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>` : "";
-  return `<section class="question${owed ? " owed" : ""}${ans ? " done" : ""}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
-    <div class="qlabel">${label}</div><p class="head">${headHtml(headOf(p))}</p>
-    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
-    ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [])}${answer}</section>`;
+    : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
+  return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
+    <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
+    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
 }
 /* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
-function wholeChange(diffs) {
+function wholeChange(diffs, key = "") {
   if (!diffs.length) return "";
   const code = lines => `<pre><code>${esc(lines.join("\n"))}</code></pre>`;
-  return `<div class="whole md"><p><b>The whole change</b></p>${diffs.map(d => {
+  return `<div class="whole md"><p><b>The whole change</b></p>${diffs.map((d, i) => {
     const lines = d.text.replace(/\n$/, "").split("\n"), rest = lines.slice(d.shown);
-    return `<p><code>${esc(d.path)}</code></p>${code(lines.slice(0, d.shown))}${rest.length ? `<details><summary>${rest.length} more lines</summary>${code(rest)}</details>` : ""}`;
+    return `<p><code>${esc(d.path)}</code></p>${code(lines.slice(0, d.shown))}${rest.length ? foldHtml(`${key}.d${i}`, `${rest.length} more lines`, code(rest)) : ""}`;
   }).join("")}</div>`;
 }
+/* Text cut short: a long post, a code excerpt. Closed, "Show more" (or "<n> more lines") sits after the first part; open,
+   that control is gone and "Show less" sits at the foot of the rest, so a reader who has read to the end folds it there
+   (D-362-1). Each is a button whose aria-expanded tells the state. A yardd card's detail keeps its own <details>. */
+const foldId = key => `fold-${String(key).replace(/[^A-Za-z0-9_-]/g, "_")}`;
+function foldHtml(key, more, rest, whole = false) {
+  const open = state.unfolded.has(key), k = esc(key), id = esc(foldId(key));
+  return `<div class="fold"${whole ? " data-whole" : ""}><button type="button" class="foldbtn" data-fold="${k}" data-fold-to="open" aria-expanded="false" aria-controls="${id}"${open ? " hidden" : ""}>${esc(more)}</button>`
+    + `<div class="foldrest" id="${id}"${open ? "" : " hidden"}>${rest}<button type="button" class="foldbtn" data-fold="${k}" data-fold-to="close" aria-expanded="true" aria-controls="${id}">Show less</button></div></div>`;
+}
+/* The part of the thread's scrolling box that the sticky header and the composer do not cover, in viewport px. */
+function clearArea(el) {
+  const box = scrollBox(el), page = box === document.scrollingElement;
+  let top = page ? 0 : box.getBoundingClientRect().top, bottom = page ? window.innerHeight : box.getBoundingClientRect().bottom;
+  const head = document.querySelector("#thread > header"), foot = document.querySelector("#thread .composer, #thread > .archbar");
+  if (head && head.getClientRects().length) top = Math.max(top, head.getBoundingClientRect().bottom);
+  if (foot && foot.getClientRects().length) bottom = Math.min(bottom, foot.getBoundingClientRect().top);
+  return { box, top, bottom };
+}
+/* Opens or closes a fold in place. On close, its opening control is brought fully into the clear area by the least scroll,
+   at once (no smooth scroll), and takes focus; when it is already fully in view nothing scrolls. */
+function toggleFold(b) {
+  const fold = b.closest(".fold"), key = b.dataset.fold, open = b.dataset.foldTo === "open";
+  if (!fold) return;
+  const more = fold.querySelector(':scope > [data-fold-to="open"]'), rest = fold.querySelector(":scope > .foldrest");
+  if (open) state.unfolded.add(key); else state.unfolded.delete(key);
+  more.hidden = open; rest.hidden = !open;
+  // A long post's rest is its whole body: open, it takes the place of the folded part before the fold.
+  const head = fold.dataset && fold.dataset.whole !== undefined ? fold.previousElementSibling : null;
+  if (head) head.hidden = open;
+  if (open) { const less = rest.querySelector(':scope > [data-fold-to="close"]'); if (less) less.focus({ preventScroll: true }); return; }
+  if (canMeasure()) {
+    const { box, top, bottom } = clearArea(more), by = scrollToShow(more.getBoundingClientRect(), top, bottom);
+    if (by) box.scrollTop += by;
+  }
+  more.focus({ preventScroll: true });
+}
+/* How far to scroll (px, + is down) to bring the box r fully between top and bottom, by the least amount; 0 when it is
+   already there. A box taller than the area is brought to its top. */
+const scrollToShow = (r, top, bottom) => r.top < top ? r.top - top : r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : 0;
 /* A Direct post of an archived thread takes no reply. The control shows from 900px on a hovered or focused post; under
    it a post has none, and a long press, the menu key or Shift+F10 on a focused post opens Reply and Copy text
    (Amendment 2026-12-07 (16)). */
@@ -887,8 +979,10 @@ function tickHtml(p) {
   const label = (all ? lines : ["Sent", ...lines]).join("\n");
   return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
 }
-/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more".
-   A cut inside a fenced code block closes the fence before it and opens it again after, so both halves stay code. */
+/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, never inside a
+   character, and "Show more". "Show more" opens the whole body, rendered once as one Markdown document, never the rest as
+   a second piece: text after the cut stays in its list item, quote or fence (D-373-1). The folded part closes a fence the
+   cut falls in, so it renders as code; an open list or quote in it simply ends at the cut. */
 const TEXT_CUT = 2000, utf8 = s => new TextEncoder().encode(s).length;
 /* The fence still open at the end of the text, or null: { prefix, mark, line }. CommonMark: a fence of three or more
    backticks or tildes, indented at most three spaces, inside any depth of blockquote (the prefix of ">" markers); it
@@ -905,18 +999,19 @@ function openFence(text) {
   }
   return open;
 }
-function longText(text, ids) {
+function longText(text, ids, key = "") {
   text = String(text || "");
   if (utf8(text) <= TEXT_CUT) return mdHtml(text, ids, "text");
   // n: the length, in UTF-16 units, of the longest run of whole characters within TEXT_CUT bytes; never inside a pair.
   let n = 0, bytes = 0;
   for (const ch of text) { const b = utf8(ch); if (bytes + b > TEXT_CUT) break; bytes += b; n += ch.length; }
   const nl = text.lastIndexOf("\n", n - 1), cut = nl > 0 && text[n] !== "\n" ? nl : n;
-  let head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\n+/, "");
+  let head = text.slice(0, cut).replace(/\s+$/, "");
   const fence = openFence(head);
-  if (fence) { head += "\n" + fence.prefix + fence.mark; rest = fence.line + "\n" + rest; }
-  else rest = rest.replace(/^\s+/, "");
-  return `${mdHtml(head, ids, "text")}<details class="longtext"><summary><span class="more">Show more</span><span class="less">Show less</span></summary>${mdHtml(rest, ids, "text")}</details>`;
+  if (fence) head += "\n" + fence.prefix + fence.mark;
+  // Open, the whole body (one Markdown document, D-373-1) takes the place of the folded part, so the folded part is hidden.
+  const shown = mdHtml(head, ids, "text");
+  return `${state.unfolded.has(key) ? shown.replace('<div class="text md"', '<div class="text md" hidden') : shown}${foldHtml(key, "Show more", mdHtml(text, ids, "text"), true)}`;
 }
 /* Event lines: small, grey and centred. They are not posts, so they also end a run of one writer's posts. */
 const isLine = p => p.kind === "event" || p.kind === "closed";
@@ -945,10 +1040,25 @@ function postHtml(p, ctx, prev) {
     text = `<p class="head">${headHtml(headOf(p))}</p>${rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : ""}${p.detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><pre class="detail">${esc(p.detail)}</pre></details>` : ""}`;
   }
   else if (own) text = mdHtml(p.text, ctx.ids, "text");
-  else text = longText(p.text, ctx.ids);
+  else text = longText(p.text, ctx.ids, `p${p.id}`);
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
   return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for ${isRoot(p, ctx.thread) ? "" : "Reply and "}Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
-    ${who}${quote}${text}${card ? `</div>${card}<div class="after">` : ""}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
+    ${who}${quote}${text}${filesHtml(p)}${card ? `</div>${card}<div class="after">` : ""}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
+}
+/* A post's files (Amendment 2026-12-06 (12)): images in a row that wraps, under the text, each in a box sized from its
+   width and height before it loads, loaded as it nears the screen, opened at full size by a press; any other file a row
+   that opens the viewer in a new tab. */
+const fileUrl = id => FIXTURES ? `fixtures/files/${encodeURIComponent(id)}` : `api/files/${encodeURIComponent(id)}`;
+const KIND_SIGN = { pdf: "PDF", html: "HTML", svg: "SVG", markdown: "MD", csv: "CSV", json: "JSON", text: "TXT" };
+function filesHtml(p) {
+  const fs = Array.isArray(p.files) ? p.files : [];
+  if (!fs.length) return "";
+  const gone = f => f.removed ? `<p class="file gone">${esc(f.name)} was removed</p>` : `<p class="file gone">${esc(f.name)} is missing</p>`;
+  const imgs = fs.filter(f => !f.removed && !f.missing && f.width > 0 && f.height > 0).map(f =>
+    `<a class="img" href="${esc(fileUrl(f.id))}" target="_blank" rel="noopener" style="--w:${Number(f.width)};--h:${Number(f.height)}" aria-label="${esc(f.name)}, open at full size"><img src="${esc(fileUrl(f.id))}" width="${Number(f.width)}" height="${Number(f.height)}" alt="${esc(f.name)}" loading="lazy" decoding="async"></a>`);
+  const rows = fs.map(f => f.removed || f.missing ? gone(f) : f.width > 0 && f.height > 0 ? ""
+    : `<a class="file" href="files/${esc(f.id)}" target="_blank" rel="noopener"><span class="kind" aria-hidden="true">${esc(KIND_SIGN[f.kind] || "FILE")}</span><span class="fname">${esc(f.name)}</span><span class="fsize">${esc(sizeText(f.size))}</span></a>`);
+  return `<div class="files">${imgs.length ? `<div class="imgs">${imgs.join("")}</div>` : ""}${rows.join("")}</div>`;
 }
 /* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
 function askButton(p) {
@@ -967,7 +1077,9 @@ function dayLabel(ms, now = Date.now()) {
 }
 function postsHtml(ctx) {
   let h = "", prev = null;
+  const hidden = foldedAnswers(ctx);
   for (const p of ctx.posts) {
+    if (hidden.has(p.id)) continue;
     if (!prev || dayKey(p.at) !== dayKey(prev.at)) h += `<p class="day" role="separator">${esc(dayLabel(p.at))}</p>`;
     h += postHtml(p, ctx, prev);
     prev = p;
@@ -1236,23 +1348,25 @@ function composerTop(c) {
   let h = "";
   const sel = state.sel != null && (t ? t.posts : []).find(p => p.id === state.sel);
   if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
-  return h + panelHtml(c);
+  return h + boxFilesHtml(c) + panelHtml(c);
 }
 function composerFoot(c) {
-  const t = c.thread;
-  if (c.isNew) return `<p class="starts" hidden></p>`;
+  const t = c.thread, u = unsure[c.id];
+  const maybe = !u ? "" : u.reading ? `<p class="unsure">Checking whether it sent…</p>` : `<p class="unsure">This may not have sent.</p>`;
+  if (c.isNew) return `${maybe}<p class="starts" hidden></p>`;
   const { tags, cc } = namesOf(boxOf(c.id));
   const line = startsLine(t ? t.reading : [], tags, cc);
   const hint = t && t.reading.length ? `${andList(t.reading.map(r => nameOf(r.role)))} ${t.reading.length > 1 ? "are" : "is"} reading now.` : "";
-  return `<p class="starts"${line ? "" : " hidden"}>${esc(line)}</p>${hint ? `<p class="hint">${esc(hint)}</p>` : ""}`;
+  return `${maybe}<p class="starts"${line ? "" : " hidden"}>${esc(line)}</p>${hint ? `<p class="hint">${esc(hint)}</p>` : ""}`;
 }
 const sendLabel = () => state.pick ? "Send answer" : "Send";
 function composerHtml(c) {
   const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
   const label = c.isNew ? "The first message" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : "Write in this thread";
   return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
-    <div class="row"><textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Message, # a channel, or @ a role" : "Message, or @ a role"}">${esc(draft.get(c.id))}</textarea>
-    <button type="button" class="send" data-send="${esc(c.id)}">${sendLabel()}</button></div><div class="cfoot" id="cfoot" aria-live="polite">${composerFoot(c)}</div></form>`;
+    <div class="row"><button type="button" class="attach" data-attach><span class="lbl">Attach</span></button><label hidden>Attach files<input type="file" id="attach-input" multiple></label>
+    <textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Message, # a channel, or @ a role" : "Message, or @ a role"}">${esc(draft.get(c.id))}</textarea>
+    <button type="button" class="send" data-send="${esc(c.id)}"${held(c.id) ? " disabled" : ""}>${sendLabel()}</button></div><div class="cfoot" id="cfoot" aria-live="polite">${composerFoot(c)}</div></form>`;
 }
 /* Redraws the composer's changing parts, leaving the box and what is typed in it alone. */
 function syncComposer() {
@@ -1261,7 +1375,8 @@ function syncComposer() {
   const c = composerCtx();
   f.querySelector(".ctop").innerHTML = composerTop(c);
   f.querySelector(".cfoot").innerHTML = composerFoot(c);
-  f.querySelector("[data-send]").textContent = sendLabel();
+  const b = f.querySelector("[data-send]");
+  b.textContent = sendLabel(); b.disabled = held(c.id);
   fitBox();
 }
 function composerCtx() {
@@ -1407,7 +1522,7 @@ function applyRoute({ view, open }) {
 /* A new open item starts with nothing quoted or answered and no panel open; its box keeps its draft and the draft's picks.
    A new thread starts where it was opened (startNew). */
 function resetComposer(open) {
-  state.sel = null; state.pick = null; state.panel = null;
+  state.sel = null; state.pick = null; state.panel = null; state.unfolded.clear();
   if (open && open.kind === "new") { if (open.id !== "work") startNew(); } else state.continues = null;
 }
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
@@ -1745,6 +1860,97 @@ async function sendBytes(method, path, body, done) {
     }
   } catch (e) { toast(`Not sent: ${e.message}`); return false; }
 }
+/* ---------- files in the box (Amendment 2026-12-06 (12), ticket 44) ----------
+   The reply box and the new-thread box take a file, a photo or a pasted image. Each is uploaded when picked and shown in
+   the box with its name and a remove control; the post carries the ids. A kept draft keeps its uploaded files with its
+   text (D-319-1, 2): `yard.files.<box>` holds {id, name, kind, size}. yardd drops an upload left an hour, so a file yardd
+   no longer holds shows as gone, with its remove control, and Send carries the rest. An upload under way or refused is
+   this page's alone and is not kept. */
+const FILES_OF = k => `yard.files.${k}`, FILE_MAX = 10;
+const upFiles = {};          // box -> [{key, name, size, why}]: uploading (no why) or refused (why)
+const goneFiles = new Set(); // ids yardd answered 404 for
+const probedFiles = new Set();
+function filesOf(k) {
+  let fs;
+  try { fs = JSON.parse(store.get(FILES_OF(k)) || "[]"); } catch { fs = []; }
+  return Array.isArray(fs) ? fs.filter(f => f && Number.isInteger(f.id) && typeof f.name === "string") : [];
+}
+const saveFiles = (k, fs) => store.set(FILES_OF(k), fs.length ? JSON.stringify(fs) : "");
+const liveFiles = k => filesOf(k).filter(f => !goneFiles.has(f.id));
+const uploading = k => (upFiles[k] || []).some(u => !u.why);
+const sizeText = n => n == null ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+/* Asks yardd whether it still holds each of a draft's files, once a page load for each, or again when `again` (a send
+   refused for its files). A 404 is a file gone; anything else, a redirect to the viewer included, is one still held. */
+async function probeFiles(k, again) {
+  if (FIXTURES) return;
+  const ask = filesOf(k).filter(f => again || !probedFiles.has(f.id));
+  if (!ask.length) return;
+  let changed = false;
+  await Promise.all(ask.map(async f => {
+    probedFiles.add(f.id);
+    try {
+      const r = await fetch(new URL(`api/files/${f.id}`, location.href), { method: "HEAD", redirect: "manual" });
+      if (r.status === 404 && !goneFiles.has(f.id)) { goneFiles.add(f.id); changed = true; }
+    } catch { /* offline: say nothing until a send */ }
+  }));
+  if (changed && composerCtx().id === k) syncComposer();
+}
+function boxFilesHtml(c) {
+  if (c.id === "none") return "";
+  const kept = filesOf(c.id), up = upFiles[c.id] || [];
+  if (!kept.length && !up.length) return "";
+  if (kept.some(f => !probedFiles.has(f.id))) probeFiles(c.id, false);
+  const x = (attr, name) => `<button type="button" class="x" ${attr} aria-label="Remove ${esc(name)}">×</button>`;
+  const rows = kept.map(f => goneFiles.has(f.id)
+    ? `<li class="gone"><span class="fname">${esc(f.name)}</span><span class="fwhy">is gone: Yard keeps an unsent file an hour</span>${x(`data-unfile="${esc(f.id)}"`, f.name)}</li>`
+    : `<li><span class="fname">${esc(f.name)}</span><span class="fsize">${esc(sizeText(f.size))}</span>${x(`data-unfile="${esc(f.id)}"`, f.name)}</li>`)
+    .concat(up.map(u => u.why
+      ? `<li class="refused"><span class="fname">${esc(u.name)}</span><span class="fwhy">not attached: ${esc(u.why)}</span>${x(`data-unup="${esc(u.key)}"`, u.name)}</li>`
+      : `<li class="up"><span class="fname">${esc(u.name)}</span><span class="fsize">uploading…</span>${x(`data-unup="${esc(u.key)}"`, u.name)}</li>`));
+  return `<ul class="cfiles" aria-label="Files">${rows.join("")}</ul>`;
+}
+let upKey = 0;
+/* Every file picked is listed at once, as uploading, so Send waits for all of them; then each is uploaded in turn, the
+   session alone, signing in once when yardd asks, as sendBytes does. A file removed before its turn is not uploaded. */
+async function attachFiles(k, list) {
+  const queue = [];
+  for (const file of Array.from(list || [])) {
+    const u = { key: String(++upKey), name: file.name || "image", size: file.size };
+    (upFiles[k] = upFiles[k] || []).push(u);
+    const count = liveFiles(k).length + upFiles[k].filter(x => !x.why).length;
+    if (count > FILE_MAX) u.why = `a post takes at most ${FILE_MAX} files`;
+    else if (FIXTURES) {   // the page with fixtures sends nothing: the file is listed in the box, not uploaded
+      upFiles[k] = upFiles[k].filter(x => x !== u);
+      saveFiles(k, filesOf(k).concat({ id: 1e6 + Number(u.key), name: u.name, kind: "file", size: u.size }));
+    } else queue.push([u, file]);
+  }
+  if (composerCtx().id === k) syncComposer();
+  for (const [u, file] of queue) {
+    if (!(upFiles[k] || []).includes(u)) continue;   // removed while it waited
+    try {
+      for (let tried = false; ; tried = true) {
+        const r = await fetch(new URL("api/files", location.href), { method: "POST", body: file,
+          headers: { Accept: "application/json", "Content-Type": "application/octet-stream", "X-Yard-File-Name": encodeURIComponent(u.name) } });
+        const j = await r.json().catch(() => ({}));
+        if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+        if (!r.ok || j.id == null) { u.why = why(j, r); break; }
+        const kept = upFiles[k].includes(u);   // not removed while it uploaded
+        upFiles[k] = upFiles[k].filter(x => x !== u);
+        if (kept) saveFiles(k, filesOf(k).concat({ id: j.id, name: j.name, kind: j.kind, size: j.size }));
+        probedFiles.add(j.id);
+        break;
+      }
+    } catch (e) { u.why = e.message; }
+    if (u.why) toast(`${u.name} not attached: ${u.why}`);
+    if (composerCtx().id === k) syncComposer();
+  }
+}
+function removeFile(k, d) {
+  if (d.unfile) saveFiles(k, filesOf(k).filter(f => String(f.id) !== d.unfile));
+  else upFiles[k] = (upFiles[k] || []).filter(u => u.key !== d.unup);
+  syncComposer();
+  const ta = $("#reply-text"); if (ta) ta.focus();
+}
 const doneButton = id => `<button type="button" class="new" data-done="${esc(id)}"><span aria-hidden="true">✓</span> Done</button>`;
 const muteLabel = t => `<button type="button" class="new" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button>`;
 function moreSheet(id) {
@@ -1971,16 +2177,72 @@ document.addEventListener("mousedown", e => { if (e.target && e.target.closest &
 /* ---------- writes from the composer ---------- */
 const slugOf = name => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 const oneLine = s => s.trim() && !/\n/.test(s) && new TextEncoder().encode(s).length <= 140;
+/* ---------- a send that got no answer (console-api.md, "A send that got no answer"; D-319-1, 2) ----------
+   The draft stays, with its files, and Send is off until the page has read back whether yardd took it: a post by the
+   owner at or after the send, with the draft's text and the draft's set of file ids, means it did. Else "This may not
+   have sent." and Send is on again. A read that fails leaves Send off and is tried on the next refresh. */
+const unsure = {};   // box -> {text, files, started, path, thread, answer, mine, reading, failed, maybe}
+const held = k => !!unsure[k] && !unsure[k].maybe;
+const sameIds = (a, b) => a.length === b.length && a.every(id => b.includes(id));
+const sentPost = (p, u) => p.sender === "owner" && p.at >= u.started && sameIds((p.files || []).map(f => f.id), u.files)
+  && (u.answer ? p.kind === "answer" && (!u.text || String(p.text || "").trim().endsWith(u.text)) : String(p.text || "").trim() === u.text);
+async function readJSON(name) {
+  const r = await getJSON(source(name));
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return JSON.parse(await r.text());
+}
+/* The id of the thread holding the post the draft sent, or null; throws when yardd cannot be read. */
+async function findSent(u) {
+  const m = /^topics\/(\d+)\/reply$/.exec(u.path);
+  if (m || u.answer) { const t = await readJSON(`topics/${m ? m[1] : u.thread}`); return t.posts.some(p => sentPost(p, u)) ? t.id : null; }
+  // A new thread: the newest page of the owner's list, as the page reads it, then each thread that starts with the text.
+  const rows = (await readJSON("topics?all=1&state=any")).topics.filter(r => u.text.startsWith(String(r.root_text || "").trim())).slice(0, 5);
+  for (const r of rows) { const t = await readJSON(`topics/${r.id}`); if (t.posts[0] && sentPost(t.posts[0], u)) return t.id; }
+  return null;
+}
+const showUnsure = k => { if (composerCtx().id === k) syncComposer(); };
+async function readBack(k) {
+  const u = unsure[k];
+  if (!u || u.reading) return;
+  u.reading = true; u.failed = false; u.maybe = false; showUnsure(k);
+  let topic;
+  try { topic = await findSent(u); }
+  catch { u.reading = false; u.failed = true; showUnsure(k); return; }
+  u.reading = false;
+  if (topic == null) { u.maybe = true; showUnsure(k); if (u.files.length) probeFiles(k, true); return; }
+  delete unsure[k];
+  settleSent(u, topic);
+  refresh();
+}
+/* What a send that yardd took leaves behind: the files it carried, the draft if unchanged, the quote and the pick. */
+function settleSent(u, topic) {
+  const k = u.box;
+  saveFiles(k, filesOf(k).filter(f => !u.files.includes(f.id)));
+  // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
+  const box = $("#reply-text"), now = box && box.dataset.draft === k ? box.value : draft.get(k);
+  if (now.trim() === u.text) { draft.set(k, ""); if (box && box.dataset.draft === k) box.value = ""; }
+  // Clear what this request carried, and only if the owner is still in the composer it was sent from.
+  if (composerCtx().id === k) {
+    if (state.sel === u.mine.sel) state.sel = null;
+    if (state.pick && state.pick.key === u.mine.pick) state.pick = null;
+  }
+  if (u.isNew && topic != null) { state.continues = null; navigate(state.view, { kind: "topic", id: String(topic) }); }
+  else if (composerCtx().id === k) syncComposer();
+}
 async function sendComposer(b) {
   const c = composerCtx(), ta = $("#reply-text"), text = ta.value.trim();
-  if (b.disabled) return;
+  if (b.disabled || held(c.id)) return;
+  delete unsure[c.id];   // a press on Send after "This may not have sent." is the owner's word to send again
+  if (uploading(c.id)) { toast("Wait for the files to finish uploading"); return; }
+  const files = liveFiles(c.id).map(f => f.id);
   let path, body, done, signed = false;
   if (state.pick && c.thread) {
     const q = c.thread.posts.find(p => p.id === state.pick.post);
     path = `questions/${state.pick.post}/answer`; body = text ? { option: state.pick.key, text } : { option: state.pick.key }; done = "Answer sent";
     signed = q && q.id === c.thread.id && !!c.thread.keep_list;   // a keep-list answer is signed: the challenge is fetched on this press
   } else {
-    if (!text) { ta.focus(); toast("Write something first"); return; }
+    // Files alone make a reply; a new thread needs text, as its first line is its title (D-319-1, 1).
+    if (!text && (c.isNew || !files.length)) { ta.focus(); toast("Write something first"); return; }
     // The picks still whole in the box say where it goes; the box's own text is what was typed (a pick lives in it).
     const named = { text: ta.value, picks: boxOf(c.id).picks }, { tags, cc } = namesOf(named);
     if (c.isNew) {
@@ -2009,20 +2271,16 @@ async function sendComposer(b) {
       path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags, cc }; done = "Sent";
     } else return;
   }
+  if (!text && path === "topics") { ta.focus(); toast("Write something first"); return; }   // a new thread with no topic to reply in
+  if (files.length) body.files = files;
   b.disabled = true;
-  const mine = { sel: state.sel, pick: state.pick && state.pick.key };
+  const mine = { sel: state.sel, pick: state.pick && state.pick.key }, started = Date.now();
+  const u = { box: c.id, text, files, started, path, mine, isNew: !!c.isNew, answer: !!state.pick && !!c.thread, thread: c.thread && c.thread.id };
   const sent = await send(path, body, done, signed).finally(() => { b.disabled = false; });
-  if (!sent) return;
-  // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
-  const box = $("#reply-text"), now = box && box.dataset.draft === c.id ? box.value : draft.get(c.id);
-  if (now.trim() === text) { draft.set(c.id, ""); if (box && box.dataset.draft === c.id) box.value = ""; }
-  // Clear what this request carried, and only if the owner is still in the composer it was sent from.
-  if (composerCtx().id === c.id) {
-    if (state.sel === mine.sel) state.sel = null;
-    if (state.pick && state.pick.key === mine.pick) state.pick = null;
-  }
-  if (c.isNew && sent.topic != null) { state.continues = null; navigate(state.view, { kind: "topic", id: String(sent.topic) }); }
-  else if (composerCtx().id === c.id) syncComposer();
+  if (!sent && noAnswer) { unsure[c.id] = u; await readBack(c.id); return; }
+  // A send refused for its files: ask again which yardd still holds, so the gone ones show and the next Send carries the rest.
+  if (!sent) { if (files.length) probeFiles(c.id, true); return; }
+  settleSent(u, sent.topic);
 }
 async function openWork() {
   const name = $("#nw-name").value.trim(), scope = $("#nw-scope").value.trim(), stream = $("#nw-stream").checked, keeper = $("#nw-keeper").value;
@@ -2036,6 +2294,14 @@ async function openWork() {
 }
 
 /* ---------- events ---------- */
+/* A pasted image (or file) is attached; text pasted with it, as some apps send, is pasted as text and the file left. */
+document.addEventListener("paste", e => {
+  const ta = e.target, cd = e.clipboardData;
+  if (!ta || ta.id !== "reply-text" || !cd || !cd.files || !cd.files.length) return;
+  if (cd.getData && cd.getData("text/plain")) return;
+  e.preventDefault();
+  attachFiles(ta.dataset.draft, cd.files);
+});
 /* Typing @ (or # in a new thread) opens the panel at once: boxInput. */
 document.addEventListener("input", e => {
   const ta = e.target, k = ta.dataset && ta.dataset.draft;
@@ -2043,6 +2309,7 @@ document.addEventListener("input", e => {
   if (ta.id === "reply-text") boxInput(ta, e.data, e.inputType); else draft.set(k, ta.value);
 });
 document.addEventListener("change", e => {
+  if (e.target.id === "attach-input") { const fs = Array.from(e.target.files || []); e.target.value = ""; attachFiles(composerCtx().id, fs); return; }
   if (e.target.dataset && e.target.dataset.stream !== undefined) {
     const s = e.target.checked;
     $("#nw-keeper-field").hidden = !s; $("#nw-keeper").disabled = !s;
@@ -2055,6 +2322,7 @@ document.addEventListener("click", async e => {
   const b = e.target.closest("button, a");
   if (!b) return;
   const d = b.dataset;
+  if (d.fold !== undefined) { toggleFold(b); return; }
   if (d.go !== undefined) {
     if (d.go === "new-work" || d.go === "new-stream") { navigate(state.view, { kind: "new", id: d.go === "new-work" ? "work" : "stream" }); return; }
     const m = d.go.match(/^(.*)\/new\/thread$/);
@@ -2065,7 +2333,7 @@ document.addEventListener("click", async e => {
   if (d.newest !== undefined) { toNewest(); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.jump) { e.preventDefault(); const p = $(`#${d.jump}`); if (p) p.scrollIntoView({ block: "start" }); return; }
-  if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
+  if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`) || $(`[data-answer="${d.post}"]`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.done) { await done(d.done); return; }
@@ -2075,6 +2343,13 @@ document.addEventListener("click", async e => {
   if (d.rename) { renameSheet(d.rename); return; }
   if (d.archive) { archiveSheet(d.archive); return; }
   if (d.move) { moveSheet(d.move); return; }
+  if (d.unfold) {
+    const id = Number(d.unfold);
+    if (state.unfolded.has(id)) state.unfolded.delete(id); else state.unfolded.add(id);
+    renderOpen(false);
+    const c = $(`[data-unfold="${id}"]`); if (c) c.focus({ preventScroll: true });
+    return;
+  }
   if (d.everyone) { state.everyone.add(Number(d.everyone)); renderOpen(false); return; }
   if (d.sum) {
     const t = data[`topics/${d.sum}`], id = Number(d.sum);
@@ -2109,6 +2384,8 @@ document.addEventListener("click", async e => {
   if (d.cc) { pickRow({ kind: "cc", name: d.cc }); return; }
   if (d.chan !== undefined) { pickRow(d.chan ? { kind: "work", name: d.chan } : { kind: "general", name: "general" }); return; }
   if (d.send) { await sendComposer(b); return; }
+  if (d.attach !== undefined) { const i = $("#attach-input"); if (i) i.click(); return; }
+  if (d.unfile || d.unup) { removeFile(composerCtx().id, d); return; }
   if (d.openWork !== undefined) { await openWork(); return; }
   if (d.goticket !== undefined) { await goTicket(); return; }
   if (d.action === "pause") { if (!b.disabled) pauseSheet(); return; }

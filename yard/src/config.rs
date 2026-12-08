@@ -2497,6 +2497,12 @@ impl Config {
                 .flatten()
                 .map(|(name, role)| (name.clone(), role.attach_stale_secs))
                 .collect(),
+            charters: self
+                .roles
+                .iter()
+                .flatten()
+                .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
+                .collect(),
         }
     }
 

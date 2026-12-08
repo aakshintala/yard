@@ -71,17 +71,29 @@ fn role_reads_rebuild_the_fixtures() {
             doc: Some(doc.to_string()),
             doc_ticket: Some(doc_ticket),
             replaces: None,
+            major: false,
             repos: vec!["example/yard".to_string()],
         };
+        // A repo decision is major (roles.md section 2b): surveyor, to whom
+        // it is addressed, ratifies it, so it stands.
         let new = NewPost {
             sender: "flywheel".to_string(),
-            addressee: Some("all".to_string()),
+            addressee: Some("surveyor".to_string()),
             kind: PostKind::Decision,
             ticket: None,
             reply_to: None,
             body: text.to_string(),
         };
-        world.store.new_post_reaching(&new, Some(&asked)).unwrap();
+        let post = world.store.new_post_reaching(&new, Some(&asked)).unwrap();
+        let ratify = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(post.id),
+            body: format!("RATIFIED P-{}", post.id),
+        };
+        world.store.new_post(&ratify).unwrap();
     };
     repo_decision(
         1_796_130_000_000,

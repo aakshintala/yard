@@ -1585,11 +1585,16 @@ fn decision_post_entry(
 /// console answer that replaced it in its place. For `all`, a reader's list,
 /// every owner answer on the ticket, each marked as holding or replaced.
 fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entry>, StoreError> {
-    let mut entries: Vec<Entry> = store
-        .ticket_decision_posts(ticket)?
-        .iter()
-        .map(|post| decision_post_entry(post, ticket, &post.sender, None))
-        .collect();
+    let mut entries: Vec<Entry> = Vec::new();
+    for post in store.ticket_decision_posts(ticket)? {
+        let mut entry = decision_post_entry(&post, ticket, &post.sender, None);
+        // A major decision not yet ratified is shown as a proposal, under
+        // the role it waits on (roles.md section 2b).
+        if let crate::store::DecisionStanding::Awaiting(role) = store.decision_standing(&post)? {
+            entry.text = awaiting(&entry.text, &role);
+        }
+        entries.push(entry);
+    }
     let times = store.decision_times(ticket)?;
     let recorded =
         |decision: &Decision| times.get(&decision.n).copied().unwrap_or((Timestamp(0), 0));
@@ -1743,6 +1748,15 @@ pub fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String> {
         .collect()
 }
 
+/// A decision line marked as awaiting `role`'s ratification: `- awaiting
+/// <role>: ` in place of `- `.
+fn awaiting(text: &str, role: &str) -> String {
+    format!(
+        "- awaiting {role}: {}",
+        text.strip_prefix("- ").unwrap_or(text)
+    )
+}
+
 pub(crate) fn repo_entry(decision: &RepoDecision) -> String {
     let post = &decision.post;
     let reach = post.decision.as_ref();
@@ -1751,6 +1765,16 @@ pub(crate) fn repo_entry(decision: &RepoDecision) -> String {
         .and_then(|reach| reach.doc_ticket)
         .map_or("-".to_string(), |ticket| ticket.to_string());
     let state = crate::cli::word(&decision.state).unwrap_or_default();
+    if decision.state == crate::store::RepoDecisionState::Awaiting {
+        let line = format!(
+            "- P-{} by {}, {} ({doc}, {doc_ticket}): {}",
+            post.id,
+            post.sender,
+            when(post.at),
+            post.body.trim()
+        );
+        return awaiting(&line, &post.addressee);
+    }
     format!(
         "- P-{} by {}, {} ({state}; {doc}, {doc_ticket}): {}",
         post.id,
@@ -2702,10 +2726,22 @@ mod tests {
         headed(store, &new)
     }
 
+    /// A decision by surveyor that stands: a major one (a `repo` decision)
+    /// goes to flywheel, which ratifies it (roles.md section 2b).
     fn decide(store: &Store, ticket: Option<TicketId>, body: &str, asked: NewReach) -> Post {
+        let post = propose(store, ticket, body, asked);
+        if post.decision.as_ref().is_some_and(|reach| reach.major) {
+            ratify(store, post.id);
+        }
+        post
+    }
+
+    /// A decision by surveyor as recorded: a major one awaits flywheel.
+    fn propose(store: &Store, ticket: Option<TicketId>, body: &str, asked: NewReach) -> Post {
+        let major = asked.major || asked.reach == Some(ReachKind::Repo);
         let new = NewPost {
             sender: "surveyor".to_string(),
-            addressee: Some(ROLE.to_string()),
+            addressee: Some(if major { "flywheel" } else { ROLE }.to_string()),
             kind: PostKind::Decision,
             ticket,
             reply_to: None,
@@ -2714,6 +2750,20 @@ mod tests {
         store
             .new_post_with(&new, &[], &[], Some(HEADLINE), (None, None), Some(&asked))
             .unwrap()
+    }
+
+    fn ratify(store: &Store, decision: i64) {
+        let new = NewPost {
+            sender: "flywheel".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(decision),
+            body: format!("RATIFIED {decision}"),
+        };
+        store
+            .new_post_with(&new, &[], &[], Some(HEADLINE), (None, None), None)
+            .unwrap();
     }
 
     fn repo_rule(repo: &str) -> NewReach {
@@ -2915,6 +2965,64 @@ mod tests {
         let alert = write(&store, PostKind::Alert, None, "A host is down.");
         let text = brief(&store, &format!("post:{}", alert.id)).text();
         assert!(text.contains("## Decisions\n\nNone.\n"));
+    }
+
+    /// roles.md section 2b (R19): a major decision not yet ratified is in
+    /// part 7 under "awaiting <role>", and the decision it replaces stays
+    /// until it is ratified; an objected one is in no part 7.
+    #[test]
+    fn part_seven_shows_an_unratified_major_decision_as_awaiting_its_ratifier() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let major = || NewReach {
+            major: true,
+            ..NewReach::default()
+        };
+        let old = decide(&store, Some(t1), "OLD ruling", NewReach::default());
+        let new = propose(
+            &store,
+            Some(t1),
+            "NEW ruling",
+            NewReach {
+                replaces: Some(old.id),
+                ..major()
+            },
+        );
+        let repo = propose(&store, None, "REPO rule", repo_rule(REPO));
+        let objected = propose(&store, Some(t1), "OBJECTED ruling", major());
+        let objection = NewPost {
+            sender: "switchyard".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(objected.id),
+            body: format!("OBJECTION {}\nNo.", objected.id),
+        };
+        store
+            .new_post_with(&objection, &[], &[], Some(HEADLINE), (None, None), None)
+            .unwrap();
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let part = |store: &Store| {
+            let text = brief(store, &format!("topic:{}", subject.id)).text();
+            text[text.find("## Decisions").unwrap()..].to_string()
+        };
+        let decisions = part(&store);
+        assert!(decisions.contains("OLD ruling"), "{decisions}");
+        assert!(
+            decisions.contains(&format!("- awaiting flywheel: P-{} on {t1}", new.id)),
+            "{decisions}"
+        );
+        assert!(
+            decisions.contains(&format!("- awaiting flywheel: P-{} by surveyor", repo.id)),
+            "{decisions}"
+        );
+        assert!(!decisions.contains("OBJECTED"), "{decisions}");
+        ratify(&store, new.id);
+        ratify(&store, repo.id);
+        let decisions = part(&store);
+        assert!(!decisions.contains("OLD ruling"), "{decisions}");
+        assert!(!decisions.contains("awaiting"), "{decisions}");
+        assert!(decisions.contains("NEW ruling") && decisions.contains("REPO rule"));
     }
 
     #[test]
