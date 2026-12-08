@@ -302,6 +302,17 @@ impl Store {
     /// Who takes a park with `reason` on `ticket`, as a park would be
     /// routed now.
     pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
+        // A job's question goes to the role its kind names
+        // (`docs/design/pipeline.md`, section 2), unless a role's `parks`
+        // list takes every question.
+        if reason == "question"
+            && !self.routing.parks.contains_key(reason)
+            && let Some(role) = self
+                .newest_question(ticket)?
+                .and_then(|asked| super::handoffs::question_role(asked.text("kind")))
+        {
+            return Ok(role.to_string());
+        }
         Ok(self
             .routing
             .taker(reason, self.filed_by(ticket)?.as_deref()))
@@ -345,9 +356,7 @@ impl Store {
                 .rev()
                 .find_map(|event| stop_reason(&event.name, &event.payload));
             let taker = match reason {
-                Some(reason) => self
-                    .routing
-                    .taker(&reason, self.filed_by(ticket)?.as_deref()),
+                Some(reason) => self.park_taker(&reason, ticket)?,
                 None => root.addressee.clone(),
             };
             let body = format!(
@@ -471,9 +480,7 @@ impl Store {
         let taker = match (&kept, named) {
             (Some((root, _)), _) => root.addressee.clone(),
             (None, Some(named)) => named,
-            (None, None) => self
-                .routing
-                .taker(&reason, self.filed_by(ticket)?.as_deref()),
+            (None, None) => self.park_taker(&reason, ticket)?,
         };
         if let Value::Object(map) = payload {
             map.insert("for".to_string(), Value::String(taker.clone()));
@@ -985,6 +992,7 @@ pub const PARK_SEEN_HEADLINE: &str = "There is news on why this stopped";
 pub fn park_headline(reason: &str) -> &'static str {
     match reason {
         "questions" | "spec_gap" | "surveyor" => "The builder has questions before it can go on",
+        "question" => "A job asks a question before it can go on",
         "no_ci_job" => "No check proves this change, so it needs a ruling",
         "pr_closed" => "The pull request was closed without merging",
         "nothing_built" => "The builder made no change",
@@ -1180,6 +1188,9 @@ mod tests {
         let (store, _) = store();
         let table = [
             ("questions", "surveyor"),
+            // A `question` with no job's question recorded: the filer's
+            // table has no row, so flywheel, as any reason it does not know.
+            ("question", "flywheel"),
             ("spec_gap", "surveyor"),
             ("surveyor", "surveyor"),
             ("no_ci_job", "surveyor"),

@@ -725,98 +725,6 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
     }
 }
 
-/// review-rounds.md section 2a: a diagnosis ends with one `yard-diagnosis`
-/// block. A confirmed cause needs a file, a line and a reproduction; a cause
-/// not found needs what it ruled out. Anything else is no output.
-#[test]
-fn a_diagnosis_block_is_read_with_the_checks_of_its_verdict() {
-    let diagnose = |block: &str| {
-        let text = format!("Found it.\n```yard-diagnosis\n{block}\n```\nSTATUS: DONE\n");
-        parse(JobKind::Diagnose, &text, &[])
-    };
-    assert_eq!(
-        diagnose(
-            "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"src/widget.rs\", \"line\": 42, \
-             \"test\": \"widget::drops_fourth_item\", \"command\": null, \"local\": true, \
-             \"ci_job\": null}"
-        ),
-        Ok(JobOutput::Diagnosis(Diagnosis::Confirmed {
-            file: "src/widget.rs".to_string(),
-            line: 42,
-            test: Some("widget::drops_fourth_item".to_string()),
-            command: None,
-            local: true,
-            ci_job: None,
-        }))
-    );
-    assert_eq!(
-        diagnose("{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": [\"the parser: passes\"]}"),
-        Ok(JobOutput::Diagnosis(Diagnosis::NotFound {
-            ruled_out: vec!["the parser: passes".to_string()],
-        }))
-    );
-    for block in [
-        // No reproduction: both null, or both absent.
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": null, \
-         \"command\": null, \"local\": true, \"ci_job\": null}",
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"local\": true}",
-        // No file, or no line.
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"line\": 1, \"test\": \"t\", \"local\": true}",
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"test\": \"t\", \"local\": true}",
-        // No answer to whether it fails where the local check runs: absent
-        // or null is not `true`.
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\"}",
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\", \
-         \"local\": null}",
-        // Nothing ruled out.
-        "{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": []}",
-        "{\"verdict\": \"CAUSE NOT FOUND\"}",
-        // A verdict of another form.
-        "{\"verdict\": \"confirmed\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\"}",
-    ] {
-        assert!(
-            matches!(diagnose(block), Err(Unparsed::NoBlock(_))),
-            "{block}: {:?}",
-            diagnose(block)
-        );
-    }
-    // A worker sends the output to yardd as JSON: it reads back the same.
-    let Ok(output) = diagnose("{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": [\"x\"]}") else {
-        panic!("parses");
-    };
-    let json = serde_json::to_string(&output).unwrap();
-    assert_eq!(serde_json::from_str::<JobOutput>(&json).unwrap(), output);
-    // A diagnosis with no block at all is no output either.
-    assert!(parse_output(JobKind::Diagnose, "The cause is in a.rs.", &[]).is_none());
-}
-
-/// A diagnosis job that ends done with a confirmed block with no
-/// reproduction fails: the conductor parks it `job_failed` after its one
-/// `no_block` retry.
-#[test]
-fn a_diagnosis_with_no_reproduction_fails_the_job() {
-    let setup = Setup::new("diagnosis-no-repro");
-    let runner = setup.runner();
-    setup.record(
-        "DONE",
-        "```yard-diagnosis\n{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \
-         \"line\": 1, \"test\": null, \"command\": null, \"local\": true, \"ci_job\": null}\n```",
-    );
-    let job = runner
-        .start("t-3-diagnose-1-1", &setup.spec(JobKind::Diagnose))
-        .unwrap();
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    let result = runner.result(&job).unwrap();
-    assert!(
-        matches!(&result.output, JobOutput::NoBlock { error } if error.contains("reproduction")),
-        "{:?}",
-        result.output
-    );
-}
-
 #[test]
 fn a_job_still_running_when_the_wait_times_out_is_none() {
     let setup = Setup::new("running");
@@ -1228,23 +1136,54 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
         assert!(brief.contains("{{brief}}"), "{kind}");
         assert!(brief.contains("Do not delegate further."), "{kind}");
         let sent = [FindingId(12), FindingId(14)];
-        if kind == JobKind::Diagnose {
+        if crate::store::node_of(kind).is_some_and(|node| !matches!(node, "review" | "verify")) {
             continue;
         }
         assert!(parse_output(kind, &brief, &sent).is_some(), "{kind}");
     }
-    // The diagnosis brief shows both verdicts: each example parses alone.
-    let brief = fs::read_to_string(briefs.join("diagnose.md")).unwrap();
-    let open = format!("```{DIAGNOSIS_BLOCK}\n");
-    let examples: Vec<&str> = brief
-        .match_indices(&open)
-        .map(|(at, _)| &brief[at..])
-        .collect();
-    assert_eq!(examples.len(), 2);
-    for example in examples {
-        let end = open.len() + example[open.len()..].find("```").unwrap() + 3;
-        let output = parse_output(JobKind::Diagnose, &example[..end], &[]);
-        assert!(matches!(output, Some(JobOutput::Diagnosis(_))), "{example}");
+}
+
+/// `docs/design/pipeline.md`, P3: every author brief ends through `yard job
+/// end` with its three outcomes, asks for no `STATUS:` line, and each JSON
+/// example in it passes its node's form for `done`.
+#[test]
+fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
+    let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    for (name, node) in [
+        ("build", "build"),
+        ("fix", "fix"),
+        ("diagnose", "diagnose"),
+        ("questions", "questions"),
+        ("merge", "merge"),
+    ] {
+        let brief = fs::read_to_string(briefs.join(format!("{name}.md"))).unwrap();
+        assert!(
+            brief.contains("`yard job end <outcome> --form <file>`"),
+            "{name}"
+        );
+        for outcome in ["`done`", "`question`", "`blocked`", "`checked`"] {
+            assert!(brief.contains(outcome), "{name}: {outcome}");
+        }
+        for kind in ["`environment`", "`denied`", "`other`"] {
+            assert!(brief.contains(kind), "{name}: {kind}");
+        }
+        assert!(!brief.contains("STATUS:"), "{name}");
+        assert!(!brief.contains("EVIDENCE"), "{name}");
+        let examples: Vec<&str> = brief
+            .split("```json\n")
+            .skip(1)
+            .map(|rest| &rest[..rest.find("```").unwrap()])
+            .collect();
+        assert!(examples.len() <= 2, "{name}");
+        for example in examples {
+            let checked = crate::store::validate(node, "done", example.trim());
+            assert!(checked.is_ok(), "{name}: {example}: {checked:?}");
+        }
+    }
+    for name in ["check-repair.md", TASK_QUESTIONS_BRIEF] {
+        let brief = fs::read_to_string(briefs.join(name)).unwrap();
+        assert!(!brief.contains("STATUS:"), "{name}");
+        assert!(!brief.contains("DESCRIPTION:"), "{name}");
     }
 }
 
@@ -1329,7 +1268,9 @@ fn a_check_reads_its_failed_tests_with_the_repos_pattern() {
 /// brief, as `prepare` assembles it, stays short around the ticket: under 360
 /// words for a `task`, which gets the two more checks and the description
 /// check again, and under 220 for a `bug` or `sweep`. The description check
-/// (`docs/design/descriptions.md`, section 3) is about 90 of them.
+/// (`docs/design/descriptions.md`, section 3) is about 90 of them. The
+/// `## How to end` section, the form every author brief ends with, is counted
+/// on its own: under 280 words.
 #[test]
 fn the_question_brief_is_short() {
     for (kind, limit) in [
@@ -1340,8 +1281,14 @@ fn the_question_brief_is_short() {
         let prompt = question_prompt(kind);
         let ticket = "Add the widget\n\nIt should hold three items.";
         assert!(prompt.contains(ticket), "{prompt}");
-        let words = prompt.replace(ticket, "").split_whitespace().count();
+        let prompt = prompt.replace(ticket, "");
+        let (body, end) = prompt
+            .split_once("## How to end")
+            .expect("the question brief ends through the tool");
+        let words = body.split_whitespace().count();
         assert!(words < limit, "{kind:?}: {words} words");
+        let words = end.split_whitespace().count();
+        assert!(words < 280, "{kind:?}: how to end: {words} words");
     }
 }
 
@@ -1383,7 +1330,7 @@ fn question_prompt(kind: TicketKind) -> String {
 
 /// A merge repair is a rare job with one narrow instruction: its brief
 /// stays under 120 words around the ticket and names every placeholder. The
-/// two `STATUS: BLOCKED` lines every status brief carries are not counted.
+/// way to end every author brief shares is not counted.
 #[test]
 fn the_merge_brief_is_short_and_names_main_and_the_files() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
@@ -1392,11 +1339,8 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
         assert!(brief.contains(placeholder), "{placeholder}");
     }
     assert!(brief.contains("Do not delegate further."));
-    let own: String = brief
-        .lines()
-        .filter(|line| !line.contains("STATUS: BLOCKED "))
-        .collect::<Vec<_>>()
-        .join("\n");
+    // The way to end, which every author brief shares, is not counted.
+    let own = &brief[..brief.find("## How to end").unwrap()];
     let words = own
         .replace("{{brief}}", "")
         .replace("{{docs}}", "")
@@ -1423,15 +1367,6 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
             JobOutput::Review { findings: vec![] },
         ),
         (
-            JobKind::Questions,
-            "DESCRIPTION: ok\n```yard-questions\n{\"questions\": []}\n```",
-            JobOutput::Questions {
-                questions: vec![],
-                description: Description::Ok,
-                warning: None,
-            },
-        ),
-        (
             JobKind::Verify,
             "```yard-verify\n{\"open\": [7]}\n```",
             JobOutput::Verify {
@@ -1451,53 +1386,9 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
     }
 }
 
-/// A question pass's `DESCRIPTION:` line, on the line before its block,
-/// reads as one of four tokens. The whitespace around each part is trimmed,
-/// so `problem, after` reads as `problem,after`. A missing line or any other
-/// token reads as `ok` with a warning, and the job still parses.
-#[test]
-fn the_description_line_reads_four_tokens_and_anything_else_is_ok_with_a_warning() {
-    let block = "```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE";
-    let read = |line: &str| {
-        let text = format!("Read the ticket.\n\n{line}{block}");
-        match parse_output(JobKind::Questions, &text, &[]) {
-            Some(JobOutput::Questions {
-                description,
-                warning,
-                ..
-            }) => (description, warning),
-            other => panic!("{line:?}: {other:?}"),
-        }
-    };
-    for (line, expected) in [
-        ("DESCRIPTION: ok\n", Description::Ok),
-        ("DESCRIPTION: problem\n", Description::Problem),
-        ("DESCRIPTION: after\n", Description::After),
-        ("DESCRIPTION: problem,after\n", Description::Both),
-        // Trimmed around each token.
-        ("DESCRIPTION:  problem, after \n", Description::Both),
-    ] {
-        assert_eq!(read(line), (expected, None), "{line:?}");
-    }
-    for line in [
-        "",
-        "DESCRIPTION: fine\n",
-        "DESCRIPTION: after,problem\n",
-        "DESCRIPTION: problem\nSomething else.\n",
-        // Not on the line just before the block.
-        "DESCRIPTION: problem\n\n",
-        "DESCRIPTION: problem\n\n\n",
-    ] {
-        let (description, warning) = read(line);
-        assert_eq!(description, Description::Ok, "{line:?}");
-        let warning = warning.unwrap_or_else(|| panic!("{line:?}: no warning"));
-        assert!(warning.contains("DESCRIPTION:"), "{warning}");
-    }
-}
-
 /// Both question briefs carry the description check of
 /// `docs/design/descriptions.md` section 3 word for word, and the brief
-/// asks for the `DESCRIPTION:` line before the block.
+/// asks for it in the form's `description`.
 #[test]
 fn the_question_briefs_carry_the_description_check_word_for_word() {
     let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/descriptions.md");
@@ -1516,7 +1407,7 @@ fn the_question_briefs_carry_the_description_check_word_for_word() {
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
     let brief = fs::read_to_string(path).unwrap();
-    assert!(brief.contains("DESCRIPTION: ok\n```yard-questions\n"));
+    assert!(brief.contains("`description`: `ok`, `problem`, `after` or `problem,after`"));
 }
 
 /// A verify job may only report the findings it was sent. An id it was not
@@ -2270,14 +2161,11 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
         verify("```yard-verify\n{\"open\": [7], \"surveyor\": [8]}\n```"),
         None
     );
-    let questions = "DESCRIPTION: problem\n```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```\nSTATUS: DONE";
+    // A question pass ends through `yard job end`: its text gives nothing.
+    let questions = "```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```";
     assert_eq!(
         parse_output(JobKind::Questions, questions, &[]),
-        Some(JobOutput::Questions {
-            questions: vec!["Which flag?".to_string()],
-            description: Description::Problem,
-            warning: None,
-        })
+        Some(JobOutput::None)
     );
     let behaviour = "```yard-review\n{\"findings\": []}\n```";
     assert_eq!(
@@ -2837,159 +2725,6 @@ fn a_review_that_ends_with_concerns_succeeded() {
             JobState::Failed,
             "{status}"
         );
-    }
-}
-
-/// A questions job that asks ends `NEEDS_CONTEXT`: with one block holding at
-/// least one question it succeeded and its questions are used, so the ticket
-/// parks `questions`. No block, two, or an empty list fail (`job_failed`).
-#[test]
-fn a_questions_job_that_ends_needing_context_with_its_questions_succeeded() {
-    let one = "```yard-questions\n{\"questions\": [\"Refuse or drop?\"]}\n```\n";
-    let setup = Setup::new("questions-context");
-    let mut config = setup.config();
-    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
-    config
-        .models
-        .insert((JobKind::Questions, Tier::Normal), reviewer);
-    let runner = LiveJobRunner::new(config);
-    setup.record("NEEDS_CONTEXT", one);
-    let key = "t-3-questions-1-1";
-    let job = runner.start(key, &setup.spec(JobKind::Questions)).unwrap();
-    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Succeeded)
-    );
-    let JobOutput::Questions { questions, .. } = runner.result(&job).unwrap().output else {
-        panic!("expected questions");
-    };
-    assert_eq!(questions, ["Refuse or drop?"]);
-
-    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": format!("{text}\nSTATUS: {status}") } });
-    let empty = "```yard-questions\n{\"questions\": []}\n```\n";
-    let two = format!("{one}{one}");
-    for (status, text, state) in [
-        ("NEEDS_CONTEXT", one, JobState::Succeeded),
-        ("NEEDS_CONTEXT", "I lack context.\n", JobState::Failed),
-        ("NEEDS_CONTEXT", two.as_str(), JobState::Failed),
-        ("NEEDS_CONTEXT", empty, JobState::Failed),
-        ("DONE", empty, JobState::Succeeded),
-        ("BLOCKED", one, JobState::Failed),
-        ("ERROR", one, JobState::Failed),
-    ] {
-        assert_eq!(
-            record_state(JobKind::Questions, Some(&record(status, text)), &[]),
-            state,
-            "{status}: {text}"
-        );
-    }
-    // A failed one gives no output and no `no_block` retry: it parks
-    // `job_failed` at once.
-    assert_eq!(
-        no_block(
-            JobKind::Questions,
-            Some(&record("NEEDS_CONTEXT", "none\n")),
-            &[]
-        ),
-        None
-    );
-    // Every other kind is unchanged: a review that needs context fails.
-    let review = "```yard-review\n{\"findings\": []}\n```\n";
-    assert_eq!(
-        record_state(JobKind::Review, Some(&record("NEEDS_CONTEXT", review)), &[]),
-        JobState::Failed
-    );
-}
-
-/// The conductor over the live runner and a record the harness wrote: a
-/// questions job ending `NEEDS_CONTEXT` with one block holding a question
-/// parks `questions` with that question; with no block, two, or an empty
-/// list it parks `job_failed`. `BLOCKED` parks `job_failed` whatever it holds.
-#[test]
-fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
-    use crate::conductor::{Conductor, Config, Outcome, ParkReason, Step};
-    use crate::ports::clock::fake::FakeClock;
-    use crate::ports::git::fake::FakeGit;
-    use crate::ports::github::fake::FakeGitHub;
-    use crate::store::{NewTicket, Store};
-    use crate::types::Timestamp;
-    use std::sync::Arc;
-
-    let one = "```yard-questions\n{\"questions\": [\"Refuse or drop?\"]}\n```\n";
-    let two = format!("{one}{one}");
-    let empty = "```yard-questions\n{\"questions\": []}\n```\n";
-    let cases = [
-        ("NEEDS_CONTEXT", one, Some(ParkReason::Questions)),
-        ("NEEDS_CONTEXT", "I lack context.\n", None),
-        ("NEEDS_CONTEXT", two.as_str(), None),
-        ("NEEDS_CONTEXT", empty, None),
-        ("BLOCKED", one, None),
-    ];
-    for (n, (status, text, parks)) in cases.into_iter().enumerate() {
-        let setup = Setup::new(&format!("questions-park-{n}"));
-        let mut config = setup.config();
-        let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
-        config
-            .models
-            .insert((JobKind::Questions, Tier::Normal), reviewer);
-        let runner = LiveJobRunner::new(config);
-        setup.record(status, text);
-
-        let store = Store::in_memory(Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
-        let ticket = store
-            .new_ticket(&NewTicket {
-                github_issue: None,
-                repo: "example/widgets".to_string(),
-                title: "Add the widget".to_string(),
-                body: "It should hold three items.".to_string(),
-                kind: TicketKind::Task,
-                internal: false,
-                blocked_by: Vec::new(),
-                tier: Tier::Normal,
-            })
-            .unwrap()
-            .id;
-        let (github, git) = (FakeGitHub::new(), FakeGit::new());
-        let conductor = Conductor {
-            store: &store,
-            github: &github,
-            jobs: &runner,
-            git: &git,
-            config: Config {
-                quota: Default::default(),
-                holder: "lane-a".to_string(),
-                host: "test-host".to_string(),
-                lease: Duration::from_secs(600),
-                passes: setup.root.join("passes"),
-                deep_paths: Vec::new(),
-                ci_start: Duration::from_secs(900),
-                required_checks: Vec::new(),
-                main_checks: Vec::new(),
-                waits: Default::default(),
-                environment_hints: Vec::new(),
-                docs: Default::default(),
-                merge: Default::default(),
-                receipt_days: 0,
-            },
-        };
-        let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
-            panic!("{status}: {text}: expected a park");
-        };
-        let events = store.events(ticket).unwrap();
-        let record: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
-        assert_eq!(report.step, Step::Questions, "{status}: {text}");
-        match parks {
-            Some(reason) => {
-                assert_eq!(report.reason, reason, "{status}: {text}");
-                assert!(report.seen.contains("Refuse or drop?"), "{}", report.seen);
-                assert!(record.contains(&"questions.done"), "{record:?}");
-            }
-            None => {
-                assert_eq!(report.reason, ParkReason::JobFailed, "{status}: {text}");
-                assert!(!record.contains(&"questions.done"), "{record:?}");
-            }
-        }
     }
 }
 
@@ -4109,37 +3844,6 @@ fn a_resume_runs_delegate_resume_on_the_first_jobs_session() {
     assert_eq!(fs::read_to_string(setup.bin("run-3.cmd")).unwrap(), "run\n");
 }
 
-/// O6: a build or fix that ends blocked on a red main says what fails there; a block
-/// for another reason, or the line not last, is an ordinary failure.
-#[test]
-fn a_build_that_ends_blocked_on_a_red_main_says_what_fails() {
-    let setup = Setup::new("main-red");
-    let runner = setup.runner();
-    setup.record("BLOCKED", "unused");
-    let text = "The check fails as main does.\n\nSTATUS: BLOCKED main_red: ci fails on main\n";
-    let record = serde_json::json!({
-        "status": "BLOCKED",
-        "result": { "status": "BLOCKED", "text": text },
-    });
-    fs::write(setup.bin("record.json"), record.to_string()).unwrap();
-    let job = runner
-        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
-        .unwrap();
-    wait_for_file(&setup.root.join("state/t-3-build-1-1/exit"));
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    assert_eq!(
-        runner.result(&job).unwrap().output,
-        JobOutput::MainRed {
-            what: "ci fails on main".to_string()
-        }
-    );
-    assert_eq!(main_red("STATUS: BLOCKED no tool\n"), None);
-    assert_eq!(main_red("STATUS: BLOCKED main_red: x\nmore\n"), None);
-}
-
 /// H2: a job that ended done with no block, or one that does not parse,
 /// failed only in delivering it, and its result says so. A block that parses
 /// but names a finding not sent, or one twice, or a status other than done,
@@ -4207,20 +3911,6 @@ fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
     }
 }
 
-/// parks.md section 2: each status brief carries both `STATUS: BLOCKED`
-/// forms word for word. The build brief ends through `yard job end` instead.
-#[test]
-fn the_status_briefs_carry_both_blocked_forms() {
-    let environment = "end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.";
-    let denied = "End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.";
-    for name in ["fix", "merge", "check-repair", "diagnose"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
-        let brief = fs::read_to_string(path).unwrap();
-        assert!(brief.contains(environment), "{name}");
-        assert!(brief.contains(denied), "{name}");
-    }
-}
-
 /// `docs/design/pipeline.md`, P2: the build brief ends through `yard job
 /// end` with its three outcomes and asks for no `STATUS:` line.
 #[test]
@@ -4235,87 +3925,6 @@ fn the_build_brief_ends_through_the_tool() {
         assert!(brief.contains(field), "{field}");
     }
     assert!(!brief.contains("STATUS:"));
-}
-
-/// A failed job whose last line is a `STATUS: BLOCKED denied:` form gives a
-/// `blocked` output; a plain `STATUS: BLOCKED` gives none, as before.
-#[test]
-fn a_blocked_form_gives_a_blocked_output_and_a_plain_blocked_line_none() {
-    let setup = Setup::new("blocked-form");
-    let runner = setup.runner();
-    setup.record("BLOCKED", "");
-    // The model's own last line, as it wrote it.
-    let text =
-        "Tried to push.\nSTATUS: BLOCKED denied: git push | cwd: /lane | refused by: no pushes";
-    let record = serde_json::json!({
-        "status": "BLOCKED",
-        "result": {"status": "BLOCKED", "text": text},
-    });
-    fs::write(setup.bin("record.json"), record.to_string()).unwrap();
-    let job = runner
-        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
-        .unwrap();
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    let JobOutput::Blocked(blocked) = runner.result(&job).unwrap().output else {
-        panic!("expected a blocked output");
-    };
-    assert_eq!(blocked.command.as_deref(), Some("git push"));
-
-    let setup = Setup::new("blocked-plain");
-    let runner = setup.runner();
-    setup.record("BLOCKED", "The tests need a database.");
-    let job = runner
-        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
-        .unwrap();
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    assert_eq!(runner.result(&job).unwrap().output, JobOutput::None);
-}
-
-/// An `environment` result carries the reading of the host that ran the job,
-/// taken where the result is read (a worker reads its own); a `denied` one
-/// carries none.
-#[test]
-fn an_environment_result_carries_the_reading_of_the_host_that_ran_it() {
-    for (line, reading) in [
-        ("STATUS: BLOCKED environment: cargo killed: signal 9", true),
-        (
-            "STATUS: BLOCKED denied: git push | cwd: /lane | refused by: no",
-            false,
-        ),
-    ] {
-        let setup = Setup::new("blocked-reading");
-        let runner = setup.runner();
-        setup.record("BLOCKED", "");
-        let record = serde_json::json!({
-            "status": "BLOCKED",
-            "result": {"status": "BLOCKED", "text": format!("Stopped.\n{line}")},
-        });
-        fs::write(setup.bin("record.json"), record.to_string()).unwrap();
-        let job = runner
-            .start("t-3-build-1-1", &setup.spec(JobKind::Build))
-            .unwrap();
-        assert_eq!(
-            runner.wait_for(&job, MINUTE).unwrap(),
-            Some(JobState::Failed)
-        );
-        let JobOutput::Blocked(blocked) = runner.result(&job).unwrap().output else {
-            panic!("expected a blocked output");
-        };
-        match reading {
-            true => {
-                let read = blocked.reading.unwrap();
-                assert!(read.starts_with("available memory"), "{read}");
-                assert!(read.contains("free disk"), "{read}");
-            }
-            false => assert_eq!(blocked.reading, None),
-        }
-    }
 }
 
 /// A verify that leaves a finding open carries the reading of the host that

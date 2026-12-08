@@ -39,6 +39,16 @@ pub enum Event {
     /// Surveyor settled the question pass's questions.
     #[serde(rename = "questions.answered")]
     QuestionsAnswered { by: String },
+    /// A role answered the question an author job ended with (a `question`
+    /// park). The node that asked runs again, or `then`, an earlier job node
+    /// of the ticket's pipeline, when the answer names one
+    /// (`docs/design/pipeline.md`, section 2).
+    #[serde(rename = "question.answered")]
+    QuestionAnswered {
+        by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then: Option<String>,
+    },
     /// The diagnosis ran; `report` is where its text is. `verdict` and its
     /// fields are absent on a record from before verdicts, which reads as
     /// a confirmed cause (`docs/design/review-rounds.md`, section 2a).
@@ -275,6 +285,11 @@ pub enum Event {
         unclaimed: Vec<FindingId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         evidence_notes: Vec<EvidenceNote>,
+        /// The fix's claim on each finding it named in its form's `claims`:
+        /// `fixed`, `not_a_defect` or `cannot`, and its line. Absent on a
+        /// record from before forms, whose claims are lines in `report`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        claims: Vec<(FindingId, String)>,
     },
     /// A fix job's `EVIDENCE` block for `finding`: what it measured or
     /// found, at most 20 lines. Appended with the job's `fix.done`, whether
@@ -662,6 +677,7 @@ mod tests {
             findings: Vec::new(),
             unclaimed: Vec::new(),
             evidence_notes: Vec::new(),
+            claims: Vec::new(),
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");

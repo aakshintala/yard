@@ -296,7 +296,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     let delegate = bin.join("delegate");
     std::fs::write(&delegate, FAKE_DELEGATE).unwrap();
     std::fs::set_permissions(&delegate, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
+    let text = "Read it.\n\nSTATUS: DONE";
     let record = serde_json::json!({
         "status": "DONE",
         "result": {"status": "DONE", "text": text,
@@ -344,7 +344,8 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         harness: Default::default(),
     });
     let ticket = world.ticket();
-
+    // This runner's jobs cannot reach `yard job end`: the question pass,
+    // job-1, reads as no questions.
     let outcome = world.run(ticket, &jobs);
 
     let build = world.store.jobs(ticket).unwrap();
