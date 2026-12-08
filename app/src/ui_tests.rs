@@ -258,7 +258,10 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .find(|e| e.key.as_deref() == Some("rail"))
         .map(|rail| {
             let [rx, ry, rw, rh] = rail.rect;
-            let at = all.iter().position(|e| e.key.as_deref() == Some("rail")).unwrap();
+            let at = all
+                .iter()
+                .position(|e| e.key.as_deref() == Some("rail"))
+                .unwrap();
             (at, [rx, ry, rx + rw, ry + rh])
         });
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
