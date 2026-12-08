@@ -54,7 +54,8 @@
           "at": 1796209810000
         }
       ],
-      "picked_up_by_all": true
+      "picked_up_by_all": true,
+      "files": []
     },
     {
       "id": 11,
@@ -72,7 +73,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 12,
@@ -90,7 +92,19 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": [
+        {
+          "id": 1,
+          "name": "queue-depth.png",
+          "kind": "png",
+          "size": 48213,
+          "width": 1200,
+          "height": 640,
+          "removed": false,
+          "missing": false
+        }
+      ]
     },
     {
       "id": 13,
@@ -106,7 +120,7 @@
         "switchyard"
       ],
       "cc": [],
-      "reply_to": null,
+      "reply_to": 12,
       "question": null,
       "answered": null,
       "to": null,
@@ -120,7 +134,19 @@
           "at": 1796210500000
         }
       ],
-      "picked_up_by_all": true
+      "picked_up_by_all": true,
+      "files": [
+        {
+          "id": 2,
+          "name": "timeline.html",
+          "kind": "html",
+          "size": 6120,
+          "width": null,
+          "height": null,
+          "removed": false,
+          "missing": false
+        }
+      ]
     },
     {
       "id": 14,
@@ -142,7 +168,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 15,
@@ -160,7 +187,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 16,
@@ -178,7 +206,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 17,
@@ -196,7 +225,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 18,
@@ -243,7 +273,8 @@
       "answered": null,
       "to": "owner",
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": {

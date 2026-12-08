@@ -14,6 +14,8 @@
      from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
    - at 390px text selected in a post shows Quote below the selection, and at 1280px above it; a selection over two posts
      shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too;
+   - at 2400px and 1280px a thread's header, posts, day lines, event lines, owed question and box share one column, at
+     most 1,000px and centred; an event line starts at the posts' text;
    - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
      typing @ opens the roles above the box, inside the page, and a press on one writes @<name>;
@@ -221,6 +223,42 @@ wait("the box and the roles", () => D().querySelector("#thread .composer textare
     out.after = { text: ta.value, panel: !!form.querySelector(".picker") };
     done();
   });
+});
+</script>`;
+
+/* The thread's column at one width (Amendment 2026-12-07 (18)): the edges of the header's title and controls, a post, a
+   day line, an event line, the owed question's card and the box, against the pane's. */
+const columnHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#needs/topic/10"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const edges = e => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right }; };
+wait("the thread", () => D().querySelector("#posts .question.owed") && D().querySelector("#posts > .event") && D().querySelector("#thread .composer .row"), () => {
+  const d = D(), q = s => d.querySelector(s), post = q("#posts > .post:not(:has(.question))");
+  // A 15px classic scrollbar, as on Linux, whatever the platform draws; the pane is re-measured as the page does on a resize.
+  const st = d.createElement("style"); st.textContent = "::-webkit-scrollbar { width: 15px; height: 15px }"; d.head.appendChild(st);
+  f.contentWindow.dispatchEvent(new Event("resize"));
+  out.pane = edges(q("#thread"));
+  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one .tools")).right };
+  out.post = edges(post);
+  out.text = edges(post.querySelector(".who"));
+  out.day = edges(q("#posts > .day"));
+  out.event = edges(q("#posts > .event"));
+  out.eventAlign = getComputedStyle(q("#posts > .event")).textAlign;
+  out.question = edges(q("#posts .question.owed"));
+  out.box = edges(q("#thread .composer .row"));
+  // The posts grow past the screen with no resize and no call to fitBox, as when a post's detail is opened: the column holds.
+  f.style.height = "4000px"; f.contentWindow.dispatchEvent(new Event("resize"));
+  out.noScroll = q("#posts").scrollHeight <= q("#posts").clientHeight;
+  const spacer = d.createElement("div"); spacer.style.height = "6000px"; q("#posts").appendChild(spacer);
+  out.scrolls = q("#posts").scrollHeight > q("#posts").clientHeight;
+  out.grown = { post: edges(post), day: edges(q("#posts > .day")), event: edges(q("#posts > .event")), question: edges(q("#posts .question.owed")), header: out.header, box: edges(q("#thread .composer .row")) };
+  done();
 });
 </script>`;
 
@@ -500,6 +538,7 @@ function olderPage(d) {
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
+    if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/fold.html") return res.writeHead(200, { "content-type": "text/html" }).end(foldHarness(Number(url.searchParams.get("w"))));
@@ -642,6 +681,27 @@ function olderPage(d) {
         }
       }
     }
+    // The thread's column (Amendment 2026-12-07 (18)): at 2,400px every part spans the same 1,000px, centred in the pane;
+    // at 1,280px the pane less 28px at each side. An event line starts at the posts' text; the owed question spans the column.
+    for (const w of [2400, 1280]) {
+      const o = await dump(`${base}/column.html?w=${w}`, "--virtual-time-budget=20000");
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m, `${w}px: the column harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      const pane = v.pane.right - v.pane.left, width = Math.min(1000, pane - 56), left = v.pane.left + (pane - width) / 2;
+      if (w === 2400) assert.ok(pane > 1100, at + "the pane is wider than the column" + show);
+      else assert.ok(pane < 1056, at + "the pane is narrower than the column and its padding" + show);
+      for (const k of ["header", "post", "day", "question", "box"]) {
+        assert.ok(Math.abs(v[k].left - left) <= 1 && Math.abs(v[k].right - (left + width)) <= 1, at + k + ` spans the column, ${left} to ${left + width}` + show);
+      }
+      assert.ok(Math.abs(v.event.left - v.text.left) <= 1 && v.event.right <= left + width + 1, at + "an event line starts at the posts' text" + show);
+      assert.equal(v.eventAlign, "left", at + "an event line is left-aligned" + show);
+      assert.ok(v.noScroll && v.scrolls, at + "the posts had no scrollbar, then overflow" + show);
+      for (const k of ["header", "post", "day", "question", "box"]) {
+        assert.ok(Math.abs(v.grown[k].left - left) <= 1 && Math.abs(v.grown[k].right - (left + width)) <= 1, at + k + ` still spans the column after the posts overflow, ${left} to ${left + width}` + show);
+      }
+    }
     // "All threads" pages at both widths (t-379).
     for (const w of [390, 1280]) {
       pad45 = true;
@@ -760,6 +820,7 @@ function olderPage(d) {
       }
     }
     console.log("ok   headless Chrome: at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, the posts staying put; a post that arrives while it has focus leaves its text, cursor and selection as they were");
+    console.log("ok   headless Chrome: at 2400px a thread's header, posts, day lines, owed question and box share one centred 1,000px column, and at 1280px the pane less 28px a side; an event line starts at the posts' text");
     console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold the text and Send with no role control or chip, and @ opens the roles above the box");
     console.log("ok   headless Chrome: at 390px and 1280px the header is one row with a 120-byte title cut to one line, the title goes to the first block, and a focused post opens Reply and Copy text by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");

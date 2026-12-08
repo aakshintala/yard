@@ -17,11 +17,13 @@ libc = "0.2"
 regex = "1"
 harness = { path = "harness" }
 ring = "0.17"
-rusqlite = { version = "0.43", features = ["bundled"] }
+# `hooks`: the authorizer and progress handler `yard query` runs under.
+rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+url = "2"
 ureq = { version = "3", features = ["json"] }
 webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"] }
 yaml-rust2 = "0.11"

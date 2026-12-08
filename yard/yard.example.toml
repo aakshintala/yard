@@ -345,6 +345,16 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# Files on a post: the largest file and the most files/ holds, in bytes,
+# and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
+# json, text; default all).
+# file_max_bytes = 10000000
+# files_max_total_bytes = 5000000000
+# file_kinds = ["png", "jpeg", "webp", "gif", "pdf", "html", "svg", "markdown", "csv", "json", "text"]
+# The hosts a file in the viewer may load scripts, styles and fonts from,
+# over https: bare host names, matched exactly. Anything else stops yardd
+# at start. An empty list lets a page load nothing.
+# file_script_hosts = ["cdnjs.cloudflare.com"]
 # The time zone, an IANA name, that the times on a card to the owner are
 # written in. yardd refuses to start on a name the system's zone database
 # lacks. Absent, the zone of the host yardd runs on.
@@ -442,6 +452,17 @@ wait_days = 90
 # backoff_minutes = 30
 # [quota.providers.p1]
 # limit_patterns = ["rate_limit_error"]
+
+# The session log (docs/design/harness.md, section 3): what each run on a
+# builtin harness was told, wrote and ran, with secrets removed on the host
+# that ran it. remove adds patterns to the built-in shapes; one that does not
+# compile fails the load. A run's events go after keep_days, its row stays;
+# a run of a ticket still open, or closed under 30 days ago, is kept.
+# [session_log]
+# keep_days = 90
+# remove = ["corp-[0-9a-f]{32}"]
+# tool_input_max_bytes = 2000
+# tool_result_max_lines = 20
 
 # When a park nobody acts on reaches the owner (docs/design/parks.md,
 # section 4). While the park's taker has no running activation and no

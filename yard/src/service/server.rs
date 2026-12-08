@@ -1565,6 +1565,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
+        // A post's files go up in chunks first and travel as ids.
+        Command::Post { files, .. } if !files.is_empty() => Some("file"),
+        Command::File {
+            command: crate::cli::FileCommand::Get { .. },
+        } => Some("out"),
+        Command::File { .. } => None,
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => text_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
@@ -1621,6 +1627,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Miss { .. }
         | Command::Session { .. }
         | Command::Journal { .. }
+        | Command::Search { .. }
+        | Command::Query { .. }
         | Command::Activation { .. }
         | Command::Improve { .. }
         | Command::Job { .. }
@@ -1783,6 +1791,15 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Role {
             command:
                 crate::cli::RoleCommand::Mark { by, .. } | crate::cli::RoleCommand::Picture { by, .. },
+        }
+        | Command::File {
+            command:
+                crate::cli::FileCommand::Get { by, .. }
+                | crate::cli::FileCommand::Rm { by, .. }
+                | crate::cli::FileCommand::Begin { by, .. }
+                | crate::cli::FileCommand::Chunk { by, .. }
+                | crate::cli::FileCommand::End { by, .. }
+                | crate::cli::FileCommand::Read { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -1910,7 +1927,7 @@ pub fn park_bundle(
     let park = store.park_commit(ticket, &by, admin)?;
     let refused = |why: String| CliError::Service(format!("{ticket}'s commit not bundled: {why}"));
     let bundled = lanes
-        .park_bundle(ticket, park.outgoing)?
+        .park_bundle(ticket, park.outgoing.clone())?
         .ok_or_else(|| refused("it has no worktree on its host".to_string()))?;
     if let Some(held) = park.held.as_ref().filter(|held| **held != bundled.commit) {
         return Err(refused(format!(

@@ -6879,6 +6879,7 @@ fn a_harness_left_out_of_the_skills_table_is_recorded_unpinned() {
         effort: None,
         idle_secs: 1,
         tool_idle_secs: 1,
+        session_log: Default::default(),
     });
     fs::write(
         job.join("order.json"),
@@ -7851,6 +7852,209 @@ fn refuse_harness_reaches_the_runner() {
     config.refuse_harness = vec!["claude".to_string()];
     assert_eq!(config.live().harness.refuse, ["claude"]);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Stand in for yardd's side of the session log: store each `log.append`
+/// in `store` and answer `log.next`, until `done` holds.
+fn serve_logs(yardd: &mut FakeYardd, store: &Store, mut done: impl FnMut(&Store) -> bool) {
+    while !done(store) {
+        if let Message::LogAppend { job, from, events } = yardd.recv("a log.append") {
+            let next = match events.is_empty() {
+                true => store.log_next(&job).unwrap(),
+                false => store.log_append(&job, from, &events).unwrap(),
+            };
+            yardd.send(&Message::LogNext { job, next });
+        }
+    }
+}
+
+/// A session log line as the supervisor writes it.
+fn said(n: u64) -> String {
+    format!(
+        "{}\n",
+        serde_json::json!({"kind": "said", "at": n, "text": format!("event {n}")})
+    )
+}
+
+/// The worker sends a job's session log to yardd with the numbering rule: a
+/// restart of the worker, and one of yardd, mid-run lose and repeat no event,
+/// and a line still being written waits until it is whole.
+#[test]
+fn a_restart_of_the_worker_or_of_yardd_loses_and_repeats_no_event() {
+    let dir = temp_dir("session-log");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let start = |config: WorkerConfig| {
+        let mut worker = Worker::new(config).unwrap();
+        worker.log_every = Duration::from_millis(20);
+        let worker = Arc::new(worker);
+        let serving = worker.clone();
+        let thread = std::thread::spawn(move || {
+            let _ = serving.connect_once();
+        });
+        (worker, thread)
+    };
+    let db = dir.join("yard.db");
+    let mut store = Store::open(&db, Arc::new(SystemClock)).unwrap();
+    let (worker, thread) = start(worker_config(&dir, &addr, RIGHT));
+    let mut yardd = FakeYardd::accept(&listener);
+
+    // A running build job, made after the runner started so it watches
+    // nothing: a lock and no exit.
+    let key = "t-1-build-1000-1";
+    let job = worker.config.state.join(key);
+    fs::create_dir_all(&job).unwrap();
+    fs::write(job.join("kind"), "build").unwrap();
+    fs::write(job.join("lock"), "x").unwrap();
+    let events = job.join("events.jsonl");
+    let append = |text: &str| {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&events)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    };
+    append(&(said(0) + &said(1) + &said(2)));
+    // Half of the fourth line: not sent until it is whole.
+    let fourth = said(3);
+    let (head, tail) = fourth.split_at(10);
+    append(head);
+    serve_logs(&mut yardd, &store, |store| {
+        store.log_next(key).unwrap() == 3
+    });
+
+    // The worker dies and comes back; its job wrote on meanwhile.
+    yardd.drop_connection();
+    thread.join().unwrap();
+    drop(worker);
+    append(&(tail.to_string() + &said(4)));
+    let (worker, thread) = start(worker_config(&dir, &addr, RIGHT));
+    let mut yardd = FakeYardd::accept(&listener);
+    serve_logs(&mut yardd, &store, |store| {
+        store.log_next(key).unwrap() == 5
+    });
+
+    // yardd dies and comes back, reading its store again; the job ends.
+    yardd.drop_connection();
+    thread.join().unwrap();
+    drop(store);
+    store = Store::open(&db, Arc::new(SystemClock)).unwrap();
+    append(&(said(5) + &said(6)));
+    append(&format!(
+        "{}\n",
+        serde_json::json!({"kind": "end", "at": 7, "status": "DONE"})
+    ));
+    fs::write(job.join("exit"), "0").unwrap();
+    let serving = worker.clone();
+    let _again = std::thread::spawn(move || {
+        let _ = serving.connect_once();
+    });
+    let mut yardd = FakeYardd::accept(&listener);
+    serve_logs(&mut yardd, &store, |store| {
+        store.log_next(key).unwrap() == 8
+    });
+
+    let run = store.session_run(key).unwrap().unwrap();
+    let stored = store.session_events(run.id).unwrap();
+    let numbers: Vec<i64> = stored.iter().map(|e| e.n).collect();
+    assert_eq!(numbers, (0..8).collect::<Vec<_>>());
+    for event in &stored[..7] {
+        assert_eq!(event.text, format!("event {}", event.n));
+    }
+    assert_eq!(stored[7].kind, "end");
+    assert_eq!(run.ended_at.map(|at| at.0), Some(7));
+    // Ended and whole: the worker sends nothing more for it.
+    wait_until("the worker to finish the job's log", || {
+        worker
+            .lock_logs()
+            .get(key)
+            .is_some_and(|cursor| cursor.done)
+    });
+    yardd.drop_connection();
+}
+
+/// yardd stores a `log.append` for a job that ran on the worker's host and
+/// answers `log.next`; a batch for another host's job is not stored, and an
+/// empty batch asks for the number alone.
+#[test]
+fn yardd_stores_a_hosts_own_session_log_and_no_other() {
+    let dir = temp_dir("log-append");
+    let (config, addr) = listen(&dir, Arc::new(Shared::new(1)));
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "t".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            tier: Tier::Normal,
+            blocked_by: Vec::new(),
+        })
+        .unwrap();
+    let ours = store
+        .new_job(
+            store.start_run(ticket.id, "lane-host").unwrap(),
+            ticket.id,
+            JobKind::Build,
+        )
+        .unwrap();
+    let theirs = store
+        .new_job(
+            store.start_run(ticket.id, "other-host").unwrap(),
+            ticket.id,
+            JobKind::Fix,
+        )
+        .unwrap();
+    let (mut stream, registered) = register(&dir, &addr);
+    assert!(
+        matches!(registered, Message::Registered { .. }),
+        "{registered:?}"
+    );
+    stream.set_read_timeout(Some(YARDD_BOUND)).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut next_for =
+        |stream: &mut TcpStream, job: &str, from: u64, events: Vec<serde_json::Value>| {
+            let append = Message::LogAppend {
+                job: job.to_string(),
+                from,
+                events,
+            };
+            stream.write_all(append.line().as_bytes()).unwrap();
+            loop {
+                match read(&mut reader).unwrap().unwrap() {
+                    Message::LogNext { job: got, next } => break (got, next),
+                    _ => continue,
+                }
+            }
+        };
+    let event = |n: u64| serde_json::from_str::<serde_json::Value>(&said(n)).unwrap();
+    // The other host's batch gets no answer: the next answer is this one's.
+    let refused = Message::LogAppend {
+        job: theirs.key.clone(),
+        from: 0,
+        events: vec![event(0)],
+    };
+    stream.write_all(refused.line().as_bytes()).unwrap();
+    assert_eq!(
+        next_for(&mut stream, &ours.key, 0, Vec::new()),
+        (ours.key.clone(), 0)
+    );
+    assert_eq!(
+        next_for(&mut stream, &ours.key, 0, vec![event(0), event(1)]),
+        (ours.key.clone(), 2)
+    );
+    assert_eq!(
+        next_for(&mut stream, &ours.key, 0, vec![event(0)]),
+        (ours.key.clone(), 2)
+    );
+    assert_eq!(store.log_next(&ours.key).unwrap(), 2);
+    assert_eq!(store.session_run(&theirs.key).unwrap(), None);
+    let run = store.session_run(&ours.key).unwrap().unwrap();
+    assert_eq!(run.side.as_deref(), Some("author"));
+    assert_eq!(run.ticket, Some(ticket.id));
 }
 
 /// A stand-in supervisor on `socket`: it reads each connection's line, in the

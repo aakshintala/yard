@@ -154,7 +154,18 @@ fn a_message_during_a_tool_call_is_read_after_its_result() {
         1,
         "tool\nmark in-tool\ntake\nanswered\nreplay\nresult 'ok\\n\\nSTATUS: DONE'\ncat >/dev/null\n",
     );
-    let (handle, run) = start(&dir);
+    let handle = Handle::default();
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let run = {
+        let (s, h, told) = (spec(&dir), handle.clone(), std::sync::Arc::clone(&told));
+        std::thread::spawn(move || {
+            harness::run(&s, &h, &mut |e| {
+                if let harness::Event::Told(text) = e {
+                    told.lock().unwrap().push(text.clone());
+                }
+            })
+        })
+    };
     wait_for(&dir, "in-tool");
     let sent = send(
         &handle,
@@ -163,6 +174,13 @@ fn a_message_during_a_tool_call_is_read_after_its_result() {
     .join();
     let done = run.join().unwrap();
     assert_eq!(sent.unwrap(), Sent::Sent);
+    // The prompt, then the message given in the middle of the run: each once.
+    let told = told.lock().unwrap().clone();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(
+        told[1],
+        "[yard] decision d-1 by surveyor, while you work: stop"
+    );
     assert_eq!(
         trace(&dir),
         [

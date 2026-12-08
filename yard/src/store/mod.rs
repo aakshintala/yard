@@ -15,6 +15,7 @@ mod decisions;
 mod descriptions;
 mod events;
 mod experiment;
+mod files;
 mod filings;
 mod flakes;
 mod github_calls;
@@ -45,7 +46,10 @@ mod reviews;
 mod roles;
 mod rounds;
 mod runs;
+mod search;
 mod service;
+mod session_log;
+pub use session_log::{SessionEvent, SessionRun};
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
@@ -90,6 +94,11 @@ pub use decisions::{
 pub use events::EventRow;
 pub use experiment::{
     CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
+};
+pub use files::{
+    BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,
+    FILES_PER_POST, FileKind, FileLimits, FilePart, FileRow, Purge, PurgeHash, UPLOAD_WAIT_MS,
+    clean_name, files_report, kind_of, sync_files,
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
@@ -140,6 +149,10 @@ pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use search::{
+    IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
+    SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
+};
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
@@ -152,7 +165,7 @@ pub use tickets::{
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
 pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting};
-pub use workflow_edits::{BranchHeads, PUSH_HELD, ParkCommit};
+pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -268,6 +281,12 @@ pub enum StoreError {
     /// A picture was refused: `code` is `type`, `size` or `dimensions`.
     #[error("{reason}")]
     Picture { code: &'static str, reason: String },
+    /// A file was refused: `code` is `kind`, `size`, `files` or `missing`.
+    #[error("{reason}")]
+    File { code: &'static str, reason: String },
+    /// `files/` beside the database could not be read or written.
+    #[error("files: {0}")]
+    Files(String),
     #[error(
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]
@@ -351,6 +370,10 @@ pub enum StoreError {
     /// A journal rule refused the call (roles.md, section 10).
     #[error("{0}")]
     Journal(String),
+    /// `yard search` or `yard query` refused or stopped the call
+    /// (roles.md, section 10, Looking things up).
+    #[error("{0}")]
+    Lookup(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
