@@ -347,6 +347,11 @@ fn start(
     store
         .set_activation_handle(row.id, &handle.0)
         .map_err(|error| error.to_string())?;
+    // The job is launched: this is a restart of what a failed-activation
+    // alert was about.
+    store
+        .activation_restarted(row.id)
+        .map_err(|error| error.to_string())?;
     // Every prompt stores the point it read the store at, the fixed part
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
@@ -2669,6 +2674,40 @@ mod tests {
             assert_eq!(h.tick().len(), 1);
             let alert = raise(&h, AlertKind::Host, "host third", None);
             assert_eq!(alert.addressee, ROLE);
+        }
+
+        #[test]
+        fn a_start_that_launched_nothing_leaves_the_failed_alert_and_the_block_in_place() {
+            let h = harness("[alerts]\nhost = \"flywheel\"\n");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let root = h.post("surveyor", ROLE, PostKind::Note, None);
+            h.tick();
+            h.tick();
+            assert!(h.tick().is_empty());
+            let [failed] = to(&h, "switchyard").try_into().unwrap();
+            h.store
+                .close_topic(failed.id, "switchyard", Some("Fixed the charter"))
+                .unwrap();
+            // The activation starts again, but its job never launches.
+            h.post("owner", "", PostKind::Reply, Some(root));
+            h.jobs.fail_next_start(false);
+            assert!(h.tick().is_empty());
+            let card = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(card.addressee, "owner", "{}", card.body);
+            // A start that launches is the restart.
+            h.jobs.hold(true);
+            assert_eq!(h.tick().len(), 1);
+            let alert = raise(&h, AlertKind::Host, "host other", None);
+            assert_eq!(alert.addressee, ROLE);
+        }
+
+        #[test]
+        fn an_alert_to_a_role_that_wakes_on_alerts_starts_one_activation() {
+            let h = harness("wake_on = [\"post:alert\"]\n[alerts]\nhost = \"flywheel\"\n");
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(alert.addressee, ROLE);
+            let [row] = h.rows().try_into().unwrap();
+            assert_eq!(row.subject, format!("post:{}", alert.id));
         }
 
         #[test]

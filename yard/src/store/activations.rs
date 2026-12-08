@@ -438,7 +438,6 @@ impl Store {
         {
             return Ok(());
         }
-        self.wake_on_post(post)?;
         let subject = |kind| Subject::of(kind, Some(post.id));
         // A role with no daily budget is started only by the owner's post.
         let startable = |role: &str| {
@@ -447,15 +446,19 @@ impl Store {
                     || !self.routing.unbudgeted.iter().any(|name| name == role))
         };
         let addressed = startable(&post.addressee) && post.sender != post.addressee;
+        // A post addressed to a role that starts it as a `post` subject is
+        // one activation of it: its `wake_on` match adds none.
+        let owner_note = post.kind == PostKind::Note && post.sender == OWNER;
+        let starts_addressee = post.topic.is_none()
+            && addressed
+            && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision));
+        self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
         // The role an owner's note started as a `post` subject: its topic
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
         if post.topic.is_none() {
-            let owner_note = post.kind == PostKind::Note && post.sender == OWNER;
-            if addressed
-                && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision))
-            {
+            if starts_addressee {
                 self.queue_activation(
                     &post.addressee,
                     subject(SubjectKind::Post),
@@ -533,9 +536,9 @@ impl Store {
         Ok(())
     }
 
-    fn wake_on_post(&self, post: &Post) -> Result<(), StoreError> {
+    fn wake_on_post(&self, post: &Post, started: Option<&str>) -> Result<(), StoreError> {
         for (role, activating) in &self.routing.activating {
-            if post.sender == *role {
+            if post.sender == *role || started == Some(role.as_str()) {
                 continue;
             }
             let woken = activating.wake_on.iter().any(|written| {
@@ -1029,17 +1032,26 @@ impl Store {
             )?;
         }
         let row = self.activation(id)?;
-        // A start on the subject a failed-activation alert is about ends it.
-        let back = format!("{} started again on this", super::cards::cap(&row.role));
-        let key = failed_key(&row.role, row.subject()?);
-        self.end_alerts(&key, &back)?;
-        // The activation is restarted: an alert its role closed no longer blocks it.
-        self.conn.execute(
-            "UPDATE role_alerts SET closed_by = NULL WHERE key = ?1",
-            [key],
-        )?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// The job of running activation `id` launched: a start on the subject
+    /// a failed-activation alert is about ends it, and an alert its role
+    /// closed no longer blocks the role. Not before the launch: a start
+    /// that fails before it is no restart (D-341-4).
+    pub fn activation_restarted(&self, id: i64) -> Result<(), StoreError> {
+        self.joined(|| {
+            let row = self.activation(id)?;
+            let back = format!("{} started again on this", super::cards::cap(&row.role));
+            let key = failed_key(&row.role, row.subject()?);
+            self.end_alerts(&key, &back)?;
+            self.conn.execute(
+                "UPDATE role_alerts SET closed_by = NULL WHERE key = ?1",
+                [key],
+            )?;
+            Ok(())
+        })
     }
 
     /// The ended activation of `row`'s session that `row` follows (section
