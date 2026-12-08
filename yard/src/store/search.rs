@@ -264,6 +264,18 @@ impl Store {
     /// held to `filter`. A role's caller finds only its own journal lines.
     pub fn search(&self, words: &str, filter: &SearchFilter) -> Result<Vec<SearchHit>, StoreError> {
         let reader = self.lookup_reader("search")?;
+        let result = self.search_as(reader, words, filter);
+        // A search that fails is counted too, as one that found nothing.
+        self.record_lookup("search", result.as_ref().map_or(0, Vec::len))?;
+        result
+    }
+
+    fn search_as(
+        &self,
+        reader: Option<String>,
+        words: &str,
+        filter: &SearchFilter,
+    ) -> Result<Vec<SearchHit>, StoreError> {
         if let Some(kind) = &filter.kind
             && !SEARCH_KINDS.contains(&kind.as_str())
         {
@@ -311,7 +323,6 @@ impl Store {
                 },
             )?
             .collect::<Result<_, _>>()?;
-        self.record_lookup("search", hits.len())?;
         Ok(hits)
     }
 
@@ -348,19 +359,17 @@ impl Store {
     /// unlisted or identity table, and a role's read of `journal` other
     /// than through `journal_own` are refused with the reason.
     pub fn query(&self, sql: &str) -> Result<QueryRows, StoreError> {
-        let started = Instant::now();
-        self.query_until(sql, QUERY_TIME, move || started.elapsed() > QUERY_TIME)
+        self.query_within(sql, QUERY_TIME)
     }
 
-    /// `query` with its deadline injected: `expired` is asked every 1,000
-    /// steps of the statement and stops it once it says true. `time` is
-    /// only what the refusal names.
-    fn query_until(
-        &self,
-        sql: &str,
-        time: Duration,
-        expired: impl FnMut() -> bool + Send + 'static,
-    ) -> Result<QueryRows, StoreError> {
+    /// `query` with its time given. The statement runs on a thread of its
+    /// own and the caller waits at most `time` by the clock: a built-in
+    /// function (`trim`, `printf`) spends its time inside one VM step, where
+    /// no progress handler or interrupt reaches, so the wait, not the
+    /// statement, enforces the deadline. A statement past it is abandoned
+    /// and its result is never read. A lookup that fails is
+    /// counted, as one that returned no rows.
+    fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
         let reader = self.lookup_reader("query")?;
         let path = self
             .conn
@@ -368,8 +377,63 @@ impl Store {
             .filter(|path| !path.is_empty())
             .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))?
             .to_string();
+        let (send, receive) = std::sync::mpsc::channel();
+        let (own_reader, own_sql) = (reader.clone(), sql.to_string());
+        std::thread::spawn(move || {
+            let _ = send.send(run_query(&path, own_reader, &own_sql, time));
+        });
+        let result = match receive.recv_timeout(time) {
+            Ok(result) => result,
+            Err(_) => Err(StoreError::Lookup(stopped(time))),
+        };
+        let counted = result.as_ref().map_or(0, |rows| rows.rows.len());
+        self.record_lookup("query", counted)?;
+        result
+    }
+}
+
+fn stopped(time: Duration) -> String {
+    format!("stopped: the query ran past {} seconds", time.as_secs_f64())
+}
+
+/// Whether `sql`'s first word is SELECT or WITH: `VALUES (1)` is a
+/// read-only statement the authorizer sees as a select, and is not one.
+fn starts_a_select(sql: &str) -> bool {
+    let mut rest = sql.trim_start();
+    loop {
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after
+                .split_once('\n')
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after
+                .split_once("*/")
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
+        } else {
+            break;
+        }
+    }
+    let word: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    word.eq_ignore_ascii_case("select") || word.eq_ignore_ascii_case("with")
+}
+
+/// Run `sql` on a read-only connection of its own under the authorizer.
+fn run_query(
+    path: &str,
+    reader: Option<String>,
+    sql: &str,
+    time: Duration,
+) -> Result<QueryRows, StoreError> {
+    {
+        let started = Instant::now();
+        let expired = move || started.elapsed() > time;
         let mut conn = Connection::open_with_flags(
-            &path,
+            path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(time)?;
@@ -422,16 +486,13 @@ impl Store {
                 (None, rusqlite::Error::SqliteFailure(failure, _))
                     if failure.code == rusqlite::ErrorCode::OperationInterrupted =>
                 {
-                    StoreError::Lookup(format!(
-                        "stopped: the query ran past {} seconds",
-                        time.as_secs_f64()
-                    ))
+                    StoreError::Lookup(stopped(time))
                 }
                 (None, _) => StoreError::Lookup(format!("the query failed: {error}")),
             }
         };
         let mut statement = conn.prepare(sql).map_err(refusal)?;
-        if statement.is_explain() != 0 || !statement.readonly() {
+        if statement.is_explain() != 0 || !statement.readonly() || !starts_a_select(sql) {
             return Err(StoreError::Lookup(
                 "refused: yard query runs one SELECT and nothing else".to_string(),
             ));
@@ -453,7 +514,6 @@ impl Store {
         }
         drop(rows);
         drop(statement);
-        self.record_lookup("query", out.len())?;
         Ok(QueryRows {
             columns,
             rows: out,
@@ -751,24 +811,45 @@ mod tests {
     }
 
     #[test]
+    fn values_and_failed_lookups_are_refused_and_counted() {
+        let (store, _files) = on_disk("values");
+        let store = store.with_caller("flywheel");
+        assert!(refusal(&store, "VALUES (1)").contains("one SELECT"));
+        assert!(refusal(&store, "/* c */ values (1)").contains("one SELECT"));
+        assert!(store.search("   ", &SearchFilter::default()).is_err());
+        let owner = store.with_caller("owner");
+        let counted: Vec<(String, i64)> = owner
+            .conn
+            .prepare("SELECT kind, rows FROM lookups ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            counted,
+            vec![
+                ("query".to_string(), 0),
+                ("query".to_string(), 0),
+                ("search".to_string(), 0)
+            ]
+        );
+    }
+
+    #[test]
     fn a_query_past_five_seconds_is_stopped() {
         let (store, _files) = on_disk("slow");
         let store = store.with_caller("flywheel");
-        // The deadline is a count of the statement's steps, not the clock:
-        // it passes on the 50th check however fast or slow the run is.
-        let mut checks = 0;
-        let why = match store.query_until(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
-             SELECT count(*) FROM n",
-            QUERY_TIME,
-            move || {
-                checks += 1;
-                checks > 50
-            },
+        // Time spent inside one built-in call, where no progress check
+        // runs: the production clock must still stop it at five seconds.
+        let started = Instant::now();
+        let why = match store.query(
+            "SELECT length(trim(printf('%.*c', 500000, 'a'), printf('%.*c', 39999, 'b') || 'a'))",
         ) {
             Err(StoreError::Lookup(why)) => why,
             other => panic!("expected a stop, got {other:?}"),
         };
+        assert!(started.elapsed() < Duration::from_secs(8));
         assert!(why.contains("ran past 5 seconds"), "{why}");
     }
 
