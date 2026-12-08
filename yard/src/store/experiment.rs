@@ -158,6 +158,16 @@ pub struct QualityDay {
     pub corrected: Vec<String>,
     /// Of `replaced`, those the owner replaced.
     pub overridden: Vec<String>,
+    /// Objections to the role's decision posts of that day, each as
+    /// `P-<objection> on P-<decision>` (section 2b).
+    pub objections: Vec<String>,
+    /// Ratifications of the role's major decisions of that day that carry
+    /// conditions below their first line, as `P-<ratification> on
+    /// P-<decision>`.
+    pub conditioned: Vec<String>,
+    /// The role's major decisions of that day that were objected to and
+    /// then replaced.
+    pub replaced_after_objection: Vec<String>,
 }
 
 /// A day's replaced decision posts: by another role or the owner, by the
@@ -603,6 +613,8 @@ impl Store {
                 let counts: Vec<i64> = rounds.iter().map(|ruling| ruling.rounds).collect();
                 let (replaced, corrected, overridden) =
                     self.replaced_decisions(role, known, day)?;
+                let (objections, conditioned, replaced_after_objection) =
+                    self.verdicts_on(role, day)?;
                 out.push(QualityDay {
                     role: role.to_string(),
                     day: day.clone(),
@@ -612,6 +624,9 @@ impl Store {
                     replaced,
                     corrected,
                     overridden,
+                    objections,
+                    conditioned,
+                    replaced_after_objection,
                 });
             }
         }
@@ -730,6 +745,47 @@ impl Store {
     /// itself, and those the owner replaced. A replacement by anyone else
     /// (admin, `yardd`) counts in none. `decisions` rows have no replace
     /// path, so only posts are counted (D-198-4).
+    /// The verdicts on `role`'s decision posts of `day` (section 2b): the
+    /// objections, the ratifications with conditions, and the major
+    /// decisions replaced after an objection.
+    fn verdicts_on(&self, role: &str, day: &str) -> Result<Replaced, StoreError> {
+        let pairs = |verdict: &str, conditioned: bool| -> Result<Vec<String>, StoreError> {
+            let mut statement = self.conn.prepare(
+                "SELECT v.id, p.id FROM posts p JOIN posts v ON v.topic = p.id
+                 WHERE p.kind = 'decision' AND p.sender = ?1
+                   AND date(p.at / 1000, 'unixepoch') = ?2 AND v.verdict = ?3
+                   AND (?4 = 0 OR (instr(v.body, char(10)) > 0
+                        AND trim(substr(v.body, instr(v.body, char(10)) + 1),
+                                 ' ' || char(9) || char(10) || char(13)) <> ''))
+                 ORDER BY p.id, v.id",
+            )?;
+            let rows = statement.query_map(params![role, day, verdict, conditioned], |row| {
+                Ok(format!(
+                    "P-{} on P-{}",
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?
+                ))
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+        let objections = pairs("objection", false)?;
+        let conditioned = pairs("ratified", true)?;
+        let mut statement = self.conn.prepare(
+            "SELECT 'P-' || p.id FROM posts p
+             WHERE p.kind = 'decision' AND p.sender = ?1 AND p.major = 1
+               AND date(p.at / 1000, 'unixepoch') = ?2
+               AND EXISTS (SELECT 1 FROM posts o WHERE o.topic = p.id AND o.verdict = 'objection')
+               AND EXISTS (SELECT 1 FROM posts n WHERE n.replaces = p.id
+                             AND n.id > (SELECT MIN(o.id) FROM posts o
+                                         WHERE o.topic = p.id AND o.verdict = 'objection'))
+             ORDER BY p.id",
+        )?;
+        let replaced = statement
+            .query_map(params![role, day], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok((objections, conditioned, replaced))
+    }
+
     fn replaced_decisions(
         &self,
         role: &str,
@@ -1158,5 +1214,75 @@ mod tests {
         let counted: Vec<&str> = rows[0].rounds.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(counted, [first.name().as_str()]);
         assert_eq!(rows[0].rounds_open, [second.name()]);
+    }
+
+    /// roles.md section 2b (R19): per role and day, the objections to its
+    /// decisions, the ratifications of them that carry conditions, and its
+    /// major decisions replaced after an objection, each with its ids.
+    #[test]
+    fn quality_counts_objections_conditioned_ratifications_and_replacements_after_one() {
+        use crate::store::NewReach;
+        use crate::store::testing::ticket;
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let decide = |major: bool, replaces: Option<i64>| {
+            let new = NewPost {
+                sender: "surveyor".to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: PostKind::Decision,
+                ticket: Some(id),
+                reply_to: None,
+                body: "Rule.".to_string(),
+            };
+            let reach = NewReach {
+                major,
+                replaces,
+                ..NewReach::default()
+            };
+            store
+                .new_post_with(&new, &[], &[], Some("Rule"), (None, None), Some(&reach))
+                .unwrap()
+                .id
+        };
+        let reply = |sender: &str, decision: i64, body: String| {
+            let new = NewPost {
+                sender: sender.to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(decision),
+                body,
+            };
+            store
+                .new_post_headed(&new, &[], &[], Some("Rule"))
+                .unwrap()
+                .id
+        };
+        let bare = decide(true, None);
+        reply("flywheel", bare, format!("RATIFIED {bare}"));
+        let conditioned = decide(true, None);
+        let with = reply(
+            "flywheel",
+            conditioned,
+            format!("RATIFIED {conditioned}\nOnly here."),
+        );
+        let objected = decide(true, None);
+        let objection = reply("switchyard", objected, format!("OBJECTION {objected}\nNo."));
+        let minor = decide(false, None);
+        let on_minor = reply("flywheel", minor, format!("OBJECTION {minor}\nWhy?"));
+        decide(true, Some(objected));
+        let rows = store
+            .quality_days(&["surveyor"], &[], &["1970-01-01".to_string()])
+            .unwrap();
+        let row = &rows[0];
+        assert_eq!(
+            row.objections,
+            [
+                format!("P-{objection} on P-{objected}"),
+                format!("P-{on_minor} on P-{minor}")
+            ]
+        );
+        assert_eq!(row.conditioned, [format!("P-{with} on P-{conditioned}")]);
+        assert_eq!(row.replaced_after_objection, [format!("P-{objected}")]);
     }
 }

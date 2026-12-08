@@ -26,6 +26,7 @@ pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shar
 mod issue_sync;
 mod journal;
 mod lessons;
+mod major;
 mod marks;
 #[cfg(test)]
 mod migration_checks;
@@ -104,6 +105,7 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
 };
+pub use major::{DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line};
 pub use marks::{MARK_CHANGED, MARKS_JSON, Mark, MarkChange, MarkSet, RoleMark, mark_set};
 pub use overrides::{
     OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
@@ -223,7 +225,7 @@ pub enum StoreError {
     ReservedSender,
     #[error("the body is blank")]
     BlankPost,
-    #[error("--reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
+    #[error("--major, --reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
     ReachNotDecision,
     #[error("{0}")]
     ReachRefused(String),
