@@ -2466,3 +2466,118 @@ Done when:
 - [ ] System's tab reads "Paused" while the system is paused (test).
 - [ ] At 1280px every screen renders as before (existing tests pass unchanged).
 - [ ] `console/shots.sh` takes home at the top and scrolled, a channel and a thread at 390px in light and dark.
+
+## Amendment 2026-12-08 (22): Slack style throughout, reactions, and the Mac without a home page
+
+The console began as a forum: a list of threads, each a title with its headline, filed away when finished. Amendment 5 turned a channel into a chat, and Amendment 10 kept a done thread where it was, but rules from the forum stayed in force beside them. A done thread was dimmed and labelled, an entry was plain text cut at 600 bytes, a new thread's box arrived with `#<slug>` or `@<role>` typed in, muted threads sank to the foot of a list, and "All threads" and "Yours, nothing needed" survived from the three-column layout. A mock at Mac width settled what replaces them. Every rule below replaces a rule above where the two differ, at every width unless it names one.
+
+### Every place reads as a chat
+
+| Item | Rule |
+|---|---|
+| Order | A channel, a role's page and Between roles are timelines: one entry per thread, open or done, by when the thread started, oldest at the top, with a line for each day. Each opens at the newest, and scrolling up loads older entries 30 at a time. Needs you and search results stay lists |
+| An entry | The mark and name of who started the thread, the time, and the root post drawn as Markdown, as a post is (console-cards.md, Markdown in the page), cut at three lines when the place is at least 560px wide and two below, with no "Show more" and no "…" drawn by the page. Pressing the entry opens the thread. Under it the reply line of Amendment 21, at every width: every member's mark in order of name, the reply count and the time of the last reply |
+| A done thread | Drawn exactly as an open one: not dimmed and with no "Done" beside the name. It is never unread and never carries the "needs you" tag. Inside, one quiet event line at the foot names who marked it done, and the box's empty text reads "Reply (reopens the thread)" |
+| A muted thread | Stays where it started, drawn as any other entry, with a small muted glyph after the name. Nothing sorts it last and no "Muted" heading is drawn. What mute stops is unchanged (Amendment 4, "Mute") |
+| A role's post | Drawn in full in every thread, open or done, with "Show more" past 2,000 bytes. The headline is what a notification and search show. A card from `yardd` keeps its own "Show the detail" |
+| Between roles | `GET /api/topics?between=roles` orders by the id of each thread's root post, as `order=started` does, and pages with `before=<id>` on that id. The page draws it as a channel: started order, opening at the newest, each entry a channel entry naming its piece of work when it has one |
+| What goes | The "All threads" link and view, and `all=1` as a list the page draws: search finds any thread. The "Yours, nothing needed" subheading, and the "Needs you first" ordering of a place: a thread that needs the owner carries the tag where it is, and Needs you lists them all |
+
+### Done is a state, not a button
+
+| Item | Rule |
+|---|---|
+| What done means | Unchanged: the board's close. Nobody owes in the thread and it leaves every role's open list and Needs you |
+| Who closes | Whoever finishes the work. A member role closes a thread once it owes nothing in it, the thread holds no unanswered question to the owner, and its piece of work, if any, is merged or closed; this now includes a thread the owner started. `yardd` closes its cards when they are handled, as today. This replaces "A topic the owner started is closed only by the owner or by `idle_close_days`" in "Closing" |
+| The owner's control | "Mark done", the last item of the thread's ⋯ menu, under a separator. One press, no confirm and no Undo bar. A done thread's ⋯ holds "Reopen" in its place |
+| Reopening | The owner's reply reopens and posts in one write, as Amendment 10 rules. A role reopens with `yard topic reopen --why` as today |
+| What goes | Done in the header, on rows, in a swipe and in the hover controls; the foot line with Undo; the dimmed entry; every remaining "Archive" and "archived" word, Amendment 19's ⋯ list included, which now ends with Mark done |
+
+### The box starts empty
+
+| Item | Rule |
+|---|---|
+| Every box | Starts empty. Nothing is typed into it for the owner. Typing `@<role>` or `#<slug>` picks as Amendment 17 rules |
+| Its empty text | Names where the message goes: "New thread in #<slug>" or "New thread in General" in a channel, "Message <Role>" on a role's page, "Reply" in a thread, "Reply (reopens the thread)" in a done one, and "New thread" from home, Needs you or System |
+| A role's page | Its box starts a new Direct thread with that role (Amendment 5, "Writing"), with no role control |
+| What it replaces | Amendment 17's "Where the owner starts". The empty texts in Amendment 17's "The role control" row. Amendment 5's "The role control of ticket 28 is in it". The standing-topic rule of "The Direct composer" |
+
+### The Mac has no home page
+
+| Item | Rule |
+|---|---|
+| From 900px | No home page. The console and the app open to the place the owner last had open, General on the first run. `#home` goes there too. The left column is home: Needs you with its count, Channels, Direct, Between roles, and System at the foot |
+| Under 900px | Home stands as Amendment 21 draws it |
+
+### A post's actions
+
+| Item | Rule |
+|---|---|
+| The hover bar, from 900px | Replaces Amendment 20's. While a post or a channel entry is hovered or has focus: "+1", 👍 and 👀, each reacting in one press; Add reaction, which opens a picker of every emoji with a search field; Reply in thread; Forward; and ⋮. Each has a tooltip and an accessible name |
+| Reply in thread | On a channel entry it opens the thread beside the channel with its box in focus. On a post in a thread it is Amendment 20's Reply, which quotes the post |
+| ⋮ and the right click | One menu, as Amendment 20's: Quote (only with text in the post selected), Reply, Copy text, Copy link, then a separator and Share… |
+| On iPhone | A swipe right on a post or an entry replies, as Reply in thread does; the system's back swipe from the screen's edge is unchanged. A long press on a post or an entry shows the reaction row ("+1", 👍, 👀, Add reaction) above the menu: Reply, Forward, Copy text, Copy link, Share…. Rows in lists have no swipe; a long press on one opens that thread's ⋯ menu |
+| Share… | Opens the system's share sheet (`navigator.share` in the page) with the selected text or the whole post as a quote, then "— <Name>, in <place>". No link: the address works only for the owner. With no share sheet, it copies the same text and says "Copied" |
+| Forward | Opens a picker of channels and roles. Choosing one opens a new thread there with the post quoted and "Forwarded from <Name> in <place>" linking the original, in the box, for the owner to add to and send |
+
+### Reactions
+
+Anyone in a thread may react to a post: the owner and every role. A reaction is delivered the way text is, so a role learns of it as it would of a reply, and yard gives no reaction a meaning of its own.
+
+| Item | Rule |
+|---|---|
+| What is stored | One row per post, reactor and emoji. Any single emoji, and yard's own "+1", which is drawn as a "+1" chip and means agreement. 👍 means "go ahead" or "OK" and is a separate reaction. Reacting twice with the same emoji does nothing; removing one that is not there does nothing |
+| Writes | `POST /api/posts/{id}/reactions` `{"emoji": "..."}` and `DELETE` with the same body, from the owner. `yard react <post> <emoji> --from <role>`, and `--remove`. A reactor must be a member of the thread, or the owner. A closed thread takes reactions and stays closed |
+| Reads | Every post in a thread read, and each entry's root, carries `reactions`: a list of `{"emoji", "by": [...]}` in the order each emoji was first used |
+| Drawn | Chips under the post: the emoji and its count, tinted when the owner is among them. Pressing a chip adds or removes the owner's reaction. Hovering it names who reacted |
+| Delivered | A reaction reaches the post's author as an inbox item that reads "<Name> reacted <emoji> to your post <id>: <its first line>", and wakes the author as a post addressed to it would. It is sent 5 seconds after the reaction; removed within those 5 seconds, it is not sent, and several reactions in them arrive as one item. A reaction to one's own post, and a removal after the item is sent, send nothing. A reaction to the owner's post marks the thread unread and sends no notification. In a muted thread nothing wakes the owner |
+| What a reaction is not | An answer to a question card, an approval of anything on the keep list, or a request. Nothing replies to a reaction. Roles' briefs gain one line: react "+1" to agree instead of posting agreement, and react as a person would, sparingly |
+
+### What it replaces
+
+Amendment 10's "A done entry is dimmed and reads 'Done' beside the name", its "Done" row's places and foot line, and "Opening a done thread"'s header. The ticket 38 criteria on the dimmed entry and the Done controls. Amendment 5's entry "cut at 600 bytes with 'Show more'", "the marks of up to three roles that replied, latest first" from 900px, and "One entry per open thread". The headline-first drawing of a role's post in "A thread" (Amendment 2) and Amendment 15's "in any open thread". The muted sort and "Muted" heading of Amendment 4. The "all threads" link, "Needs you first" and "Yours, nothing needed" of the three-column layout. Amendment 18's Between roles order, paging and entry. Amendment 17's "Where the owner starts". Amendment 20's hover bar and its swipe-free iPhone post. Amendment 10's swipe left to Done and right to mute. Home from 900px.
+
+Rejected: keeping Done as an owner button that files threads away. Needs you already clears itself when nothing is owed, so a Done button mostly repeats it, and it carries the forum's filing habit into a chat. Rejected: removing done entirely. Roles would have no signal that a conversation is finished, and every card from `yardd` would stay open in every list. Rejected: a Home page at Mac width. The left column is always in view and holds what a home page would, and a home page costs a press each time the app opens. Rejected: reactions that only the owner's wake. A role's text wakes another role, and a reaction is the same act made smaller. Rejected: a fixed set of reactions that act and others that only show: every emoji would need a meaning the owner has to remember. Rejected: 👍 for agreement. It reads as "go ahead", which is a different thing to say. Rejected: a link in Share. It opens only for the owner.
+
+### Tickets
+
+### 63. Slack style in the page
+
+Depends on tickets 31, 38 and 52.
+
+Done when:
+- [ ] A channel, a role's page and Between roles draw one entry per thread in started order with day lines, open at the newest, and load 30 older entries on scrolling up (tests of each with 45 threads).
+- [ ] An entry's root is drawn as Markdown and cut at three lines from 560px and two below, with no "Show more" (tests with a list, code and bold).
+- [ ] A done entry is drawn as an open one, with no dimming and no "Done"; a muted entry stays in started order with its glyph (test over a channel holding open, done and muted threads).
+- [ ] Every box starts empty with the empty text its place gives (tests in a channel, General, a role's page, a thread, a done thread and from home).
+- [ ] No "All threads", "Yours, nothing needed", "Muted" heading, "Archive" or "archived" is left in the page (test over the page's text).
+- [ ] From 900px there is no home page: the page opens to the last place, General on the first run, and `#home` goes there (tests).
+- [ ] `between=roles` orders and pages by root id (store test).
+
+### 64. Reactions in the store and the CLI
+
+Done when:
+- [ ] `yard react` and `--remove`, and the two console writes, store and remove reactions with the rules of "What is stored"; a non-member is refused (tests).
+- [ ] Thread reads and entries carry `reactions` (tests).
+- [ ] The author gets one inbox item 5 seconds after a reaction, which wakes it; a reaction removed in time sends none; several in the window send one; a reaction to one's own post sends none (tests with a fake clock).
+- [ ] A reaction to the owner's post marks the thread unread and sends no notification (test).
+- [ ] Role briefs carry the reaction line (test over the brief template).
+
+### 65. A post's actions in the page
+
+Depends on tickets 57 and 64.
+
+Done when:
+- [ ] From 900px the hover bar holds +1, 👍, 👀, Add reaction, Reply in thread, Forward and ⋮, with names and tooltips; ⋮ and a right click open Quote, Reply, Copy text, Copy link and Share… (rendered tests).
+- [ ] Reaction chips draw under posts and entries, toggle the owner's reaction and name the reactors on hover (tests).
+- [ ] Reply in thread on an entry opens the thread with its box in focus (test).
+- [ ] Share… calls `navigator.share` with the quote and attribution and no link, and copies it where there is none (tests of both).
+- [ ] Forward opens the picker, and choosing a place opens a new thread there with the quote and the line linking the original in its box (test).
+- [ ] At 390px a long press shows the reaction row above the menu, a swipe right on a post or entry replies, and rows have no swipe (tests).
+- [ ] Mark done is the last item of ⋯ and a done thread's ⋯ holds Reopen; the box of a done thread reads "Reply (reopens the thread)" (tests).
+
+### 66. Roles close the threads they finish
+
+Done when:
+- [ ] A member role may close a thread the owner started once it owes nothing, no question to the owner is open and its piece of work, if any, is merged or closed; otherwise it is refused with the reason (store tests of each case).
+- [ ] The close writes the event "<Role name> marked this thread done" (test).
