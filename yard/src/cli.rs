@@ -45,7 +45,7 @@ pub use lessons::{LessonCommand, SessionCommand};
 /// Exit codes of `yard run`, one per outcome.
 /// The refusal for `read --by` with a selector it does not take; the socket
 /// skips clap's conflicts.
-const BY_USAGE: &str = "--by goes with --decisions and takes no --for, --ticket, --repo or --topic";
+const BY_USAGE: &str = "--by takes no --for, --ticket, --repo or --topic";
 
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
@@ -425,17 +425,22 @@ pub enum Command {
         /// newest first, one line each. Takes no `--for`.
         #[arg(long, requires = "decisions", conflicts_with = "for_name")]
         repo: Option<String>,
-        /// With `--decisions`: every decision this role recorded, newest
-        /// first, one line each, marked `holds`, `replaced` or `awaiting its
-        /// ratifier`: its decision posts and its rulings on tickets. An
-        /// owner answer it recorded in session is not listed; that is
-        /// `--for`. Takes no `--for`, `--ticket`, `--repo` or `--topic`.
-        #[arg(long, requires = "decisions", conflicts_with_all = ["for_name", "ticket", "repo", "topic"])]
+        /// Without `--decisions`: every write of this role's activations a
+        /// headline reports, newest first, one line each (roles.md, section
+        /// 10): its decisions, journal lines (a role reads only its own),
+        /// commitments added, done or dropped, lessons added, replaced or
+        /// retired, and topics opened. With `--decisions`: every decision
+        /// this role recorded, newest first, one line each, marked `holds`,
+        /// `replaced` or `awaiting its ratifier`: its decision posts and its
+        /// rulings on tickets. An owner answer it recorded in session is not
+        /// listed; that is `--for`. Takes no `--for`, `--ticket`, `--repo`
+        /// or `--topic`.
+        #[arg(long, conflicts_with_all = ["for_name", "ticket", "repo", "topic", "id", "after", "kind", "open_questions", "open_topics"])]
         by: Option<String>,
-        /// With `--by`: only decisions recorded in the last `<n>h` or
-        /// `<n>d`.
-        #[arg(long, requires = "by", value_parser = parse_since)]
-        since: Option<i64>,
+        /// With `--by`: only what was recorded in the last `<n>h` or `<n>d`,
+        /// or at or after a time, `YYYY-MM-DDTHH:MMZ`.
+        #[arg(long, requires = "by", value_parser = parse_since_or_at)]
+        since: Option<Since>,
         /// One post by id, unfiltered.
         #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
@@ -582,7 +587,8 @@ pub enum Command {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Record a long session's usage.
+    /// A role's sessions (list, show, reset), and a long session's usage
+    /// (record).
     Session {
         #[command(subcommand)]
         command: SessionCommand,
@@ -1480,6 +1486,18 @@ pub enum ParkCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Get the commit a `workflow_edit` park holds, for its taker to push
+    /// (parks.md section 3b): the held head, or what a close saves. The
+    /// runner on the ticket's host writes a git bundle holding one ref at
+    /// that commit; it lands at `--out`. Prints the commit and the ref to
+    /// push it to, and records `park.bundled`. Only the park's taker may.
+    Bundle {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Where to write the bundle.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1615,6 +1633,15 @@ pub enum ActivationCommand {
         /// How many days back, today included. Default: 7.
         #[arg(long, default_value_t = 7)]
         days: u32,
+        /// Print the ruling-quality figures instead (roles.md section 9):
+        /// review rounds after the role's answers and unparks, its decisions
+        /// replaced or corrected within 7 days, and those the owner replaced.
+        #[arg(long)]
+        quality: bool,
+        /// With --quality, only this UTC day (`YYYY-MM-DD`), in place of
+        /// --days.
+        #[arg(long, requires = "quality")]
+        day: Option<String>,
     },
 }
 
@@ -1673,6 +1700,45 @@ fn cost_line(day: &crate::store::CostDay) -> String {
     )
 }
 
+/// One day of `yard activation cost --quality`: a heading line, then each
+/// figure with the ids it counted.
+fn quality_lines(day: &crate::store::QualityDay) -> String {
+    let ids = |ids: &[String]| match ids {
+        [] => String::new(),
+        ids => format!(": {}", ids.join(" ")),
+    };
+    let median = day
+        .rounds_median
+        .map_or("-".to_string(), |median| format!("{median}"));
+    let counted: Vec<String> = day
+        .rounds
+        .iter()
+        .map(|ruling| format!("{} ({})", ruling.id, ruling.rounds))
+        .collect();
+    let open = match day.rounds_open.as_slice() {
+        [] => String::new(),
+        open => format!("; open: {}", open.join(" ")),
+    };
+    format!(
+        "{} {}\n\
+         \x20 review rounds after a ruling, median {median} of {}{}{open}\n\
+         \x20 replaced by another role or the owner within 7 days {}{}\n\
+         \x20 replaced by itself (corrections) {}{}\n\
+         \x20 replaced by the owner {}{}\n\
+         \x20 (decision posts only: a D- ruling has no replace path, so none is counted)",
+        day.role,
+        day.day,
+        counted.len(),
+        ids(&counted),
+        day.replaced.len(),
+        ids(&day.replaced),
+        day.corrected.len(),
+        ids(&day.corrected),
+        day.overridden.len(),
+        ids(&day.overridden),
+    )
+}
+
 /// One line of `yard activation list`.
 fn activation_line(row: &crate::store::Activation) -> String {
     let state = match row.end_reason {
@@ -1713,11 +1779,29 @@ fn activation_command(
                 .join("\n");
             return Output::new(rows, text);
         }
-        ActivationCommand::Cost { role, days } => {
+        ActivationCommand::Cost {
+            role,
+            days,
+            quality,
+            day,
+        } => {
             let roles = match role {
                 Some(role) => vec![role.as_str()],
                 None => config.role_names(),
             };
+            if *quality {
+                let window = match day {
+                    Some(day) => vec![day.clone()],
+                    None => store.last_days(*days)?,
+                };
+                let rows = store.quality_days(&roles, &config.role_names(), &window)?;
+                let text = rows
+                    .iter()
+                    .map(quality_lines)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Output::new(rows, text);
+            }
             let rows = store.cost_days(&roles, *days)?;
             let text = rows.iter().map(cost_line).collect::<Vec<_>>().join("\n");
             return Output::new(rows, text);
@@ -1822,6 +1906,34 @@ fn parse_commitment(text: &str) -> Result<i64, String> {
 
 /// A ticket id, written `t-<n>` or `<n>`.
 /// `<n>h` or `<n>d`, with `n` at least 1, as milliseconds.
+/// Where a `--since` starts: a span back from now, in ms, or a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Since {
+    Span(i64),
+    At(Timestamp),
+}
+
+impl Since {
+    /// The instant it names, `now` being now.
+    pub fn from(self, now: Timestamp) -> Timestamp {
+        match self {
+            Since::Span(span) => Timestamp(now.0.saturating_sub(span)),
+            Since::At(at) => at,
+        }
+    }
+}
+
+/// `<n>h`, `<n>d` or `YYYY-MM-DDTHH:MMZ`.
+pub(crate) fn parse_since_or_at(text: &str) -> Result<Since, String> {
+    if let Some(at) = crate::store::parse_at(text) {
+        return Ok(Since::At(at));
+    }
+    parse_since(text).map(Since::Span).map_err(|_| {
+        format!("\"{text}\" is not a span or a time: write <n>h, <n>d or YYYY-MM-DDTHH:MMZ")
+    })
+}
+
 pub(crate) fn parse_since(text: &str) -> Result<i64, String> {
     let bad = || format!("\"{text}\" is not a span: write <n>h or <n>d");
     let (digits, unit) = match text.char_indices().last() {
@@ -1949,7 +2061,44 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let mut request = request(&cli.command)?;
     request.token = token(config.as_ref(), &env_token)?;
-    send(config.as_ref(), &request)
+    let output = send(config.as_ref(), &request)?;
+    match &cli.command {
+        Command::Park {
+            command: ParkCommand::Bundle { out, .. },
+        } => write_bundle(output, out),
+        _ => Ok(output),
+    }
+}
+
+/// `yard park bundle`: write the bundle yardd answered with to `out`, and
+/// print the commit and the ref to push it to in place of its bytes.
+pub fn write_bundle(mut output: Output, out: &Path) -> Result<Output, CliError> {
+    use base64::Engine as _;
+    let data = output.value["bundle"].as_str().ok_or_else(|| {
+        CliError::Service("yardd's answer to park bundle holds no bundle".to_string())
+    })?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|error| CliError::Service(format!("the bundle is not base64: {error}")))?;
+    std::fs::write(out, bytes)
+        .map_err(|error| CliError::Usage(format!("{}: {error}", out.display())))?;
+    if let Value::Object(map) = &mut output.value {
+        map.remove("bundle");
+        map.insert("out".to_string(), json!(out.display().to_string()));
+    }
+    let field = |name: &str| output.value[name].as_str().unwrap_or_default().to_string();
+    output.text = format!(
+        "{} {}\nwrote {}, which holds {} at that commit: `git fetch {} {}`, then push the commit \
+         to {}",
+        field("commit"),
+        field("ref"),
+        out.display(),
+        field("bundle_ref"),
+        out.display(),
+        field("bundle_ref"),
+        field("ref"),
+    );
+    Ok(output)
 }
 
 /// Send `request` to `yardd`: to the network API at [`api_url`], else on the
@@ -2214,6 +2363,14 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         }
         *path = PathBuf::from("-");
         stdin = base64::engine::general_purpose::STANDARD.encode(bytes);
+    }
+    // A bundle comes back in the answer and the caller writes it: yardd is
+    // told no path.
+    if let Command::Park {
+        command: ParkCommand::Bundle { out, .. },
+    } = &mut command
+    {
+        *out = PathBuf::from("-");
     }
     let file = match &mut command {
         Command::Ticket {
@@ -2875,12 +3032,22 @@ pub fn execute_store_on(
             (None, Some(_), _) if by.is_some() => Err(CliError::Usage(BY_USAGE.into())),
             (None, None, None) if let Some(role) = by => {
                 // The socket skips clap's `requires` and conflicts.
-                if !*decisions || ticket.is_some() || repo.is_some() {
+                if ticket.is_some() || repo.is_some() {
                     return Err(CliError::Usage(BY_USAGE.into()));
                 }
-                let from = since.map_or(Timestamp(0), |span| {
-                    Timestamp(store.now().0.saturating_sub(span))
-                });
+                let from = since.map_or(Timestamp(0), |since| since.from(store.now()));
+                if !*decisions {
+                    // What a headline's left-out line names (roles.md,
+                    // section 10).
+                    let writes = store.role_writes_since(role, from)?;
+                    let now = store.now();
+                    let text = writes
+                        .iter()
+                        .map(|write| crate::brief::write_line(write, now))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return Output::new(writes, text);
+                }
                 // The read and the move of `seen_at` stand or fall together.
                 store.atomically(|| {
                     let listed = store.decisions_by(role, from)?;
@@ -3172,6 +3339,11 @@ pub fn execute_store_on(
             let text = event_line(&row);
             Output::new(row, text)
         }
+        // The bundle is written by the runner on the ticket's host, which
+        // only yardd reaches.
+        Command::Park {
+            command: ParkCommand::Bundle { .. },
+        } => Err(CliError::NeedsService("park bundle")),
         Command::Unpark {
             ticket,
             by,
@@ -3736,7 +3908,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
         Command::Miss { by, .. }
         | Command::Session {
-            command: SessionCommand::Record { by, .. },
+            command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
         | Command::Ack { by, .. }
         | Command::Pause { by, .. }
@@ -11789,7 +11961,6 @@ esac
                 "--ticket",
                 &ticket,
             ],
-            &["read", "--by", "surveyor"],
         ] {
             let args = ["yard", "--config", "unused.toml"].iter().chain(bad);
             assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
@@ -11873,7 +12044,7 @@ esac
             panic!("not a read");
         };
         *by = Some("surveyor".into());
-        *since = Some(3_600_000);
+        *since = Some(Since::Span(3_600_000));
         let env = Env {
             store: &world.store,
             config: &world.config,
@@ -11883,6 +12054,93 @@ esac
         };
         let refused = execute(&cli.command, &env, &mut "".as_bytes());
         assert!(matches!(refused, Err(CliError::Usage(_))), "{refused:?}");
+    }
+
+    /// R15: a role's sessions, a reset, and the role's writes by time.
+    #[test]
+    fn session_list_show_reset_and_read_by_since() {
+        let mut world = World::new("sessions");
+        world.activate_flywheel();
+        let id = world.activation();
+        world
+            .yard_in(
+                id,
+                "flywheel",
+                &["journal", "add", "--text", "held: waits on surveyor"],
+            )
+            .unwrap();
+        let session = world.store.activation(id).unwrap().session_id.unwrap();
+        let list = world
+            .yard(&["session", "list", "--role", "flywheel"])
+            .unwrap();
+        assert!(
+            list.text
+                .starts_with(&format!("S-{session} flywheel post post:")),
+            "{}",
+            list.text
+        );
+        assert!(list.text.contains("1 activations"), "{}", list.text);
+        let show = world
+            .yard(&["session", "show", &format!("S-{session}")])
+            .unwrap();
+        assert!(
+            show.text.contains(&format!("\nA-{id} flywheel")),
+            "{}",
+            show.text
+        );
+        assert!(show.text.contains("log: -"), "{}", show.text);
+        // What a headline's left-out line names: by span or by time.
+        for since in ["1h", "1970-01-01T00:00Z"] {
+            let writes = world
+                .yard(&["read", "--by", "flywheel", "--since", since])
+                .unwrap();
+            assert!(
+                writes.text.contains("journal line J-1"),
+                "{since}: {}",
+                writes.text
+            );
+            assert!(
+                writes.text.contains("held: waits on surveyor"),
+                "{}",
+                writes.text
+            );
+        }
+        // Another role does not read flywheel's journal.
+        let other = world
+            .yard_as("surveyor", &["read", "--by", "flywheel", "--since", "1h"])
+            .unwrap();
+        assert!(!other.text.contains("J-1"), "{}", other.text);
+        let late = world
+            .yard(&["read", "--by", "flywheel", "--since", "2999-01-01T00:00Z"])
+            .unwrap();
+        assert_eq!(late.text, "");
+        // Only the session's role or the owner resets it.
+        let refused = world.yard(&[
+            "session",
+            "reset",
+            &format!("S-{session}"),
+            "--by",
+            "surveyor",
+            "--why",
+            "x",
+        ]);
+        assert!(refused.is_err());
+        world
+            .yard(&[
+                "session",
+                "reset",
+                &format!("S-{session}"),
+                "--by",
+                "owner",
+                "--why",
+                "stale",
+            ])
+            .unwrap();
+        let show = world
+            .yard(&["session", "show", &format!("S-{session}")])
+            .unwrap();
+        assert!(show.text.contains("by owner: stale"), "{}", show.text);
+        assert!(show.text.contains("conversation -"), "{}", show.text);
     }
 
     #[test]

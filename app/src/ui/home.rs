@@ -1,7 +1,7 @@
 //! Home (console-api.md Amendment (5), with Amendment 2026-12-06 (10)): the header, the Needs you
 //! card, Roles and Channels. Under 900 points it is a screen with the bottom bar; from 900 the
-//! same parts are the left column. A channel, a role's page, System and a new thread open as
-//! stubs until their tickets merge.
+//! same parts are the left column. System and a new thread open as stubs until their tickets
+//! merge.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,11 +9,13 @@ use std::rc::Rc;
 use rune::{El, ScrollPos, ScrollSpec, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
+use super::channel::{self, Place};
 use super::stub::Stub;
 use super::{Device, Screen, State, field, mark, needs, open_about};
 use crate::client::needs_you::{self, NeedsYou, Owed};
 use crate::client::nav::{self, Nav};
 use crate::client::system::{self, System, Trouble};
+use crate::client::topics::Channel;
 use crate::profile;
 
 /// The page's schedule: the lists are read again every 10 seconds.
@@ -494,7 +496,9 @@ fn roles(nav: &Nav, k: &Kit) -> El {
             "has_it" => format!("{shown} has it"),
             _ => shown.clone(),
         };
-        let mut line = press_row(format!("role-{}", d.role), label, open_stub(shown.clone()))
+        let role = d.role.clone();
+        let open = move |st: &mut State| channel::open(st, Place::Role(role.clone()));
+        let mut line = press_row(format!("role-{}", d.role), label, open)
             .child(mark::view(
                 d.mark.as_ref(),
                 nav.picture(&d.role),
@@ -523,8 +527,9 @@ fn roles(nav: &Nav, k: &Kit) -> El {
 
 /// General, then pieces of work, then streams, each by latest post; hidden ones are left out.
 fn channels(nav: &Nav, k: &Kit) -> El {
-    let mut rows: Vec<(&str, String, String, u32)> = vec![(
+    let mut rows: Vec<(&str, Channel, String, String, u32)> = vec![(
         "general",
+        Channel::General,
         "#".into(),
         "General".into(),
         nav.general.unread,
@@ -540,12 +545,17 @@ fn channels(nav: &Nav, k: &Kit) -> El {
         rows.extend(
             works
                 .into_iter()
-                .map(|w| (w.slug.as_str(), sign.into(), w.name.clone(), w.unread)),
+                .map(|w| {
+                    let channel = Channel::Work(w.slug.clone());
+                    (w.slug.as_str(), channel, sign.into(), w.name.clone(), w.unread)
+                }),
         );
     }
     let mut out = col().w_full().child(heading("Channels", k));
-    for (slug, sign, shown, unread) in rows {
-        let mut line = press_row(format!("channel-{slug}"), shown.clone(), open_stub(shown.clone()))
+    for (slug, channel, sign, shown, unread) in rows {
+        let place = Place::Channel(channel, shown.clone());
+        let open = move |st: &mut State| channel::open(st, place.clone());
+        let mut line = press_row(format!("channel-{slug}"), shown.clone(), open)
             .child(
                 text(sign)
                     .font(k.ty.ui)

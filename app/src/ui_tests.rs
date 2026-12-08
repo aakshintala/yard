@@ -211,6 +211,14 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "picture-line",
         "picture-owner",
         "mark-owner",
+        "channel",
+        "channel-list",
+        "compose",
+        "compose-text",
+        "compose-send",
+        "compose-panel",
+        "compose-line",
+        "new-replies",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -877,16 +885,23 @@ fn a_mark_is_drawn_for_each_role() {
 #[test]
 fn a_row_opens_its_channel_role_page_or_thread() {
     let mut rt = home_ready(PHONE);
-    for (key, name) in [
-        ("channel-general", "General"),
-        ("channel-eval", "eval"),
-        ("role-surveyor", "Surveyor"),
-        ("bar-system", "System"),
-        ("bar-new", "New thread"),
+    for (key, name, stub) in [
+        ("channel-general", "General", false),
+        ("channel-eval", "eval", false),
+        ("role-surveyor", "Surveyor", false),
+        ("bar-system", "System", true),
+        ("bar-new", "New thread", true),
     ] {
         rt.click(key);
         rt.frame(1.0 / 60.0);
-        let shown = shown_stub(&mut rt).unwrap_or_default();
+        let shown = if stub {
+            shown_stub(&mut rt).unwrap_or_default()
+        } else {
+            read(&mut rt, |st| match st.top() {
+                Screen::Channel(c) => c.place.title(),
+                _ => String::new(),
+            })
+        };
         assert!(shown.eq_ignore_ascii_case(name), "{key} opened {shown}");
         assert_eq!(read(&mut rt, State::depth), 2);
         rt.click("back");
