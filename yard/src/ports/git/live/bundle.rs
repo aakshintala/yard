@@ -29,7 +29,7 @@ use crate::ports::git::{Git, Worktree};
 use crate::types::{CommitSha, TicketId};
 
 /// Which commit a bundle carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outgoing {
     /// The worktree's head, for [`Git::push`].
@@ -38,6 +38,10 @@ pub enum Outgoing {
     Wip,
     /// What [`Git::save_closed`] saves; nothing when there is no worktree.
     Closed,
+    /// A commit the worktree already holds, which a close parked for its
+    /// taker recorded (`close.held`): the park gives that commit, not a new
+    /// snapshot of the worktree.
+    Commit(CommitSha),
 }
 
 /// The runner's reply to a `bundle` call.
@@ -132,13 +136,25 @@ impl LiveGit {
     ) -> Result<Option<Bundled>, PortError> {
         let worktree = self.located(&repo_path(repo)?, ticket);
         let path = &worktree.path;
-        if outgoing == Outgoing::Closed && !path.exists() {
+        if matches!(outgoing, Outgoing::Closed | Outgoing::Commit(_)) && !path.exists() {
             return Ok(None);
         }
         let commit = match outgoing {
             Outgoing::Head => self.head(path)?,
             Outgoing::Wip => self.wip_commit(&worktree)?,
             Outgoing::Closed => self.closed_commit(&worktree, ticket)?,
+            Outgoing::Commit(ref commit) => {
+                if commit.0.is_empty()
+                    || !commit.0.chars().all(|c| c.is_ascii_hexdigit())
+                    || !self.exists(path, &commit.0)?
+                {
+                    return Err(failed(format!(
+                        "{ticket}'s worktree does not hold commit {}",
+                        commit.0
+                    )));
+                }
+                commit.clone()
+            }
         };
         let target = match outgoing {
             Outgoing::Head => self.tracked(path, &worktree.branch)?,

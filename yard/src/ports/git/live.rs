@@ -591,6 +591,12 @@ impl LiveGit {
 
     /// The commit [`Git::save_closed`] saves: the worktree's files as they
     /// stand, on top of its head.
+    #[cfg(test)]
+    fn closed_commit_for_test(&self, repo: &str, ticket: TicketId) -> CommitSha {
+        let worktree = self.located(&repo_path(repo).unwrap(), ticket);
+        self.closed_commit(&worktree, ticket).unwrap()
+    }
+
     fn closed_commit(&self, worktree: &Worktree, ticket: TicketId) -> Result<CommitSha, PortError> {
         let message = format!("yard: {ticket} as it stood when it was closed");
         self.snapshot(&worktree.path, &message)
@@ -785,22 +791,38 @@ impl LiveGit {
         &self,
         worktree: &Worktree,
         head: &CommitSha,
+        against: Option<&str>,
     ) -> Result<WorkflowFiles, PortError> {
         let path = &worktree.path;
         let remote = {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
             let _clone = self.lock_clone_of(worktree)?;
-            let target = self.upstream(path, &worktree.branch)?;
-            let heads = format!("refs/heads/{target}");
-            match self
-                .git(path, &["ls-remote", "--heads", REMOTE, &heads])?
-                .is_empty()
-            {
-                true => None,
-                false => {
-                    self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
-                    let seen = format!("refs/remotes/{REMOTE}/{target}");
-                    Some(self.git(path, &["rev-parse", &seen])?)
+            match against {
+                // A ref the save will update: read what it holds.
+                Some(reference) => match self
+                    .git(path, &["ls-remote", REMOTE, reference])?
+                    .is_empty()
+                {
+                    true => None,
+                    false => {
+                        self.git(path, &["fetch", "--quiet", REMOTE, reference])?;
+                        Some(self.git(path, &["rev-parse", "FETCH_HEAD^{commit}"])?)
+                    }
+                },
+                None => {
+                    let target = self.upstream(path, &worktree.branch)?;
+                    let heads = format!("refs/heads/{target}");
+                    match self
+                        .git(path, &["ls-remote", "--heads", REMOTE, &heads])?
+                        .is_empty()
+                    {
+                        true => None,
+                        false => {
+                            self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
+                            let seen = format!("refs/remotes/{REMOTE}/{target}");
+                            Some(self.git(path, &["rev-parse", &seen])?)
+                        }
+                    }
                 }
             }
         };
@@ -2227,7 +2249,7 @@ impl Git for LiveGit {
 
     fn workflow_files(&self, worktree: &Worktree) -> Result<WorkflowFiles, PortError> {
         let head = self.head(&worktree.path)?;
-        self.workflow_files_at(worktree, &head)
+        self.workflow_files_at(worktree, &head, None)
     }
 
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
@@ -2469,7 +2491,10 @@ impl Git for LiveGit {
             return Ok(None);
         }
         let commit = self.closed_commit(&worktree, ticket)?;
-        let files = self.workflow_files_at(&worktree, &commit)?.files;
+        let reference = closed_ref(ticket);
+        let files = self
+            .workflow_files_at(&worktree, &commit, Some(&reference))?
+            .files;
         Ok(Some(super::ClosedWorkflows { commit, files }))
     }
 
@@ -5648,5 +5673,53 @@ mod tests {
         let texts = sandbox.git.workflows(&worktree).unwrap();
         let texts: Vec<_> = texts.iter().map(|text| text.trim()).collect();
         assert_eq!(texts, ["on: pull_request", "on: push"]);
+    }
+
+    /// The close's compare reads `refs/yard/closed/<ticket>`, the ref the
+    /// save updates, not the push branch (parks.md section 3b).
+    #[test]
+    fn the_close_compares_against_the_closed_ref_not_the_branch() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(
+            &worktree.path,
+            ".github/workflows/a.yml",
+            "on: push\njobs: {}\n",
+        );
+        sandbox.git.commit(&worktree, "t-7: ci").unwrap();
+        // The branch holds the workflow; the closed ref does not exist.
+        sandbox.git.push(&worktree).unwrap();
+        let compared = sandbox.git.closed_workflows(REPO, TICKET).unwrap().unwrap();
+        assert_eq!(compared.files.len(), 1);
+        assert_eq!(compared.files[0].remote, None);
+        // Once the closed ref holds it, the compare sees it there.
+        let remote = sandbox.root.join("remote.git");
+        let head = sandbox.git.current_head(&worktree).unwrap();
+        sandbox.run(&remote, &["update-ref", "refs/yard/closed/t-7", &head.0]);
+        let compared = sandbox.git.closed_workflows(REPO, TICKET).unwrap().unwrap();
+        assert!(compared.files[0].remote.is_some());
+    }
+
+    /// A bundle of a recorded commit is that commit, though the worktree
+    /// has since changed.
+    #[test]
+    fn a_recorded_commit_is_bundled_though_the_worktree_changed() {
+        let sandbox = Sandbox::new();
+        let (_, _) = dirty(&sandbox);
+        let held = sandbox.git.closed_commit_for_test(REPO, TICKET);
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "untracked", "changed again\n");
+        let bundled = sandbox
+            .git
+            .bundle_with(
+                REPO,
+                TICKET,
+                crate::ports::git::live::bundle::Outgoing::Commit(held.clone()),
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(bundled.commit, held);
+        assert!(bundled.bundle.is_some());
     }
 }

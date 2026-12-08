@@ -1884,7 +1884,7 @@ pub fn park_bundle(
     let park = store.park_commit(ticket, &by, admin)?;
     let refused = |why: String| CliError::Service(format!("{ticket}'s commit not bundled: {why}"));
     let bundled = lanes
-        .park_bundle(ticket, park.outgoing)?
+        .park_bundle(ticket, park.outgoing.clone())?
         .ok_or_else(|| refused("it has no worktree on its host".to_string()))?;
     if let Some(held) = park.held.as_ref().filter(|held| **held != bundled.commit) {
         return Err(refused(format!(

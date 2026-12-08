@@ -336,7 +336,7 @@ impl GitCall {
                 | GitCall::ClosedWorkflows { .. }
                 | GitCall::DeleteClosed { .. }
                 | GitCall::Bundle {
-                    outgoing: Outgoing::Closed,
+                    outgoing: Outgoing::Closed | Outgoing::Commit(_),
                     ..
                 }
         )

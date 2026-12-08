@@ -412,11 +412,20 @@ impl Store {
         }
         // A close's park: the commit is what the close saves.
         if park.payload["step"] == "after_merge" {
+            // The commit `close.held` recorded, not a new snapshot: the
+            // worktree may have changed since the park.
+            let commit = since_release(&events[..stop])
+                .iter()
+                .rev()
+                .find(|row| row.name == CLOSE_HELD)
+                .and_then(|row| row.payload["commit"].as_str())
+                .map(|commit| CommitSha(commit.to_string()))
+                .ok_or_else(|| refuse("its close park records no held commit".to_string()))?;
             return Ok(ParkCommit {
                 taker,
                 park_seq: park.seq,
-                outgoing: Outgoing::Closed,
-                held: None,
+                outgoing: Outgoing::Commit(commit.clone()),
+                held: Some(commit),
                 reference: crate::ports::git::closed_ref(ticket),
             });
         }
