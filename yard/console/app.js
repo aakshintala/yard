@@ -14,7 +14,7 @@ const state = {
   panel: null,                 // the open panel above the box: { kind: "role" | "chan", at: where its @ or # stands, mark: the marked row }
   ask: null, continues: null,  // ask: { role, quote } a card's Ask <role> starts a thread with
   shown: new Set(),            // topics whose summary is shown
-  unfolded: new Set(),         // folds (a long post, a code excerpt) the owner has opened, by key, so a poll keeps them open
+  unfolded: new Set(),         // answered questions unfolded with Show, and folds (a long post, a code excerpt) opened, by key; a poll keeps them, leaving the thread clears them
   everyone: new Set()          // topics whose header lists every member, not only the active ones
 };
 const data = {};   // endpoint name -> parsed JSON
@@ -411,10 +411,10 @@ md.core.ruler.push("post_ref", s => {
 });
 /* Text a role or the owner wrote, as Markdown, in a div of class cls. ids: the posts on screen, which a #<id> jumps to in place. */
 const mdHtml = (text, ids, cls) => `<div class="${cls ? cls + " " : ""}md">${md.render(String(text == null ? "" : text), { ids })}</div>`;
-/* Markdown led by a plain label ("For:") in its first paragraph. */
+/* Markdown led by a label, given as HTML, in its first paragraph. */
 function labelled(label, text, ids, cls) {
   const h = md.render(String(text == null ? "" : text), { ids });
-  return `<div class="${cls} md">${h.startsWith("<p>") ? `<p>${esc(label)} ${h.slice(3)}` : `<p>${esc(label)}</p>${h}`}</div>`;
+  return `<div class="${cls} md">${h.startsWith("<p>") ? `<p>${label} ${h.slice(3)}` : `<p>${label}</p>${h}`}</div>`;
 }
 /* Which ticket ids yardd holds: true or false once it answered, null while asking. An id stays text until it is known;
    one yardd did not hold is asked again at each refresh, since the ticket may be opened while the page stays open. */
@@ -825,29 +825,74 @@ function fitBox() {
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
 
 /* ---------- the open thread ---------- */
-/* A question's card, under the asking post's text: the question, its context and options, the recommendation, then the
-   answer buttons while the owner owes it. Edged in yellow only while owed; answered, the edge goes and the card shows the
-   answer chosen. The writer's mark, name and time are the post's, above the card. */
+/* A question's answer: its post, the option it chose when its text starts "<key>." or "<key>," for an option's key, and
+   what it says after that prefix (and after the option's label, on the prefix's line), which shows under the folded
+   card as a note does. An answer in words matches no option (D-390-1). */
+function answerOf(p, ctx) {
+  const ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
+  if (!ans) return null;
+  const text = String(ans.text || "");
+  // The option whose key opens the text, longest key first; a key is any string yard post took.
+  let opt = null, m = null;
+  for (const o of [...p.question.options].sort((a, b) => String(b.key).length - String(a.key).length)) {
+    const k = String(o.key), at = text.length - text.trimStart().length;
+    if (!k || !text.startsWith(k, at)) continue;
+    const d = /^\s*([.,])/.exec(text.slice(at + k.length));
+    if (d) { opt = o; m = { len: at + k.length + d[0].length, mark: d[1] }; break; }
+  }
+  if (!opt) return { ans, opt: null, note: "" };
+  let rest = text.slice(m.len).replace(/^[ \t]+/, "");
+  // Only the console's own "<key>. <label>" carries the label; after a comma the words are the writer's.
+  if (m.mark === "." && firstLine(rest).trim() === String(opt.label).trim()) rest = rest.slice(firstLine(rest).length);
+  return { ans, opt, note: rest.trim() };
+}
+/* The answer posts a thread does not draw: each matched an option and shows on its question's card. */
+const foldedAnswers = ctx => new Set(ctx.posts.filter(p => p.question).map(p => answerOf(p, ctx)).filter(a => a && a.opt).map(a => a.ans.id));
+/* A recommendation drawn on its option leaves off a leading "<key>." that names it. */
+function recText(rec, key) {
+  const t = String(rec == null ? "" : rec).trimStart();
+  return t.startsWith(`${key}.`) ? t.slice(key.length + 1).trimStart() : t;
+}
+/* One option: its key in a small filled square and its label as a heading; under it, inset, the recommendation when it is
+   the recommended one, then its prose. An option with body draws body only; an older one draws its for, then its against
+   lines, as plain paragraphs with no label. */
+function optionHtml(o, p, ctx, a) {
+  const chosen = !!a && !!a.opt && a.opt.key === o.key;
+  const rec = o.recommended ? labelled(`<b>${esc(nameOf(p.sender))} recommends this.</b>`, recText(p.question.recommendation, o.key), ctx.ids, "rec") : "";
+  const paras = Array.isArray(o.body) && o.body.length ? o.body : [...(o.for || []), ...(o.against || [])];
+  return `<div class="opt${chosen ? " chosen" : ""}"><p class="oh"><span class="k">${esc(o.key)}</span><b>${esc(o.label)}</b>${chosen ? `<span class="chose">${a.ans.sender === "owner" ? "Your answer" : `${esc(nameOf(a.ans.sender))}'s answer`}</span>` : ""}</p>
+      <div class="ob">${rec}${paras.map(x => mdHtml(x, ctx.ids)).join("")}</div></div>`;
+}
+/* A question's card, under the asking post: the question in bold, the context, each option with the recommendation on the
+   recommended one, then the answer buttons while the owner owes it (console-api.md Amendment 20). Edged in yellow only
+   while owed. Answered, it folds to one row: a tick, the question, the option chosen in a green chip, and Show, which
+   unfolds it and becomes Hide; the answer's own post is not drawn, and a note given with it shows under the row. The
+   writer's mark, name and time are the post's, above the card. */
 function questionHtml(p, t, ctx) {
-  const q = p.question, ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
+  const q = p.question, a = answerOf(p, ctx), answered = p.answered != null;
   const toOwner = p.kind === "question" && p.to === "owner", addressee = p.to || "a role";
-  const chose = ans ? firstLine(ans.text).split(".")[0].trim() : null;
-  const label = ans ? `${ans.sender === "owner" ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
-  const opts = q.options.map(o => `<div class="opt${o.key === chose ? " chosen" : ""}"><span class="k">${esc(o.key)}</span><div>
-      <p><b>${esc(o.label)}</b>${o.key === chose ? `<span class="chose">${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}</span>` : ""}</p>
-      ${o.for.map(x => labelled("For:", x, ctx.ids, "pro")).join("")}${o.against.map(x => labelled("Against:", x, ctx.ids, "con")).join("")}
-      ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
+  const note = a && a.note ? mdHtml(a.note, ctx.ids, "qnote") : "";
+  const aria = `Question for ${toOwner ? "you" : esc(addressee)}${answered ? ", answered" : ""}`;
+  const toggle = open => `<button type="button" class="qshow" data-unfold="${esc(p.id)}" aria-expanded="${open}">${open ? "Hide" : "Show"}</button>`;
+  if (answered && !state.unfolded.has(p.id)) {
+    const chip = a && a.opt ? `<span class="qchip">${esc(a.opt.key)}. ${esc(a.opt.label)}</span>` : "";
+    return `<section class="question done folded" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}><div class="qrow"><span class="qtick" role="img" aria-label="Answered"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg></span><p class="head">${headHtml(headOf(p))}</p>${chip}${toggle(false)}</div>${note}</section>`;
+  }
+  const ans = a && a.ans;
+  const label = ans ? `${ans.sender === "owner" ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : answered ? "Answered" : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
+  const opts = q.options.map(o => optionHtml(o, p, ctx, a)).join("");
+  // With no option flagged, a recommendation is one block after the options; it is never dropped (D-390-1).
+  const recw = !q.options.some(o => o.recommended) && String(q.recommendation || "").trim() ? mdHtml(q.recommendation, ctx.ids, "recw") : "";
   // The answer buttons sit in the card, after its last line, and only on the question the owner owes; an answered card shows the answer there.
-  const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = q.options.find(o => o.key === chose);
+  const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = a && a.opt;
   const latest = !!open && open.id === p.id;
-  const owed = toOwner && p.answered == null && p.sender !== "owner" && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes("owner");
+  const owed = toOwner && !answered && p.sender !== "owner" && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes("owner");
   const answer = latest ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
-    : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>` : "";
-  return `<section class="question${owed ? " owed" : ""}${ans ? " done" : ""}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
-    <div class="qlabel">${label}</div><p class="head">${headHtml(headOf(p))}</p>
-    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
-    ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
+    : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
+  return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
+    <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
+    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
 }
 /* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
 function wholeChange(diffs, key = "") {
@@ -1010,7 +1055,9 @@ function dayLabel(ms, now = Date.now()) {
 }
 function postsHtml(ctx) {
   let h = "", prev = null;
+  const hidden = foldedAnswers(ctx);
   for (const p of ctx.posts) {
+    if (hidden.has(p.id)) continue;
     if (!prev || dayKey(p.at) !== dayKey(prev.at)) h += `<p class="day" role="separator">${esc(dayLabel(p.at))}</p>`;
     h += postHtml(p, ctx, prev);
     prev = p;
@@ -1450,7 +1497,7 @@ function applyRoute({ view, open }) {
 /* A new open item starts with nothing quoted or answered and no panel open; its box keeps its draft and the draft's picks.
    A new thread starts where it was opened (startNew). */
 function resetComposer(open) {
-  state.sel = null; state.pick = null; state.panel = null;
+  state.sel = null; state.pick = null; state.panel = null; state.unfolded.clear();
   if (open && open.kind === "new") { if (open.id !== "work") startNew(); } else state.continues = null;
 }
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
@@ -2109,7 +2156,7 @@ document.addEventListener("click", async e => {
   if (d.newest !== undefined) { toNewest(); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.jump) { e.preventDefault(); const p = $(`#${d.jump}`); if (p) p.scrollIntoView({ block: "start" }); return; }
-  if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
+  if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`) || $(`[data-answer="${d.post}"]`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.done) { await done(d.done); return; }
@@ -2119,6 +2166,13 @@ document.addEventListener("click", async e => {
   if (d.rename) { renameSheet(d.rename); return; }
   if (d.archive) { archiveSheet(d.archive); return; }
   if (d.move) { moveSheet(d.move); return; }
+  if (d.unfold) {
+    const id = Number(d.unfold);
+    if (state.unfolded.has(id)) state.unfolded.delete(id); else state.unfolded.add(id);
+    renderOpen(false);
+    const c = $(`[data-unfold="${id}"]`); if (c) c.focus({ preventScroll: true });
+    return;
+  }
   if (d.everyone) { state.everyone.add(Number(d.everyone)); renderOpen(false); return; }
   if (d.sum) {
     const t = data[`topics/${d.sum}`], id = Number(d.sum);
