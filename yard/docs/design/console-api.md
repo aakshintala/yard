@@ -2035,6 +2035,8 @@ A day of reading threads on a phone found three things. A fourth, the role contr
 
 Rejected: a header that shrinks as the thread scrolls. One fixed row does the same with no movement and nothing to time. Rejected: a swipe on a post for Reply, which a wide table or a code line inside a post already uses to scroll.
 
+The root has no Reply: a thread's root carries no Reply, in the button, the menu or the sheet, since replying to the thread is the box itself. Quote on text selected in the root stays. In a Direct conversation every message keeps Reply (t-363).
+
 ### Threads between roles
 
 | Item | Rule |

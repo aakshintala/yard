@@ -810,12 +810,25 @@ function wholeChange(diffs) {
 /* A Direct post of an archived thread takes no reply. The control shows from 900px on a hovered or focused post; under
    it a post has none, and a long press, the menu key or Shift+F10 on a focused post opens Reply and Copy text
    (Amendment 2026-12-07 (16)). */
-const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(when(p.at))}">Reply</button>`;
+/* A thread's root carries no Reply, in the button, the menu or the sheet: replying to the thread is the box itself. In a
+   Direct conversation the first post is a message like any other, and every message keeps Reply (D-363-1). */
+const rootId = t => t && t.id != null && !(Array.isArray(t.members) && isDirect(t)) ? t.id : null;
+const isRoot = (p, t) => p.id === rootId(t);
+const replyButton = (p, ctx) => p.state === "closed" || isRoot(p, ctx && ctx.thread) ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(when(p.at))}">Reply</button>`;
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
-/* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to; a role's reply_to names what it answers and draws nothing. */
+/* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to, a role's explicit quote.id names its quote; a role's bare reply_to names what it answers and draws nothing.
+   Nor when the quoted post (quote.id where the post has one, else reply_to) is the thread's root or the post drawn
+   directly above, event lines skipped: the reader already sees it. A Direct conversation has no root (D-363-1). */
 function quotes(p, ctx) {
-  if (p.sender !== "owner" || p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
-  return ctx.posts.find(x => x.id === p.reply_to) || null;
+  if (p.kind === "question" || p.kind === "answer") return null;
+  const id = p.quote && p.quote.id != null ? p.quote.id : p.sender === "owner" ? p.reply_to : null;
+  if (id == null) return null;
+  if (id === rootId(ctx.thread)) return null;
+  const i = ctx.posts.indexOf(p);
+  let above = null;
+  for (let j = i - 1; j >= 0; j--) if (!isLine(ctx.posts[j])) { above = ctx.posts[j]; break; }
+  if (above && above.id === id) return null;
+  return ctx.posts.find(x => x.id === id) || null;
 }
 /* The owner's post carries one tick, beside its time: grey once stored, filled blue once every role that owes the next post has picked it up. */
 function tickHtml(p) {
@@ -883,8 +896,8 @@ function postHtml(p, ctx, prev) {
   else if (own) text = mdHtml(p.text, ctx.ids, "text");
   else text = longText(p.text, ctx.ids);
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
-  return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for Reply and Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
-    ${who}${quote}${text}${card}${replyButton(p)}${askButton(p)}</div></article>`;
+  return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for ${isRoot(p, ctx.thread) ? "" : "Reply and "}Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
+    ${who}${quote}${text}${card}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
 }
 /* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
 function askButton(p) {
@@ -1688,7 +1701,7 @@ const postIn = id => { const t = state.open && state.open.kind === "topic" ? dat
 function postSheet(id) {
   const o = postIn(id);
   if (!o || !o.p || o.p.kind === "event" || o.p.kind === "closed") return false;
-  const reply = o.t.state === "open" ? `<button type="button" class="new" data-replyto="${esc(o.p.id)}">Reply</button>` : "";
+  const reply = o.t.state === "open" && !isRoot(o.p, o.t) ? `<button type="button" class="new" data-replyto="${esc(o.p.id)}">Reply</button>` : "";
   // From 900px, text selected in this post is offered as Quote too (Amendment 2026-12-07 (17)).
   const q = wide() ? selectedQuote() : null;
   sheetQuote = q && String(q.pid) === String(o.p.id) ? q : null;

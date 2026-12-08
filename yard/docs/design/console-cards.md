@@ -230,6 +230,8 @@ The quote line is the quoted post's sender and its headline or first line, and a
 
 Rejected: no quote at all. Pointing at an earlier post is useful in a long thread with several writers. Rejected: a quote drawn from `reply_to` whenever the post answered is not adjacent. A role's reply always names a post, so in a busy thread most replies would carry a quote nobody chose.
 
+A quote row is not drawn when the quoted post is the thread's root or the post drawn directly above, skipping events: the reader can already see it, whoever chose the quote. In a Direct conversation only the second test applies, as it has no root everything answers. The post keeps its `reply_to` and `quote`; only the drawing changes. Quoting a selected passage puts `> ` text in the body and is not a quote row (t-363).
+
 ## The name
 
 The app is called Yard everywhere a name is shown: the page title, the header, the name a phone gives it on the home screen, the name the passkey prompt shows, and any later app. It is one word, capitalised, with no "console" after it on screen. "The console" stays the documents' word for the page.
