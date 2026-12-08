@@ -8,13 +8,19 @@
 use serde_json::Value;
 
 /// The compactions a `builtin` job's `events.jsonl` shows that a `usage`
-/// event, a turn of the model, followed.
-pub fn in_events(text: &str) -> u32 {
-    count(text, |event| match event["kind"].as_str() {
-        Some("compacted") => Line::Compaction,
-        Some("usage") => Line::Turn,
-        _ => Line::Other,
-    })
+/// event, a turn of the model, followed. A job that `ended` has no hook
+/// still to run, so a compaction no turn followed counts too: the job ended
+/// right after it, with nothing put back unless `restore` recorded it.
+pub fn in_events(text: &str, ended: bool) -> u32 {
+    count(
+        text,
+        |event| match event["kind"].as_str() {
+            Some("compacted") => Line::Compaction,
+            Some("usage") => Line::Turn,
+            _ => Line::Other,
+        },
+        ended,
+    )
 }
 
 enum Line {
@@ -23,7 +29,7 @@ enum Line {
     Other,
 }
 
-fn count(text: &str, kind: impl Fn(&Value) -> Line) -> u32 {
+fn count(text: &str, kind: impl Fn(&Value) -> Line, ended: bool) -> u32 {
     let (mut confirmed, mut waiting) = (0, 0);
     for line in text.lines() {
         // A line that is not JSON, such as one still being written, is no
@@ -40,7 +46,10 @@ fn count(text: &str, kind: impl Fn(&Value) -> Line) -> u32 {
             Line::Other => {}
         }
     }
-    confirmed
+    match ended {
+        true => confirmed + waiting,
+        false => confirmed,
+    }
 }
 
 #[cfg(test)]
@@ -53,8 +62,18 @@ mod tests {
             r#"{"kind":"usage","input":1}"#,
             r#"{"kind":"compacted","before":9,"after":3}"#,
         ];
-        assert_eq!(in_events(&events.join("\n")), 0);
+        assert_eq!(in_events(&events.join("\n"), false), 0);
         let more = format!("{}\n{}", events.join("\n"), r#"{"kind":"usage","input":1}"#);
-        assert_eq!(in_events(&more), 1);
+        assert_eq!(in_events(&more, false), 1);
+    }
+
+    #[test]
+    fn a_compaction_no_turn_followed_counts_once_the_job_ended() {
+        let events = [
+            r#"{"kind":"usage","input":1}"#,
+            r#"{"kind":"compacted","before":9,"after":3}"#,
+        ]
+        .join("\n");
+        assert_eq!(in_events(&events, true), 1);
     }
 }

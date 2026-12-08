@@ -108,10 +108,12 @@ fn end_if_over(
             // A compaction a later turn followed that `restore` did not
             // record: the session works on without its state, so it stops
             // now and not at its end (section 10).
-            let seen = jobs.compactions_confirmed(handle).unwrap_or_else(|error| {
-                eprintln!("yardd: compactions of activation A-{}: {error}", row.id);
-                None
-            });
+            let seen = jobs
+                .compactions_confirmed(handle, false)
+                .unwrap_or_else(|error| {
+                    eprintln!("yardd: compactions of activation A-{}: {error}", row.id);
+                    None
+                });
             if !unrestored(store, row.id, seen)? {
                 return Ok(());
             }
@@ -170,7 +172,7 @@ fn handle(jobs: &dyn JobRunner, row: &Activation) -> Result<Option<JobHandle>, S
 /// stream, else from the count in its record.
 fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>), String> {
     let result = jobs.result(handle).map_err(|error| error.to_string())?;
-    let seen = match jobs.compactions_confirmed(handle) {
+    let seen = match jobs.compactions_confirmed(handle, true) {
         Ok(Some(seen)) => Some(seen),
         Ok(None) => result.usage.compactions,
         Err(error) => {
@@ -223,11 +225,11 @@ fn brief_of(
 
 /// What `yard activation restore` prints for activation `id` after a
 /// compaction (section 10): the brief as built now, with the subject header
-/// in place of part 6, and the sequence number the store was read at. It
-/// records nothing: the caller records the compaction with [`restored`]
+/// in place of part 6, the sequence number the store was read at and the
+/// hash of the brief's fixed part the text carries. It records nothing: the caller records the compaction with [`restored`]
 /// once the text has been printed, so a restore that never reached the
 /// harness is not counted as one that did.
-pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64), String> {
+pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, String), String> {
     let row = store.activation(id).map_err(|error| error.to_string())?;
     let role = config.role(&row.role);
     let charter_path = role
@@ -240,7 +242,7 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64),
     let brief = brief_of(store, config, &row.role, charter_path, subject)?;
     let text =
         crate::brief::restore(store, &role, &brief, subject).map_err(|error| error.to_string())?;
-    Ok((text, shown_seq))
+    Ok((text, shown_seq, brief.stable_hash()))
 }
 
 /// Record the compaction of activation `id` that [`restore`]'s text put
@@ -252,6 +254,7 @@ pub fn restored(
     id: i64,
     hook: &serde_json::Value,
     shown_seq: i64,
+    fixed_hash: Option<&str>,
 ) -> Result<bool, String> {
     let (before, after, mark) = compaction_of(hook);
     store
@@ -261,6 +264,7 @@ pub fn restored(
             after,
             mark,
             shown_seq,
+            fixed_hash: fixed_hash.map(str::to_string),
         })
         .map_err(|error| error.to_string())
 }
@@ -269,7 +273,12 @@ pub fn restored(
 /// for it, from the `SessionStart` hook's input: its `before`, `after` and
 /// `mark` when the caller has read them already, or else the last
 /// `compact_boundary` line of the transcript at `transcript_path`
-/// (`compactMetadata.preTokens` and `postTokens`, and its `uuid`).
+/// (`compactMetadata.preTokens` and `postTokens`, and its `uuid`). A
+/// transcript with no boundary line yet gives the mark `transcript:<bytes>`,
+/// its size: the hook runs before the session's next turn, so a second run
+/// for the same compaction sees the same size, and a later compaction a
+/// larger one. Without a mark a store's `UNIQUE` would let both runs in,
+/// and the count would run ahead of the compactions there were.
 pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Option<String>) {
     let read = |value: &serde_json::Value| {
         (
@@ -299,7 +308,7 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
                 line["uuid"].as_str().map(str::to_string),
             )
         })
-        .unwrap_or((None, None, None))
+        .unwrap_or((None, None, Some(format!("transcript:{}", text.len()))))
 }
 
 /// Build `row`'s brief, record it with the row running, and start its job.
@@ -1630,6 +1639,58 @@ mod tests {
         assert!(prompt.contains("newest rule first"), "{prompt}");
         assert!(prompt.contains("replaces the earlier one"), "{prompt}");
         assert!(h.row(next).lessons_applied.contains(&lesson));
+    }
+
+    #[test]
+    fn a_restore_records_the_fixed_part_it_delivered_so_a_return_to_the_old_one_is_sent() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        // The charter changes from A to B while the session runs, and a
+        // compaction puts B back.
+        let charter = h.config.role(ROLE).charter.unwrap();
+        let a = std::fs::read_to_string(&charter).unwrap();
+        std::fs::write(&charter, "# Flywheel\n\nLand tickets, newest rule first.\n").unwrap();
+        let restored = h.restore(first, "m1");
+        assert!(restored.contains("newest rule first"), "{restored}");
+        // It changes back to A before the session's next activation: the
+        // session holds B, so A is sent again.
+        std::fs::write(&charter, &a).unwrap();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        h.clock.advance(Duration::from_secs(3600));
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(prompt.contains("replaces the earlier one"), "{prompt}");
+        assert!(!prompt.contains("newest rule first"), "{prompt}");
+    }
+
+    #[test]
+    fn a_compaction_whose_transcript_has_no_boundary_yet_is_counted_once() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let path = h.config.jobs.state.join("transcript.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
+        let hook = json!({"transcript_path": path});
+        let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+        // The hook runs twice for the one compaction.
+        for _ in 0..2 {
+            restored(&h.store, id, &hook, shown_seq, Some(&hash)).unwrap();
+        }
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 1);
+        // The session went on and compacted again: the transcript is longer.
+        std::fs::write(&path, "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n").unwrap();
+        restored(&h.store, id, &hook, shown_seq, Some(&hash)).unwrap();
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 2);
     }
 
     /// Drive a park activation on a fresh ticket to `end`, then start the
@@ -3884,8 +3945,8 @@ mod tests {
         /// `yard activation restore` for `id`, recording `mark`.
         fn restore(&self, id: i64, mark: &str) -> String {
             let hook = json!({"before": 160000, "after": 20000, "mark": mark});
-            let (text, shown_seq) = restore(&self.store, &self.config, id).unwrap();
-            restored(&self.store, id, &hook, shown_seq).unwrap();
+            let (text, shown_seq, hash) = restore(&self.store, &self.config, id).unwrap();
+            restored(&self.store, id, &hook, shown_seq, Some(&hash)).unwrap();
             text
         }
 
@@ -3972,6 +4033,12 @@ mod tests {
         let [first] = h.tick().try_into().unwrap();
         h.writing(Some(first));
         let wrote = h.post(ROLE, "surveyor", PostKind::Note, None);
+        // A write that is no row of `writes`: a miss it marked.
+        let miss = h
+            .store
+            .add_miss(wrote, "context", ROLE, "asked again")
+            .unwrap()
+            .id;
         h.writing(None);
         h.jobs.use_usage(Usage {
             compactions: Some(1),
@@ -3989,10 +4056,20 @@ mod tests {
             .unwrap();
         // The session was reset: the restart is fresh.
         assert!(h.jobs.resumed().is_empty());
+        // The restart only marks a miss: the combined alert lists it.
+        h.writing(Some(second));
+        let miss_two = h
+            .store
+            .add_miss(wrote, "commitment", ROLE, "dropped it")
+            .unwrap()
+            .id;
+        h.writing(None);
         let [alert] = h.role_alerts().try_into().unwrap();
         assert!(alert.contains("was compacted"), "{alert}");
         assert!(
-            alert.contains(&format!("A-{first} wrote: post P-{wrote}")),
+            alert.contains(&format!(
+                "A-{first} wrote: post P-{wrote}, miss marked M-{miss}"
+            )),
             "{alert}"
         );
         assert!(h.alerts().is_empty());
@@ -4013,7 +4090,7 @@ mod tests {
         let [failed] = of_second(h.alerts()).try_into().unwrap();
         assert!(failed.contains("twice"), "{failed}");
         assert!(
-            failed.contains(&format!("A-{second} wrote nothing")),
+            failed.contains(&format!("A-{second} wrote: miss marked M-{miss_two}")),
             "{failed}"
         );
     }
@@ -4105,6 +4182,71 @@ mod tests {
     }
 
     #[test]
+    fn the_cost_table_gives_compactions_per_session_and_counts_a_session_on_the_day_it_compacted() {
+        let h = harness("activation_max_minutes = 2000");
+        // One session compacts twice, another once, on one day.
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [one] = h.tick().try_into().unwrap();
+        h.restore(one, "m1");
+        h.restore(one, "m2");
+        // It ends the next day: its compactions still count on the first.
+        h.clock.advance(DAY);
+        h.jobs.hold(false);
+        h.tick();
+        // The self-improvement run that day is another session.
+        let [two] = h
+            .rows()
+            .iter()
+            .filter(|row| row.subject == "improve" && row.state == ActivationState::Running)
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        h.restore(two, "m3");
+        let (s1, s2) = (h.row(one).session_id, h.row(two).session_id);
+        assert_ne!(s1, s2);
+        let days = h.store.cost_days(&[ROLE], 2).unwrap();
+        let [today, yesterday] = days.try_into().unwrap();
+        assert_eq!(yesterday.compactions, 2);
+        assert_eq!(yesterday.sessions, 1);
+        assert_eq!(
+            yesterday.compactions_by_session,
+            vec![crate::store::SessionCompactions {
+                session: s1,
+                compactions: 2
+            }]
+        );
+        assert_eq!(today.compactions, 1);
+        assert_eq!(today.sessions, 2);
+        let line = crate::cli::cost_line(&today);
+        assert!(
+            line.contains(&format!(
+                "compactions 1 in 2 sessions (session {}: 1)",
+                s2.unwrap()
+            )),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_park_answered_with_yard_answer_counts_in_the_median_wait() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        h.clock.advance(Duration::from_secs(120));
+        // What `yard answer` writes: the answer, then `unparked` by the role.
+        h.store
+            .append_event(t1, "questions.answered", &json!({"by": ROLE}))
+            .unwrap();
+        h.store
+            .append_event(t1, "unparked", &json!({"by": ROLE}))
+            .unwrap();
+        let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(day.park_answer_median_ms, Some(120_000.0));
+    }
+
+    #[test]
     fn the_cost_table_lists_a_wake_after_the_cache_lifetime_and_the_park_to_answer_time() {
         let h = harness("");
         h.jobs.resumable();
@@ -4155,6 +4297,23 @@ mod tests {
         assert_eq!(h.row(id).end_reason, Some(EndReason::Compacted));
         assert_eq!(h.jobs.stopped(), vec![h.row(id).job_key()]);
         assert!(started.iter().any(|next| h.row(*next).retry_of == Some(id)));
+        assert_eq!(h.role_alerts().len(), 1);
+    }
+
+    #[test]
+    fn a_compaction_no_turn_followed_before_the_job_ended_is_stopped_at_its_end() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        // While it runs, a hook may still be on its way.
+        h.jobs.use_compactions_pending(1);
+        h.tick();
+        assert_eq!(h.row(id).state, ActivationState::Running);
+        // The job ended right after the compaction, with nothing recorded.
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Compacted));
         assert_eq!(h.role_alerts().len(), 1);
     }
 
@@ -4218,7 +4377,7 @@ mod tests {
         h.clock.advance(DAY);
         let [run] = h.tick().try_into().unwrap();
         assert_eq!(h.row(run).subject, "improve");
-        let (text, _) = restore(&h.store, &h.config, run).unwrap();
+        let (text, ..) = restore(&h.store, &h.config, run).unwrap();
         assert!(
             text.starts_with("<yard-fixed>\n## How a self-improvement run works"),
             "{text}"
@@ -4337,7 +4496,7 @@ mod tests {
             .new_post_headed(&reply, &[], &[], Some("A big reply"))
             .unwrap()
             .id;
-        let (text, _) = restore(&h.store, &h.config, id).unwrap();
+        let (text, ..) = restore(&h.store, &h.config, id).unwrap();
         // Never a piece of it, so never one that ends before its last words.
         assert!(!text.contains("[cut]\n\nThe newest") && !text.contains(&"y".repeat(100)));
         assert!(

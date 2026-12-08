@@ -674,12 +674,17 @@ pub trait JobRunner {
         Ok(None)
     }
 
-    /// How many times the harness has compacted the session of `job`, a
-    /// running one or one that ended, with a later turn showing it ran on:
-    /// the transcript is read, not the job's record. `None` when its runner
-    /// cannot tell (roles.md section 10).
-    fn compactions_confirmed(&self, job: &JobHandle) -> Result<Option<u32>, PortError> {
-        let _ = job;
+    /// How many times the harness has compacted the session of `job`, with a
+    /// later turn showing it ran on: the transcript is read, not the job's
+    /// record. When `ended`, the job runs no more, so a compaction it ended
+    /// right after counts too. `None` when its runner cannot tell (roles.md
+    /// section 10).
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let _ = (job, ended);
         Ok(None)
     }
 

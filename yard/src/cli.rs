@@ -1812,6 +1812,9 @@ pub enum ActivationCommand {
         /// The store sequence number the printed brief was built at.
         #[arg(long)]
         shown_seq: i64,
+        /// The hash of the fixed part the printed brief carried.
+        #[arg(long)]
+        fixed_hash: Option<String>,
     },
     /// Per role and UTC day: the activations' tokens, wall time and cost,
     /// the count of unprompted notes, and the long session's recorded day
@@ -1846,7 +1849,7 @@ fn parse_activation(text: &str) -> Result<i64, String> {
 
 /// One line of `yard activation cost`: the activations' figures, then the
 /// long session's recorded day. An unknown figure prints as `-`.
-fn cost_line(day: &crate::store::CostDay) -> String {
+pub fn cost_line(day: &crate::store::CostDay) -> String {
     let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
     let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
     let session = match &day.session {
@@ -1879,6 +1882,19 @@ fn cost_line(day: &crate::store::CostDay) -> String {
             .collect::<Vec<_>>()
             .join(", "),
     };
+    let by_session = match day.compactions_by_session.as_slice() {
+        [] => String::new(),
+        each => format!(
+            " ({})",
+            each.iter()
+                .map(|each| match each.session {
+                    Some(session) => format!("session {session}: {}", each.compactions),
+                    None => format!("no session: {}", each.compactions),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
     let park = day
         .park_answer_median_ms
         .map_or("-".to_string(), |ms| format!("{:.0} s", ms / 1000.0));
@@ -1891,7 +1907,7 @@ fn cost_line(day: &crate::store::CostDay) -> String {
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
          journal {} lines, {per} per activation, {} activations wrote none\t\
          lookups {} searches, {} queries, {} found nothing, {} session shows\t\
-         compactions {} in {} sessions\tlate wakes {late}\tcost by kind {kinds}\t\
+         compactions {} in {} sessions{by_session}\tlate wakes {late}\tcost by kind {kinds}\t\
          park to answer median {park}\t\
          long session: {session}",
         day.role,
@@ -2023,14 +2039,14 @@ fn restore_command(
         text => serde_json::from_str(text)
             .map_err(|error| CliError::Usage(format!("the hook's input is not JSON: {error}")))?,
     };
-    let (text, shown_seq) =
+    let (text, shown_seq, fixed_hash) =
         crate::activations::restore(store, config, id).map_err(CliError::Usage)?;
     // What the caller records once the text is out: `yardd` records nothing
     // until then (see [`restored_after`]).
     let (before, after, mark) = crate::activations::compaction_of(&hook);
     Output::raw(
         json!({ "brief": text, "brief_bytes": text.len(), "shown_seq": shown_seq,
-                "before": before, "after": after, "mark": mark }),
+                "fixed_hash": fixed_hash, "before": before, "after": after, "mark": mark }),
         text,
     )
 }
@@ -2054,6 +2070,7 @@ pub fn restored_after(cli: &Cli, output: &Output) -> Option<Cli> {
                 after: output.value["after"].as_u64(),
                 mark: output.value["mark"].as_str().map(str::to_string),
                 shown_seq: output.value["shown_seq"].as_i64()?,
+                fixed_hash: output.value["fixed_hash"].as_str().map(str::to_string),
             },
         },
     })
@@ -2118,13 +2135,15 @@ fn activation_command(
             after,
             mark,
             shown_seq,
+            fixed_hash,
         } => {
             let id = store.caller_activation().ok_or_else(|| {
                 CliError::Usage("a compaction is recorded from an activation's token".to_string())
             })?;
             let hook = json!({ "before": before, "after": after, "mark": mark });
-            let added = crate::activations::restored(store, id, &hook, *shown_seq)
-                .map_err(CliError::Usage)?;
+            let added =
+                crate::activations::restored(store, id, &hook, *shown_seq, fixed_hash.as_deref())
+                    .map_err(CliError::Usage)?;
             return Output::new(json!({ "recorded": added }), String::new());
         }
         ActivationCommand::Show { id } => {

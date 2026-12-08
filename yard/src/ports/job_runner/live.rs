@@ -2778,14 +2778,18 @@ impl JobRunner for LiveJobRunner {
         })
     }
 
-    fn compactions_confirmed(&self, job: &JobHandle) -> Result<Option<u32>, PortError> {
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
         let key = job.0.as_str();
         check_key(key)?;
         if self.kind(key)? == JobKind::Check {
             return Ok(None);
         }
         let events = read(&self.dir(key).join(builtin::EVENTS))?.unwrap_or_default();
-        Ok(Some(compactions::in_events(&events)))
+        Ok(Some(compactions::in_events(&events, ended)))
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

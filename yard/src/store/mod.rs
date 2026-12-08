@@ -97,7 +97,7 @@ pub use decisions::{
 pub use events::EventRow;
 pub use experiment::{
     CACHE_LIFETIME_MS, CostDay, LateWake, Miss, MissDay, MissKind, QualityDay, RulingRounds,
-    SessionDay, SpecGapMiss,
+    SessionCompactions, SessionDay, SpecGapMiss,
 };
 pub use files::{
     BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,

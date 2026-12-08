@@ -686,8 +686,12 @@ impl JobRunner for ReviewRouter<'_> {
         self.by_key(&job.0).reported_tokens(job)
     }
 
-    fn compactions_confirmed(&self, job: &JobHandle) -> Result<Option<u32>, PortError> {
-        self.by_key(&job.0).compactions_confirmed(job)
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        self.by_key(&job.0).compactions_confirmed(job, ended)
     }
 
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {

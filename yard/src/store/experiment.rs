@@ -134,6 +134,11 @@ pub struct CostDay {
     /// the activations stopped `compacted`, beside the sessions the day's
     /// activations ran in (section 9, compactions per session).
     pub compactions: i64,
+    /// The same, per session, newest session first: the sessions that
+    /// compacted that day and how often each did.
+    pub compactions_by_session: Vec<SessionCompactions>,
+    /// The sessions with an activation that ended that day or a compaction
+    /// that day.
     pub sessions: i64,
     /// The day's activations that resumed their session more than
     /// [`CACHE_LIFETIME_MS`] after its last one ended, each with its
@@ -145,6 +150,14 @@ pub struct CostDay {
     /// The median time from a ticket's `parked` event to the role's
     /// `answer` or `unpark` that ended it, over the unparks of that day.
     pub park_answer_median_ms: Option<f64>,
+}
+
+/// One session's compactions on one day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionCompactions {
+    /// `sessions.id`; `None` for an activation with no session.
+    pub session: Option<i64>,
+    pub compactions: i64,
 }
 
 /// An activation that resumed after the cache lifetime.
@@ -483,6 +496,7 @@ impl Store {
                     session_shows: 0,
                     session: self.session_day(role, day)?,
                     compactions: 0,
+                    compactions_by_session: Vec::new(),
                     sessions: 0,
                     late_wakes: Vec::new(),
                     cost_by_kind: Default::default(),
@@ -550,37 +564,54 @@ impl Store {
         }
         // Each compaction on the day it happened, as `restore` recorded it;
         // an activation stopped `compacted` on the day it was stopped, since
-        // the compaction it did not record has no time of its own.
+        // the compaction it did not record has no time of its own. Each is
+        // counted in its session, and that session counts on the day even
+        // when its activation ended on another.
         let mut statement = self.conn.prepare(
-            "SELECT role, day, SUM(n) FROM (
-                 SELECT a.role, date(c.at / 1000, 'unixepoch') AS day, 1 AS n
+            "SELECT role, day, session_id, SUM(n) FROM (
+                 SELECT a.role, date(c.at / 1000, 'unixepoch') AS day,
+                        coalesce(c.session_id, a.session_id) AS session_id, 1 AS n
                  FROM compactions c JOIN activations a ON a.id = c.activation
                  UNION ALL
-                 SELECT a.role, date(a.ended_at / 1000, 'unixepoch'), 1
+                 SELECT a.role, date(a.ended_at / 1000, 'unixepoch'), a.session_id, 1
                  FROM activations a
                  WHERE a.state = 'ended' AND a.end_reason = 'compacted')
              WHERE day >= ?1
-             GROUP BY role, day",
+             GROUP BY role, day, session_id
+             ORDER BY session_id DESC",
         )?;
+        let mut sessions: std::collections::HashMap<
+            (String, String),
+            std::collections::BTreeSet<i64>,
+        > = Default::default();
         let mut rows = statement.query(params![first])?;
         while let Some(row) = rows.next()? {
             let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            let (session, n): (Option<i64>, i64) = (row.get(2)?, row.get(3)?);
             if let Some(at) = find(&mut out, &role, &day) {
-                out[at].compactions = row.get(2)?;
+                out[at].compactions += n;
+                out[at].compactions_by_session.push(SessionCompactions {
+                    session,
+                    compactions: n,
+                });
+                sessions.entry((role, day)).or_default().extend(session);
             }
         }
         let mut statement = self.conn.prepare(
-            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
-                    COUNT(DISTINCT a.session_id)
+            "SELECT DISTINCT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.session_id
              FROM activations a
-             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
-             GROUP BY a.role, day",
+             WHERE a.state = 'ended' AND a.session_id IS NOT NULL
+               AND date(a.ended_at / 1000, 'unixepoch') >= ?1",
         )?;
         let mut rows = statement.query(params![first])?;
         while let Some(row) = rows.next()? {
-            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            let (role, day, session): (String, String, i64) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
+            sessions.entry((role, day)).or_default().insert(session);
+        }
+        for ((role, day), sessions) in sessions {
             if let Some(at) = find(&mut out, &role, &day) {
-                out[at].sessions = row.get(2)?;
+                out[at].sessions = sessions.len() as i64;
             }
         }
         let mut statement = self.conn.prepare(

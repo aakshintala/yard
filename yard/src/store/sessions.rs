@@ -21,6 +21,9 @@ pub struct Compaction {
     pub mark: Option<String>,
     /// The `writes` sequence number the restore read the store at.
     pub shown_seq: i64,
+    /// The hash of the brief's fixed part the restore's text carried: the
+    /// session now holds that part, whatever it held before.
+    pub fixed_hash: Option<String>,
 }
 
 /// A `sessions` row.
@@ -409,8 +412,10 @@ impl Store {
                 )?;
             }
             self.conn.execute(
-                "UPDATE sessions SET shown_seq = MAX(COALESCE(shown_seq, 0), ?2) WHERE id = ?1",
-                params![session, compaction.shown_seq],
+                "UPDATE sessions SET shown_seq = MAX(COALESCE(shown_seq, 0), ?2),
+                     fixed_hash = COALESCE(?3, fixed_hash)
+                 WHERE id = ?1",
+                params![session, compaction.shown_seq, compaction.fixed_hash],
             )?;
         }
         if let Some(tx) = tx {
@@ -466,7 +471,9 @@ impl Store {
     }
 
     /// Every write activation `id` made, oldest first, each as what it was
-    /// and its id: `post P-4`, `decision D-2-1`, `commitment done C-3`.
+    /// and its id: `post P-4`, `decision D-2-1`, `commitment done C-3`; then
+    /// the tickets it filed and the misses it marked, which `writes` does not
+    /// hold.
     pub fn activation_writes(&self, id: i64) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT w.kind, w.ref, w.op, d.ticket_id, d.n FROM writes AS w
@@ -502,6 +509,14 @@ impl Store {
         let filed = statement.query_map([id], |row| row.get::<_, i64>(0))?;
         for ticket in filed {
             writes.push(format!("ticket filed {}", TicketId(ticket?)));
+        }
+        // So is a miss it marked: `misses` is no table of `writes` either.
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM misses WHERE activation = ?1 ORDER BY id")?;
+        let marked = statement.query_map([id], |row| row.get::<_, i64>(0))?;
+        for miss in marked {
+            writes.push(format!("miss marked M-{}", miss?));
         }
         Ok(writes)
     }
