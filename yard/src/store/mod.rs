@@ -47,6 +47,8 @@ mod rounds;
 mod runs;
 mod search;
 mod service;
+mod session_log;
+pub use session_log::{SessionEvent, SessionRun};
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
