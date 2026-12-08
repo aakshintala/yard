@@ -27,9 +27,9 @@
     {
       "answered": null,
       "at": 1796188000000,
+      "card": false,
       "cc": [],
       "detail": null,
-      "card": false,
       "headline": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "id": 1,
       "kind": "question",
@@ -43,29 +43,39 @@
         ],
         "options": [
           {
-            "against": [
-              "You lose at-a-glance sight of which renamed pane is running a build."
+            "against": [],
+            "body": [
+              "The tab shows the name you gave the pane and nothing else. The name is what you chose, and showing it alone respects that.",
+              "Short titles fit. With 6 tabs open, a 'name · command' title is cut at about 9 characters on a laptop screen; a name alone rarely is.",
+              "You lose sight, at a glance, of which renamed pane is running a build. The command stays one hover away in the tab's tooltip, which t-49 keeps."
             ],
-            "for": [
-              "The name is what you chose; showing it alone respects that.",
-              "Short titles fit: with 6 tabs open, a 'name · command' title truncates at about 9 characters on a laptop screen.",
-              "The running command is one hover away in the tab tooltip, which t-49 keeps."
-            ],
+            "for": [],
             "key": "A",
             "label": "New name only",
             "recommended": true
           },
           {
-            "against": [
-              "Titles truncate early with many tabs; the name you chose may be cut.",
-              "Adds a setting question later: people will ask to hide the command."
+            "against": [],
+            "body": [
+              "The tab shows the name, a dot, then the command running in the pane, the way an unnamed pane shows its command today.",
+              "You see who the pane is and what it is doing without hovering, and renamed and unnamed tabs read the same way.",
+              "Titles are cut early with many tabs, so the name you chose may be the part that is lost. People are likely to ask for a setting to hide the command."
             ],
-            "for": [
-              "You see both who the pane is and what it is doing without hovering.",
-              "Matches how unnamed panes look today, so renamed and unnamed tabs read the same way."
-            ],
+            "for": [],
             "key": "B",
             "label": "Name plus running command",
+            "recommended": false
+          },
+          {
+            "against": [],
+            "body": [
+              "The tab shows the name alone at a prompt, and the name plus the command while a command runs.",
+              "A long build is visible at a glance, and an idle pane keeps its short title.",
+              "The title changes width as commands start and stop, so the tabs shift under the pointer. t-49 would need to watch the pane's foreground process, which it does not do today."
+            ],
+            "for": [],
+            "key": "C",
+            "label": "Name, with the command only while it runs",
             "recommended": false
           }
         ],
@@ -80,9 +90,9 @@
     {
       "answered": null,
       "at": 1796213000000,
+      "card": false,
       "cc": [],
       "detail": null,
-      "card": false,
       "headline": null,
       "id": 212,
       "kind": "reply",
@@ -98,9 +108,9 @@
     {
       "answered": null,
       "at": 1796218500000,
+      "card": false,
       "cc": [],
       "detail": null,
-      "card": false,
       "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "id": 214,
       "kind": "reply",
@@ -122,29 +132,39 @@
     ],
     "options": [
       {
-        "against": [
-          "You lose at-a-glance sight of which renamed pane is running a build."
+        "against": [],
+        "body": [
+          "The tab shows the name you gave the pane and nothing else. The name is what you chose, and showing it alone respects that.",
+          "Short titles fit. With 6 tabs open, a 'name · command' title is cut at about 9 characters on a laptop screen; a name alone rarely is.",
+          "You lose sight, at a glance, of which renamed pane is running a build. The command stays one hover away in the tab's tooltip, which t-49 keeps."
         ],
-        "for": [
-          "The name is what you chose; showing it alone respects that.",
-          "Short titles fit: with 6 tabs open, a 'name · command' title truncates at about 9 characters on a laptop screen.",
-          "The running command is one hover away in the tab tooltip, which t-49 keeps."
-        ],
+        "for": [],
         "key": "A",
         "label": "New name only",
         "recommended": true
       },
       {
-        "against": [
-          "Titles truncate early with many tabs; the name you chose may be cut.",
-          "Adds a setting question later: people will ask to hide the command."
+        "against": [],
+        "body": [
+          "The tab shows the name, a dot, then the command running in the pane, the way an unnamed pane shows its command today.",
+          "You see who the pane is and what it is doing without hovering, and renamed and unnamed tabs read the same way.",
+          "Titles are cut early with many tabs, so the name you chose may be the part that is lost. People are likely to ask for a setting to hide the command."
         ],
-        "for": [
-          "You see both who the pane is and what it is doing without hovering.",
-          "Matches how unnamed panes look today, so renamed and unnamed tabs read the same way."
-        ],
+        "for": [],
         "key": "B",
         "label": "Name plus running command",
+        "recommended": false
+      },
+      {
+        "against": [],
+        "body": [
+          "The tab shows the name alone at a prompt, and the name plus the command while a command runs.",
+          "A long build is visible at a glance, and an idle pane keeps its short title.",
+          "The title changes width as commands start and stop, so the tabs shift under the pointer. t-49 would need to watch the pane's foreground process, which it does not do today."
+        ],
+        "for": [],
+        "key": "C",
+        "label": "Name, with the command only while it runs",
         "recommended": false
       }
     ],
