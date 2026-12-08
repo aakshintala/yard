@@ -549,7 +549,10 @@ impl Store {
             ));
         }
         std::fs::create_dir_all(&dir).map_err(|error| io(&dir, error))?;
+        #[cfg(not(test))]
         let free = crate::gauges::free_bytes(&dir).unwrap_or(0);
+        #[cfg(test)]
+        let free = tests::free_bytes(&dir).unwrap_or(0);
         if free.saturating_sub(unwritten + extra) < limits.floor_bytes {
             return Err(refused(
                 "size",
