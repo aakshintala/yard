@@ -659,7 +659,12 @@ mod tests {
         let (store, _) = store();
         let charters: BTreeMap<String, PathBuf> = ["coordinator", "surveyor", "flywheel"]
             .iter()
-            .map(|role| (role.to_string(), PathBuf::from(format!("/etc/yard/{role}.md"))))
+            .map(|role| {
+                (
+                    role.to_string(),
+                    PathBuf::from(format!("/etc/yard/{role}.md")),
+                )
+            })
             .collect();
         let store = store.with_routing(ParkRouting {
             charters,
