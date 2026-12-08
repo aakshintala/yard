@@ -353,7 +353,11 @@ impl Listener {
             }
             // An activation belongs to no ticket: the engine ends it, at its
             // limit or on a stop, so a register never stops it for ticket 0.
-            if key_kind(&job.key) == Some(JobKind::Activation) {
+            // Nor a helper job, which the engine stops with its activation.
+            if matches!(
+                key_kind(&job.key),
+                Some(JobKind::Activation | JobKind::Helper)
+            ) {
                 continue;
             }
             let ticket = key_ticket(&job.key).and_then(|ticket| ticket.parse::<TicketId>().ok());
@@ -967,10 +971,14 @@ mod tests {
     }
 
     #[test]
-    fn a_register_stops_a_job_of_no_ticket_but_not_a_running_activation() {
+    fn a_register_stops_a_job_of_no_ticket_but_not_a_running_activation_or_helper() {
         let stop = stopped_of(
             "activation-keep",
-            &["t-0-activation-1000-9", "t-0-build-1000-1"],
+            &[
+                "t-0-activation-1000-9",
+                "t-0-helper-1000-4",
+                "t-0-build-1000-1",
+            ],
         );
         assert_eq!(stop, ["t-0-build-1000-1"]);
     }

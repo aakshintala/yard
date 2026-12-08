@@ -896,6 +896,35 @@ pub enum JobCommand {
         #[arg(long, env = "YARD_JOB")]
         job: String,
     },
+    /// Start a helper job from an activation: a model session that reads
+    /// and computes for you and writes nothing to the store
+    /// (`docs/design/harness.md`, section 1). Prints its id and returns;
+    /// `yard job wait <id>` reads its answer. It runs on the control host
+    /// as your role's user, with `YARD_ACTIVATION`, `YARD_DELEGATED=1` and
+    /// no token, counts against your role's day and is stopped when your
+    /// activation ends. Refused outside an activation, and for a model
+    /// whose harness does not carry the environment (`carries_env =
+    /// false`).
+    Run {
+        /// The model it runs on, as a model list names it.
+        #[arg(long)]
+        model: String,
+        /// Its prompt, a file; `-` reads it from stdin.
+        #[arg(long = "prompt-file", required = true)]
+        prompt_file: Option<PathBuf>,
+        /// The directory it runs in, on the control host. Default: the
+        /// one your activation runs in.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Wait for a helper job of your role to end. Done: prints its final
+    /// text and exits 0; with no text, prints nothing and says so on
+    /// stderr. Failed or cancelled: prints nothing, exits 1 and says on
+    /// stderr `failed: <reason>` or `cancelled: <why>`.
+    Wait {
+        /// The id `yard job run` printed.
+        job: i64,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1811,7 +1840,7 @@ fn quality_lines(day: &crate::store::QualityDay) -> String {
 }
 
 /// One line of `yard activation list`.
-fn activation_line(row: &crate::store::Activation) -> String {
+pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
     let state = match row.end_reason {
         Some(reason) => format!("ended {}", word(&reason).unwrap_or_default()),
         None => word(&row.state).unwrap_or_default(),
@@ -1821,8 +1850,13 @@ fn activation_line(row: &crate::store::Activation) -> String {
         (None, Some(tokens)) => format!(" {tokens} tokens"),
         (None, None) => String::new(),
     };
+    // Its helper jobs (harness.md section 1), when it started any.
+    let delegated = match row.delegated.jobs {
+        0 => String::new(),
+        _ => format!(" delegated {}", row.delegated.words()),
+    };
     format!(
-        "A-{} {} {} {}{tokens} queued {}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}",
         row.id,
         row.role,
         row.subject,
@@ -2461,6 +2495,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         Command::Job {
             command: JobCommand::End { form, .. },
         } => Some(form),
+        Command::Job {
+            command: JobCommand::Run { prompt_file, .. },
+        } => Some(prompt_file),
         Command::Unpark {
             ruling,
             ruling_file,

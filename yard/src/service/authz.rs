@@ -386,6 +386,21 @@ pub fn authorize(
             Lane(_) => Ok(()),
             _ => refuse("end a job: only the lane running it does"),
         },
+        // A helper job is an activation's (harness.md, section 1): only a
+        // role starts or reads one, and the store holds the start to the
+        // activation behind the token and the read to the role's own.
+        Command::Job {
+            command: JobCommand::Run { .. },
+        } => match who {
+            _ if role => Ok(()),
+            _ => refuse("start a helper job: only a role's activation does"),
+        },
+        Command::Job {
+            command: JobCommand::Wait { .. },
+        } => match who {
+            _ if role => Ok(()),
+            _ => refuse("wait for a helper job: only the role whose activation started it does"),
+        },
         Command::Job { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -936,6 +951,22 @@ mod tests {
         assert!(always_applied(&command(&start)));
         assert!(always_applied(&command(&stop)));
         assert!(!always_applied(&command(&["activation", "list"])));
+    }
+
+    /// A helper job is a role's (harness.md section 1, H9): a lane, a
+    /// worker, the owner and admin may neither start one nor wait for one,
+    /// under every `enforce` value. The store holds a start to the
+    /// activation behind the token.
+    #[test]
+    fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
+        let facts = holding();
+        let run = ["job", "run", "--model", "model-a", "--prompt-file", "p.md"];
+        let wait = ["job", "wait", "7"];
+        //                      oasfslwru
+        row(&run, &facts, "--yyy----");
+        row(&wait, &facts, "--yyy----");
+        assert!(always_applied(&command(&run)));
+        assert!(always_applied(&command(&wait)));
     }
 
     /// The import is admin or a role, under every `enforce` value.
