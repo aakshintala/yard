@@ -73,6 +73,8 @@ pub struct HostTools {
 pub struct Capacity {
     pub lanes: Option<u32>,
     pub builds: Option<u32>,
+    /// The most model jobs at once (worker.md section 6a).
+    pub jobs: Option<u32>,
     pub repos: Vec<String>,
     /// The host takes only tickets marked for it (identities.md section 3).
     pub only_marked: bool,
@@ -96,6 +98,12 @@ impl Connection {
             tools: Mutex::new(HostTools::default()),
             answers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The address the worker connected from, without its port.
+    pub fn peer_ip(&self) -> Option<String> {
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer.peer_addr().ok().map(|addr| addr.ip().to_string())
     }
 
     fn lock_tools(&self) -> MutexGuard<'_, HostTools> {
@@ -237,6 +245,7 @@ impl Connection {
             Message::Capacity {
                 lanes,
                 builds,
+                jobs,
                 repos,
                 only_marked,
                 refuse_harness,
@@ -245,6 +254,7 @@ impl Connection {
                 let capacity = Capacity {
                     lanes: *lanes,
                     builds: *builds,
+                    jobs: *jobs,
                     repos: repos.clone(),
                     only_marked: *only_marked,
                     refuse_harness: refuse_harness.clone(),
@@ -327,6 +337,9 @@ pub struct Workers {
     pinning: AtomicBool,
     /// The tools each job started through a worker runs with, by key.
     job_tools: Mutex<HashMap<String, JobTools>>,
+    /// The address each host's worker last connected from, kept after it
+    /// drops: a `yard wait` from there is on that host.
+    addrs: Mutex<HashMap<String, String>>,
 }
 
 impl Default for Workers {
@@ -338,6 +351,7 @@ impl Default for Workers {
             acked: Mutex::default(),
             started: now_ms(),
             registration: Mutex::new(()),
+            addrs: Mutex::default(),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
         }
@@ -387,8 +401,14 @@ impl Workers {
 
     /// Note that yardd just answered `host`'s `register` or heartbeat.
     pub fn ack(&self, host: &str) {
+        self.acked_at(host, now_ms());
+    }
+
+    /// Note that yardd answered `host`'s worker at `at`, in ms since the
+    /// epoch: a test sets a lease that has already ended.
+    pub(crate) fn acked_at(&self, host: &str, at: i64) {
         let mut acked = self.acked.lock().unwrap_or_else(PoisonError::into_inner);
-        acked.insert(host.to_string(), now_ms());
+        acked.insert(host.to_string(), at);
     }
 
     /// When yardd last answered `host`'s worker in this run, in ms since
@@ -422,6 +442,16 @@ impl Workers {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The address `host`'s worker last connected from, if one has in
+    /// this run.
+    pub fn addr(&self, host: &str) -> Option<String> {
+        self.addrs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+            .cloned()
+    }
+
     pub fn get(&self, host: &str) -> Option<Arc<Connection>> {
         self.lock().get(host).filter(|c| c.alive()).cloned()
     }
@@ -433,6 +463,12 @@ impl Workers {
             return false;
         }
         self.lock_down().remove(&connection.host);
+        if let Some(addr) = connection.peer_ip() {
+            self.addrs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(connection.host.clone(), addr);
+        }
         by_host.insert(connection.host.clone(), connection);
         self.connected.notify_all();
         true
@@ -507,6 +543,10 @@ pub fn reviews(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
+/// The message of the refusal a [`ReviewRouter`] gives a launch whose caller
+/// counted its slot on a route other than the one trust reads now.
+pub const REROUTED: &str = "review trust changed while the job's slot was taken, so the job waits to be counted on its host";
+
 /// A pass's jobs: review, behaviour and verify jobs go to the review worker
 /// once review trust is on, every other job to the ticket's host.
 ///
@@ -541,13 +581,28 @@ impl ReviewRouter<'_> {
     /// cleared again when the launch does not go out (the worker down, or a
     /// send error), unless an earlier launch had set it. Read once, so the
     /// marking and the route agree whatever `trust-on` does meanwhile.
+    ///
+    /// `expect` is the route the caller counted the job's slot on (`Some(true)`
+    /// the review worker). Trust is read here once; when it reads the other
+    /// route the launch is refused with [`REROUTED`] and nothing is sent, so
+    /// the caller's slot is never on a host the job does not run on.
     fn launch(
         &self,
         key: &str,
         kind: JobKind,
+        expect: Option<bool>,
         send: impl FnOnce(&dyn JobRunner) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
-        if !reviews(kind) || !self.trusted() {
+        let review = reviews(kind) && self.trusted();
+        if expect.is_some_and(|expected| expected != review) {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: Duration::ZERO,
+                message: REROUTED.to_string(),
+                held_by: crate::ports::HeldBy::Port,
+            });
+        }
+        if !review {
             return send(self.lanes);
         }
         let marking = |error: StoreError| {
@@ -595,7 +650,16 @@ impl JobRunner for ReviewRouter<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, |runner| runner.start(key, spec))
+        self.launch(key, spec.kind, None, |runner| runner.start(key, spec))
+    }
+
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, review, |runner| runner.start(key, spec))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -641,7 +705,20 @@ impl JobRunner for ReviewRouter<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, |runner| {
+        self.launch(key, spec.kind, None, |runner| {
+            runner.resume(key, from, spec, prompt)
+        })
+    }
+
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, review, |runner| {
             runner.resume(key, from, spec, prompt)
         })
     }

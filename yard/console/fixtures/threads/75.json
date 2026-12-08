@@ -43,7 +43,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 76,
@@ -61,7 +62,8 @@
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     },
     {
       "id": 77,
@@ -74,12 +76,13 @@
       "headline": null,
       "tags": [],
       "cc": [],
-      "reply_to": null,
+      "reply_to": 75,
       "question": null,
       "answered": null,
       "to": null,
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": null,

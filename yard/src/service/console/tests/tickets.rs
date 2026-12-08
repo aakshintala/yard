@@ -617,6 +617,38 @@ fn a_ticket_waiting_for_a_harness_says_so_and_the_system_lists_the_wait() {
     assert_ne!(one["position"], "waits for a harness on mac");
 }
 
+/// worker.md 6b: a ticket's detail gives its open wait row as `waiting`,
+/// null once it ends.
+#[test]
+fn a_ticket_detail_gives_why_the_ticket_waits_now() {
+    let world = world("tickets-waiting", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Waiting", "", None);
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let since = world.store.now().0;
+    let waiting = crate::store::Waiting::new(crate::store::Reason::BuildSlot)
+        .on("mac")
+        .cause("memory")
+        .detail("available memory is short")
+        .holding(true);
+    world.store.wait_set(id, &waiting).unwrap();
+
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(
+        one["waiting"],
+        json!({
+            "reason": "build_slot",
+            "host": "mac",
+            "cause": "memory",
+            "detail": "available memory is short",
+            "since": since,
+        })
+    );
+    world.store.wait_end(id).unwrap();
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["waiting"], Value::Null);
+}
+
 #[test]
 fn a_spend_stop_parks_and_a_close_with_no_merge_is_done() {
     let world = world("tickets-stops", Duration::from_secs(5));

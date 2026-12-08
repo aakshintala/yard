@@ -4,6 +4,7 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod activations;
+pub mod alerts;
 mod archive;
 mod brief_facts;
 pub mod cards;
@@ -14,6 +15,7 @@ mod decisions;
 mod descriptions;
 mod events;
 mod experiment;
+mod files;
 mod filings;
 mod flakes;
 mod github_calls;
@@ -25,6 +27,7 @@ pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shar
 mod issue_sync;
 mod journal;
 mod lessons;
+mod major;
 mod marks;
 #[cfg(test)]
 mod migration_checks;
@@ -44,13 +47,21 @@ mod reviews;
 mod roles;
 mod rounds;
 mod runs;
+mod search;
 mod service;
+mod session_log;
+mod session_read;
+pub use session_log::{SessionEvent, SessionRun};
+pub use session_read::{RunFilter, SessionHit, SessionReader};
+mod sessions;
+pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
 mod tickets;
 mod tokens;
 mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
+mod waits;
 mod workflow_edits;
 mod workflow_question;
 mod works;
@@ -77,14 +88,21 @@ pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
-    format_at, format_stamp, parse_day, parse_stamp, stamp_before,
+    format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
-pub use conditions::{OpenCondition, condition_roles, harness_condition, harness_host};
+pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
-pub use experiment::{CostDay, Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
+pub use experiment::{
+    CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
+};
+pub use files::{
+    BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,
+    FILES_PER_POST, FileKind, FileLimits, FilePart, FileRow, Purge, PurgeHash, UPLOAD_WAIT_MS,
+    clean_name, files_report, kind_of, sync_files,
+};
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
@@ -97,6 +115,7 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
 };
+pub use major::{DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line};
 pub use marks::{MARK_CHANGED, MARKS_JSON, Mark, MarkChange, MarkSet, RoleMark, mark_set};
 pub use overrides::{
     OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
@@ -107,8 +126,8 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
-    is_wip, last_record, open_stop,
+    PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation,
+    is_stop_event, is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -132,8 +151,12 @@ pub use review_trust::{
 };
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
-pub use rounds::RoundsReport;
+pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use search::{
+    IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
+    SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
+};
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
@@ -145,7 +168,8 @@ pub use tickets::{
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
-pub use workflow_edits::{BranchHeads, PUSH_HELD};
+pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting};
+pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -211,7 +235,7 @@ pub enum StoreError {
     ReservedSender,
     #[error("the body is blank")]
     BlankPost,
-    #[error("--reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
+    #[error("--major, --reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
     ReachNotDecision,
     #[error("{0}")]
     ReachRefused(String),
@@ -261,6 +285,12 @@ pub enum StoreError {
     /// A picture was refused: `code` is `type`, `size` or `dimensions`.
     #[error("{reason}")]
     Picture { code: &'static str, reason: String },
+    /// A file was refused: `code` is `kind`, `size`, `files` or `missing`.
+    #[error("{reason}")]
+    File { code: &'static str, reason: String },
+    /// `files/` beside the database could not be read or written.
+    #[error("files: {0}")]
+    Files(String),
     #[error(
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]
@@ -337,11 +367,20 @@ pub enum StoreError {
     NoParkEvent(i64),
     #[error("no activation A-{0}")]
     NoActivation(i64),
+    #[error("no session S-{0}")]
+    NoSession(i64),
     #[error("journal line J-{0} does not exist")]
     NoJournalLine(i64),
     /// A journal rule refused the call (roles.md, section 10).
     #[error("{0}")]
     Journal(String),
+    /// `yard search` or `yard query` refused or stopped the call
+    /// (roles.md, section 10, Looking things up).
+    #[error("{0}")]
+    Lookup(String),
+    /// The session log's readers (harness.md section 3) refused the call.
+    #[error("{0}")]
+    SessionRefused(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
@@ -374,6 +413,10 @@ pub struct Store {
     /// A job end, and events, waiting for the next write fenced by its
     /// ticket's claim.
     ending: std::cell::RefCell<runs::Pending>,
+    /// Whether the job runner that starts activations is up, as the
+    /// dispatcher last said: an alert to a role it cannot start is not
+    /// reachable through an activation ([`Store::set_runner_up`]).
+    runner_up: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -404,6 +447,10 @@ pub struct Store {
     /// store opened by the CLI itself, whose caller is not known. Pick-ups
     /// by the caller are recorded for it (console-api.md, ticket 23).
     caller: Option<String>,
+    /// The job key the caller's token was minted for, when it names one:
+    /// what a lane's reads of the session log are held to (harness.md
+    /// section 3).
+    caller_job: Option<String>,
 }
 
 impl Store {
@@ -505,6 +552,7 @@ impl Store {
             conn,
             clock,
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: ParkRouting::default(),
             hints: Default::default(),
             redactor: None,
@@ -514,6 +562,7 @@ impl Store {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         store.migrate()?;
         Ok(store)
@@ -1104,6 +1153,7 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -1113,6 +1163,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         store
             .conn
@@ -1430,6 +1481,7 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -1439,6 +1491,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

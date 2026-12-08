@@ -8,7 +8,8 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::{
-    Git, Located, MergeMain, MergeTree, Resolution, WorkflowFile, Worktree, WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Resolution, WorkflowFiles, Worktree,
+    WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -241,7 +242,7 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Workflows { worktree })
     }
 
-    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+    fn workflow_files(&self, worktree: &Worktree) -> Result<WorkflowFiles, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::WorkflowFiles { worktree })
     }
 
@@ -331,5 +332,33 @@ impl Git for RemoteGit {
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::DeleteClosed { repo })
+    }
+
+    fn closed_workflows(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+    ) -> Result<Option<ClosedWorkflows>, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::ClosedWorkflows { repo })
+    }
+
+    /// The worker hands a `bundle` call to its runner, which writes the
+    /// bundle with the lane's token; it pushes nothing.
+    fn park_bundle(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: super::live::bundle::Outgoing,
+    ) -> Result<Option<super::live::bundle::Bundled>, PortError> {
+        let repo = repo.to_string();
+        self.call(
+            ticket,
+            GitCall::Bundle {
+                repo,
+                outgoing,
+                whole: true,
+            },
+        )
     }
 }

@@ -35,7 +35,7 @@ a { color: var(--owner); }
 [data-role="coordinator"] { --role: #1F7A72; } [data-role="design"] { --role: #5C6B1E; } [data-role="yardd"] { --role: #66736C; }
 @media (prefers-color-scheme: dark) { [style*="--role-dark"] { --role: var(--role-dark) !important; } }
 
-/* column 1: pieces of work */
+/* column 1: channels */
 .work { padding: 20px 12px 16px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
 .work h1 { font-size: 19px; font-weight: 700; margin: 0 8px 2px; }
 .status { margin: 0 8px 18px; color: var(--quiet); font-size: 14px; }
@@ -54,6 +54,8 @@ a { color: var(--owner); }
 .work .stream, .work .dm { font-size: 15px; padding-top: 6px; padding-bottom: 6px; }
 .work .add { color: var(--quiet); font-size: 15px; }
 .work .waiting { color: var(--quiet); }
+.work button.unread > span:first-child::after { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--owner); margin-left: 8px; vertical-align: middle; }
+.work button.unread[aria-current="true"] > span:first-child::after { background: var(--sheet); }
 .work .foot { margin-top: auto; padding: 14px 0 0; font-size: 14px; color: var(--quiet); border-top: 1px solid var(--rule); text-align: left; }
 .work .foot p { margin: 4px 0 0; padding: 0 10px; }
 .work .foot a { color: inherit; }
@@ -148,6 +150,9 @@ summary { list-style: none; cursor: pointer; color: var(--owner); font-size: 14p
 summary::-webkit-details-marker { display: none; }
 details[open] summary .more { display: none; }
 details:not([open]) summary .less { display: none; }
+/* Text cut short (a long post, a code excerpt): "Show more" after the first part; open, "Show less" at the foot of the rest. */
+.fold { margin-top: 4px; }
+.foldbtn { display: block; background: none; border: 0; padding: 4px 0; min-height: 44px; cursor: pointer; color: var(--owner); font: inherit; font-size: 14px; font-weight: 700; text-align: left; }
 .body { margin-top: 8px; font-size: 15px; color: #33423B; border-left: 3px solid var(--rule); padding-left: 12px; }
 .body a { font-weight: 700; }
 .reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
@@ -176,15 +181,29 @@ p.act { margin: 0 0 16px; font-size: 14px; }
 /* A question's card, under the asking post's text. Yellow edges it only while the owner owes it. */
 .question { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px 4px; margin: 6px 0 4px; }
 .question.owed { border-color: var(--lamp); box-shadow: 0 0 0 1px var(--lamp), inset 5px 0 0 var(--lamp); }
-.qlabel { color: var(--quiet); font-size: 13px; }
+.qlabel { color: var(--quiet); font-size: 13px; display: flex; align-items: center; gap: 8px; }
 .question .head { font-size: 18px; font-weight: 700; margin-bottom: 10px; }
 .question .ctx { margin: 0 0 12px; padding-left: 20px; font-size: 15px; }
-.opt { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 8px; margin: 0 0 12px; }
-.opt .k { font-weight: 700; }
-.opt p { margin: 0; }
-.opt .pro, .opt .con { font-size: 15px; color: #33423B; }
-.opt .rec, .recw { font-size: 14px; font-weight: 700; }
-.recw { margin: 0 0 8px; }
+/* Prose in a card keeps 68 characters at most (Amendment 2026-12-07 (20)). */
+.question .head, .question .ctx, .opt .ob, .recw, .qnote { max-width: 68ch; }
+/* An option: its key in a small filled square and its label as a heading, its prose inset 28px; a hairline between options. */
+.opt { margin: 0; padding: 10px 0 12px; }
+.opt + .opt { border-top: 1px solid var(--rule); }
+.opt .oh { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+.opt .k { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; background: var(--ink); color: var(--card); font-size: 12px; font-weight: 700; }
+.opt .ob { padding-left: 28px; font-size: 15px; }
+.opt .ob .md p { margin: 0 0 6px; }
+/* The recommendation, on the recommended option: one line in the accent colour. */
+.opt .rec { color: var(--owner); margin: 0 0 6px; }
+.recw { font-size: 14px; margin: 0 0 8px; }
+.question .qshow { margin-left: auto; background: none; border: 1px solid var(--rule); border-radius: 6px; padding: 2px 10px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
+/* Answered, folded to one row: a tick, the question, the option chosen in a green chip, and Show. */
+.question.folded { padding: 8px 14px; }
+.qrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.qrow .head { font-size: 15px; margin: 0; flex: 1 1 12em; min-width: 0; }
+.qtick svg { display: block; fill: none; stroke: var(--owner); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.qchip { font-size: 13px; font-weight: 700; color: var(--owner-ink); background: var(--owner); border-radius: 6px; padding: 1px 8px; }
+.qnote { font-size: 15px; margin: 6px 0 2px 26px; }
 .question .picks { margin: 4px 0 6px; }
 .question .answered { margin: 4px 0 8px; font-size: 15px; }
 /* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
@@ -207,7 +226,7 @@ pre.detail { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width
 .sysgrid li .said p { color: var(--ink); margin: 0 0 6px; }
 .opt .chose { display: inline-block; font-size: 13px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 6px; padding: 0 6px; margin-left: 6px; background: var(--sheet); }
 /* Answered: the options not chosen are dimmed. */
-.question.done .opt:not(.chosen), .question.done .opt:not(.chosen) .pro, .question.done .opt:not(.chosen) .con { color: var(--quiet); }
+.question.done .opt:not(.chosen) .oh, .question.done .opt:not(.chosen) .ob { color: var(--quiet); }
 
 .composer { border-top: 1px solid var(--rule); padding: 14px 28px 18px; background: var(--sheet); position: relative; }
 .picks { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; align-items: center; }
@@ -215,9 +234,33 @@ pre.detail { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width
 .pick { background: var(--sheet); border: 1.5px solid var(--ink); border-radius: 8px; padding: 6px 14px; font-size: 15px; }
 .pick[aria-pressed="true"], .pick.set { background: var(--ink); color: var(--sheet); }
 .composer .row { display: flex; gap: 10px; align-items: flex-end; }
-.composer textarea { flex: 1; min-width: 0; resize: none; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: var(--card); min-height: 46px; max-height: 9.5em; line-height: 1.4; }
+.composer textarea { flex: 1; min-width: 0; resize: none; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: var(--card); line-height: 1.4; overflow-y: auto;
+  min-height: calc(2 * 1.4em + 23px); max-height: calc(8 * 1.4em + 23px); }   /* two lines to eight, then it scrolls: 1.4em a line, 20px of padding, 3px of border */
 textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus { border-color: var(--owner); outline: none; }   /* a switch, checkbox or radio has no border to change, so it keeps the global outline */
 .send { background: var(--owner); color: var(--owner-ink); border: 0; border-radius: 10px; padding: 11px 18px; font-weight: 700; }
+/* Files in the box (Amendment 2026-12-06 (12)): the attach control beside the text, each file a line above it with its
+   remove control; a refused or gone file says why. */
+.attach { background: var(--sheet); border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; display: inline-flex; gap: 6px; align-items: center; }
+.attach::before { content: "+" / ""; font-weight: 700; }   /* a glyph a screen reader skips: the name is "Attach" */
+.cfiles { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cfiles li { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
+.cfiles .fname { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfiles .fsize { color: var(--quiet); flex: none; }
+.cfiles .fwhy { color: var(--red); min-width: 0; }
+.cfiles .x { margin-left: auto; flex: none; }
+.cfoot .unsure { color: var(--red); margin: 0 0 4px; }
+/* Files in a post: images in a row that wraps, each at most 360px tall and the post's width, its box sized from its width
+   and height before it loads; any other file a row with its kind, name and size. */
+.files { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; max-width: 100%; }
+.imgs { display: flex; flex-wrap: wrap; gap: 8px; align-self: stretch; }   /* the post's width, which each image's 100% is of */
+.files .img { display: block; aspect-ratio: var(--w) / var(--h); width: min(100%, calc(360px * var(--w) / var(--h)), calc(var(--w) * 1px)); border-radius: 8px; overflow: hidden; background: var(--ballast); border: 1px solid var(--rule); }
+.files .img img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.files .file { display: flex; gap: 10px; align-items: center; max-width: 100%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--card); color: inherit; text-decoration: none; }
+.files a.file:hover { border-color: var(--owner); }
+.files .kind { font-size: 12px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 4px; padding: 0 5px; flex: none; }
+.files .fname { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files .fsize { color: var(--quiet); font-size: 13px; flex: none; }
+.files .gone { margin: 0; color: var(--quiet); font-style: normal; border-style: dashed; }
 .hint { margin: 8px 0 0; font-size: 13px; color: var(--quiet); }
 .starts { margin: 8px 0 0; font-size: 14px; }
 .notice { margin: 0 0 10px; font-size: 14px; color: var(--quiet); }
@@ -226,20 +269,31 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 /* "New messages": shown when a post arrives while the owner is scrolled up; it floats just above the composer, at the foot. */
 .newmsg { position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); z-index: 3; background: var(--ink); color: var(--sheet); border: 0; border-radius: 999px; padding: 8px 16px; min-height: 44px; font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); white-space: nowrap; }
 .newmsg[hidden] { display: none; }
-.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
-.chips:empty { display: none; }
-.chip { display: inline-flex; align-items: center; gap: 2px; border: 1.5px solid var(--ink); border-radius: 8px; padding: 1px 2px 1px 10px; font-size: 14px; }
-.chip.cc { border-style: dashed; }
-.chip button { background: none; border: 0; border-radius: 6px; padding: 2px 8px; color: var(--quiet); font-size: 15px; line-height: 1; }
 .picker { position: absolute; left: 28px; bottom: calc(100% - 8px); width: min(380px, calc(100% - 56px)); margin: 0; padding: 6px 0; list-style: none; background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 10px 30px rgba(28, 42, 36, .18); z-index: 5; }
 .picker .ph { padding: 4px 14px 8px; font-size: 13px; color: var(--quiet); border-bottom: 1px solid var(--rule); margin-bottom: 4px; }
 .picker li { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .picker .tagit { flex: 1; display: flex; align-items: center; gap: 10px; background: none; border: 0; border-radius: 8px; padding: 6px 8px; text-align: left; }
-.picker .tagit:hover, .picker .ccit:hover { background: var(--ballast); }
-.picker .tagit .on { margin-left: auto; visibility: hidden; font-weight: 700; }
-.picker .tagit[aria-pressed="true"] { font-weight: 700; }
-.picker .tagit[aria-pressed="true"] .on { visibility: visible; }
+.picker .tagit:hover, .picker .ccit:hover, .picker .tagit.marked { background: var(--ballast); }
+.picker .tagit .lbl { color: var(--quiet); font-size: 14px; }
 .picker .ccit { background: none; border: 1px solid var(--rule); border-radius: 8px; padding: 4px 10px; font-size: 14px; color: var(--quiet); }
+
+.post > .question { grid-column: 2; }
+.post > .after { grid-column: 2; }
+/* An open thread, from 900px: one column at most 1,000px wide, centred in the pane, 28px from its sides when narrower
+   (Amendment 2026-12-07 (18)). The header's row, the posts, the stop bar and the box share its edges through their
+   padding, so their rules and scrollbars still run the pane's width; a percentage here is of the thread's width. */
+@media (min-width: 900px) {
+  .thread:has(> header.one) { --col-pad: max(28px, calc((100% - 1000px) / 2)); }
+  .thread:has(> header.one) > :is(header, .posts, .composer), .thread:has(> header.one) > #parkbar > .archbar, .thread:has(> header.one) > .archbar { padding-left: var(--col-pad); padding-right: var(--col-pad); }
+  /* app.js sets --sb, the posts' scrollbar; the gutter is kept whether or not the posts overflow, so --sb stays true when a post opens its detail. */
+  .thread:has(> header.one) > .posts { padding-right: max(0px, calc(var(--col-pad) - var(--sb, 0px))); scrollbar-gutter: stable; }
+  .thread:has(> header.one) .picker { left: var(--col-pad); }
+  .thread:has(> header.one) .posts > * { max-width: none; }
+  /* An event line starts where the posts' text does: after the 30px mark and its 12px gap. */
+  .thread:has(> header.one) .posts > .event { margin: 0 0 20px 42px; text-align: left; }
+  /* A question's card spans the column, under its post's mark and name. */
+  .post > .question { grid-column: 1 / -1; }
+}
 
 /* forms */
 .formbody { flex: 1; overflow: auto; padding: 22px 28px; }
@@ -363,7 +417,9 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .formbody, .screen { padding: 18px 16px; }
   .archbar { padding: 12px 16px 16px; position: sticky; bottom: 0; background: var(--sheet); }
   .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice, .reply { min-height: 44px; }
-  .chip button, .x { min-width: 44px; min-height: 44px; }
+  .x { min-width: 44px; min-height: 44px; }
+  .attach { min-height: 44px; padding: 10px; }
+  .attach .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* the glyph alone on a phone; the name stays for a screen reader */
   .ico { min-width: 44px; height: 44px; }
   /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left and Done on the right. */
   .rowacts { display: none; }
@@ -385,10 +441,11 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 .btn.danger, .new.danger { color: var(--red); border-color: var(--red); }
 /* Over the columns, not in them: .app is a grid of exactly three. */
 #origin-notice { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 30; margin: 0; max-width: 92%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
 /* Dark overrides of rules above, last so they win at equal specificity. */
 @media (prefers-color-scheme: dark) {
   .threads, .trow .t { background: var(--ballast); }
   .t:hover, .work button:hover { background: var(--card); }
   .md code, .md pre { background: rgba(255, 255, 255, .08); }
-  .body, .opt .pro, .opt .con { color: var(--ink); }
+  .body { color: var(--ink); }
 }

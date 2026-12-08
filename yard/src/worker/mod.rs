@@ -53,6 +53,27 @@ pub const HEARTBEAT: Duration = Duration::from_secs(15);
 /// connection and reconnects: three heartbeats with no ack.
 pub const SILENCE: Duration = Duration::from_secs(45);
 
+/// How often the worker reads its jobs' session logs for new events.
+pub const LOG_EVERY: Duration = Duration::from_secs(2);
+
+/// About how many bytes of events one `log.append` carries.
+pub const LOG_BATCH: u64 = 1 << 20;
+
+/// How long a `log.append` waits for its `log.next` before it is sent
+/// again: a reply lost on a connection that dropped.
+pub const LOG_ANSWER: Duration = Duration::from_secs(30);
+
+/// Where the worker stands with one job's session log.
+#[derive(Debug, Default)]
+struct LogCursor {
+    /// The number `yardd` named for the next event; none until it has.
+    next: Option<u64>,
+    /// When the batch waiting on its `log.next` went.
+    asked: Option<Instant>,
+    /// The job has ended and `yardd` has every event of it.
+    done: bool,
+}
+
 /// The first pause before a reconnect, doubled after each failed attempt up
 /// to [`BACKOFF_MAX`].
 pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -102,6 +123,11 @@ pub struct WorkerConfig {
     pub lanes: Option<u32>,
     #[serde(default)]
     pub builds: Option<u32>,
+    /// Optional: this host's own ceiling on model jobs at once (worker.md
+    /// section 6a). Absent, `yardd` takes `lanes` as the ceiling; on the
+    /// review worker, absent is no job cap.
+    #[serde(default)]
+    pub jobs: Option<u32>,
     /// Optional: this host takes only tickets marked `host:<host>` whose
     /// text came from inside the team (identities.md section 3). Default
     /// false.
@@ -518,6 +544,26 @@ pub fn repos(clones: &Path) -> Vec<String> {
     repos
 }
 
+/// The ceilings and `only_marked` a worker's `capacity` sends.
+#[derive(Debug, Clone, Copy)]
+struct Ceiling {
+    lanes: Option<u32>,
+    builds: Option<u32>,
+    jobs: Option<u32>,
+    only_marked: bool,
+}
+
+impl Ceiling {
+    fn of(config: &WorkerConfig) -> Ceiling {
+        Ceiling {
+            lanes: config.lanes,
+            builds: config.builds,
+            jobs: config.jobs,
+            only_marked: config.only_marked,
+        }
+    }
+}
+
 /// The order messages to one job were taken in: each waits its turn to be
 /// written to the job's supervisor, so the session is given them as they
 /// came (`docs/design/harness.md` section 2).
@@ -570,7 +616,7 @@ pub struct Worker {
     path: Option<PathBuf>,
     /// The ceilings and `only_marked` that `capacity` sends: the config's,
     /// as last read.
-    ceiling: Mutex<(Option<u32>, Option<u32>, bool)>,
+    ceiling: Mutex<Ceiling>,
     /// Raised by `SIGHUP`: the worker rereads its config's ceilings and sends
     /// a fresh `capacity`, at once or as its next connection's first.
     hup: Arc<AtomicBool>,
@@ -595,6 +641,10 @@ pub struct Worker {
     /// When each heartbeat of the live connection was sent, by `seq`: its
     /// ack renews the lease from that time.
     beats: Mutex<std::collections::HashMap<u64, SystemTime>>,
+    /// Each job's session log as sent on the live connection, by key.
+    logs: Mutex<std::collections::HashMap<String, LogCursor>>,
+    /// How often the session logs are read; [`LOG_EVERY`] but in tests.
+    pub log_every: Duration,
     /// How often a heartbeat goes out, and how long a silent yardd is
     /// waited for; [`HEARTBEAT`] and [`SILENCE`] but in tests.
     pub heartbeat: Duration,
@@ -733,7 +783,7 @@ impl Worker {
             sends: SendOrder::default(),
             token: token.trim().to_string(),
             path: None,
-            ceiling: Mutex::new((config.lanes, config.builds, config.only_marked)),
+            ceiling: Mutex::new(Ceiling::of(&config)),
             hup: Arc::new(AtomicBool::new(false)),
             config,
             live: AtomicU64::new(0),
@@ -745,6 +795,8 @@ impl Worker {
             drain_waits: AtomicU64::new(0),
             lease_secs: AtomicU64::new(0),
             beats: Mutex::new(std::collections::HashMap::new()),
+            logs: Mutex::new(std::collections::HashMap::new()),
+            log_every: LOG_EVERY,
             heartbeat: HEARTBEAT,
             silence: SILENCE,
             warned: AtomicBool::new(false),
@@ -942,6 +994,9 @@ impl Worker {
         self.send_capacity(link);
         self.gc_tools(link, None);
         self.heartbeats(number, link.clone());
+        // What yardd holds of each log is asked again on each connection.
+        self.lock_logs().clear();
+        self.ship_logs(number, link.clone());
         let reloads = self.reloads(number, link.clone());
         // A read that times out, after `silence` with no line, ends it.
         while let Ok(Some(message)) = read(&mut reader) {
@@ -956,6 +1011,13 @@ impl Worker {
                     if let Some(sent) = beat {
                         self.renew(sent);
                     }
+                    continue;
+                }
+                Message::LogNext { job, next } => {
+                    let mut logs = self.lock_logs();
+                    let cursor = logs.entry(job).or_default();
+                    cursor.next = Some(next);
+                    cursor.asked = None;
                     continue;
                 }
                 _ => {}
@@ -1054,8 +1116,12 @@ impl Worker {
     /// Send this host's ceiling and the repos it has clones of. The clones
     /// are the runner's user's: the runner lists them.
     fn send_capacity(&self, link: &Link) {
-        let (lanes, builds, only_marked) =
-            *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ceiling {
+            lanes,
+            builds,
+            jobs,
+            only_marked,
+        } = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
         let repos = link
             .value(Message::Repos { id: 0 })
             .and_then(|listed| {
@@ -1069,6 +1135,7 @@ impl Worker {
         self.send(&Message::Capacity {
             lanes,
             builds,
+            jobs,
             repos,
             only_marked,
             refuse_harness: self.config.refuse_harness.clone(),
@@ -1085,8 +1152,7 @@ impl Worker {
         };
         match WorkerConfig::load(path) {
             Ok(config) => {
-                *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner) =
-                    (config.lanes, config.builds, config.only_marked);
+                *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner) = Ceiling::of(&config);
             }
             Err(error) => eprintln!("yard worker: rereading the config: {error}"),
         }
@@ -1149,6 +1215,97 @@ impl Worker {
                 });
             }
         });
+    }
+
+    fn lock_logs(&self) -> MutexGuard<'_, std::collections::HashMap<String, LogCursor>> {
+        self.logs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// While connection `number` is live, send yardd each model job's new
+    /// session log events every [`Worker::log_every`].
+    fn ship_logs(self: &Arc<Worker>, number: u64, link: Arc<Link>) {
+        let worker = self.clone();
+        std::thread::spawn(move || {
+            loop {
+                if worker.live.load(Ordering::SeqCst) != number || !link.is_alive() {
+                    return;
+                }
+                worker.ship_logs_once(&link);
+                std::thread::sleep(worker.log_every);
+            }
+        });
+    }
+
+    /// One look at the session logs (`docs/design/harness.md`, section 3):
+    /// for each model job, the events from the number yardd named, read
+    /// through the runner, which holds the job dirs. A job yardd has named
+    /// no number for yet is asked for one with an empty batch. One batch per
+    /// job is out at a time; its `log.next` moves the job on. A job that has
+    /// ended, with no event left past the number yardd named, is done.
+    fn ship_logs_once(&self, link: &Link) {
+        let Ok(jobs) = self.jobs(link) else {
+            return;
+        };
+        let mut due = Vec::new();
+        {
+            let mut logs = self.lock_logs();
+            logs.retain(|key, _| jobs.iter().any(|job| &job.key == key));
+            for job in &jobs {
+                let model = key_kind(&job.key).is_some_and(|kind| kind != JobKind::Check);
+                if !model || job.state == JobDirState::Pending {
+                    continue;
+                }
+                let cursor = logs.entry(job.key.clone()).or_default();
+                let waiting = cursor.asked.is_some_and(|at| at.elapsed() < LOG_ANSWER);
+                if cursor.done || waiting {
+                    continue;
+                }
+                let ended = matches!(job.state, JobDirState::Ended | JobDirState::Lost);
+                due.push((job.key.clone(), cursor.next, ended));
+            }
+        }
+        for (key, next, ended) in due {
+            let message = match next {
+                None => Message::LogAppend {
+                    job: key.clone(),
+                    from: 0,
+                    events: Vec::new(),
+                },
+                Some(from) => {
+                    let read = link
+                        .value(Message::Events {
+                            id: 0,
+                            key: key.clone(),
+                            from,
+                            max: LOG_BATCH,
+                        })
+                        .and_then(|lines| {
+                            serde_json::from_value::<protocol::EventLines>(lines)
+                                .map_err(|e| failed(format!("the runner's events: {e}")))
+                        });
+                    let lines = match read {
+                        Ok(lines) => lines,
+                        Err(error) => {
+                            eprintln!("yard worker: reading the session log of {key}: {error}");
+                            continue;
+                        }
+                    };
+                    if lines.lines.is_empty() {
+                        if ended {
+                            self.lock_logs().entry(key).or_default().done = true;
+                        }
+                        continue;
+                    }
+                    Message::LogAppend {
+                        job: key.clone(),
+                        from,
+                        events: lines.lines,
+                    }
+                }
+            };
+            self.lock_logs().entry(key).or_default().asked = Some(Instant::now());
+            self.send(&message);
+        }
     }
 
     /// Every job dir the runner has and how it stands. A `launch` still
@@ -1631,6 +1788,7 @@ impl Worker {
             let call = GitCall::Bundle {
                 repo: repo.to_string(),
                 outgoing,
+                whole: false,
             };
             let message = Message::Git {
                 id: 0,

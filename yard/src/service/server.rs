@@ -162,7 +162,7 @@ impl Server {
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
         let caller = self.caller(request, peer);
-        self.respond_as(request, caller, gone)
+        self.respond_as(request, caller, None, gone)
     }
 
     /// Answer `POST /v1/command`: `request` carries no token, `bearer` is
@@ -191,13 +191,15 @@ impl Server {
             "yardd: {word} from {} over the network",
             caller.actor.name()
         );
-        (true, self.respond_as(request, Ok(caller), gone))
+        (true, self.respond_as(request, Ok(caller), Some(from), gone))
     }
 
+    /// `from` is the network peer's address; `None` for the socket.
     fn respond_as(
         &self,
         request: &Request,
         caller: Result<Caller, CliError>,
+        from: Option<&str>,
         gone: &mut dyn FnMut() -> bool,
     ) -> Response {
         // The activation whose token sent the command: a refusal is
@@ -237,7 +239,7 @@ impl Server {
             {
                 *holder = authz::claim_holder(&caller.actor);
             }
-            self.execute(&request, &caller, gone)
+            self.execute(&request, &caller, from, gone)
         });
         match result {
             Ok(output) => Response::Ok(output),
@@ -375,6 +377,7 @@ impl Server {
         &self,
         request: &Request,
         caller: &Caller,
+        from: Option<&str>,
         gone: &mut dyn FnMut() -> bool,
     ) -> Result<Output, CliError> {
         if let Some(field) = names_a_path(&request.command) {
@@ -433,7 +436,7 @@ impl Server {
                         holder(&on)
                     )));
                 }
-                admit(
+                let on = admit(
                     &store,
                     &self.config,
                     &*self.lanes,
@@ -443,6 +446,10 @@ impl Server {
                     &mut Default::default(),
                 )?
                 .map_err(|reason| CliError::Service(format!("{ticket} not run: {reason}")))?;
+                // Let in: the wait its last pass ended in is over, as on a
+                // tick (worker.md section 6b).
+                let row = dispatcher::admitted_row(&store, *ticket, &on)?;
+                dispatcher::write_wait(&store, *ticket, row.as_ref())?;
                 drop(store);
                 let report = pass(
                     &*self.lanes,
@@ -455,6 +462,12 @@ impl Server {
             }
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
+            }
+            Command::Park {
+                command: ParkCommand::Bundle { ticket, .. },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                park_bundle(&store, &*self.lanes, *ticket, &caller.actor)
             }
             Command::Import { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
@@ -572,6 +585,7 @@ impl Server {
                 host: on,
                 lanes,
                 builds,
+                jobs,
             } => {
                 let Some(configured) = self.config.hosts.get(on) else {
                     return Err(CliError::Service(format!(
@@ -587,19 +601,41 @@ impl Server {
                     lanes: lanes.unwrap_or(set.lanes),
                     builds: builds.unwrap_or(set.builds),
                 };
-                store.set_caps(on, asked)?;
+                // Only what the role set is stored: `--jobs` alone leaves the
+                // host's configured lanes and builds as they are, so a later
+                // change to them in the config still takes effect.
+                store.joined(|| {
+                    if lanes.is_some() || builds.is_some() {
+                        store.set_caps(on, asked)?;
+                    }
+                    match jobs {
+                        Some(jobs) => store.set_job_cap(on, *jobs),
+                        None => Ok(()),
+                    }
+                })?;
                 let effective = dispatcher::apply_caps(&store, &self.config, &self.shared, on)?;
-                let mut text = format!("{on}: lanes {}, builds {}", asked.lanes, asked.builds);
-                if effective != asked {
+                let job_caps =
+                    dispatcher::job_caps(&store, &self.config, &self.shared, on, effective.lanes)?;
+                let count =
+                    |cap: Option<u32>| cap.map_or("none".to_string(), |cap| cap.to_string());
+                let mut text = format!(
+                    "{on}: lanes {}, builds {}, jobs {}",
+                    asked.lanes,
+                    asked.builds,
+                    count(job_caps.asked)
+                );
+                if effective != asked || job_caps.cap != job_caps.asked {
                     text.push_str(&format!(
-                        "; in effect lanes {}, builds {}: the host's ceiling",
-                        effective.lanes, effective.builds
+                        "; in effect lanes {}, builds {}, jobs {}: the host's ceiling",
+                        effective.lanes,
+                        effective.builds,
+                        count(job_caps.cap)
                     ));
                 }
                 let value = json!({
                     "host": on,
-                    "asked": { "lanes": asked.lanes, "builds": asked.builds },
-                    "effective": { "lanes": effective.lanes, "builds": effective.builds },
+                    "asked": { "lanes": asked.lanes, "builds": asked.builds, "jobs": job_caps.asked },
+                    "effective": { "lanes": effective.lanes, "builds": effective.builds, "jobs": job_caps.cap },
                 });
                 Ok(Output {
                     value,
@@ -827,7 +863,18 @@ impl Server {
                     clock: self.clock.as_ref(),
                     sleep: &std::thread::sleep,
                 };
-                wait_output(&store, &pace, for_name, *after, *timeout, gone)
+                // While it is open, and a minute after, `for_name` is
+                // connected (parks.md section 4); from a host, it is on it.
+                let addr = from.map(|from| {
+                    from.parse::<std::net::SocketAddr>()
+                        .map_or_else(|_| from.to_string(), |addr| addr.ip().to_string())
+                });
+                let waiter = store.waiter_opened(for_name, addr.as_deref())?;
+                let output = wait_output(&store, &pace, for_name, *after, *timeout, gone);
+                if let Err(error) = store.waiter_closed(waiter) {
+                    eprintln!("yardd: recording that a wait for {for_name} returned: {error}");
+                }
+                output
             }
             command => {
                 // A claim is held to the host marks inside its own
@@ -838,6 +885,13 @@ impl Server {
                     .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared))
                     .with_branch_heads(super::branch_heads(self.lanes.clone()))
                     .with_caller(&caller.actor.name());
+                // A lane's reads of the session log are held to the job its
+                // token names (harness.md section 3).
+                if let Presented::Valid(token) = &caller.token
+                    && let Some(job) = token.scope.get("job").and_then(|job| job.as_str())
+                {
+                    store = store.with_caller_job(job);
+                }
                 // A post an activation writes names it (D-170-1, 1).
                 if let Presented::Valid(token) = &caller.token
                     && let Some(activation) = token.activation_id
@@ -1195,6 +1249,9 @@ fn record_gh_token(
 
 /// The token [`gh_token`] hands out, or the outcome its row records and the
 /// error: `unconfigured`, `refused` or `github_error`.
+// `PortError::Unavailable` now carries `HeldBy` (worker.md 6b), which grows
+// `CliError` to just under the lint's limit; the outcome word tips it over.
+#[allow(clippy::result_large_err)]
 fn issue_gh_token(
     config: &Config,
     actor: &actor::Actor,
@@ -1246,15 +1303,33 @@ pub fn status(
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
     let slots = shared.slots(&config.service.host);
+    // The lanes held with no model job running: on CI, between steps, or
+    // waiting for a job slot (worker.md section 6a).
+    // A job sent to the review worker runs under its slots, so a lane whose
+    // review or verify job runs there is not waiting either.
+    let review_running = shared.slots(crate::store::REVIEW_WORKER).job_tickets();
+    let waiting = |taking: &[crate::types::TicketId], slots: &super::gate::BuildSlots| {
+        let running = slots.job_tickets();
+        taking
+            .iter()
+            .filter(|id| !running.contains(id) && !review_running.contains(id))
+            .count()
+    };
+    let jobs_text = |slots: &super::gate::BuildSlots, cap: Option<u32>| match cap {
+        Some(cap) => format!("{} of {cap}", slots.jobs_in_use()),
+        None => slots.jobs_in_use().to_string(),
+    };
+    let job_cap = dispatcher::job_caps(&store, config, shared, &config.service.host, lane_cap)?.cap;
     let mut hosts = Vec::new();
     let mut host_lines = Vec::new();
     for name in config.host_order() {
         let caps = dispatcher::caps(&store, config, shared, name)?;
         let host_slots = shared.slots(name);
         let (held_here, running_here) = held_and_running(&store, config, shared, name)?;
-        let in_use = lanes_in_use(&store, &held_here, &running_here, None)?
-            .taking
-            .len();
+        let taking = lanes_in_use(&store, &held_here, &running_here, None)?.taking;
+        let in_use = taking.len();
+        let waiting_here = waiting(&taking, &host_slots);
+        let job_cap_here = dispatcher::job_caps(&store, config, shared, name, caps.lanes)?.cap;
         let in_process = !config.remote(name);
         let connected = dispatcher::connected(config, shared, name);
         let down_since = super::hosts::down_since(&store, config, shared, name)?;
@@ -1266,7 +1341,8 @@ pub fn status(
             "in_process": in_process,
             "down_since": down_since,
             "alert": alert,
-            "lanes": {"in_use": in_use, "cap": caps.lanes},
+            "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
+            "job_slots": {"in_use": host_slots.jobs_in_use(), "cap": job_cap_here},
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
             "guards": host_slots.gauges_json(),
         }));
@@ -1288,11 +1364,29 @@ pub fn status(
             })
             .collect();
         host_lines.push(format!(
-            "\nhost {name}: {standing}; lanes {in_use} of {}; builds {} of {}{}",
+            "\nhost {name}: {standing}; lanes {in_use} of {}; waiting {waiting_here}; jobs {}; builds {} of {}{}",
             caps.lanes,
+            jobs_text(&host_slots, job_cap_here),
             host_slots.in_use(),
             caps.builds,
             past.concat()
+        ));
+    }
+    // The review worker registers as its own host, with job slots and no
+    // lanes (worker.md section 6a); it is shown while connected.
+    let review = crate::store::REVIEW_WORKER;
+    if shared.workers.get(review).is_some() {
+        let review_slots = shared.slots(review);
+        let cap = dispatcher::job_caps(&store, config, shared, review, 0)?.cap;
+        hosts.push(json!({
+            "name": review,
+            "connected": true,
+            "in_process": false,
+            "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
+        }));
+        host_lines.push(format!(
+            "\nhost {review}: connected; jobs {}",
+            jobs_text(&review_slots, cap)
         ));
     }
     let unplaced: Vec<_> = state
@@ -1323,7 +1417,8 @@ pub fn status(
             "alerted": open.alerted,
             "detail": open.detail,
         })).collect::<Vec<_>>(),
-        "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap},
+        "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap, "waiting": waiting(&lanes.taking, &slots)},
+        "job_slots": {"in_use": slots.jobs_in_use(), "cap": job_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         "hosts": hosts,
         "unplaced": unplaced,
@@ -1349,6 +1444,8 @@ pub fn status(
     let parked = parked.iter().map(ToString::to_string).collect();
     text += &format!("\nparked: {}", list(parked));
     text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
+    text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
+    text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
     text += &host_lines.concat();
     for (ticket, (repo, why)) in &state.unplaced {
@@ -1475,6 +1572,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
+        // A post's files go up in chunks first and travel as ids.
+        Command::Post { files, .. } if !files.is_empty() => Some("file"),
+        Command::File {
+            command: crate::cli::FileCommand::Get { .. },
+        } => Some("out"),
+        Command::File { .. } => None,
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => text_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
@@ -1491,6 +1594,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "parks"),
+        Command::Park {
+            command: ParkCommand::Bundle { out, .. },
+        } => (out.as_os_str() != "-").then_some("out"),
         Command::Job {
             command: JobCommand::End { form, .. },
         } => form
@@ -1528,17 +1634,21 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Miss { .. }
         | Command::Session { .. }
         | Command::Journal { .. }
+        | Command::Search { .. }
+        | Command::Query { .. }
         | Command::Activation { .. }
         | Command::Improve { .. }
         | Command::Job { .. }
         | Command::Tools { .. }
         | Command::Host { .. }
+        | Command::Alert { .. }
         | Command::Review { .. }
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. }
         | Command::Pipeline { .. }
+        | Command::Waits { .. }
         | Command::Check { .. } => None,
     }
 }
@@ -1647,6 +1757,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Host {
             command: HostCommand::Forget { by, .. },
         }
+        | Command::Alert {
+            command: crate::cli::AlertCommand::Hand { by, .. },
+        }
         | Command::Lane {
             command: LaneCommand::Stop { by, .. },
         }
@@ -1685,6 +1798,15 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Role {
             command:
                 crate::cli::RoleCommand::Mark { by, .. } | crate::cli::RoleCommand::Picture { by, .. },
+        }
+        | Command::File {
+            command:
+                crate::cli::FileCommand::Get { by, .. }
+                | crate::cli::FileCommand::Rm { by, .. }
+                | crate::cli::FileCommand::Begin { by, .. }
+                | crate::cli::FileCommand::Chunk { by, .. }
+                | crate::cli::FileCommand::End { by, .. }
+                | crate::cli::FileCommand::Read { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -1699,7 +1821,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         } => Some(role),
         Command::Miss { by, .. }
         | Command::Session {
-            command: SessionCommand::Record { by, .. },
+            command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         } => by.as_deref(),
         _ => None,
     }
@@ -1795,6 +1917,53 @@ fn peer_closed(stream: &UnixStream) -> bool {
     };
     let _ = stream.set_nonblocking(false);
     closed
+}
+
+/// `yard park bundle` for `caller`: the park's commit, as a bundle the
+/// runner on the ticket's host writes, and `park.bundled` recorded. The
+/// answer carries the bundle in base64, which the client writes to its
+/// `--out`.
+pub fn park_bundle(
+    store: &Store,
+    lanes: &dyn super::Lanes,
+    ticket: TicketId,
+    caller: &actor::Actor,
+) -> Result<Output, CliError> {
+    let by = caller.name();
+    let admin = matches!(caller, actor::Actor::Admin);
+    let park = store.park_commit(ticket, &by, admin)?;
+    let refused = |why: String| CliError::Service(format!("{ticket}'s commit not bundled: {why}"));
+    let bundled = lanes
+        .park_bundle(ticket, park.outgoing.clone())?
+        .ok_or_else(|| refused("it has no worktree on its host".to_string()))?;
+    if let Some(held) = park.held.as_ref().filter(|held| **held != bundled.commit) {
+        return Err(refused(format!(
+            "the worktree's head is {}, not {}, the head the park holds",
+            bundled.commit.0, held.0
+        )));
+    }
+    let Some(bundle) = bundled.bundle else {
+        return Err(refused(format!(
+            "the runner gave no bundle of {}",
+            bundled.commit.0
+        )));
+    };
+    store.record_park_bundle(ticket, &park, &bundled.commit, &by, admin)?;
+    let value = serde_json::json!({
+        "ticket": ticket,
+        "commit": bundled.commit,
+        "ref": park.reference,
+        "bundle_ref": crate::ports::git::live::bundle::bundle_ref(ticket),
+        "bundle": bundle,
+    });
+    let text = format!("{} {}", bundled.commit.0, park.reference);
+    Ok(Output {
+        value,
+        text,
+        code: 0,
+        raw: false,
+        notes: Vec::new(),
+    })
 }
 
 /// Send one request to the `yardd` serving `socket` and return its answer.

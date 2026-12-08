@@ -63,6 +63,9 @@ pub struct Config {
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
+    /// How long the store keeps what it records.
+    #[serde(default)]
+    pub store: StoreSettings,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -71,6 +74,14 @@ pub struct Config {
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
     pub parks: Parks,
+    /// What the session log removes, cuts and keeps
+    /// (`docs/design/harness.md`, section 3).
+    #[serde(default)]
+    pub session_log: SessionLog,
+    /// Which role gets each alert a role acts on, and when the owner gets
+    /// it instead (console-api.md Amendment 15).
+    #[serde(default)]
+    pub alerts: Alerts,
     /// Required, but read as absent here so the error names the key: an
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
@@ -128,6 +139,83 @@ impl Default for Waits {
             ci_minutes: default_ci_minutes(),
         }
     }
+}
+
+/// `[session_log]` (`docs/design/harness.md`, section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLog {
+    /// Days a run's events are kept. Its row stays after, with its counts;
+    /// a run of a ticket is kept at least 30 days after the ticket closes.
+    #[serde(default = "default_keep_days")]
+    pub keep_days: u64,
+    /// Regular expressions whose matches are removed from every event,
+    /// beside the built-in shapes.
+    #[serde(default)]
+    pub remove: Vec<String>,
+    /// A tool's input is cut at this many bytes.
+    #[serde(default = "default_tool_input_max_bytes")]
+    pub tool_input_max_bytes: usize,
+    /// A tool's result is cut to this many lines (and 2,000 bytes).
+    #[serde(default = "default_tool_result_max_lines")]
+    pub tool_result_max_lines: usize,
+}
+
+fn default_keep_days() -> u64 {
+    crate::session_log::KEEP_DAYS
+}
+
+fn default_tool_input_max_bytes() -> usize {
+    crate::session_log::TOOL_INPUT_MAX_BYTES
+}
+
+fn default_tool_result_max_lines() -> usize {
+    crate::session_log::TOOL_RESULT_MAX_LINES
+}
+
+impl Default for SessionLog {
+    fn default() -> SessionLog {
+        SessionLog {
+            keep_days: default_keep_days(),
+            remove: Vec::new(),
+            tool_input_max_bytes: default_tool_input_max_bytes(),
+            tool_result_max_lines: default_tool_result_max_lines(),
+        }
+    }
+}
+
+/// `[store]` (`docs/design/settings.md`): how long the store keeps what it
+/// records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSettings {
+    /// Days a closed row of `ticket_waits` or `condition_spans` is kept:
+    /// from 1 to 90, the longest window `GET /api/rounds` takes.
+    #[serde(default = "default_wait_days")]
+    pub wait_days: u32,
+}
+
+impl Default for StoreSettings {
+    fn default() -> StoreSettings {
+        StoreSettings {
+            wait_days: default_wait_days(),
+        }
+    }
+}
+
+impl SessionLog {
+    /// What a supervisor applies, as an order carries it.
+    pub fn rules(&self) -> crate::session_log::LogRules {
+        crate::session_log::LogRules {
+            remove: self.remove.clone(),
+            tool_input_max_bytes: self.tool_input_max_bytes,
+            tool_result_max_lines: self.tool_result_max_lines,
+        }
+    }
+}
+
+fn default_wait_days() -> u32 {
+    90
 }
 
 /// `[quota]` (`docs/design/models.md`, section 2): the limit messages a
@@ -248,6 +336,71 @@ fn default_absent_minutes() -> u32 {
     30
 }
 
+/// `[alerts]` (console-api.md Amendment 15): the role each of five alerts
+/// from `yardd` goes to, and how long it may go unanswered by that role
+/// before the owner gets it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alerts {
+    /// A host is down, and its disk, memory and harness conditions.
+    #[serde(default = "default_machines_role")]
+    pub host: String,
+    /// GitHub does not answer for a repo.
+    #[serde(default = "default_machines_role")]
+    pub github_repo: String,
+    /// A required check has been queued too long.
+    #[serde(default = "default_machines_role")]
+    pub ci_queued: String,
+    /// A role reached its day's token cap.
+    #[serde(default = "default_pacing_role")]
+    pub token_cap: String,
+    /// An activation ended badly twice.
+    #[serde(default = "default_machines_role")]
+    pub activation_failed: String,
+    /// Minutes an alert may go unanswered by its role before the owner gets
+    /// it. At least 1.
+    #[serde(default = "default_owner_after_minutes")]
+    pub owner_after_minutes: u32,
+}
+
+impl Default for Alerts {
+    fn default() -> Alerts {
+        Alerts {
+            host: default_machines_role(),
+            github_repo: default_machines_role(),
+            ci_queued: default_machines_role(),
+            token_cap: default_pacing_role(),
+            activation_failed: default_machines_role(),
+            owner_after_minutes: default_owner_after_minutes(),
+        }
+    }
+}
+
+impl Alerts {
+    /// Each role key with its name, as the settings name them.
+    pub fn roles(&self) -> [(&'static str, &str); 5] {
+        [
+            ("host", &self.host),
+            ("github_repo", &self.github_repo),
+            ("ci_queued", &self.ci_queued),
+            ("token_cap", &self.token_cap),
+            ("activation_failed", &self.activation_failed),
+        ]
+    }
+}
+
+fn default_machines_role() -> String {
+    "switchyard".to_string()
+}
+
+fn default_pacing_role() -> String {
+    "flywheel".to_string()
+}
+
+fn default_owner_after_minutes() -> u32 {
+    60
+}
+
 /// `[tickets]`: who hears of a ticket whose filer is not a role.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,6 +446,10 @@ pub struct Role {
     /// Budget for the decisions, brief part 7.
     #[serde(default = "default_decisions_max_bytes")]
     pub decisions_max_bytes: usize,
+    /// Budget for the headlines of what the role's other sessions wrote
+    /// (section 10, Headlines).
+    #[serde(default = "default_headlines_max_bytes")]
+    pub headlines_max_bytes: usize,
     /// Budget for the role's newest journal lines in a brief (section 10).
     #[serde(default = "default_journal_max_bytes")]
     pub journal_max_bytes: usize,
@@ -401,6 +558,7 @@ impl Default for Role {
             commitments_max_bytes: default_part_max_bytes(),
             subject_max_bytes: default_subject_max_bytes(),
             decisions_max_bytes: default_decisions_max_bytes(),
+            headlines_max_bytes: default_headlines_max_bytes(),
             journal_max_bytes: default_journal_max_bytes(),
             journal_session_max_bytes: default_journal_session_max_bytes(),
             factory_max_bytes: default_factory_max_bytes(),
@@ -499,7 +657,7 @@ pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
     /// Each part budget of a brief, by name, in brief order.
-    pub fn part_budgets(&self) -> [(&'static str, usize); 11] {
+    pub fn part_budgets(&self) -> [(&'static str, usize); 12] {
         [
             ("briefs/activation.md", PREAMBLE_MAX_BYTES),
             ("charter_max_bytes", self.charter_max_bytes),
@@ -508,6 +666,7 @@ impl Role {
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("headlines_max_bytes", self.headlines_max_bytes),
             ("journal_max_bytes", self.journal_max_bytes),
             ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
@@ -539,6 +698,7 @@ impl Role {
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("headlines_max_bytes", self.headlines_max_bytes),
             ("journal_max_bytes", self.journal_max_bytes),
             ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
@@ -623,6 +783,10 @@ fn default_decisions_max_bytes() -> usize {
 
 fn default_factory_max_bytes() -> usize {
     4000
+}
+
+fn default_headlines_max_bytes() -> usize {
+    3000
 }
 
 fn default_journal_max_bytes() -> usize {
@@ -784,6 +948,23 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// The largest file a post may carry, in bytes (console-api.md,
+    /// Amendment 2026-12-06 (12)). Default 10 MB.
+    #[serde(default = "file_max_bytes")]
+    pub file_max_bytes: u64,
+    /// The most `files/` may hold, in bytes. Default 5 GB.
+    #[serde(default = "files_max_total_bytes")]
+    pub files_max_total_bytes: u64,
+    /// The kinds of file a post takes, by word: `png`, `jpeg`, `webp`,
+    /// `gif`, `pdf`, `html`, `svg`, `markdown`, `csv`, `json`, `text`.
+    /// Default all of them.
+    #[serde(default = "file_kinds", deserialize_with = "file_kinds_of")]
+    pub file_kinds: Vec<crate::store::FileKind>,
+    /// The hosts a file shown in the viewer may load scripts, styles and
+    /// fonts from, over https, matched exactly: each a bare host name
+    /// ([`check_host_name`]). Default `cdnjs.cloudflare.com`.
+    #[serde(default = "file_script_hosts", deserialize_with = "script_hosts")]
+    pub file_script_hosts: Vec<String>,
     /// The time zone, an IANA name such as `Europe/Berlin`, that the times
     /// on a card from `yardd` are written in (console-api.md Amendment 14).
     /// Absent, the time zone of the host `yardd` runs on. `yardd` refuses to
@@ -795,6 +976,97 @@ pub struct Console {
     /// console's passkey (app.md, Sign-in). Empty, that path is 404.
     #[serde(default)]
     pub app_ids: Vec<String>,
+}
+
+fn file_max_bytes() -> u64 {
+    crate::store::FileLimits::default().max_bytes
+}
+
+fn files_max_total_bytes() -> u64 {
+    crate::store::FileLimits::default().max_total
+}
+
+fn file_kinds() -> Vec<crate::store::FileKind> {
+    crate::store::FileKind::ALL.to_vec()
+}
+
+/// `[console] file_script_hosts` when none is given.
+pub const DEFAULT_FILE_SCRIPT_HOSTS: &[&str] = &["cdnjs.cloudflare.com"];
+
+fn file_script_hosts() -> Vec<String> {
+    DEFAULT_FILE_SCRIPT_HOSTS
+        .iter()
+        .map(|host| host.to_string())
+        .collect()
+}
+
+fn file_kinds_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<crate::store::FileKind>, D::Error> {
+    use serde::de::Error;
+    Vec::<String>::deserialize(deserializer)?
+        .iter()
+        .map(|word| {
+            crate::store::FileKind::from_word(word).ok_or_else(|| {
+                D::Error::custom(format!(
+                    "[console] file_kinds holds {word:?}, not a kind: the kinds are {}",
+                    crate::store::FileKind::ALL
+                        .map(|kind| kind.word())
+                        .join(", ")
+                ))
+            })
+        })
+        .collect()
+}
+
+fn script_hosts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    use serde::de::Error;
+    let hosts = Vec::<String>::deserialize(deserializer)?;
+    for host in &hosts {
+        check_host_name(host).map_err(|why| {
+            D::Error::custom(format!(
+                "[console] file_script_hosts holds {host:?}, not a bare host name: {why}"
+            ))
+        })?;
+    }
+    Ok(hosts)
+}
+
+/// A bare host name (console-api.md, Amendment D-318-1, part 4): ASCII; two
+/// or more labels joined by dots; each label 1 to 63 of `a-z`, `0-9` and
+/// `-`, not starting or ending with `-`; at most 253 in all; the last label
+/// not all digits. Else why not.
+pub fn check_host_name(host: &str) -> Result<(), String> {
+    if host.is_empty() {
+        return Err("it is empty".into());
+    }
+    if host.len() > 253 {
+        return Err("it is longer than 253 characters".into());
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return Err("it is a single label".into());
+    }
+    for label in &labels {
+        if label.is_empty() || label.len() > 63 {
+            return Err("each label is 1 to 63 characters".into());
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("a label holds only a-z, 0-9 and -".into());
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err("a label neither starts nor ends with -".into());
+        }
+    }
+    if labels[labels.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
+        return Err("its last label is all digits, as an address's is".into());
+    }
+    Ok(())
 }
 
 /// `[console] workflow_diff_max_lines` when none is given.
@@ -1570,6 +1842,10 @@ pub struct Host {
     pub lanes: u32,
     /// How many builds and checks may run at once, apart from lanes.
     pub builds: u32,
+    /// Optional: how many model jobs may run at once (worker.md section
+    /// 6a). Absent, the lane cap is the job cap.
+    #[serde(default)]
+    pub jobs: Option<u32>,
     /// Optional: the file holding the token this host's worker registers
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
@@ -2159,6 +2435,7 @@ impl Config {
                 .console
                 .as_ref()
                 .and_then(|console| console.yardd_replies_to.clone()),
+            alerts: self.alerts.clone(),
             workflow_diff_max_lines: self
                 .console
                 .as_ref()
@@ -2184,6 +2461,12 @@ impl Config {
                 .iter()
                 .flatten()
                 .map(|(name, role)| (name.clone(), role.attach_stale_secs))
+                .collect(),
+            charters: self
+                .roles
+                .iter()
+                .flatten()
+                .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
                 .collect(),
         }
     }
@@ -2225,6 +2508,47 @@ impl Config {
                 )
             })
             .collect()
+    }
+
+    /// What an upload may be: `[console]`'s file settings, or their
+    /// defaults with no console, and the floor of the disk `files/` is on:
+    /// the `[[disks]]` entry, of a host that runs in `yardd` (no
+    /// `worker_token`), whose path holds the database, else the lanes disk's
+    /// floor. A worker host's disks are another machine's.
+    pub fn file_limits(&self) -> crate::store::FileLimits {
+        let dir = self.database.parent().unwrap_or(Path::new(""));
+        let floor_gb = self
+            .hosts
+            .values()
+            .filter(|host| host.worker_token.is_none())
+            .flat_map(|host| &host.disks)
+            .filter(|disk| dir.starts_with(&disk.path))
+            .max_by_key(|disk| disk.path.components().count())
+            .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+                disk.min_free_gb
+            });
+        let defaults = crate::store::FileLimits {
+            floor_bytes: floor_gb * 1_000_000_000,
+            ..Default::default()
+        };
+        match &self.console {
+            Some(console) => crate::store::FileLimits {
+                max_bytes: console.file_max_bytes,
+                max_total: console.files_max_total_bytes,
+                kinds: console.file_kinds.iter().copied().collect(),
+                ..defaults
+            },
+            None => defaults,
+        }
+    }
+
+    /// `[console] file_script_hosts`, or its default with no console.
+    pub fn file_script_hosts(&self) -> Vec<String> {
+        self.console
+            .as_ref()
+            .map_or_else(file_script_hosts, |console| {
+                console.file_script_hosts.clone()
+            })
     }
 
     /// `[console] triage`, or `surveyor` with no console.
@@ -2393,6 +2717,17 @@ impl Config {
             .check_families()
             .map_err(serde::de::Error::custom)?;
         config.quota.check().map_err(serde::de::Error::custom)?;
+        for pattern in &config.session_log.remove {
+            regex::Regex::new(pattern).map_err(|error| {
+                serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
+            })?;
+        }
+        if !(1..=90).contains(&config.store.wait_days) {
+            return Err(serde::de::Error::custom(format!(
+                "[store] wait_days is {}: it is from 1 to 90",
+                config.store.wait_days
+            )));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -2487,6 +2822,18 @@ impl Config {
                  instructions and the roles' charters",
                 config.triage()
             )));
+        }
+        for (key, role) in config.alerts.roles() {
+            if !config.role_names().contains(&role) {
+                return Err(serde::de::Error::custom(format!(
+                    "[alerts] {key} = {role:?} names no configured role"
+                )));
+            }
+        }
+        if config.alerts.owner_after_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[alerts] owner_after_minutes is 0: it is at least 1",
+            ));
         }
         if let Some(console) = &config.console {
             if let Some(role) = &console.yardd_replies_to
@@ -2694,6 +3041,35 @@ mod tests {
         );
     }
 
+    /// `[session_log]` takes its defaults when absent, its keys when set,
+    /// and refuses a `remove` pattern that does not compile.
+    #[test]
+    fn session_log_keys_load_and_a_bad_pattern_fails() {
+        let dir = Path::new("/tmp");
+        let config = Config::parse(&testing::text("yard.db"), dir).unwrap();
+        assert_eq!(config.session_log, SessionLog::default());
+        assert_eq!(config.session_log.keep_days, 90);
+        let set = format!(
+            "{}\n[session_log]\nkeep_days = 7\nremove = [\"corp-[0-9]+\"]\n\
+             tool_input_max_bytes = 100\ntool_result_max_lines = 3\n",
+            testing::text("yard.db")
+        );
+        let config = Config::parse(&set, dir).unwrap();
+        let rules = config.session_log.rules();
+        assert_eq!(config.session_log.keep_days, 7);
+        assert_eq!(rules.remove, ["corp-[0-9]+"]);
+        assert_eq!(
+            (rules.tool_input_max_bytes, rules.tool_result_max_lines),
+            (100, 3)
+        );
+        let bad = format!(
+            "{}\n[session_log]\nremove = [\"(\"]\n",
+            testing::text("yard.db")
+        );
+        let error = Config::parse(&bad, dir).unwrap_err().to_string();
+        assert!(error.contains("[session_log] remove"), "{error}");
+    }
+
     /// Every `wake_on` form the example names, its own line included,
     /// parses.
     #[test]
@@ -2799,6 +3175,7 @@ mod tests {
             Host {
                 lanes: 2,
                 builds: 1,
+                jobs: None,
                 worker_token: None,
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
@@ -3579,6 +3956,7 @@ mod tests {
             "commitments_max_bytes",
             "decisions_max_bytes",
             "factory_max_bytes",
+            "headlines_max_bytes",
             "journal_max_bytes",
             "journal_session_max_bytes",
             "lessons_matched_max_bytes",
@@ -3590,16 +3968,17 @@ mod tests {
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 39400\n"), dir.path()).unwrap_err();
+        let error = Config::parse(&table("subject_max_bytes = 36400\n"), dir.path()).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 39400"), "{error}");
+        assert!(error.contains("subject_max_bytes 36400"), "{error}");
+        assert!(error.contains("headlines_max_bytes 3000"), "{error}");
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
         assert!(error.contains("journal_max_bytes 4000"), "{error}");
         assert!(
             error.contains("sum to 98400, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 39400\nbrief_max_bytes = 98400\n");
+        let raised = table("subject_max_bytes = 36400\nbrief_max_bytes = 98400\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).
@@ -3779,6 +4158,20 @@ mod tests {
     }
 
     #[test]
+    fn store_wait_days_defaults_to_90_and_takes_1_to_90() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.store.wait_days, 90);
+        for (days, ok) in [(0, false), (1, true), (30, true), (90, true), (91, false)] {
+            let text = full.replace("wait_days = 90", &format!("wait_days = {days}"));
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.store.wait_days == days, "{days}"),
+                Err(error) => assert!(!ok && error.to_string().contains("wait_days"), "{days}"),
+            }
+        }
+    }
+
+    #[test]
     fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
         let full = testing::text("yard.db");
         let text = full
@@ -3951,6 +4344,53 @@ mod tests {
     }
 
     #[test]
+    fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
+        let text = testing::text("yard.db");
+        let alerts = Config::parse(&text, Path::new(""))
+            .unwrap()
+            .park_routing()
+            .alerts;
+        assert_eq!(alerts.host, "switchyard");
+        assert_eq!(alerts.github_repo, "switchyard");
+        assert_eq!(alerts.ci_queued, "switchyard");
+        assert_eq!(alerts.token_cap, "flywheel");
+        assert_eq!(alerts.activation_failed, "switchyard");
+        assert_eq!(alerts.owner_after_minutes, 60);
+        let set = format!(
+            "{text}\n[roles.machines]\n\n[alerts]\nhost = \"machines\"\ntoken_cap = \"surveyor\"\n\
+             owner_after_minutes = 5\n"
+        );
+        let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
+        assert_eq!(
+            (
+                alerts.host.as_str(),
+                alerts.token_cap.as_str(),
+                alerts.owner_after_minutes
+            ),
+            ("machines", "surveyor", 5)
+        );
+        for key in [
+            "host",
+            "github_repo",
+            "ci_queued",
+            "token_cap",
+            "activation_failed",
+        ] {
+            let bad = format!("{text}\n[alerts]\n{key} = \"nobody\"\n");
+            let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!(
+                    "[alerts] {key} = \"nobody\" names no configured role"
+                )),
+                "{error}"
+            );
+        }
+        let zero = format!("{text}\n[alerts]\nowner_after_minutes = 0\n");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("owner_after_minutes is 0"), "{error}");
+    }
+
+    #[test]
     fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
         let text = testing::text("yard.db");
         let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
@@ -3970,6 +4410,85 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn file_settings_default_and_a_host_that_is_not_bare_stops_the_load() {
+        let text = testing::text("yard.db");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let config = Config::parse(&on, Path::new("")).unwrap();
+        let console = config.console.clone().unwrap();
+        assert_eq!(console.file_script_hosts, vec!["cdnjs.cloudflare.com"]);
+        assert_eq!(console.file_kinds.len(), 11);
+        let limits = config.file_limits();
+        assert_eq!(
+            (limits.max_bytes, limits.max_total),
+            (10_000_000, 5_000_000_000)
+        );
+        let set = format!(
+            "{on}file_max_bytes = 5\nfile_kinds = [\"png\", \"html\"]\n\
+             file_script_hosts = [\"cdnjs.cloudflare.com\", \"xn--bcher-kva.example\", \"a-1.b2.io\"]\n"
+        );
+        let limits = Config::parse(&set, Path::new("")).unwrap().file_limits();
+        assert_eq!((limits.max_bytes, limits.kinds.len()), (5, 2));
+        let empty = format!("{on}file_script_hosts = []\n");
+        assert!(
+            Config::parse(&empty, Path::new(""))
+                .unwrap()
+                .file_script_hosts()
+                .is_empty()
+        );
+        let kind = format!("{on}file_kinds = [\"exe\"]\n");
+        let error = Config::parse(&kind, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("not a kind"), "{error}");
+        for bad in [
+            "CDN.example.com",
+            "cdn.example.com.",
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "::1",
+            "bücher.example",
+            "",
+            "cdn .example.com",
+            " cdn.example.com",
+            "*.example.com",
+            "cdn.example.com:443",
+            "https://cdn.example.com",
+            "cdn.example.com/x",
+            "-a.example.com",
+            "a-.example.com",
+            "a..example.com",
+        ] {
+            let hosts = format!("{on}file_script_hosts = [{bad:?}]\n");
+            let error = Config::parse(&hosts, Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("not a bare host name"), "{bad:?}: {error}");
+        }
+        let long = format!("{}.com", "a".repeat(64));
+        assert!(check_host_name(&long).is_err());
+        let longest = vec!["a".repeat(63); 4].join(".");
+        assert!(check_host_name(&longest).is_err(), "255 characters");
+    }
+
+    #[test]
+    fn the_upload_floor_is_the_service_hosts_not_a_workers() {
+        let mut config = Config::parse(&testing::text("/data/yard.db"), Path::new("")).unwrap();
+        let disk = |gb| crate::gauges::DiskFloor {
+            path: PathBuf::from("/data"),
+            min_free_gb: gb,
+        };
+        let host = |token: Option<&str>, gb| Host {
+            worker_token: token.map(PathBuf::from),
+            disks: vec![disk(gb)],
+            ..config.hosts["lane-host"].clone()
+        };
+        let service = host(None, 20);
+        let worker = host(Some("keys/other.token"), 0);
+        config.hosts.insert("a-service".into(), service);
+        config.hosts.insert("z-worker".into(), worker);
+        assert_eq!(config.file_limits().floor_bytes, 20_000_000_000);
     }
 
     #[test]

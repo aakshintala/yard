@@ -178,11 +178,46 @@ impl<E: Into<ConductorError>> From<E> for Halt {
 
 /// The wait a rate limit from `port` is: GitHub's, which can be an outage,
 /// or `yardd`'s own hold of the call.
-fn limited(port: &str, wait: Duration) -> Wait {
+fn limited(port: &str, wait: Duration, held_by: crate::ports::HeldBy) -> Wait {
     match port {
         "github" => Wait::RateLimited(wait),
-        _ => Wait::Held(wait),
+        _ => Wait::Held(wait, held_by),
     }
+}
+
+/// The sighting of a required check queued on `head` that times the wait on
+/// it now, as [`Conductor`]'s queue clock reads `rows`: the last
+/// `ci.queued_seen` for that head with no `ci.queued_gone` for it after,
+/// recorded since the last record that began a wait on checks. A step of the
+/// ticket's own after the sighting (a review, a rerun, a merge of main) ends
+/// the stretch even where no pass saw the check leave the queue: a check
+/// queued after it is a new wait, timed from its own first sighting.
+pub fn queue_sighting<'a>(rows: &'a [EventRow], head: &str) -> Option<&'a EventRow> {
+    let begun = rows
+        .iter()
+        .rev()
+        .find(|row| begins_checks_wait(&row.name))
+        .map_or(0, |row| row.seq);
+    rows.iter()
+        .rev()
+        .find(|row| {
+            matches!(row.name.as_str(), QUEUED_SEEN | QUEUED_GONE)
+                && row.payload["head"].as_str() == Some(head)
+        })
+        .filter(|row| row.name == QUEUED_SEEN && row.seq > begun)
+}
+
+/// Whether the wait on the checks of the ticket's pushed head is a check
+/// queued, by the sighting [`queue_sighting`] gives: `ci_queued`, not `ci`
+/// (`docs/design/worker.md`, section 6b).
+pub fn checks_queued(rows: &[EventRow]) -> bool {
+    let events: Vec<Event> = rows
+        .iter()
+        .filter_map(|row| Event::from_row(row).ok())
+        .collect();
+    Facts::fold(&events)
+        .pushed
+        .is_some_and(|head| queue_sighting(rows, &head.0).is_some())
 }
 
 /// The records that begin a wait on a head's checks: a push, an adopted
@@ -326,11 +361,16 @@ impl Conductor<'_> {
             }
             let pr = match self.read_pr(ticket, &facts) {
                 Ok(pr) => pr,
-                Err(PortError::RateLimited { port, wait, .. }) => {
+                Err(PortError::RateLimited {
+                    port,
+                    wait,
+                    held_by,
+                    ..
+                }) => {
                     let step = next_step(Shape::from(ticket), &facts);
                     let outcome = Outcome::Wait {
                         step,
-                        on: limited(port, wait),
+                        on: limited(port, wait, held_by),
                     };
                     return Ok(Report { outcome, alerts });
                 }
@@ -451,10 +491,11 @@ impl Conductor<'_> {
                     Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
                         port,
                         wait,
+                        held_by,
                         ..
                     }))) => Outcome::Wait {
                         step,
-                        on: limited(port, wait),
+                        on: limited(port, wait, held_by),
                     },
                     // As a rate limit: the worker is away, the ticket is fine.
                     Err(Halt::Error(ConductorError::Port(PortError::HostDown { host }))) => {
@@ -598,7 +639,7 @@ impl Conductor<'_> {
             }
             // A pass that did not reach GitHub says nothing of an outage.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::NoTools(_) | Wait::PassRunning | Wait::Held(_),
+                on: Wait::HostDown(_) | Wait::NoTools(_) | Wait::PassRunning | Wait::Held(..),
                 ..
             } => {}
             // A pass that waited on an outage and gets past it saw GitHub
@@ -638,7 +679,7 @@ impl Conductor<'_> {
         if !matches!(
             outcome,
             Outcome::Wait {
-                on: Wait::MainRed(_) | Wait::Held(_),
+                on: Wait::MainRed(_) | Wait::Held(..),
                 ..
             }
         ) {
@@ -763,7 +804,7 @@ impl Conductor<'_> {
             }
             // A pass that never reached a job says nothing of quota.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_) | Wait::RateLimited(_),
+                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(..) | Wait::RateLimited(_),
                 ..
             } => return Ok(()),
             _ => None,
@@ -845,23 +886,7 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let rows = self.store.events(ticket)?;
-        // A step of the ticket's own after the sighting (a review, a rerun,
-        // a merge of main) ends the stretch even where no pass saw the check
-        // leave the queue: a check queued after it is a new wait, timed from
-        // its own first sighting.
-        let begun = rows
-            .iter()
-            .rev()
-            .find(|row| begins_checks_wait(&row.name))
-            .map_or(0, |row| row.seq);
-        let last = rows
-            .into_iter()
-            .rev()
-            .find(|row| {
-                matches!(row.name.as_str(), QUEUED_SEEN | QUEUED_GONE)
-                    && row.payload["head"].as_str() == Some(&head.0)
-            })
-            .filter(|row| row.name == QUEUED_SEEN && row.seq > begun);
+        let last = queue_sighting(&rows, &head.0).cloned();
         let payload = serde_json::json!({ "head": head.0 });
         Ok(match (queued, last) {
             (true, Some(seen)) => Some(seen.at),
@@ -1764,12 +1789,18 @@ impl Conductor<'_> {
                 // No lane or conductor token may push a workflow edit: the
                 // push is held for a role with the `workflows` grant, and a
                 // `permissions:` change asks the owner too.
-                let edits = super::workflow_edits(&self.git.workflow_files(worktree)?);
+                let read = self.git.workflow_files(worktree)?;
+                let remote = read.remote.as_ref();
+                let edits = super::workflow_edits(&read.files);
                 if !edits.paths.is_empty() {
                     let branch = pr_branch(ticket, worktree);
-                    let question =
-                        self.store
-                            .hold_push(self.held(ticket.id), head, &branch, &edits)?;
+                    let question = self.store.hold_push(
+                        self.held(ticket.id),
+                        head,
+                        &branch,
+                        remote,
+                        &edits,
+                    )?;
                     return Err(Halt::Park(workflow_edit(step, head, &edits, question)));
                 }
                 // An open PR's body is written again at every push: the
@@ -1795,7 +1826,7 @@ impl Conductor<'_> {
                     };
                     let branch = pr_branch(ticket, worktree);
                     self.store
-                        .hold_push(self.held(ticket.id), head, &branch, &edits)?;
+                        .hold_push(self.held(ticket.id), head, &branch, remote, &edits)?;
                     return Err(Halt::Park(workflow_edit(step, head, &edits, None)));
                 }
                 let commit = match (pushed, &ticket.branch) {
@@ -1804,6 +1835,10 @@ impl Conductor<'_> {
                     }
                     (pushed, _) => pushed?,
                 };
+                // The push holds no workflow change, so none of
+                // `permissions:`: a question a held push asked the owner is
+                // closed as withdrawn (parks.md section 3b).
+                self.store.withdraw_permissions(ticket.id)?;
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
@@ -2147,12 +2182,21 @@ impl Conductor<'_> {
                         let logs = github.failed_logs(&ticket.repo, commit)?;
                         format!("{brief}\n\n{}", ci_failure(commit, &logs))
                     }
+                    // A ruling sent a held workflow change back: the fix
+                    // acts on the ruling, on the paths the park named, and
+                    // is sent no finding (parks.md section 3b).
+                    Some(ParkReason::WorkflowEdit) => {
+                        findings.clear();
+                        let paths = self.held_paths(ticket.id)?;
+                        format!("{brief}\n\n{}", workflow_sent_back(&paths))
+                    }
                     _ => brief,
                 };
                 // A ruling on a `surveyor` park: the fix acts on it.
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
+                let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
                 // The head is where the worktree is, not what the record says:
                 // a crash after the commit leaves nothing to commit on the
@@ -2161,7 +2205,10 @@ impl Conductor<'_> {
                 // stays and the verify judges the refutations on the report.
                 let commit = match self.git.changed(worktree)? {
                     true => {
-                        let message = format!("{}: fix review findings, round {round}", ticket.id);
+                        let message = match workflow {
+                            true => format!("{}: the workflow change, as ruled", ticket.id),
+                            false => format!("{}: fix review findings, round {round}", ticket.id),
+                        };
                         self.commit_job_work(ticket.id, job, worktree, &message)?
                     }
                     false => self.git.current_head(worktree)?,
@@ -3274,6 +3321,24 @@ impl Conductor<'_> {
         }))
     }
 
+    /// The workflow paths the ticket's last held push changes.
+    fn held_paths(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let rows = self.store.events(ticket)?;
+        let held = rows
+            .iter()
+            .rev()
+            .find(|row| row.name == crate::store::PUSH_HELD);
+        Ok(held
+            .and_then(|row| row.payload["paths"].as_array())
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(|path| path.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     /// `brief` with, for a repair a ruling started (`facts.answering`), the
     /// park that ruling released, by its `seq`, and the ruling's text.
     fn with_answered_park(
@@ -3602,8 +3667,44 @@ impl Conductor<'_> {
     /// Save the closed ticket's worktree under its ref and record it; park
     /// for the closer when the commit or the push fails. A host that is down
     /// is a wait, as anywhere else.
+    ///
+    /// The push step's compare runs first, on the commit the save would push
+    /// (parks.md section 3b): a workflow change is not pushed, and the ticket
+    /// parks `workflow_edit` for that reason's taker, the close standing.
+    /// Once an unpark released that park, the taker has pushed the change to
+    /// the ref, and the save is pushed with no compare. A save GitHub refuses
+    /// for want of `workflows` parks the same way, with its message.
     fn save_closed(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
         let reference = crate::ports::git::closed_ref(ticket.id);
+        let held = |commit: Option<CommitSha>, paths: Vec<String>, refusal: Option<&str>| {
+            let commit = commit.unwrap_or_else(|| CommitSha("the worktree as it stands".into()));
+            self.store
+                .hold_close(self.held(ticket.id), &commit, &reference, &paths)?;
+            let mut report = ParkReport {
+                step: Step::AfterMerge,
+                reason: ParkReason::WorkflowEdit,
+                seen: close_workflow_seen(ticket.id, &reference, &commit, &paths, refusal),
+                logs: Vec::new(),
+            };
+            let (name, payload) = self.parked_row(&mut report)?;
+            self.store
+                .append_held(self.held(ticket.id), &name, &payload)?;
+            Err(Halt::Parked(report))
+        };
+        let compared = match self.git.closed_workflows(&ticket.repo, ticket.id) {
+            Ok(compared) => compared,
+            Err(error @ PortError::HostDown { .. }) => return Err(error.into()),
+            Err(error) => return self.save_failed(ticket, facts, &reference, error),
+        };
+        let Some(compared) = compared else {
+            return Ok(());
+        };
+        if !facts.close_save_released {
+            let edits = super::workflow_edits(&compared.files);
+            if !edits.paths.is_empty() {
+                return held(Some(compared.commit), edits.paths, None);
+            }
+        }
         let error = match self.git.save_closed(&ticket.repo, ticket.id) {
             Ok(Some(commit)) => {
                 self.append(ticket.id, &Event::CloseSaved { reference, commit })?;
@@ -3613,6 +3714,23 @@ impl Conductor<'_> {
             Err(error @ PortError::HostDown { .. }) => return Err(error.into()),
             Err(error) => error,
         };
+        if let PortError::Failed { message, .. } = &error
+            && let Some(paths) = super::refused_for_workflows(message)
+        {
+            return held(Some(compared.commit), paths, Some(message));
+        }
+        self.save_failed(ticket, facts, &reference, error)
+    }
+
+    /// The close's save failed for a reason no role's push fixes: park
+    /// `job_failed` for the closer with git's error.
+    fn save_failed(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        reference: &str,
+        error: PortError,
+    ) -> Result<(), Halt> {
         let mut report = ParkReport {
             step: Step::AfterMerge,
             reason: ParkReason::JobFailed,
@@ -4188,6 +4306,11 @@ impl Conductor<'_> {
             self.record_tools(job.id, &handle)?;
             break (job, handle);
         };
+        // A job runs, started now or found running after a restart: the
+        // ticket waits on nothing (worker.md section 6b).
+        if let Err(error) = self.store.wait_end(spec.ticket) {
+            eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
+        }
         let key = job.key.clone();
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
@@ -5300,7 +5423,47 @@ fn undone_section(ticket: &Ticket, resolution: &Resolution) -> String {
     text
 }
 
-/// The remote branch the ticket's PR is from: its `branch`, else the lane's.
+/// What a fix job a ruling on a `workflow_edit` park started is told, past
+/// the park and the ruling `with_answered_park` gives it.
+fn workflow_sent_back(paths: &[String]) -> String {
+    let paths = match paths.is_empty() {
+        true => "a workflow file".to_string(),
+        false => paths.join(", "),
+    };
+    format!(
+        "## The workflow change was sent back\n\nThe push of this branch was held because it \
+         changes {paths} under `.github/workflows/`, and the ruling above sends that change \
+         back. Change those paths as the ruling says. A push that still changes a workflow \
+         parks again for a holder of `workflows`.\n"
+    )
+}
+
+/// The `seen` of the `workflow_edit` park a close's save opens: the ref, the
+/// commit and the paths, and what the taker does.
+fn close_workflow_seen(
+    ticket: TicketId,
+    reference: &str,
+    commit: &CommitSha,
+    paths: &[String],
+    refusal: Option<&str>,
+) -> String {
+    let paths = match paths.is_empty() {
+        true => "a workflow".to_string(),
+        false => paths.join(", "),
+    };
+    let mut seen = format!(
+        "The close saves the worktree to {reference}, and commit {} edits {paths}, which no \
+         token without `workflows` may push. Get it with `yard park bundle {ticket} --out \
+         <file>`, push it to {reference} with `yard gh-token --workflows`, then `yard unpark \
+         {ticket}`: yardd saves the worktree again and the close goes on.",
+        commit.0
+    );
+    if let Some(refusal) = refusal {
+        seen.push_str(&format!("\nGitHub refused the save: {refusal}"));
+    }
+    seen
+}
+
 /// The park of a push held because it edits a workflow: what the taker
 /// pushes and how it releases it.
 fn workflow_edit(
@@ -5333,6 +5496,7 @@ fn workflow_edit(
     }
 }
 
+/// The remote branch the ticket's PR is from: its `branch`, else the lane's.
 fn pr_branch(ticket: &Ticket, lane: &Worktree) -> String {
     ticket.branch.clone().unwrap_or_else(|| lane.branch.clone())
 }
@@ -5526,7 +5690,7 @@ fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
             doc.unwrap_or_default()
         ));
     }
-    for post in store.ticket_decision_posts(ticket)?.iter().rev() {
+    for post in &store.amending_decision_posts(ticket)? {
         text.push_str(&format!(
             "- P-{} by {}: {}\n",
             post.id,
@@ -5617,6 +5781,68 @@ mod tests {
         ];
         assert_eq!(minute(wait_since(&rows)), Some(61));
         assert_eq!(wait_since(&[]), None);
+    }
+
+    /// worker.md 6b: a hold of `yardd`'s names its limit in the wait, a
+    /// full job cap and a red main among them; GitHub's limit names none.
+    #[test]
+    fn a_hold_of_yardds_names_its_limit_in_the_wait() {
+        use crate::ports::HeldBy;
+        let wait = Duration::from_secs(60);
+        let job_cap = HeldBy::JobCap {
+            ahead: None,
+            placed: true,
+            host: "mac".to_string(),
+        };
+        assert_eq!(
+            limited("yardd", wait, job_cap.clone()),
+            Wait::Held(wait, job_cap)
+        );
+        assert_eq!(
+            limited("yardd", wait, HeldBy::MainRed),
+            Wait::Held(wait, HeldBy::MainRed)
+        );
+        assert_eq!(
+            limited("github", wait, HeldBy::Port),
+            Wait::RateLimited(wait)
+        );
+    }
+
+    /// worker.md 6b: a checks wait is `ci_queued` from the sighting of a
+    /// queued check on the pass's head, in this visit to the step, until it
+    /// is seen gone. One from an earlier visit (before a rerun) or an
+    /// earlier head does not count.
+    #[test]
+    fn a_checks_wait_is_queued_only_by_a_sighting_on_this_head_and_visit() {
+        let row = |seq: i64, name: &str, payload: serde_json::Value| crate::store::EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload,
+            at: Timestamp(seq * 60_000),
+        };
+        let pushed = |commit: &str| serde_json::json!({ "commit": commit });
+        let head = |commit: &str| serde_json::json!({ "head": commit });
+        let mut rows = vec![row(1, "push.done", pushed("c1"))];
+        assert!(!checks_queued(&rows), "before the sighting it is ci");
+        rows.push(row(2, "ci.queued_seen", head("c1")));
+        assert!(checks_queued(&rows));
+        rows.push(row(3, "ci.queued_gone", head("c1")));
+        assert!(!checks_queued(&rows), "after the check left the queue");
+
+        let earlier_visit = [
+            row(1, "push.done", pushed("c1")),
+            row(2, "ci.queued_seen", head("c1")),
+            row(3, "wait_ci.rerun", serde_json::json!({})),
+        ];
+        assert!(!checks_queued(&earlier_visit));
+
+        let earlier_head = [
+            row(1, "push.done", pushed("c1")),
+            row(2, "ci.queued_seen", head("c1")),
+            row(3, "push.done", pushed("c2")),
+        ];
+        assert!(!checks_queued(&earlier_head));
     }
 
     /// An event that is no step of the ticket's own work starts no wait: a
@@ -5857,6 +6083,103 @@ mod tests {
         let text = amendments(&store, id).unwrap();
         assert!(text.contains("Use the new crate."), "{text}");
         assert!(!text.contains("old crate"), "{text}");
+    }
+
+    /// roles.md section 2b (R19): a `repo` decision is major, so it is in
+    /// no lane's Amendments until its ratifier ratifies it, and the
+    /// decision it replaces is until then; an objected one is in none, and
+    /// a minor decision is in them from the moment it is recorded.
+    #[test]
+    fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
+        use crate::store::testing::{store, ticket};
+        use crate::store::{NewPost, NewReach, PostKind, ReachKind};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let post = |sender: &str, kind: PostKind, reply_to: Option<i64>, body: &str| NewPost {
+            sender: sender.to_string(),
+            addressee: (kind == PostKind::Decision).then(|| "flywheel".to_string()),
+            kind,
+            ticket: Some(id),
+            reply_to,
+            body: body.to_string(),
+        };
+        let repo = |replaces: Option<i64>| NewReach {
+            reach: Some(ReachKind::Repo),
+            doc: Some("docs/contracts.md".to_string()),
+            replaces,
+            repos: vec!["example/widgets".to_string()],
+            ..NewReach::default()
+        };
+        let ratify = |decision: i64| {
+            let body = format!("RATIFIED {decision}");
+            store
+                .new_post_headed(
+                    &post("flywheel", PostKind::Reply, Some(decision), &body),
+                    &[],
+                    &[],
+                    Some("Rule"),
+                )
+                .unwrap();
+        };
+        let decide = |body: &str, replaces: Option<i64>| {
+            store
+                .new_post_with(
+                    &post("surveyor", PostKind::Decision, None, body),
+                    &[],
+                    &[],
+                    Some("Decide"),
+                    (None, None),
+                    Some(&repo(replaces)),
+                )
+                .unwrap()
+                .id
+        };
+        let old = decide("Crates never depend on the CLI.", None);
+        assert_eq!(amendments(&store, id).unwrap(), "None.\n");
+        ratify(old);
+        assert!(
+            amendments(&store, id)
+                .unwrap()
+                .contains("never depend on the CLI")
+        );
+        let new = decide("Only the core crate may depend on the CLI.", Some(old));
+        let text = amendments(&store, id).unwrap();
+        assert!(text.contains("never depend on the CLI"), "{text}");
+        assert!(!text.contains("Only the core crate"), "{text}");
+        ratify(new);
+        let text = amendments(&store, id).unwrap();
+        assert!(!text.contains("never depend on the CLI"), "{text}");
+        assert!(text.contains("Only the core crate"), "{text}");
+        let objected = decide("No crate may depend on the CLI.", None);
+        let body = format!("OBJECTION {objected}\nToo wide.");
+        store
+            .new_post_headed(
+                &post("switchyard", PostKind::Reply, Some(objected), &body),
+                &[],
+                &[],
+                Some("Rule"),
+            )
+            .unwrap();
+        assert!(!amendments(&store, id).unwrap().contains("No crate may"));
+        let minor = store
+            .new_post_headed(
+                &post("surveyor", PostKind::Decision, None, "One more round."),
+                &[],
+                &[],
+                Some("Rule"),
+            )
+            .unwrap();
+        assert!(amendments(&store, id).unwrap().contains("One more round."));
+        let body = format!("OBJECTION {}", minor.id);
+        store
+            .new_post_headed(
+                &post("switchyard", PostKind::Reply, Some(minor.id), &body),
+                &[],
+                &[],
+                Some("Rule"),
+            )
+            .unwrap();
+        assert!(amendments(&store, id).unwrap().contains("One more round."));
     }
 
     /// parks.md section 3: `yard note` on a ticket that is not parked goes

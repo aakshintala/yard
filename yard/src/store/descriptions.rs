@@ -144,6 +144,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -153,6 +154,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

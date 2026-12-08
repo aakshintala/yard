@@ -31,7 +31,7 @@ use base64::engine::general_purpose::STANDARD;
 
 use super::protocol::Message;
 use super::protocol::{
-    CallError, Ended, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, JobTools,
+    CallError, Ended, EventLines, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, JobTools,
 };
 use super::tools::{self, Tools};
 use super::{
@@ -292,6 +292,7 @@ impl Runner {
             } => (id, self.tools_tree(&repo, &sha, github_token)),
             Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
             Message::Retool { id, key, to } => (id, self.retool(&key, to.as_deref())),
+            Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
                 return;
@@ -880,6 +881,19 @@ impl Runner {
             .map_err(|e| failed(e.to_string()))
     }
 
+    /// The whole lines of the job's `events.jsonl` from line `from` on: at
+    /// least one, and no more once `max` bytes are read. A line still being
+    /// written, with no newline yet, is left for the next call.
+    fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let dir = self.config.state.join(key);
+        let (lines, eof) = crate::ports::job_runner::builtin::read_events(&dir, from, max)
+            .map_err(|error| failed(format!("events {key}: {error}")))?;
+        serde_json::to_value(EventLines { lines, eof })
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
     fn find(&self, key: &str) -> Result<Answer, PortError> {
         let found = self.live(key).find(key)?;
         Ok(Answer::Value(
@@ -1093,8 +1107,15 @@ impl Runner {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
-                GitCall::Bundle { repo, outgoing } => {
-                    json(serde_json::to_value(git.bundle(&repo, ticket, outgoing)?))
+                GitCall::Bundle {
+                    repo,
+                    outgoing,
+                    whole,
+                } => json(serde_json::to_value(
+                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                )),
+                GitCall::ClosedWorkflows { repo } => {
+                    json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))
                 }
                 // Every write to the remote goes from the worker's own
                 // repository, never from here, where a lane can write.

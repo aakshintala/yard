@@ -764,12 +764,7 @@ fn every_method_but_get_and_head_under_api_needs_a_session() {
     let (world, phone) = enrolled("methods");
     let s = Some(phone.session.as_str());
     for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "post"] {
-        for path in [
-            TEST_WRITE,
-            "/api/system",
-            "/api/topics/1/reply",
-            "/api/nothing",
-        ] {
+        for path in [TEST_WRITE, "/api/system", "/api/topics/1/reply"] {
             let answer = request(world.addr, None, method, path, "{}", None);
             refused_with(&answer, "sign_in", "sign in");
             assert_eq!(header(&answer, "cache-control"), Some("no-store"));
@@ -801,6 +796,68 @@ fn every_method_but_get_and_head_under_api_needs_a_session() {
     let assertion = sign(world.addr, &phone, "/api/system", "{}");
     let answer = request(world.addr, s, "POST", "/api/system", "{}", Some(&assertion));
     assert_eq!(status(&answer), "405", "{answer}");
+}
+
+/// A write to a path with no route is 404 `not_found` with a session and
+/// without one, and with no challenge: it is not refused as wanting the
+/// owner's passkey (t-366). `/api/topics/{id}/summary` has no route until
+/// Console 17 (t-120) builds it.
+#[test]
+fn an_unrouted_write_with_a_session_is_not_found_not_an_auth_error() {
+    let (world, phone) = enrolled("unrouted");
+    for session in [Some(phone.session.as_str()), None] {
+        for path in [
+            "/api/topics/1/summary",
+            "/api/nothing",
+            "/api/topics/1/nothing",
+        ] {
+            for method in ["POST", "DELETE"] {
+                let answer = request(world.addr, session, method, path, "{}", None);
+                assert_eq!(status(&answer), "404", "{method} {path}: {answer}");
+                let value: Value = serde_json::from_str(body(&answer)).unwrap();
+                assert_eq!(value["error"], json!("not_found"), "{answer}");
+                assert_eq!(value["ok"], json!(false), "{answer}");
+            }
+        }
+    }
+    // A bearer token that is no live session does not come first, and nor
+    // does a valid session at a nested path under a prefix with routes.
+    for path in [
+        "/api/topics/1/summary",
+        "/api/nothing",
+        "/api/roles/flywheel/nothing",
+        "/api/roles/flywheel/activations/more",
+        "/api/direct/flywheel/nothing",
+        "/api/pictures/a/b",
+        "/api/pictures/",
+    ] {
+        let expired = send_with(
+            world.addr,
+            None,
+            "POST",
+            path,
+            "{}",
+            "Authorization: Bearer expired\r\n",
+        );
+        assert_eq!(status(&expired), "404", "bearer {path}: {expired}");
+        let answer = request(
+            world.addr,
+            Some(phone.session.as_str()),
+            "POST",
+            path,
+            "{}",
+            None,
+        );
+        assert_eq!(status(&answer), "404", "{path}: {answer}");
+        let value: Value = serde_json::from_str(body(&answer)).unwrap();
+        assert_eq!(value["error"], json!("not_found"), "{answer}");
+    }
+    // A path that has a route still meets its tier first.
+    refused_with(
+        &request(world.addr, None, "POST", "/api/topics/1/reply", "{}", None),
+        "sign_in",
+        "sign in",
+    );
 }
 
 #[test]
@@ -904,6 +961,8 @@ fn a_session_that_ends_after_admission_writes_nothing() {
                 assertion: assertion.map(String::as_str),
                 challenge: None,
                 session: Some(&phone.session),
+                fetch: (None, None),
+                file_name: None,
                 bearer: false,
                 body: signed_body.as_bytes(),
             })
@@ -949,6 +1008,10 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        file_max_bytes: 10_000_000,
+        files_max_total_bytes: 5_000_000_000,
+        file_kinds: crate::store::FileKind::ALL.to_vec(),
+        file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
         time_zone: None,
         app_ids: Vec::new(),
     };

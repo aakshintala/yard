@@ -111,5 +111,6 @@
   ],
   "title": "Fade the notice",
   "tone": "normal",
-  "labels": []
+  "labels": [],
+  "waiting": null
 }

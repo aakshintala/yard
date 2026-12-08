@@ -101,6 +101,9 @@ merge_uncounted = ["Cargo.lock"]
 lanes = 2
 # Builds and checks that may run at once, apart from lanes.
 builds = 1
+# Optional: model jobs that may run at once (a check is not one). Default: the
+# lane cap. `yard caps --host <h> --jobs <n>` sets it while yardd runs.
+# jobs = 2
 # Optional: the file holding the token this host's worker (`yard worker`,
 # configured as in worker.example.toml) registers with. Set, the host's jobs
 # run through its worker, and [service] worker_listen is required. This
@@ -342,6 +345,16 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# Files on a post: the largest file and the most files/ holds, in bytes,
+# and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
+# json, text; default all).
+# file_max_bytes = 10000000
+# files_max_total_bytes = 5000000000
+# file_kinds = ["png", "jpeg", "webp", "gif", "pdf", "html", "svg", "markdown", "csv", "json", "text"]
+# The hosts a file in the viewer may load scripts, styles and fonts from,
+# over https: bare host names, matched exactly. Anything else stops yardd
+# at start. An empty list lets a page load nothing.
+# file_script_hosts = ["cdnjs.cloudflare.com"]
 # The time zone, an IANA name, that the times on a card to the owner are
 # written in. yardd refuses to start on a name the system's zone database
 # lacks. Absent, the zone of the host yardd runs on.
@@ -400,6 +413,7 @@ worker_token_days = 30
 # lessons_matched_max_bytes = 8000
 # subject_max_bytes = 28000
 # decisions_max_bytes = 6000
+# headlines_max_bytes = 3000
 # journal_max_bytes = 4000
 # journal_session_max_bytes = 2000
 # factory_max_bytes = 4000
@@ -414,11 +428,17 @@ worker_token_days = 30
 # How long a wait lasts before yardd tells the role that can act
 # (docs/design/parks.md, section 1). A GitHub outage, a host that is down and
 # a red main alert after alert_after_minutes; a ticket that has waited
-# ci_minutes on one head's checks alerts switchyard, and the owner too when a
-# required job is queued. Each ends with a note when it clears.
+# ci_minutes on one head's checks alerts switchyard, and the [alerts] ci_queued
+# role too when a required job is queued. Each ends with a line when it clears.
 [waits]
 alert_after_minutes = 30
 ci_minutes = 60
+
+# How long the store keeps what it records (docs/design/settings.md). A
+# closed row of why a ticket waited (docs/design/worker.md, section 6b) or of
+# a wait condition is deleted once it is wait_days old: from 1 to 90.
+[store]
+wait_days = 90
 
 # How a job that fails on a provider's limit is seen (docs/design/models.md,
 # sections 2 to 4). A failed job whose output matches one of limit_patterns,
@@ -433,9 +453,33 @@ ci_minutes = 60
 # [quota.providers.p1]
 # limit_patterns = ["rate_limit_error"]
 
+# The session log (docs/design/harness.md, section 3): what each run on a
+# builtin harness was told, wrote and ran, with secrets removed on the host
+# that ran it. remove adds patterns to the built-in shapes; one that does not
+# compile fails the load. A run's events go after keep_days, its row stays;
+# a run of a ticket still open, or closed under 30 days ago, is kept.
+# [session_log]
+# keep_days = 90
+# remove = ["corp-[0-9a-f]{32}"]
+# tool_input_max_bytes = 2000
+# tool_result_max_lines = 20
+
 # When a park nobody acts on reaches the owner (docs/design/parks.md,
 # section 4). While the park's taker has no running activation and no
 # `yard wait --for <taker>` open (or returned in the last 60 seconds), the
 # owner hears after absent_minutes. At least 1.
 [parks]
 absent_minutes = 30
+
+# Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
+# 15): each key names a configured role. The owner gets one when the role is
+# what it is about, cannot be reached (no connected `yard wait` and no
+# activation that can start), hands it on with `yard alert hand`, or has not
+# answered it for owner_after_minutes (at least 1).
+# [alerts]
+# host = "switchyard"
+# github_repo = "switchyard"
+# ci_queued = "switchyard"
+# token_cap = "flywheel"
+# activation_failed = "switchyard"
+# owner_after_minutes = 60

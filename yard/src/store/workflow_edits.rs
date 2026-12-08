@@ -12,16 +12,31 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{EventRow, Held, NewPost, PostKind, Store, StoreError, YARDD};
+use super::parks::stop_reason;
+use super::{EventRow, Held, NewPost, PARK_BUNDLED, PostKind, Store, StoreError, YARDD, open_stop};
 use crate::conductor::WorkflowEdits;
+use crate::ports::git::live::bundle::Outgoing;
 use crate::types::{CommitSha, TicketId};
 
 /// The event the conductor appends before a `workflow_edit` park: `commit`
 /// (the head it did not push), `branch` (the remote branch the push goes
-/// to), `paths` (the workflow paths the push changes), `permissions` (of
+/// to), `remote` (that branch's head as the compare read it, null when the
+/// branch was not on the remote; absent in records from before it was
+/// kept), `paths` (the workflow paths the push changes), `permissions` (of
 /// those, the ones whose `permissions:` change) and `question` (the owner's
 /// question post, null when none).
 pub const PUSH_HELD: &str = "push.held";
+
+/// The event the conductor appends before the `workflow_edit` park a close
+/// opens when the commit its save would push changes a workflow (parks.md
+/// section 3b): `commit` (the commit the save would have pushed),
+/// `reference` (`refs/yard/closed/<ticket>`) and `paths`.
+pub const CLOSE_HELD: &str = "close.held";
+
+/// What `yardd` writes when it closes a `permissions:` question because the
+/// ticket's next push holds no `permissions:` change.
+const WITHDRAWN: &str = "The ticket's next push holds no `permissions:` change: the change was \
+                         withdrawn, and nothing is left to approve.";
 
 use super::workflow_question::APPROVE;
 
@@ -47,6 +62,7 @@ impl Store {
         held: Held<'_>,
         commit: &CommitSha,
         branch: &str,
+        remote: Option<&CommitSha>,
         edits: &WorkflowEdits,
     ) -> Result<Option<i64>, StoreError> {
         self.while_held(held, || {
@@ -61,9 +77,13 @@ impl Store {
                 (None, true) => None,
                 (None, false) => Some(self.ask_owner(held.ticket, edits)?),
             };
+            if edits.permissions.is_empty() {
+                self.withdraw_permissions(held.ticket)?;
+            }
             let payload = json!({
                 "commit": commit,
                 "branch": branch,
+                "remote": remote,
                 "paths": edits.paths,
                 "permissions": edits.permissions,
                 "question": question,
@@ -71,6 +91,115 @@ impl Store {
             self.append_event(held.ticket, PUSH_HELD, &payload)?;
             Ok(question)
         })
+    }
+
+    /// Record, under the claim, that a close's save of `commit` to
+    /// `reference` is held for a role because it changes `paths`.
+    pub fn hold_close(
+        &self,
+        held: Held<'_>,
+        commit: &CommitSha,
+        reference: &str,
+        paths: &[String],
+    ) -> Result<(), StoreError> {
+        let payload = json!({ "commit": commit, "reference": reference, "paths": paths });
+        self.append_held(held, CLOSE_HELD, &payload).map(drop)
+    }
+
+    /// Close, as `yardd`, each `permissions:` question a held push asked
+    /// since the ticket's last push that is still open: the ticket's next
+    /// push holds no `permissions:` change, so nothing is left to approve
+    /// (parks.md section 3b). An answer the owner gave one does not carry
+    /// to a later park, which asks again.
+    pub fn withdraw_permissions(&self, ticket: TicketId) -> Result<(), StoreError> {
+        let rows = self.events(ticket)?;
+        let since = rows
+            .iter()
+            .rposition(|row| row.name == "push.done")
+            .map_or(&rows[..], |at| &rows[at + 1..]);
+        let mut questions: Vec<i64> = since
+            .iter()
+            .filter(|row| row.name == PUSH_HELD)
+            .filter_map(|row| row.payload["question"].as_i64())
+            .collect();
+        questions.dedup();
+        for question in questions {
+            match self.refuse_closed(question) {
+                Ok(()) => {
+                    self.close_topic(question, YARDD, Some(WITHDRAWN))?;
+                }
+                Err(StoreError::TopicClosed(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// The commit a `workflow_edit` park holds, for its taker to push: the
+    /// held head, or the commit a close's save would have pushed, with the
+    /// ref it goes to. Refused when the ticket's open park is not
+    /// `workflow_edit`.
+    pub fn held_commit(&self, ticket: TicketId) -> Result<(CommitSha, String), StoreError> {
+        let rows = self.events(ticket)?;
+        let refused = |reason: String| StoreError::Refused { ticket, reason };
+        let open = since_release(&rows);
+        let park = open
+            .iter()
+            .rposition(|row| row.name == "parked")
+            .filter(|&at| open[at].payload["reason"] == "workflow_edit")
+            .filter(|_| super::parks::open_stop(&rows).is_some());
+        let Some(park) = park else {
+            return Err(refused(format!(
+                "{ticket} is not parked workflow_edit: only that park holds a commit to bundle"
+            )));
+        };
+        let held = open[..park]
+            .iter()
+            .rev()
+            .find(|row| row.name == PUSH_HELD || row.name == CLOSE_HELD)
+            .ok_or_else(|| refused(format!("{ticket}'s workflow_edit park records no commit")))?;
+        let commit = CommitSha(
+            held.payload["commit"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        );
+        let to = match held.name.as_str() {
+            PUSH_HELD => format!(
+                "refs/heads/{}",
+                held.payload["branch"].as_str().unwrap_or_default()
+            ),
+            _ => held.payload["reference"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        };
+        Ok((commit, to))
+    }
+
+    /// [`Store::held_commit`] for `yard park bundle`, asked by `by`: refused
+    /// unless `by` is the park's taker. The owner's park is the owner's, and
+    /// admin's, which is the owner over SSH.
+    pub fn bundle_commit(
+        &self,
+        ticket: TicketId,
+        by: &str,
+    ) -> Result<(CommitSha, String), StoreError> {
+        let held = self.held_commit(ticket)?;
+        let taker = self
+            .open_park(ticket)?
+            .map(|park| park.addressee)
+            .unwrap_or_default();
+        let owner = taker == super::posts::OWNER && by == "admin";
+        if by != taker && !owner {
+            return Err(StoreError::Refused {
+                ticket,
+                reason: format!(
+                    "{ticket}'s workflow_edit park is {taker}'s: only its taker gets the bundle"
+                ),
+            });
+        }
+        Ok(held)
     }
 
     /// Post the owner's question for a `permissions:` change, built from
@@ -96,20 +225,41 @@ impl Store {
     }
 
     /// What releasing the ticket's park appends before `unparked`, from its
-    /// record `rows`: nothing when the park is not `workflow_edit`; else
-    /// `push.done` of the held head, once the remote branch is at it and,
-    /// for a `permissions:` change, the owner has approved. Refused, naming
-    /// why, otherwise.
+    /// record `rows`, by parks.md section 3b: nothing when the park is not
+    /// `workflow_edit`; else `push.done` of the held head, once the remote
+    /// branch is at it and, for a `permissions:` change, the owner has
+    /// approved. With `ruling`, a remote branch where it was at the park
+    /// (nothing pushed) appends nothing: the ruling's fix job is owed. A
+    /// park a close's save opened appends nothing, and refuses a ruling
+    /// (D-262-1). Refused, naming why, otherwise.
     pub(super) fn release_workflow_edit(
         &self,
         ticket: TicketId,
         rows: &[EventRow],
+        ruling: bool,
     ) -> Result<Vec<(String, Value)>, String> {
         let open = since_release(rows);
         let park = open.iter().rposition(|row| row.name == "parked");
         let Some(park) = park.filter(|&at| open[at].payload["reason"] == "workflow_edit") else {
             return Ok(Vec::new());
         };
+        // A close's save: the taker pushes the change to the saved ref, and
+        // the close saves again once unparked. A ruling has no builder and
+        // no branch head to send the change back to.
+        if open[park].payload["step"] == "after_merge" {
+            if ruling {
+                return Err(format!(
+                    "{ticket}'s workflow_edit park was opened by its close, whose save holds a \
+                     workflow change: a ruling has no builder to send the change back to, so \
+                     the park stays as it is. Either push the change to {} with the \
+                     `workflows` token (`yard park bundle {ticket} --out <file>` gives the \
+                     commit) and run `yard unpark {ticket}`, so the save can go through; or \
+                     `yard park move {ticket} --to <role> --why <text>` to a role that can",
+                    crate::ports::git::closed_ref(ticket)
+                ));
+            }
+            return Ok(Vec::new());
+        }
         let Some(held) = open[..park].iter().rev().find(|row| row.name == PUSH_HELD) else {
             return Err(format!(
                 "{ticket}'s workflow_edit park records no held push to release"
@@ -117,14 +267,6 @@ impl Store {
         };
         let commit = held.payload["commit"].as_str().unwrap_or_default();
         let branch = held.payload["branch"].as_str().unwrap_or_default();
-        if let Some(question) = held.payload["question"].as_i64()
-            && !self.owner_approved(question).map_err(|e| e.to_string())?
-        {
-            return Err(format!(
-                "{ticket}'s push changes a workflow's `permissions:`: it waits for the owner's \
-                 approving answer to question {question}"
-            ));
-        }
         let Some(heads) = &self.branch_heads else {
             return Err(format!(
                 "{ticket}'s workflow_edit park is released through yardd, which reads the \
@@ -132,23 +274,58 @@ impl Store {
             ));
         };
         let repo = self.ticket(ticket).map_err(|e| e.to_string())?.repo;
-        match heads(&repo, branch)? {
-            Some(remote) if remote.0 == commit => {
-                // As `Event::Pushed` is recorded: the publish node's result.
-                Ok(vec![(
-                    "push.done".to_string(),
-                    json!({ "commit": commit, "node": "publish", "outcome": "done" }),
-                )])
+        let now = heads(&repo, branch)?.map(|head| head.0);
+        if now.as_deref() == Some(commit) {
+            if let Some(question) = held.payload["question"].as_i64()
+                && !self.owner_approved(question).map_err(|e| e.to_string())?
+            {
+                return Err(format!(
+                    "{ticket}'s push changes a workflow's `permissions:`: it waits for the \
+                     owner's approving answer to question {question}"
+                ));
             }
-            Some(remote) => Err(format!(
-                "{ticket}'s branch {branch} is at {} on the remote, not at the held head {commit}: \
-                 push {commit} with the `workflows` token, then unpark",
-                remote.0
+            // As `Event::Pushed` is recorded: the publish node's result.
+            return Ok(vec![(
+                "push.done".to_string(),
+                json!({ "commit": commit, "node": "publish", "outcome": "done" }),
+            )]);
+        }
+        let named = |head: &Option<String>| match head {
+            Some(head) => format!("at {head}"),
+            None => "absent".to_string(),
+        };
+        // The remote branch's head at the park: `None` for a record from
+        // before it was kept, unknown.
+        let at_park = held
+            .payload
+            .get("remote")
+            .map(|remote| remote.as_str().map(str::to_string));
+        match at_park {
+            Some(at_park) if at_park != now => Err(format!(
+                "{ticket}'s branch {branch} is {} on the remote: neither the held head {commit} \
+                 nor where it was when the ticket parked ({}). Someone pushed a commit that is \
+                 not the parked head: push {commit} with the `workflows` token, or put the \
+                 branch back, then unpark",
+                named(&now),
+                named(&at_park),
             )),
-            None => Err(format!(
-                "{ticket}'s branch {branch} is not on the remote, not at the held head {commit}: \
-                 push {commit} with the `workflows` token, then unpark"
+            // Nothing pushed: a ruling sends the change back.
+            Some(_) if ruling => Ok(Vec::new()),
+            None if ruling => Err(format!(
+                "{ticket}'s held push was recorded before yardd kept the remote branch's head, \
+                 so a ruling cannot tell whether anything was pushed: push {commit} with the \
+                 `workflows` token and unpark, or close the ticket"
             )),
+            _ => Err(match now {
+                Some(now) => format!(
+                    "{ticket}'s branch {branch} is at {now} on the remote, not at the held head \
+                     {commit}: push {commit} with the `workflows` token, then unpark"
+                ),
+                None => format!(
+                    "{ticket}'s branch {branch} is not on the remote, not at the held head \
+                     {commit}: push {commit} with the `workflows` token, then unpark"
+                ),
+            }),
         }
     }
 
@@ -178,6 +355,129 @@ impl Store {
             }
         }
         Ok(false)
+    }
+}
+
+/// What `yard park bundle` hands the taker of a `workflow_edit` park
+/// (parks.md section 3b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParkCommit {
+    /// The park's taker.
+    pub taker: String,
+    /// The open park's own record: a release and a new park is another.
+    pub park_seq: i64,
+    /// The commit the runner bundles: the worktree's head for a held push,
+    /// what a close saves for a held close.
+    pub outgoing: Outgoing,
+    /// For a held push, the head `push.held` recorded: the bundle must hold
+    /// it. `None` for a close, whose commit the runner makes from the
+    /// worktree as it stands, as the close's save does.
+    pub held: Option<CommitSha>,
+    /// The ref the taker pushes the commit to.
+    pub reference: String,
+}
+
+impl Store {
+    /// The commit `yard park bundle` gives `caller` for `ticket`. Refused,
+    /// naming why, when the ticket has no open park, its park is not
+    /// `workflow_edit`, or `caller` is not the park's taker. `admin` is the
+    /// owner over SSH, so it gets the commit of a park the owner takes.
+    pub fn park_commit(
+        &self,
+        ticket: TicketId,
+        caller: &str,
+        admin: bool,
+    ) -> Result<ParkCommit, StoreError> {
+        let refuse = |why: String| StoreError::Refused {
+            ticket,
+            reason: format!("{ticket}'s commit not bundled: {why}"),
+        };
+        let events = self.events(ticket)?;
+        let (Some(stop), Some(root)) = (open_stop(&events), self.open_park(ticket)?) else {
+            return Err(refuse("it is not parked".to_string()));
+        };
+        let park = &events[stop];
+        let reason = stop_reason(&park.name, &park.payload).unwrap_or_default();
+        if reason != "workflow_edit" {
+            return Err(refuse(format!(
+                "it is parked {reason}; only a workflow_edit park holds a commit for its taker \
+                 to push"
+            )));
+        }
+        let taker = root.addressee;
+        if caller != taker && !(admin && taker == "owner") {
+            return Err(refuse(format!(
+                "the park's taker is {taker}, not {caller}; only the taker gets its commit"
+            )));
+        }
+        // A close's park: the commit is what the close saves.
+        if park.payload["step"] == "after_merge" {
+            // The commit `close.held` recorded, not a new snapshot: the
+            // worktree may have changed since the park.
+            let commit = since_release(&events[..stop])
+                .iter()
+                .rev()
+                .find(|row| row.name == CLOSE_HELD)
+                .and_then(|row| row.payload["commit"].as_str())
+                .map(|commit| CommitSha(commit.to_string()))
+                .ok_or_else(|| refuse("its close park records no held commit".to_string()))?;
+            return Ok(ParkCommit {
+                taker,
+                park_seq: park.seq,
+                outgoing: Outgoing::Commit(commit.clone()),
+                held: Some(commit),
+                reference: crate::ports::git::closed_ref(ticket),
+            });
+        }
+        let Some(held) = since_release(&events[..stop])
+            .iter()
+            .rev()
+            .find(|row| row.name == PUSH_HELD)
+        else {
+            return Err(refuse(
+                "its workflow_edit park records no held push".to_string(),
+            ));
+        };
+        let commit = held.payload["commit"].as_str().unwrap_or_default();
+        let branch = held.payload["branch"].as_str().unwrap_or_default();
+        Ok(ParkCommit {
+            taker,
+            park_seq: park.seq,
+            outgoing: Outgoing::Head,
+            held: Some(CommitSha(commit.to_string())),
+            reference: format!("refs/heads/{branch}"),
+        })
+    }
+
+    /// Record that `by` got `commit` as a bundle of `ticket`'s
+    /// `workflow_edit` park: `park.bundled`. In one transaction it reads
+    /// the park again and refuses unless it is the very park `park` was
+    /// read from and `by` is still its taker, so a park released, moved or
+    /// replaced while the runner built the bundle gives nothing.
+    pub fn record_park_bundle(
+        &self,
+        ticket: TicketId,
+        park: &ParkCommit,
+        commit: &CommitSha,
+        by: &str,
+        admin: bool,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.join()?;
+        let now = self.park_commit(ticket, by, admin)?;
+        if now.park_seq != park.park_seq || now.taker != park.taker {
+            return Err(StoreError::Refused {
+                ticket,
+                reason: format!(
+                    "{ticket}'s commit not bundled: its park changed while the bundle was made"
+                ),
+            });
+        }
+        let payload = json!({ "commit": commit, "ref": park.reference, "by": by });
+        let row = self.append_event(ticket, PARK_BUNDLED, &payload)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
     }
 }
 

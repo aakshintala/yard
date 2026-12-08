@@ -170,9 +170,16 @@ pub struct QuestionOption {
     pub key: String,
     pub label: String,
     pub recommended: bool,
-    #[serde(rename = "for")]
-    pub for_: Vec<String>,
-    pub against: Vec<String>,
+    /// The option argued in prose, one string a paragraph (console-api.md
+    /// Amendment 20). A new option carries it, or `for` and `against`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body: Vec<String>,
+    /// Arguments for and against: the older form, still read for the
+    /// questions stored with it.
+    #[serde(rename = "for", default, skip_serializing_if = "Option::is_none")]
+    pub for_: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<Vec<String>>,
 }
 
 impl QuestionBody {
@@ -188,6 +195,53 @@ impl QuestionBody {
             return Err("the body and each option must be a JSON object, not an array".into());
         }
         serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+
+    /// The body of a new question post: [`QuestionBody::parse`], then each
+    /// option's `body`, if given, holds a paragraph (an empty list is not
+    /// an absent one), then [`QuestionBody::check_options`].
+    pub fn parse_new(body: &str) -> Result<QuestionBody, String> {
+        let question = QuestionBody::parse(body)?;
+        let value: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+        let raw = value["options"].as_array().into_iter().flatten();
+        for (option, raw) in question.options.iter().zip(raw) {
+            if raw
+                .get("body")
+                .is_some_and(|body| body == &serde_json::json!([]))
+            {
+                return Err(format!(
+                    "option {} has an empty body: write at least one paragraph, or leave body out",
+                    option.key
+                ));
+            }
+        }
+        question.check_options()?;
+        Ok(question)
+    }
+
+    /// Whether a new question's options are each written in one form: a
+    /// `body` of at least one paragraph, or both `for` and `against`, never
+    /// both forms. Stored questions are read whatever they hold.
+    pub fn check_options(&self) -> Result<(), String> {
+        for option in &self.options {
+            let key = &option.key;
+            let argued = option.for_.is_some() && option.against.is_some();
+            let paired = option.for_.is_some() || option.against.is_some();
+            match (option.body.is_empty(), argued, paired) {
+                (false, _, true) => {
+                    return Err(format!(
+                        "option {key} has both body and for/against: write its prose in body only"
+                    ));
+                }
+                (true, false, _) => {
+                    return Err(format!(
+                        "option {key} needs body (its prose, at least one paragraph), or both for and against"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -461,7 +515,25 @@ pub(super) const CLOSES: &str = "((c.kind = 'closed' OR (c.kind = 'answer' AND N
 /// elsewhere), a park it takes, and an alert that is the topic's root
 /// (console-api.md, "Who owes"; D-193-1). A plain post addressed to the owner
 /// is read when the owner reads it. Every other name owes for any post.
+///
+/// In a decision's topic (roles.md section 2b) the ratifier owes for a
+/// major decision, and no one for a minor one, which stands as recorded;
+/// a ratification makes no one owe, and an objection makes the one it goes
+/// to owe.
 fn owed_by_address(post: &Post, root: &Post) -> bool {
+    if root.kind == PostKind::Decision {
+        if post.id == root.id {
+            return root.decision.as_ref().is_some_and(|reach| reach.major);
+        }
+        let ratifies = post.kind == PostKind::Reply
+            && matches!(
+                super::major::verdict_line(&post.body),
+                Some(Ok((super::major::DecisionVerdict::Ratified, id))) if id == root.id
+            );
+        if ratifies {
+            return false;
+        }
+    }
     post.addressee != OWNER || (post.id == root.id && post.kind == PostKind::Alert)
 }
 
@@ -759,10 +831,10 @@ pub fn closed_headline(by: &str, text: Option<&str>) -> String {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet, detail";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet, detail, major";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 19;
+pub(super) const COLUMN_COUNT: usize = 20;
 
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
     let kind: PostKind = parsed(row, 4)?;
@@ -945,10 +1017,59 @@ impl Store {
         asked: Option<&super::reach::NewReach>,
         quiet: bool,
     ) -> Result<Post, StoreError> {
+        self.write_post_files(new, tags, cc, headline, (work, key), asked, quiet, &[])
+    }
+
+    /// [`Store::new_post_tagged`] with the uploads `files` put on the post
+    /// in the same transaction (console-api.md, Amendment 2026-12-06 (12)).
+    /// A post that carries files may have a blank body, as a reply of a
+    /// screenshot alone does (D-319-1, 1); without files a blank body is
+    /// refused as ever.
+    pub fn new_post_files(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+        files: &[i64],
+        by: &str,
+    ) -> Result<Post, StoreError> {
+        self.joined(|| {
+            let post =
+                self.write_post_files(new, tags, cc, None, (None, None), None, false, files)?;
+            self.attach_files(post.id, files, by)?;
+            Ok(post)
+        })
+    }
+
+    /// [`Store::write_post`]; a blank body is taken when `files` is not
+    /// empty, as the caller puts them on the post.
+    #[allow(clippy::too_many_arguments)]
+    fn write_post_files(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+        headline: Option<&str>,
+        (work, key): (Option<&str>, Option<&str>),
+        asked: Option<&super::reach::NewReach>,
+        quiet: bool,
+        files: &[i64],
+    ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
         if quiet {
             self.check_quiet(new, tags, cc)?;
         }
+        // A decision's `Read at` line, whether it is major and who ratifies
+        // it (roles.md section 2b).
+        let (decided, major) = match new.kind {
+            PostKind::Decision => {
+                let (decided, major) = self.check_major(new, asked)?;
+                (Some(decided), major)
+            }
+            _ => (None, false),
+        };
+        let new = decided.as_ref().unwrap_or(new);
+        let mut verdict = None;
         let mut tagged = tags.to_vec();
         let headline =
             post_headline(&new.sender, new.kind, &new.body, headline).map_err(StoreError::Board)?;
@@ -960,14 +1081,18 @@ impl Store {
         for name in tags.iter().chain(cc) {
             check_name(name)?;
         }
-        if new.body.trim().is_empty() {
+        if new.body.trim().is_empty() && files.is_empty() {
             return Err(StoreError::BlankPost);
         }
         let tx = self.join()?;
         if let Some(ticket) = new.ticket {
             self.ticket(ticket)?;
         }
-        let work = work.map(|slug| self.work(slug)).transpose()?;
+        let given = work.is_some();
+        let work = match work {
+            Some(slug) => Some(self.work(slug)?),
+            None => self.alert_work(new)?,
+        };
         if let Some(key) = key {
             self.check_key(work.as_ref(), key, None)?;
         }
@@ -991,6 +1116,17 @@ impl Store {
             (PostKind::Answer, Some(id)) => {
                 let (addressee, root) = self.answer_rules(new, id)?;
                 (addressee, Some(root))
+            }
+            (PostKind::Reply, Some(id))
+                if let Some(said) = super::major::verdict_line(&new.body) =>
+            {
+                let said = said.map_err(StoreError::Board)?;
+                let root = self.topic_root(id)?;
+                let derived = self.verdict_addressee(new, &root, said, quiet)?;
+                check_given(new.addressee.as_deref(), &derived, root.id)?;
+                self.reopen_for_verdict(&root, &new.sender, said.0)?;
+                verdict = Some(said.0);
+                (derived, Some(root.id))
             }
             (PostKind::Reply, Some(id)) => {
                 let root = self.topic_root(id)?;
@@ -1038,7 +1174,10 @@ impl Store {
         };
         let tags = tagged.as_slice();
         let reach = match new.kind {
-            PostKind::Decision => Some(self.check_reach(new, asked)?),
+            PostKind::Decision => Some(super::reach::Reach {
+                major,
+                ..self.check_reach(new, asked)?
+            }),
             _ if asked.is_some() => return Err(StoreError::ReachNotDecision),
             _ => None,
         };
@@ -1073,6 +1212,9 @@ impl Store {
             detail: None,
         })?;
         let post = self.file_doc_ticket(post)?;
+        if let Some(verdict) = verdict {
+            self.record_verdict(&post, verdict)?;
+        }
         if let Some(root) = topic {
             let root = self.post(root)?;
             // The owner joins any open topic, and anyone a topic for `all`,
@@ -1111,12 +1253,15 @@ impl Store {
             }
         }
         if let Some(work) = &work {
-            if !self.is_root(&post)? {
-                return Err(StoreError::Board(
-                    "--work is valid only on a topic root".into(),
-                ));
+            match self.is_root(&post)? {
+                true => self.start_in(post.id, work, key)?,
+                false if given => {
+                    return Err(StoreError::Board(
+                        "--work is valid only on a topic root".into(),
+                    ));
+                }
+                false => {}
             }
-            self.start_in(post.id, work, key)?;
         }
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
@@ -1253,9 +1398,14 @@ impl Store {
     }
 
     /// The role that reads the owner's reply in a thread `yardd` started:
-    /// the taker of the open park of the thread's ticket when that is a
-    /// role, else `[console] yardd_replies_to`, else `unknown_filer`.
+    /// the role that handed the card on when one did (console-api.md
+    /// Amendment 15); else the taker of the open park of the thread's
+    /// ticket when that is a role; else `[console] yardd_replies_to`, else
+    /// `unknown_filer`.
     fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
+        if let Some(role) = self.handed_by(root.id)? {
+            return Ok(role);
+        }
         if let Some(ticket) = root.ticket
             && let Some(park) = self.open_park(ticket)?
             && self.routing.roles.contains(&park.addressee)
@@ -1486,7 +1636,7 @@ impl Store {
         })
     }
 
-    fn is_member(&self, root: i64, name: &str) -> Result<bool, StoreError> {
+    pub(super) fn is_member(&self, root: i64, name: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM topic_members WHERE topic = ?1 AND name = ?2)",
             params![root, name],
@@ -1494,7 +1644,7 @@ impl Store {
         )?)
     }
 
-    fn add_member(&self, root: i64, name: &str, by: &str) -> Result<(), StoreError> {
+    pub(super) fn add_member(&self, root: i64, name: &str, by: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO topic_members (topic, name, since, added_by)
              VALUES (?1, ?2, ?3, ?4)",
@@ -1504,12 +1654,18 @@ impl Store {
     }
 
     /// Whether `post`, in no topic, is a root: a question, a note or a
-    /// park, or an alert to the owner written since topics had members.
+    /// park, an alert to the owner written since topics had members, or an
+    /// alert from `yardd` to a role written since Amendment 15.
     pub(super) fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.topic.is_none()
             && match post.kind {
                 kind if kind.opens_topic() => true,
-                PostKind::Alert if post.addressee == OWNER => {
+                // A decision written since R19 (roles.md section 2b) is a
+                // root: its ratification and objections reply in it.
+                PostKind::Decision => self.is_member(post.id, &post.sender)?,
+                PostKind::Alert
+                    if post.addressee == OWNER || post.sender == super::commitments::YARDD =>
+                {
                     self.is_member(post.id, &post.sender)?
                 }
                 _ => false,
@@ -1534,6 +1690,7 @@ impl Store {
             return Err(StoreError::ParkClosedByHand(root.id));
         }
         self.check_may_close(&root, by)?;
+        self.check_alert_close(&root, by)?;
         let addressee = self
             .addressee_in(&root, by, &[])
             .unwrap_or_else(|_| root.sender.clone());
@@ -1555,6 +1712,7 @@ impl Store {
             detail: None,
         })?;
         self.detach_closed(root.id)?;
+        self.alert_closed(&root, by, text)?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -1884,6 +2042,8 @@ impl Store {
                         OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = 'owner'))
                    AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+                   AND NOT EXISTS (SELECT 1 FROM role_alerts a
+                                   WHERE (a.owner = r.id OR a.post = r.id) AND a.ended_at IS NULL)
                    AND (SELECT MAX(p.at) FROM posts p
                         WHERE (p.id = r.id OR p.topic = r.id)
                           AND (p.kind <> 'event' OR (EXISTS
@@ -2050,6 +2210,13 @@ impl Store {
         self
     }
 
+    /// The store with no activation's token behind its writes.
+    #[cfg(test)]
+    pub(crate) fn without_activation(mut self) -> Store {
+        self.activation = None;
+        self
+    }
+
     /// The activation whose token is writing as `role`, if one is: what a
     /// write that is not a post records, so the self-improvement run sees
     /// which activations wrote nothing (section 4).
@@ -2104,7 +2271,9 @@ impl Store {
         let Some(question) = parsed else {
             return self.redacted(body);
         };
-        let each = |lines: &[String]| lines.iter().map(|line| self.redacted(line)).collect();
+        let each = |lines: &[String]| -> Vec<String> {
+            lines.iter().map(|line| self.redacted(line)).collect()
+        };
         let redacted = QuestionBody {
             topic: self.redacted(&question.topic),
             keep_list: question.keep_list,
@@ -2117,8 +2286,9 @@ impl Store {
                     key: self.redacted(&option.key),
                     label: self.redacted(&option.label),
                     recommended: option.recommended,
-                    for_: each(&option.for_),
-                    against: each(&option.against),
+                    body: each(&option.body),
+                    for_: option.for_.as_deref().map(each),
+                    against: option.against.as_deref().map(each),
                 })
                 .collect(),
             recommendation: self.redacted(&question.recommendation),
@@ -2154,9 +2324,9 @@ impl Store {
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
                                 headline, reach, repo, doc, doc_ticket, replaces, quiet, activation,
-                                detail)
+                                detail, major)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                     ?19)
+                     ?19, ?20)
              RETURNING id",
             params![
                 post.at.0,
@@ -2181,6 +2351,7 @@ impl Store {
                     .filter(|(_, role)| *role == post.sender)
                     .map(|(id, _)| *id),
                 post.detail,
+                decision.map(|reach| reach.major),
             ],
             |row| row.get(0),
         )?;
@@ -2196,10 +2367,14 @@ impl Store {
             }
         }
         // A root's first members are its author and addressee; an alert
-        // to the owner is a root.
+        // to the owner is a root, and so is one from `yardd` to a role
+        // (console-api.md Amendment 15).
         let root = post.topic.is_none()
             && (post.kind.opens_topic()
-                || (post.kind == PostKind::Alert && post.addressee == OWNER));
+                || post.kind == PostKind::Decision
+                || (post.kind == PostKind::Alert
+                    && (post.addressee == OWNER
+                        || (post.sender == super::commitments::YARDD && post.addressee != "all"))));
         if root {
             for name in [&post.sender, &post.addressee] {
                 if name != "all" {
@@ -2244,7 +2419,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet, p.detail
+                    p.quiet, p.detail, p.major
              FROM posts p
              WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
@@ -2665,7 +2840,7 @@ mod tests {
             .unwrap();
         let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
         assert_eq!(stored.context, ["see ~/notes"]);
-        assert_eq!(stored.options[0].for_, ["see ~/notes"]);
+        assert_eq!(stored.options[0].for_.as_deref().unwrap(), ["see ~/notes"]);
         // A title ending in the worktree path leaves the JSON whole.
         let ending = question_json("Edit /srv/worktrees/acme/app/t-1", "c");
         let asked = store
@@ -3219,6 +3394,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -3228,6 +3404,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -3270,6 +3447,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -3279,6 +3457,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -4035,6 +4214,7 @@ mod thread_tests {
             conn: rusqlite::Connection::open_in_memory().unwrap(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4044,6 +4224,7 @@ mod thread_tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -4080,6 +4261,7 @@ mod thread_tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4089,6 +4271,7 @@ mod thread_tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

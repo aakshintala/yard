@@ -37,26 +37,40 @@
         "key": "A",
         "label": "Create them now",
         "recommended": true,
-        "for": [
-          "The first eval run can start tonight."
-        ],
-        "against": [
-          "22 empty repos sit in the account for a day."
+        "for": [],
+        "against": [],
+        "body": [
+          "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist.",
+          "The run tonight is the point: it is the first full pass over every task, and tomorrow's work reads its results.",
+          "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped."
         ]
       },
       {
         "key": "B",
         "label": "Create each repo when its task first runs",
         "recommended": false,
-        "for": [
-          "No empty repos."
-        ],
-        "against": [
-          "The first run waits on 22 creations."
+        "for": [],
+        "against": [],
+        "body": [
+          "The eval creates a task's repo the first time that task runs, so no repo exists before it is used.",
+          "No empty repos sit in the account, and a task that never runs never gets one.",
+          "The first run waits on 22 creations, one after another, and a failed creation stops that task's run partway."
+        ]
+      },
+      {
+        "key": "C",
+        "label": "Create the first 5 now and the rest later",
+        "recommended": false,
+        "for": [],
+        "against": [],
+        "body": [
+          "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled.",
+          "Tonight's run starts on time, and fewer empty repos wait.",
+          "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one."
         ]
       }
     ],
-    "recommendation": "A: the run tonight is the point, and empty repos cost nothing."
+    "recommendation": "A. The run tonight is the point, and empty repos cost nothing."
   },
   "posts": [
     {
@@ -81,31 +95,46 @@
             "key": "A",
             "label": "Create them now",
             "recommended": true,
-            "for": [
-              "The first eval run can start tonight."
-            ],
-            "against": [
-              "22 empty repos sit in the account for a day."
+            "for": [],
+            "against": [],
+            "body": [
+              "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist.",
+              "The run tonight is the point: it is the first full pass over every task, and tomorrow's work reads its results.",
+              "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped."
             ]
           },
           {
             "key": "B",
             "label": "Create each repo when its task first runs",
             "recommended": false,
-            "for": [
-              "No empty repos."
-            ],
-            "against": [
-              "The first run waits on 22 creations."
+            "for": [],
+            "against": [],
+            "body": [
+              "The eval creates a task's repo the first time that task runs, so no repo exists before it is used.",
+              "No empty repos sit in the account, and a task that never runs never gets one.",
+              "The first run waits on 22 creations, one after another, and a failed creation stops that task's run partway."
+            ]
+          },
+          {
+            "key": "C",
+            "label": "Create the first 5 now and the rest later",
+            "recommended": false,
+            "for": [],
+            "against": [],
+            "body": [
+              "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled.",
+              "Tonight's run starts on time, and fewer empty repos wait.",
+              "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one."
             ]
           }
         ],
-        "recommendation": "A: the run tonight is the point, and empty repos cost nothing."
+        "recommendation": "A. The run tonight is the point, and empty repos cost nothing."
       },
       "answered": null,
       "to": "owner",
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": null,

@@ -180,6 +180,12 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `spend.tokens[].kind` | `input`, `output`, `cache_read`, `cache_write` | Kind of token, in that order | |
 | `spend.tokens[].total` | integer | Tokens of that kind | jobs.input_tokens, output_tokens, cache_read_tokens, cache_write_tokens |
 | `spend.tokens[].jobs` | integer | How many of `spend.jobs` gave that kind; fewer means the total is partial | that column not NULL |
+| `waiting` | object or null | Why the ticket waits now: its open row of `ticket_waits` (worker.md, section 6b); null with none | ticket_waits |
+| `waiting.reason` | string | The reason | ticket_waits.reason |
+| `waiting.host` | string or null | The host in question | ticket_waits.host |
+| `waiting.cause` | string or null | What within the reason held it, such as `t-12 priority` or `memory` | ticket_waits.cause |
+| `waiting.detail` | string or null | The refusal's own words | ticket_waits.detail |
+| `waiting.since` | ms | When the row opened | ticket_waits.started_at |
 
 The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review, with the fix-round count (`rounds`, apart from the review round) and each finding's first line, its cause and the round it was raised in, and the round it closed in or "open"; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
 
@@ -365,8 +371,34 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `by_cause[].share` | integer | The cause's share of every fix round in the window, in whole percent. A round sent no findings (a CI fix) counts in the whole and in no cause, so the shares may sum to less than 100 | as above |
 | `description_notes[]` | `{filer, notes}` | Missing-part notes sent in the window, per filer, most first (descriptions.md, section 3); by note time, not by merge | posts |
 | `park_moves[]` | `{reason, from, to, moves}` | `yard park move` per reason and pair of roles in the window, most first (parks.md, section 5) | `park.moved` |
+| `parks[].reason` | string | A park reason. Most parks first (parks.md, section 5, D-158-1). A `spend.stopped` is no park here | `parked`.reason |
+| `parks[].count` | integer | Parks with the reason that began in the window, on a merged ticket or not; by park time, as `description_notes`. A second `parked` record while the ticket is parked is the same park | as above |
+| `parks[].median_secs` | integer | Median length, whole seconds, nearest rank: from the `parked` record to its `unparked`, `close.requested` or `after_merge.done`; an open park runs to now | `unparked`, `close.requested`, `after_merge.done` |
+| `parks[].p90_secs` | integer | 90th percentile length, as above | as above |
+| `parks[].repeat_share` | integer | Repeats over `count`, whole percent as `by_cause[].share`: a repeat is a park whose ticket had an earlier, ended park with the same reason, at any time | events |
+| `waits[].condition` | string | A wait condition (parks.md, section 1). Longest open first | condition_spans.condition |
+| `waits[].opened` | integer | Times it opened in the window; a span counts whole in the window it opened in, one that opened before the window is not counted (parks.md, section 5, D-158-4) | condition_spans.opened_at |
+| `waits[].open_secs` | integer | Whole seconds the spans that opened in the window were open, each to its close or, if open, to now, even past the window's end; nothing is clipped | condition_spans |
+| `waits[].peak_tickets` | integer | The most tickets it held at once, over the spans that opened in the window, each its own peak; never a peak from before the window | condition_spans.peak_tickets |
+| `waits_from` | ms | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. No wait time before it is counted | migrations.applied_at, condition_spans_cut |
+| `held[].reason` | string | Why tickets waited, a reason of `ticket_waits` (worker.md, section 6b). Largest `total_secs` first | ticket_waits.reason |
+| `held[].host` | string or null | The host in question; null when the reason names none | ticket_waits.host |
+| `held[].tickets` | integer | Distinct tickets that waited for it in the window | ticket_waits.ticket |
+| `held[].total_secs` | integer | Whole seconds waited, each stretch clipped to the window and an open one counted to now | ticket_waits.started_at, ended_at |
+| `held[].median_secs` | integer | Median clipped stretch, nearest rank | as above |
+| `held[].p90_secs` | integer | 90th percentile clipped stretch, nearest rank | as above |
+| `held[].peak_tickets` | integer | The most tickets waiting for it at once in the window | as above |
+| `held[].lane_secs` | integer | The part of `total_secs` spent by tickets whose claim held a lane | ticket_waits.holds_lane |
+| `unseen_secs` | integer | Whole seconds from `held_from` to now that no run of `yardd` recorded (from its first tick to the last time it was seen) | yardd_runs |
+| `held_from` | ms | Where the record of `held[]` starts for this window: the latest of the window's start, the first run's start and the time the daily delete last cut at | yardd_runs, ticket_waits_cut |
+| `unassisted.count` | integer | Tickets merged in the window with no park and no hand between claim and merge (parks.md, section 5 lists the records that count as a hand, a role's decision post among them) | events and decision posts between the first `claim.done` and `merge.done` |
+| `unassisted.total` | integer | Tickets merged in the window, as `tickets` | `merge.done` in the window |
 
-System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window (every `per_ticket` bucket but `0` empty) it says "No fix rounds in the last 7 days."; with rounds but an empty `by_cause` (each was a CI fix sent no finding) it says how many tickets needed fix rounds and that none has a cause
+System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window (every `per_ticket` bucket but `0` empty) it says "No fix rounds in the last 7 days."; with rounds but an empty `by_cause` (each was a CI fix sent no finding) it says how many tickets needed fix rounds and that none has a cause.
+
+System puts "Merged with no help, last 7 days: <count> of <total>" beside that table (parks.md, section 5), then "Parks, last 7 days" (reason, parks, median, 90th percentile, repeated) and "Wait conditions, last 7 days" (condition, opened, time open, most tickets), each "None." when empty. Durations print as minutes or hours. When `waits_from` is later than the window's start, the waits table says "since <date>".
+
+Before it, System shows "Where waiting went, last 7 days" from `held[]`: reason (with "on <host>" when it names one), tickets, total, median, 90th percentile, most at once and holding a lane, largest total first, then a last line "Not recorded" with `unseen_secs`. With `held[]` empty it says "No ticket waited in this window." and the time not recorded. When `held_from` is later than the window's start, the heading says "since <date>". A note under it links to the parks report, since parked, held and blocked tickets are not in the table.
 
 ## Write endpoints
 
@@ -768,11 +800,11 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].root_text` | string | The root's text, cut at 600 bytes on a character boundary | posts.body |
 | `topics[].root_more` | bool | `root_text` was cut | posts.body |
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
-| `topics[].unread` | bool | The owner is a member, it is open and not muted, and it holds a post not the owner's newer than the owner's last look; a thread with no `reads` row is unread, even when the owner wrote its only post (D-278-1 (2)) | reads, posts |
+| `topics[].unread` | bool | The owner is a member, it is open and not muted, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread (D-214-4, replacing that case of D-278-1 (2)) | reads, posts |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread (or by a post in its park thread) runs; else `has_it` | as above |
-| `next_before` | integer or null | As in `GET /api/topics`. With `order=started`, the smallest root id on the page while older threads remain | as there |
+| `next_before` | integer or null | As in `GET /api/topics`. With `order=started`, the smallest root id on the page while older threads remain. A list read with `state=closed` or `state=any` pages: "All threads" (`all=1&state=any`) ends with "Show older" while it is set, and a press appends the page below it; polling refreshes only the first page, and the older pages held are read again from its cursor, so no thread is dropped or shown twice (t-379) | as there |
 
 `order=started` lists rows by when the thread started, 30 to a page: the newest 30 roots below `before` (a root id), oldest first within the page. A thread's place is its root id, which is the order the roots were made and the cursor `before` takes; a clock that steps back gives a later root an earlier `at` and does not move it, so no page skips or repeats a thread. Any other `order` is refused with 400.
 
@@ -799,6 +831,11 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `posts[].to` | string or null | For a question, the name it is put to: `owner` or a role. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
 | `posts[].picked_up[].role`, `posts[].picked_up[].at` | string, ms | On the owner's post, each role that picked it up and when, oldest first; `[]` on every other post (Whether the role has it) | post_pickups |
 | `posts[].picked_up_by_all` | bool | Every role whose pick-up counts has picked the owner's post up; `false` on every other post | post_pickups |
+| `posts[].files[]` | array | The post's files, in the order they were added, removed ones included; `[]` for a post with none (Amendment 2026-12-06 (12)) | files |
+| `posts[].files[].id`, `posts[].files[].name`, `posts[].files[].kind`, `posts[].files[].size` | integer, string, string, integer | The file's id for `GET /api/files/{id}`, its cleaned name, its kind word (`png`, `jpeg`, `webp`, `gif`, `pdf`, `html`, `svg`, `markdown`, `csv`, `json`, `text`) and its size in bytes | files |
+| `posts[].files[].width`, `posts[].files[].height` | integer or null | An image's size in pixels; `null` for every other kind | files |
+| `posts[].files[].removed` | bool | Removed: listed, not served | files.removed |
+| `posts[].files[].missing` | bool | Its bytes are not in `files/`: it reads `missing` and is served 404 | `files/` |
 | `activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
 | `activity[].role`, `activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread (or by a post in its park thread) runs; else `has_it` | as above |
@@ -817,6 +854,7 @@ Fixture: `fixtures/direct/*.json`.
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `role` | string | The role | the path |
+| `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; `null` while the role has none, as every role has until roles.md R17 | posts |
 | `topics[].id`, `topics[].title`, `topics[].state`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].members`, `topics[].owes`, `topics[].root_text`, `topics[].root_more`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics`, for each thread between the owner and the role that has no piece of work, open or closed | topics |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since` (D-278-1), so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
@@ -1012,7 +1050,7 @@ Rejected: an inbox as its own object. Two marks on threads and channels do its w
 
 | Rule | Change |
 |---|---|
-| Unread on a channel | A row in the left column is marked unread while it holds an unread thread, by the thread's own rule (Screen: its newest post is newer than the last one this device has seen in it, and is not the owner's). `GET /api/nav` gains `works[].unseen[]`, `general.unseen[]` and `direct[].unseen[]`: `topic` and `last_id` for each open thread of that row that the owner is a member of and has not muted and whose newest post, `event` posts aside, is not the owner's; every such thread, newest first, with no cap, since a cap would drop the oldest unread thread and clear the row's mark while it is still unread. Closed threads are not in it, so the list is as long as the row's open threads. The page marks the row while any entry's `last_id` is higher than the id it holds for that thread, or it holds none. Opening a thread clears that thread's mark, and the row's goes when no entry is left unread, so opening one thread never hides another. Unread adds to no count and uses no amber. Needs you stays the only count beside a row. Rejected: one highest-seen id per row, which opening the newest thread would raise past an older unread one. Rejected for now: unread held by the server, so two devices agree. It is wanted with the native app's notifications and is designed there |
+| Unread on a channel | Replaced by Amendment 5's `reads` (D-214-4): the row is marked while its `unread` count is above zero, and `unseen[]` is not built; the rest of this row is history. A row in the left column is marked unread while it holds an unread thread, by the thread's own rule (Screen: its newest post is newer than the last one this device has seen in it, and is not the owner's). `GET /api/nav` gains `works[].unseen[]`, `general.unseen[]` and `direct[].unseen[]`: `topic` and `last_id` for each open thread of that row that the owner is a member of and has not muted and whose newest post, `event` posts aside, is not the owner's; every such thread, newest first, with no cap, since a cap would drop the oldest unread thread and clear the row's mark while it is still unread. Closed threads are not in it, so the list is as long as the row's open threads. The page marks the row while any entry's `last_id` is higher than the id it holds for that thread, or it holds none. Opening a thread clears that thread's mark, and the row's goes when no entry is left unread, so opening one thread never hides another. Unread adds to no count and uses no amber. Needs you stays the only count beside a row. Rejected: one highest-seen id per row, which opening the newest thread would raise past an older unread one. Rejected for now: unread held by the server, so two devices agree. It is wanted with the native app's notifications and is designed there |
 | Members shown | A thread's header names its active members: whoever owes, whoever is in `reading[]`, and whoever wrote a post that is not an `event` in the last 7 days. The others are behind "and <n> more". The page works this out from `owes`, `reading[]`, `members[]` and `posts[]`; no field is added. Membership itself does not change: a role brought in stays a member. Rejected: a command to leave a thread. In a thread of three or more members, a role that has said its piece owes nothing and is started by nothing, since a reply there is addressed to `all` (Who owes; A reply's addressee): a reply that names one of its posts in `reply_to` and does not tag it starts nothing either. That is all leaving would give, and a later tag would have to add the role back. A thread of two members is different: each reply is addressed to the other and starts it. The way out there is a reply with `--quiet`, or closing the thread, and the activation preamble's lines on acknowledgements already say so |
 | The Direct composer | It always replies in the role's standing topic with the owner (roles.md section 10), which never closes. This replaces "replies in the newest open one, or starts a new note when none is open". Until roles.md ticket R17 opens the standing topics, the old rule holds. A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread |
 | A ticket is a page | A ticket has no channel. `t-<n>` in a post's body or headline is a link to that ticket's page, as `#<post id>` is to a post; an id the store does not hold is left as text. The key `g` then `t` opens a box that takes a ticket number and opens its page. The page already lists the ticket's position, park, decisions and every thread whose `ticket` it is |
@@ -1024,7 +1062,7 @@ Depends on 15, 18 and 19. The Direct composer's line takes effect with roles.md 
 
 Done when:
 - [ ] The page says "Channel" and "Standing channel" wherever it said "piece of work" and "stream": headings, the two New controls, Move, the empty lines and each accessible name. No route, endpoint, field or command changes.
-- [ ] `GET /api/nav` returns `unseen[]` on each `works[]` row, on `general` and on each `direct[]` row, by the rule above, and the fixtures hold it; a muted thread, a closed one, one whose newest post is the owner's and one the owner is no member of are not in it (tests through the HTTP server).
+- [ ] Each `works[]` row, `general` and each `direct[]` row's `unread` (Amendment 5) counts a thread only when it is open, not muted, has the owner as a member, and holds a post that is neither the owner's nor an `event` post and is newer than its `reads` row (any such post when it has no row); a new thread holding only the owner's post adds nothing, and one where a role posted before the owner's reply, unseen, still counts (tests through the HTTP server). No `unseen[]` (D-214-4).
 - [ ] A row in the left column shows the unread mark while it holds an unread thread and loses it when none is; with two unread threads in a row, opening the newer leaves the row marked; a muted thread and the owner's own post never set it; the mark changes no count (tests).
 - [ ] A thread's header names the members who owe, are reading or wrote in the last 7 days, and "and <n> more" opens the rest (test with a thread of four members, two of them silent for 8 days).
 - [ ] With a standing topic for the role, the Direct composer's reply goes to it whatever other threads are open; with a post of a split-out thread selected, the reply goes to that thread; with no standing topic the old rule holds (tests).
@@ -1252,7 +1290,7 @@ Superseded in part by Amendment 2026-12-05 (6): a role may also set a picture, a
 | `GET /api/nav` | `works[]` and `general` gain `unread` (threads with unread posts) and `last_at`; `direct[]` gains `unread`, `mark` and `activity`; a new `roles` map of role to `mark` `{glyph, colour}` |
 | `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by the id of the thread's root post, the order threads started (`at` is shown and never sorted on), oldest first within the page, paged by `before` |
 | `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes; `work`, the slug of the root's piece of work or stream, or null, as `topics[].work` in the thread list, so a row names its channel (D-297-3) |
-| Reads | The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread with no row is unread; the migration seeds a row for each thread that exists at its newest post |
+| Reads | The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread (D-214-4); the migration seeds a row for each thread that exists at its newest post |
 | `yard role mark` | `--glyph`, `--colour`, `--list`; refused with the holder's name when the pair is taken |
 
 ### 29. Marks, and what home and a channel need from the reads
@@ -1648,19 +1686,20 @@ A post was text only. A role that made a chart, a mock or a page of its own had 
 |---|---|
 | Who attaches | A role: `yard post ... --file <path>`, repeated. The owner: a control in the reply box and the new-thread box, which takes a file, a photo or a pasted image |
 | How many, how large | At most 10 files on a post and `[console] file_max_bytes` each (default 10 MB). A post over either is refused whole, with the reason, and nothing is stored. `files/` holds at most `[console] files_max_total_bytes` (default 5 GB), and an upload is also refused when it would leave the disk under the floor the disk check uses. System and `yard settings` show the total in use |
-| What is accepted | The kinds in `[console] file_kinds`. Default: PNG, JPEG, WebP, GIF and PDF, each told by its leading bytes whatever its name; and the text kinds HTML, SVG, Markdown, CSV, JSON and plain text. A text kind must be valid UTF-8 with no NUL byte, and which one it is comes from the end of its name (`.html`, `.htm`, `.svg`, `.md`, `.csv`, `.json`); any other name is plain text. A name never makes a file an image or a PDF, and bytes that are an image are an image under any name. The name is kept for show, at most 120 bytes, with any path removed |
-| Stored | The bytes as sent, as a file in `files/` beside the database, named by its content hash, and a row holding the post, the name, the kind, the size and the hash. The same bytes attached twice are stored once. A file is never run or unpacked by `yardd`. A copy of the store is the database and `files/` together: a backup and a move of the store take both, which adds `files/` to the backup `spec.md` describes |
+| What is accepted | The kinds in `[console] file_kinds`. Default: PNG, JPEG, WebP, GIF and PDF, each told by its leading bytes whatever its name; and the text kinds HTML, SVG, Markdown, CSV, JSON and plain text. A text kind must be valid UTF-8 with no NUL byte, and which one it is comes from the end of its name (`.html`, `.htm`, `.svg`, `.md`, `.csv`, `.json`); any other name is plain text. A name never makes a file an image or a PDF, and bytes that are an image are an image under any name. Bytes that start with an image signature but whose header gives no width and height are kept as the kind `other`, which `file_kinds` does not list and which is always taken: it is served as a download, never as an image (D-318-3). The name is kept for show, at most 120 bytes, with any path removed |
+| Stored | The bytes as sent, as a file in `files/` beside the database, named by its content hash, and a row holding the post, the name, the kind, the size and the hash. The same bytes attached twice are stored once. A file is never run or unpacked by `yardd`. A copy of the store is the database and `files/` together. The backup keeps one `files/` in `backup_dir` beside its copies of the database, brought level after each copy: a hash it lacks is copied in, and one gone from the live `files/` is removed (D-318-1, 2). There is no move command: a move by hand copies the database and `files/` both, and `yard doctor` shows what a move left behind |
 | An image | Drawn in the post under its text, at most 360px tall and the post's width, loaded when it nears the screen. A press opens it at full size. Several images sit in a row that wraps |
 | Any other file | A row under the text: a sign for its kind, its name and its size. A press opens the viewer in a new tab; for a PDF the viewer starts the download |
-| Served | `GET /api/files/{id}` to a signed-in session only, with the stored kind and never one taken from the upload, `X-Content-Type-Options: nosniff`, `Cache-Control: private, immutable` and a `Content-Disposition` that names the file. An image is `inline`. A PDF is an `attachment`. A text kind is served only into the viewer's frame, which the request shows by `Sec-Fetch-Dest: iframe` and `Sec-Fetch-Site: same-origin`; any other request for it is answered 303 to the viewer. It carries `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' <hosts>; style-src 'unsafe-inline' <hosts>; img-src data:; font-src data: <hosts>; report-uri /api/files/blocked`, where `<hosts>` is each host of `[console] file_script_hosts` as `https://<host>` |
+| Served | `GET /api/files/{id}` to a signed-in session only, with the stored kind and never one taken from the upload, `X-Content-Type-Options: nosniff`, `Cache-Control: private, immutable` and a `Content-Disposition` that names the file. An image is `inline`. A PDF is an `attachment`. A text kind is served only into the viewer's frame, which the request shows by `Sec-Fetch-Dest: iframe` and `Sec-Fetch-Site: same-origin`; any other request for it is answered 303 to the viewer. It carries `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' <hosts>; style-src 'unsafe-inline' <hosts>; img-src data:; font-src data: <hosts>; report-uri /api/files/blocked`, where `<hosts>` is each host of `[console] file_script_hosts` as `https://<host>`. The media type is `text/html` for HTML, `image/svg+xml` for SVG and `text/plain; charset=utf-8` for every other text kind; SVG is a text kind, served only into the viewer's frame. An image or a PDF carries `Content-Security-Policy: default-src 'none'; sandbox` (D-318-1, 3). `other` is `application/octet-stream`, an `attachment`, under the same policy (D-318-3) |
 | The viewer | `GET /files/{id}`, to a signed-in session: a page from `yardd` that holds the file's name and, for a text kind, one frame, `sandbox="allow-scripts"`, showing the file. The viewer's own policy is `default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'`, so the frame can be sent to no other address. For a PDF it holds the name and starts the download. Without a session it shows the passkey sign-in and then does the same |
 | What the seal does | The file runs in the frame with an origin of its own. Its script runs. It cannot read the console's cookies or storage, cannot read an answer from the console, and a write it sends carries no console `Origin` and is refused by the rule every write already follows. It cannot fetch or post, open a window, submit a form, or move its frame or the tab to another address. It may load scripts, styles and fonts from the listed hosts and nothing else. A page a role writes therefore holds its own data, and shows what was true when it was made |
 | What the seal does not do | A request to a listed host has an address the page chooses, so a page can put what it shows into that address and the listed host receives it. Nothing reaches a host that is not listed. Each host added to the list is one more place a page can send to; an empty list closes this |
-| The listed hosts | `[console] file_script_hosts`, a kept setting: a list of host names, matched exactly, `https` only. It ships holding one public library host, `cdnjs.cloudflare.com`; an empty list lets a page load nothing. When a page is stopped from loading something, the browser tells `yardd`, which writes the event `file.blocked` with the host and the file, so the list is grown from what pages were found to need |
+| The listed hosts | `[console] file_script_hosts`, a kept setting: a list of bare host names, matched exactly, `https` only. A bare host name is ASCII with two labels or more, each 1 to 63 characters of `a-z`, `0-9` and `-`, not starting or ending with `-`, at most 253 characters, with a last label that is not all digits; uppercase, a trailing dot, a single label, an IP address, non-ASCII, an empty entry, white space, a wildcard, a port, a scheme or a path stops `yardd` at start, with the reason (D-318-1, 4). It ships holding one public library host, `cdnjs.cloudflare.com`; an empty list lets a page load nothing. When a page is stopped from loading something, the browser tells `yardd`, which writes the event `file.blocked` with the host and the file, so the list is grown from what pages were found to need |
 | Opened from the app | The app opens the viewer's address, `<origin>/files/<id>`, in the system's browser, for a text kind and a PDF alike. No address carries a permission |
 | A role reads one | `yard read` lists a post's files as `{id, name, kind, size}`; `yard file get <id> --out <path>` writes the bytes. A role may get a file of any post it may read |
+| How a role's file travels | On the socket a role already uses, in chunks: `file begin` with the name and size, `file chunk` with at most 512 KiB each, in order, and `file end` with the hash, which `yardd` checks. `yard file get` reads by id, offset and length. An upload not ended within an hour is dropped: `yardd` sweeps each tick, and a read of one past its hour is refused before the sweep. `file begin` and each `file chunk` check the total and the disk floor, counting what open uploads declared and have not yet written, so an upload never ended cannot fill the disk. Each `file chunk` is one write transaction from the upload's lookup to the append, so two chunks at one offset cannot both be taken. `yard post --file` uploads every file first and posts only when all were taken; on a refusal it prints the reason and posts nothing (D-318-1, 1) |
 | Removing | The owner may remove a file from any post, and a role from its own: the row stays with `removed: true`, the file is no longer served, and the post reads "<name> was removed" in its place. The bytes stay on disk |
-| Deleting bytes | Only `yard file purge`, run by the owner: it lists the hashes that no row uses, counting neither a removed row nor a dropped one but counting an upload still waiting for its post, with their sizes, and deletes them on `--yes`. Nothing deletes bytes on a timer |
+| Deleting bytes | Only `yard file purge`, run by the owner: it lists the hashes that no row uses, counting neither a removed row nor a dropped one but counting an upload still waiting for its post, each with its own size in the text and in the JSON (`hashes: [{hash, bytes}]`), and deletes them on `--yes`. Nothing deletes bytes on a timer |
 | A missing file | When a row's bytes are not on disk, as after a restore of the database alone, the read marks the file `missing`, the post shows "<name> is missing", and `GET /api/files/{id}` is 404. `yard doctor` lists missing hashes and hashes no row uses |
 | Search, notifications | A file's name is searched with its post's text; its contents are not. A notification does not mention files |
 | Changing | The size and the kinds are operating settings; none of the three needs a release |
@@ -1676,11 +1715,29 @@ Rejected: serving files from a path the session cookie does not reach. A file mu
 | Writes | `DELETE /api/files/{id}`. `POST /api/files/blocked` takes the browser's report. It needs no session and is outside the `Origin` rule, because the frame that sends it has no origin; it accepts only a report whose blocked address and whose file id parse, of at most 4 KB, stores the host and the file and nothing else from it, and writes at most one event a minute for a file |
 | Reads | `posts[].files`: a list of `{"id", "name", "kind", "size", "width", "height", "removed", "missing"}`, with `width` and `height` only on an image, in `GET /api/topics/{id}` and `GET /api/direct/{role}` |
 | Reads | `GET /api/files/{id}`; `GET /files/{id}`, the viewer |
-| `yard post` | `--file <path>`, repeated |
-| `yard file` | `get <id> --out <path>`, `rm <id>`, `purge [--yes]` by the owner |
+| `yard post` | `--file <path>`, repeated; the client uploads each in chunks first (D-318-1, 1) |
+| `yard file` | `get <id> --out <path>`, `rm <id>`, `purge [--yes]` by the owner; on the socket `file begin`, `file chunk`, `file end` and `file read` (D-318-1, 1) |
 | `yard doctor` | Lists missing and unused hashes in `files/` |
 | Config | `[console] file_max_bytes`, `[console] files_max_total_bytes`, `[console] file_kinds`; `[console] file_script_hosts`, a kept setting |
 | Events | `file.added`, `file.removed` (post, name, kind, size); `file.blocked` (file, host) |
+
+### D-318-1: how files travel, are backed up, typed and listed
+
+Ticket 43 settled four points the rules left open.
+
+1. A role's file travels in chunks on the socket: `file begin` (name, size), `file chunk` of at most 512 KiB each, `file end` (hash). `yard file get` reads by id, offset and length. An upload not ended within an hour is dropped. `yard post --file` uploads first and posts only when all were taken; on a refusal it prints the reason and posts nothing. Rejected: an HTTP route with a role token, which is a second way in for roles; and a larger socket line, which every request would then be allowed.
+2. The backup keeps one `files/` in `backup_dir`, brought level after each copy of the database: missing hashes copied, gone ones removed. Rejected: a copy of `files/` per copy of the database, which multiplies the largest part of the store by `backup_keep`. There is no move command: the Stored row says a move by hand copies both, and `yard doctor` shows what was left behind.
+3. Media types: HTML is `text/html`, SVG is `image/svg+xml`, every other text kind `text/plain; charset=utf-8`. SVG is a text kind, served only in the viewer's frame, since it can hold script. The sandbox policy is for text kinds; an image and a PDF get `Content-Security-Policy: default-src 'none'; sandbox`.
+4. A bare host name is ASCII, two labels or more, each 1 to 63 characters of `a-z0-9-` not starting or ending with `-`, at most 253 characters, the last label not all digits. Uppercase, a trailing dot, a single label, an IP, non-ASCII, an empty entry, white space, a wildcard, a port, a scheme or a path stops `yardd` at start.
+
+### D-319-1: a reply of files alone, and the draft keeps its files
+
+Ticket 44 settled two points the rules left open.
+
+1. In a reply, files alone enable Send: a screenshot needs no words. `yardd` takes a reply, or an answer, with blank text when it carries a file, and still refuses one with neither. A new thread still needs text, because its first line is its title.
+2. A kept draft keeps its uploaded files with its text, in `yard.files.<box>` beside `yard.draft.<box>`, as `{id, name, kind, size}`. Leaving the thread, a reload, a refused send and an uncertain send lose nothing; only a send `yardd` accepted clears the files it carried, and emptying the text does not clear them. An upload under way or refused is the page's alone and is not kept. `yardd` drops an upload not put on a post within an hour, so the page asks `HEAD /api/files/{id}` for each kept file once a page load, and again after a send refused with `files`: a 404 shows that file as gone, with its remove control, and Send stays enabled and carries the rest. The read-back after an uncertain send (Amendment (17)) compares the text and the set of file ids: a post that matches both counts as sent. The page reads back at once, for a reply, an answer and a new thread alike, and offers Send again only after the read found no such post; a send's files are never put on a post apart from the post, so a refused file leaves the question open and the thread unwritten. Files picked together are all listed as uploading when picked, so Send waits for each.
+
+Rejected: keeping only the text and asking for the files again, which loses a pasted image that exists nowhere else. Rejected: refusing Send while a gone file is in the box, which makes the owner remove it before sending what is still held.
 
 ### 43. Files: stored, served and read
 
@@ -1692,7 +1749,7 @@ Done when:
 - [ ] `GET /api/files/{id}` needs a session and sends the headers ruled for the kind (tests per kind). A text kind asked for outside the viewer's frame is answered 303 to the viewer. A test loads an HTML file through the viewer in a browser and shows that its script runs, that it reads no console cookie, that a fetch of a console read gives it nothing, that a write it sends is refused, and that a script from a listed host loads. The same test shows that none of these sends a value to a host that is not listed: a script, a fetch, an image, a form, a new window, a link, and setting the frame's or the top window's address.
 - [ ] A blocked load writes `file.blocked` with the host, once a minute for a file at most; a report over 4 KB or one that does not parse is refused; a report sent with no `Origin` and no session is taken (tests). A host in the setting that is not a bare host name stops `yardd` at start, with the reason (test).
 - [ ] `yard post --file`, `yard read` and `yard file get` and `rm` work for a role, with a role refused a file of a post it may not read and refused removing another's (tests).
-- [ ] The store's backup and its move copy `files/` with the database (tests).
+- [ ] The store's backup copies `files/` with the database (test). There is no move command, so no move test (D-318-1, 2).
 - [ ] Removing stops the file being served and keeps the bytes; `yard file purge` lists what no row uses and deletes only with `--yes`, and leaves an upload that is waiting for its post; a row whose bytes are gone reads `missing` and serves 404, never 500; `yard doctor` lists both kinds (tests). The reads carry `files`, and the fixtures hold a post with an image and one with an HTML file.
 
 ### 44. Files in the page
@@ -1788,7 +1845,7 @@ These were answered while tickets 23, 26, 27 and 29 were built, and are the cont
 
 | Where | Rule |
 |---|---|
-| The owner's last look (Amendment 5) | Kept by the server. Table `reads` (topic, last post seen, time). `POST /api/topics/{id}/seen` with `{"post": <id>}`, an owner write; the value only moves forward. The page sends it when a thread is opened and when a post arrives in the open thread. A thread with no row is unread, and the migration seeds a row for each existing thread at its newest post. The `localStorage` rule and `unseen[]` are retired |
+| The owner's last look (Amendment 5) | Kept by the server. Table `reads` (topic, last post seen, time). `POST /api/topics/{id}/seen` with `{"post": <id>}`, an owner write; the value only moves forward. The page sends it when a thread is opened and when a post arrives in the open thread. A thread with no row is unread when it holds a post that is neither the owner's nor an `event` post (D-214-4), and the migration seeds a row for each existing thread at its newest post. The `localStorage` rule and `unseen[]` are retired |
 | Role marks: the names | One file under `yard/console/` holds the 24 glyphs and 8 colours; `yardd` validates against it and the page reads it. No colour is yellow. A name that has shipped is never renamed or removed |
 | Role marks: who and how | A role sets its own, and admin any. It is not a `yard set` key. With one flag, the other part stays as it is. A pair another role holds, picked or derived, is refused. A derived mark is a fixed function of the role's name; of two unpicked roles that get the same pair, the later name takes the next free one. The owner's mark is the glyph `owner` and `yardd`'s is `yard`, both in the text colour and outside the set. A change writes `role.mark_changed` |
 | `activity` on a thread | A list, which replaces the single object of Amendment 2026-12-05 (2): one `{role, state, since}` for each role that is `working` or `has_it` in the thread, `working` first and then by the earliest `since`; empty when there is none. `since` is when the state began: the job's start, or the pick-up. A role that is both is `working` |
@@ -1952,7 +2009,7 @@ When the owner gets one. Three ways, and in each the owner gets one `alert`, bui
 | The role goes quiet | The cause is still open and `[alerts] owner_after_minutes` (default 60) have passed since the alert or the role's last reply on it, whichever is later. A reply of any kind counts and starts the time again, so a role that answered once and then stalled does not leave the fault unwatched | "<Role> has had this for <duration> and last answered <duration> ago." (or "has not answered") |
 
 - The owner gets a card at most once per alert, whichever way comes first.
-- A waiter on the host that is down does not count. For a host's alert, a `yard wait` whose connection comes from that host is not a connected waiter, since a dead machine's connection can stay half open. A role whose only waiter is there, and for which no activation can start, is not there, and the owner gets the card at once. An activation that can start still reaches the role: activations run beside `yardd`, which is up if it is writing the alert.
+- A waiter on the host that is down does not count. For a host's alert, a `yard wait` whose connection comes from that host is not a connected waiter, since a dead machine's connection can stay half open. A role whose only waiter is there, and for which no activation can start, is not there, and the owner gets the card at once. An activation that can start still reaches the role: activations run beside `yardd`, which is up if it is writing the alert. It can start only while `[service] host`'s job runner is connected and the role has not failed twice and been left unrestarted. With no worker of the failed host connected since `yardd` started, its address is not known, and a waiter from any address does not count.
 - The clearing line closes the role's topic and, when the owner got a card, the owner's.
 - A host that is down: the role decides whether the machine may return. Forgetting a host loses work that was not pushed, and hardware is the owner's, so the role hands the card on when the machine needs hands or is gone for good. Amendment 14's host card is what the owner then reads.
 - The token cap: the role decides whether the work can wait for the reset, and hands the card on when it cannot, since the number is the owner's (roles.md).
@@ -2002,6 +2059,8 @@ A day of reading threads on a phone found three things. A fourth, the role contr
 | A role's post in any open thread | Its body in full, with "Show more" past 2,000 bytes, the owner a member or not. The headline is what a list shows. A card from `yardd` keeps its own "Show the detail" (Amendment 14, "The detail"): that fold holds a command and log names, not the message. This replaces "In a thread the owner is not a member of, a role's post stays headline first" |
 
 Rejected: a header that shrinks as the thread scrolls. One fixed row does the same with no movement and nothing to time. Rejected: a swipe on a post for Reply, which a wide table or a code line inside a post already uses to scroll.
+
+The root has no Reply: a thread's root carries no Reply, in the button, the menu or the sheet, since replying to the thread is the box itself. Quote on text selected in the root stays. In a Direct conversation every message keeps Reply (t-363).
 
 ### Threads between roles
 
@@ -2083,6 +2142,16 @@ The text decides, by its picks, in this order:
 
 `POST /api/topics` is unchanged: the page turns the picks into `work`, `to`, `tags` and `cc`.
 
+### A send that got no answer
+
+| Item | Rule |
+|---|---|
+| Refused | A send `yardd` answered with anything but success is certain: the draft stays with the refusal's words |
+| No answer | A send with no reply (timeout, connection lost after the request left) is uncertain. The draft stays and Send is not offered at once. As soon as `yardd` answers, the page reads back: a reply reads the thread, a new thread reads the channel's list as the page reads it (D-298-1) |
+| Read-back | A post by the owner whose text equals the draft's, at or after the moment the send started, means the send happened: the draft is cleared and the page shows that post. Otherwise the draft stays under the line "This may not have sent." with Send again. If the read-back fails, the draft stays under that line, Send stays off, and the next refresh reads back again. Nothing is sent again without the owner pressing Send |
+
+Rejected: an idempotency key on `POST /api/topics` and on replies. It is exact where the text match is a heuristic, but it needs a store column and a server change across every write, and the match is wrong only when the owner sends the same text twice inside one uncertain window. If that proves real, the key comes as its own ticket.
+
 ### Quoting a part of a post
 
 | Item | Rule |
@@ -2128,3 +2197,228 @@ Done when:
 - [ ] Reply on a whole post keeps what is in the box (test).
 - [ ] A quote longer than 2,000 bytes as written is cut to at most 2,000 bytes ending `> …`: at a line end, or, for one long line, at a whole character, never splitting one (tests of both, with multi-byte text).
 - [ ] The menu key and a right click offer Quote from 900px (test by keyboard).
+
+## Amendment 2026-12-07 (18): the thread fills a centered column
+
+On a wide screen the thread sat in a 72-character strip at the pane's left, about 580 px wide. On a 4K monitor two thirds of the pane stayed empty. The event lines centred themselves across the whole pane, far from the posts, and the reply box ran the full width under them.
+
+| Item | Rule |
+|---|---|
+| The column | An open thread is laid out in one column, at most 1,000 CSS px wide and centred in the pane. A narrower pane fills it, with today's 28 px padding at each side. The column holds the header row's contents (title and controls), the title block, every post, the day lines, the event lines, the activity line and the box with its Send. These all share the column's left and right edges |
+| What fills it | A post's text, a card, a question, a table and a code block may use the column's full width. A quote line keeps its 52-character cut. A question card is as wide as the column |
+| Event lines | Left-aligned with the posts' text, not centred across the pane |
+| What stays | The left column, the thread list, System, Settings, the ticket screen and forms keep their own widths. Below 900px nothing changes |
+| What it replaces | Where these differ for an open thread: "Measure" (the 72-character cap on the right pane) and Amendment 10's "Prose in the main column keeps the 72-character measure" |
+
+At 1,000 px a line of the 16 px face holds about 115 characters, more than the 60 to 80 characters typesetting advice gives. The posts here are short paragraphs, lists and cards, and the column is the agreed trade between line length and empty screen.
+
+Rejected: filling the pane with no cap. On a 4K monitor a line would run past 200 characters. Rejected: a 1,000 px column on the pane's left. All of the extra width would be empty on one side, which is the problem this amendment fixes. Rejected: keeping 72 characters.
+
+### Tickets
+
+### 55. The thread's column
+
+Depends on: nothing.
+
+Done when:
+- [ ] At a pane 2,400 px wide, the posts, the header's title and controls, the event lines and the box each span the same 1,000 px, with equal space at the left and right of the column. In a window 1,280 px wide, whose pane is narrower than 1,000 px plus padding, they fill the pane less 28 px at each side (rendered tests at both widths).
+- [ ] An owed question card is as wide as the column at both widths (test).
+- [ ] An event line's left edge is the posts' text's left edge (test).
+- [ ] The 390px layout, the System tab and the ticket screen render as before (existing tests pass unchanged).
+- [ ] `console-sketch.html` shows the column.
+
+## Amendment 2026-12-07 (19): one quiet bar names the thread, its place and its people
+
+Amendment 16 put the title in the pinned bar and again, in full, as the first block of the thread, so at the top of every thread the title showed twice. The first block also held one line mixing three things: the piece of work, the members and who is next. "Who is next" said nothing the owner acted on. The bar's outlined buttons and the rule under it made the top of the thread look boxed in.
+
+| Item | Rule |
+|---|---|
+| The bar, from 900px | One row, pinned: the place, then the title, then the members, then one ⋯ control. The place is the thread's piece of work, or General, followed by " / ", and is a link to it. The title is on one line, cut with an ellipsis. The members are drawn as their marks, overlapping, the owner's mark first, followed by their count. Hovering or focusing them names every member, and pressing them opens that list |
+| The bar, below 900px | Back, the title cut to one line, and ⋯. The place and the members are the first lines of the ⋯ sheet |
+| ⋯ | The one control for the thread's actions, at every width. It opens the menu that is More's sheet below 900px: Rename, Move, Summarise, Mute (Unmute when muted) and Archive, each named as today. It has the accessible name "Thread actions" |
+| The whole title | Pressing the title in the bar shows the whole title, wrapped, in a panel under the bar. Pressing it again, Escape or scrolling closes the panel. The title is also the bar's tooltip |
+| How the bar looks | No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
+| The thread's first block | It holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them. It holds no title, no members and no "is next" |
+| What it replaces | Amendment 16's "The header" row and its ticket 51's criterion on the first block. Amendment 4's "Thread header" (the controls in the header from 900px; More's sheet is now ⋯ at every width). In "Mute" and "Archive", "in its header" now reads "in the ⋯ menu". Amendment 4's "Wording" row on "You're next" no longer applies in a thread |
+
+Rejected: the bar's title fading in once the large title has scrolled away. It removes the duplicate but keeps a block the owner reads past on every thread. Rejected: the members as names in the bar. A thread of five or six roles fills the row and pushes the title into its ellipsis. Rejected: Mute and Archive as icons beside ⋯. They are one click quicker, but the bar is quieter with one control. Rejected: a second line in the bar for the place and the members, which makes the pinned bar twice as tall.
+
+### Tickets
+
+### 56. The thread's bar: place, title, members, ⋯
+
+Depends on: ticket 55.
+
+Done when:
+- [ ] From 900px the bar is one row holding the place link, the title cut to one line, the member marks with their count, and ⋯, in that order. Below 900px it holds Back, the title and ⋯ (rendered tests at 390px and 1280px, with a title of 120 bytes and six members).
+- [ ] ⋯ opens Rename, Move, Summarise, Mute or Unmute, and Archive at both widths, and each does what its control does today (tests). Below 900px the sheet's first lines are the place, as a link, and the members.
+- [ ] Hovering or focusing the marks names every member, and pressing them lists the members (test by keyboard).
+- [ ] Pressing the title shows the whole title wrapped under the bar; pressing it again, Escape and scrolling close it (tests).
+- [ ] The bar has no rule under it and no outlined controls; its shadow shows only once the thread is scrolled (rendered tests at the top and scrolled).
+- [ ] The first block shows no title, members or "is next", and shows the ticket and continuation lines when the thread has them (tests of a thread with and without).
+- [ ] `console-sketch.html` shows the bar.
+
+## Amendment 2026-12-07 (20): a channel beside a resizable thread, the thread's rail, question cards in prose, post actions
+
+Mocks of the console on long threads found five things.
+
+| Seen | Cause |
+|---|---|
+| A long thread is cramped beside its channel, and on a wide monitor the channel takes most of the screen | Amendment 10 opens a thread in a panel of a fixed 440px |
+| A long thread hides what it decided, what it filed and what waits on the owner | Nothing gathers them: they are spread through the posts |
+| A question with options written as a few paragraphs each reads badly | The card splits each option into fixed "for" and "against" lists, and a question does not always fit those two labels |
+| Reply, Quote and Copy text take a dialog from 900px | A post's actions open the same sheet a phone uses |
+| Section headings and rows in the lists take more height than their text needs | Headings are 16px with 26px above them |
+
+### The thread beside its channel, from 900px
+
+In this section "the thread pane" is what Amendment 10 calls "the rail": the column holding an open thread. "The rail" from here on is the thread's own rail, below.
+
+| Item | Rule |
+|---|---|
+| No thread open | The channel fills the window beside the left column. Its entries are in one column, at most 820px wide, centred. The box to start a thread is at its foot, as wide as that column |
+| A thread opened | The channel narrows to 400px and the thread pane takes the rest of the window. The opened entry is marked as in Amendment 10. The thread pane lays out its thread in Amendment 18's column, at most 1,000px wide and centred in the pane |
+| Resizing | Every boundary between two columns can be dragged: the left column (180px to 340px), the channel (at least 320px, and never so wide that the thread pane is under 460px), and the rail (240px to 520px, its handle on its left edge). The handle is the boundary itself, 8px wide, with the resize pointer; it shows a 2px line in the accent colour while hovered or dragged. Each width is kept on the device, in local storage, and used again the next time |
+| The keyboard | A handle takes focus. The left and right arrow keys move it by 16px, and Home and End take it to its least and greatest width. It is a `separator` with `aria-valuenow`, `aria-valuemin` and `aria-valuemax` in pixels |
+| The thread by itself | The thread's bar holds an expand control, after the members. It hides the channel and the thread pane takes the width beside the left column. The same control, now named "Show the channel", brings the channel back at its kept width. The address keeps this state (`?solo=1`), so a reload or a link restores it |
+| Closing | The bar's close control, after the expand control, closes the thread, and the channel takes the window again. Escape closes the thread only when no menu or drop-down is open; otherwise it closes that first |
+| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread pane covers the channel and the left column stays, as Amendment 10's "Narrower windows" did from 900px to 1099px. Below 900px nothing changes: the thread covers the screen |
+| What it replaces | In Amendment 10, "The rail" (the fixed 440px) and "Narrower windows". Amendment 10's "Moving about", "The address" and "System" hold for the thread pane. Amendment 18 holds inside the thread pane |
+
+Rejected: Amendment 10's fixed 440px panel. Long threads, which take most of the owner's reading, are cramped in it, and on a wide monitor the channel takes the spare width. Rejected: fixed widths the other way round, a narrow channel beside a wide thread with no handle. It reads well for one thread, but scanning a channel with a thread open then needs a wider channel. Rejected: a setting for the layout. Dragging gives every width between the two, and nothing has to be named.
+
+### The thread's rail
+
+A long thread gets a rail on the right of the thread pane that gathers what the thread decided, filed and waits on.
+
+| Section | What it holds, in this order | Source |
+|---|---|---|
+| Summary | The thread's summary text, then "Summary as of <time>. Update", where Update runs Summarise. With no summary yet, a "Summarise" control only | `topic_summaries`, as Summarise today |
+| Waiting on you | Each question in the thread put to the owner (its `to` is `owner`) that is not answered, and each ticket in the two ticket sections below that is parked on the owner (parks.md). A row per item | The thread's posts; `refs[]` below |
+| Decisions | Each answered question in the thread: its question, and under it the option chosen, in bold. Pressing a row scrolls the thread to the card | The thread's posts |
+| Tickets this thread made | Each ticket filed from the thread, open first, then done. Three or more done tickets fold into one row, "<n> done", that opens in place | `refs[]` with `made_here` |
+| Also mentioned | Each other ticket a post in the thread names | `refs[]` without `made_here` |
+| Continues, Continued in | The threads this one continues or is continued in | `continues`, `continued_in` |
+
+A section with nothing in it is not drawn. A thread whose rail would hold nothing has no rail and no rail control.
+
+| Item | Rule |
+|---|---|
+| A row | A glyph 7px wide, the title, and the reference at the right in 11px grey. The title wraps and is never cut. Glyphs: an open ticket a hollow circle, a done one a green tick, a waiting item an amber dot, a thread a chevron. Pressing a ticket row opens the ticket's page; pressing a thread row opens the thread |
+| Where it shows | Beside the thread when the thread pane is at least 850px plus the rail's width; the posts' column then keeps clear of it. Otherwise the rail is behind its control, below |
+| The control | One glyph in the thread's bar, before the expand control: a panel, with an amber count of the items in "Waiting on you" when there are any. Its accessible name is "Thread details" and states the count. When the rail is beside the thread, pressing the control hides the rail or shows it again, and the control shows as pressed while the rail shows; the choice is kept on the device. When the rail is behind it, pressing it drops the rail down as a panel under the bar, 360px wide and at most 72% of the window's height, scrolling inside; Escape, pressing outside it or pressing the control again closes it |
+| Below 900px | The control is the first line of the ⋯ sheet, "Thread details", with the count, and opens the rail as a full sheet |
+| One rail | A thread has one rail. A thread of questions shows them in its "Waiting on you" and "Decisions" sections; there is no separate list of decisions |
+
+Rejected: a count chip in the bar and no rail. It shows that something waits but not what. Rejected: the rail always beside the thread. In a thread pane of 900px it leaves the posts a 600px column.
+
+### The question card
+
+A role writes a question's options as prose. The card draws what the role wrote; it adds no labels of its own.
+
+| Item | Rule |
+|---|---|
+| Order | The question in bold; the context paragraphs; each option; the choice buttons and "Add a note" at the foot |
+| An option | Its key in a small filled square and its label, as a heading. Under it, inset by 28px, the option's `body` paragraphs. A hairline separates the options |
+| The recommendation | On the recommended option, between its heading and its body, one line in the accent colour: "<Role> recommends this." in bold, then `recommendation`. No separate recommendation block |
+| An old question | A question whose options have `for` and `against` and no `body` draws each as plain paragraphs, the `for` lines then the `against` lines, under the option with no label. A `recommendation` that starts with the option's key and a full stop ("A. ...") is drawn without that prefix |
+| Answered | The card folds to one row: a tick, the question, the chosen option in a green chip, and "Show", which unfolds the whole card. The answer's own post is not drawn separately; a note given with the answer shows under the folded row |
+| Width | The card is as wide as the thread's column (Amendment 18). Prose in it keeps 68 characters at most |
+
+Rejected: options as tiles in a grid. Tiles of different lengths leave large empty areas and a grid breaks past two or three options. Rejected: a table of options against criteria, which suits only some questions. Rejected: fixed "For" and "Against" labels, which do not fit every question. Rejected: the recommendation as a box after the context. It sits away from the option it names.
+
+### A post's actions, from 900px
+
+| Item | Rule |
+|---|---|
+| The hover bar | While a post is hovered or has focus, a small bar shows at its top right, overlapping its top edge by 14px: Reply, Copy text, Copy link, and ⋯, each an icon with a tooltip and an accessible name. The post's background takes a faint tint |
+| The menu | A right click anywhere on a post, ⋯ in the hover bar, or the menu key or Shift+F10 on a focused post opens a menu: at the pointer for a right click, under ⋯ otherwise, kept inside the window. Rows: Quote (only when text in the post is selected), Reply, Copy text, Copy link, each an icon, a label and its key (Q, R, ⌘C). Escape, a click outside or scrolling the thread closes it. Arrow keys move through it and Enter acts |
+| Copy link | Copies the address of the post: the thread's address with `/post/<id>` after it. Opening that address opens the thread scrolled to the post, which is marked for 2 seconds. `#<post id>` in a body keeps linking as it does |
+| Below 900px | A long press on a post opens a sheet of the same rows, each a compact row with its icon, not a full-width button |
+| What it replaces | Amendment 16's "Replying to one post": its sheet from 900px, and its Reply control on hover. Its long press below 900px and its menu key hold, with the rows above |
+
+Rejected: the hover bar alone. A right click is the habit of every chat app, and the menu is where actions the bar has no room for go. Rejected: the menu alone, which the owner has to know to open. Both open one menu.
+
+### Spacing
+
+| Item | Rule |
+|---|---|
+| Section headings | In the left column, the lists, the channel and the rail: 13px, weight 600, the quiet colour, 14px above and 6px below. This replaces the 16px headings with 26px above |
+| Day lines | 12px, a hairline each side, 14px above and 4px below |
+| A channel entry | 10px above and below. The mark 34px. The root text 15px, cut at three lines when the channel is at least 560px wide and at two below |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| The question body | `options[]` takes `body` (string[], one string a paragraph, at least one). An option needs `body`, or both `for` and `against`; `yard post --kind question` refuses one with neither, writing nothing. `for` and `against` stay readable for the questions already stored |
+| `GET /api/topics/{id}` | `question.options[].body` when present. `refs[]`: each ticket named in the thread or filed from it (its `topic` is this thread), once: `id`, `title`, `state`, `made_here` (bool, the ticket's `topic` is this thread), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out |
+| Board | A ticket gains `topic` (integer or null): the thread it was filed from. `yard ticket new --topic <id>` sets it; a ticket filed without it is never `made_here` |
+| Writes | None. The widths, the rail's hidden state and the thread-by-itself state are the device's, not the server's |
+
+### Tickets
+
+### 57. A post's actions: the hover bar, the menu, a post's address
+
+Depends on: ticket 56.
+
+Done when:
+- [ ] At 1280px, hovering a post or focusing it shows the hover bar at its top right with Reply, Copy text, Copy link and ⋯, each with an accessible name; the post takes the tint (rendered test).
+- [ ] A right click on a post opens the menu at the pointer, kept inside the window at each corner; ⋯, the menu key and Shift+F10 open it under ⋯; Quote is in it only with text of the post selected; Escape, a click outside and scrolling close it; arrow keys and Enter work it (tests).
+- [ ] Copy link copies the thread's address with `/post/<id>`; opening that address scrolls to the post and marks it for 2 seconds (test).
+- [ ] At 390px a long press opens the sheet with the same rows as compact rows (rendered test). No dialog opens from 900px.
+- [ ] `console-sketch.html` shows the hover bar and the menu.
+
+### 58. The question card in prose, folded when answered
+
+Depends on: ticket 55.
+
+Done when:
+- [ ] `yard post --kind question` accepts options with `body`, accepts options with `for` and `against`, and refuses an option with neither, writing nothing (tests).
+- [ ] `GET /api/topics/{id}` returns `options[].body` when stored; the fixtures hold one question with `body` options, three options of three paragraphs each, and one with `for` and `against` (test, and `console/check.sh`).
+- [ ] The card draws the question, the context, each option with its body inset, and "<Role> recommends this." with the recommendation on the recommended option; it draws no "For" or "Against" label (rendered tests of both fixtures at 1280px and 390px).
+- [ ] A recommendation starting "A. " is drawn without the prefix (test).
+- [ ] An answered card is one row with the tick, the question, the chosen option and Show; Show unfolds it; the answer's post is not drawn separately and a note given with the answer shows under the row (tests).
+- [ ] Every brief and charter in `yard/briefs/` that tells a role how to write a question describes `body` as the option's prose and stops asking for `for` and `against`.
+
+### 59. Spacing: headings, day lines, channel entries
+
+Depends on: ticket 56.
+
+Done when:
+- [ ] Section headings in the left column, the lists, the channel and the rail are 13px, weight 600, with 14px above and 6px below; day lines and channel entries follow "Spacing" (rendered tests at 1280px and 390px, compared with the shots from before).
+
+### 60. The thread's rail
+
+Depends on: ticket 56.
+
+Done when:
+- [ ] `tickets.topic` is added by a migration; `yard ticket new --topic <id>` sets it and refuses an id that is not a thread (tests).
+- [ ] `GET /api/topics/{id}` returns `refs[]` for `t-<n>` and for GitHub issue addresses in repos yard holds, each ticket once, with `made_here` and `waits_on_owner`; a ticket filed from the thread and never named in it is listed; a name the store does not hold is left out (tests through the HTTP server, with a thread naming one ticket twice, one filed and never named, and an unknown one).
+- [ ] "Waiting on you" holds only questions put to the owner; an unanswered question to a role is not in it or in the count (test).
+- [ ] The rail draws the sections in order, leaves out an empty one, and folds three or more done tickets into one row; a thread with nothing for the rail has no rail and no control (rendered tests).
+- [ ] With the thread pane at 1,400px the rail is beside the thread and the control hides and shows it, kept after a reload; at 1,000px the rail is behind the control and drops down, closing on Escape and a click outside (tests).
+- [ ] The control's count is the number of items in "Waiting on you", and its accessible name states it (test). Below 900px "Thread details" is the first line of the ⋯ sheet and opens the rail as a sheet (test at 390px).
+
+### 61. The thread beside its channel, resizable
+
+Replaces ticket 40, which is closed unbuilt. Depends on: tickets 31, 38 and 55.
+
+Done when:
+- [ ] At 1440px with no thread open, the channel fills the window beside the left column, its entries in a centred column at most 820px wide (rendered test).
+- [ ] Opening a thread narrows the channel to 400px and marks the entry; the thread pane takes the rest (test).
+- [ ] Dragging each handle, or moving it with the arrow keys, Home and End, changes that width within its limits; each width is kept after a reload; each handle is a `separator` with its values (tests).
+- [ ] The expand control hides the channel and "Show the channel" brings it back; `?solo=1` restores it after a reload; the close control and Escape close the thread (tests).
+- [ ] At 1000px the thread pane covers the channel and the left column stays; at 390px nothing changes (tests).
+- [ ] Ticket 40's criteria on "Moving about", Needs you and the address pass here. `console/shots.sh` takes a channel at 1440px with no thread, with a thread, and with the thread by itself.
+
+## Opening and closing text that is cut short
+
+A long post shows its first 2,000 bytes and "Show more" (Amendment 2026-12-05 (2)); a code excerpt under "The whole change" shows its first lines and "<n> more lines" (Amendment 14). Opened, the control that closed it sat above the text it opened, so a reader at the end had to scroll back up to fold it (D-362-1).
+
+- The control that closes sits at the foot of the opened text. While the text is open nothing is drawn above it; while it is closed, "Show more" or "<n> more lines" sits after the first part, as before.
+- It reads "Show less", for posts and code excerpts alike.
+- On close, "Show more" (or "<n> more lines") is brought fully into the part of the thread that the sticky header and the composer do not cover, by the least scroll, at once and never smoothly; when it is already fully there nothing scrolls. It then has focus.
+- Each control is a button that carries `aria-expanded`: `false` on the one that opens, `true` on "Show less".
+
+A card from `yardd` keeps "Show the detail" and "Hide the detail" (Amendment 14, "The detail"): its detail is a fold that holds a command and log names, not text cut short, and this section does not change it.

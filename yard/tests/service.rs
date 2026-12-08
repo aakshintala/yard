@@ -361,7 +361,7 @@ fn passes_launch_up_to_the_lane_cap_and_waits_run_again_later() {
 
     // A role raises the cap back; the third starts.
     let raised = world.ask(&["caps", "--host", "lane-host", "--lanes", "3"]);
-    assert_eq!(raised.text, "lane-host: lanes 3, builds 1");
+    assert_eq!(raised.text, "lane-host: lanes 3, builds 1, jobs 3");
     assert_eq!(world.tick(), [c]);
 }
 
@@ -385,7 +385,7 @@ fn a_cap_over_an_in_process_hosts_config_takes_effect_at_the_config() {
 
     assert_eq!(
         raised.text,
-        "lane-host: lanes 9, builds 7; in effect lanes 2, builds 1: the host's ceiling"
+        "lane-host: lanes 9, builds 7, jobs 2; in effect lanes 2, builds 1, jobs 2: the host's ceiling"
     );
     assert_eq!(
         world.store.caps("lane-host").unwrap(),
@@ -429,7 +429,7 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     // c parks and frees its lane; a takes it.
     park(&world, c, "job_failed");
     world.clock.advance(WAIT);
-    assert_eq!(world.tick(), [a, d]);
+    assert_eq!(world.tick(), [d, a]);
     let status = world.ask(&["status"]);
     assert!(
         status.text.contains("\nparked: t-2, t-3"),
@@ -548,7 +548,7 @@ fn unparked_tickets_waiting_for_a_lane_do_not_block_one_another() {
     // One lane frees: one of the two waiting tickets takes it, not neither.
     park(&world, c, "job_failed");
     world.clock.advance(WAIT);
-    assert_eq!(world.tick(), [a, d]);
+    assert_eq!(world.tick(), [d, a]);
 }
 
 /// A record written after an unpark does not let the ticket past the lane
@@ -2477,6 +2477,30 @@ fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
     assert_eq!(copy.list_tickets().unwrap().len(), 1);
 }
 
+/// Backup keeps one `files/` beside the copies: a stored file is copied,
+/// and one gone from the live `files/` is removed (D-318-1 part 2).
+#[test]
+fn backup_copies_files_with_the_database() {
+    let mut world = World::with("backup-files", |text| {
+        text + "\n[[hosts.lane-host.disks]]\npath = \"/\"\nmin_free_gb = 0\n"
+    });
+    let limits = world.config().file_limits();
+    let row = world
+        .store
+        .add_file("a.txt", b"kept", "surveyor", &limits)
+        .unwrap();
+    world.tick();
+    let backup = world.config().service.backup_dir.join("files");
+    let hash = yard::service::owner::sha256_hex(b"kept");
+    assert_eq!(std::fs::read(backup.join(&hash)).unwrap(), b"kept");
+    assert_eq!(row.size, 4);
+
+    std::fs::remove_file(world.store.files_dir().unwrap().join(&hash)).unwrap();
+    world.clock.advance(Duration::from_secs(3_600));
+    world.tick();
+    assert!(!backup.join(&hash).exists());
+}
+
 #[test]
 fn backup_keep_keeps_the_newest_copies_from_before_a_migration() {
     let mut world = World::with("backup-before", |text| {
@@ -2870,6 +2894,32 @@ fn yard_run_through_the_service_goes_through_admission() {
     assert!(parked.contains("unpark"), "{parked}");
     world.ask(&["unpark", "t-2", "--by", "flywheel"]);
     assert!(run_through(&world, "t-2").is_ok());
+}
+
+/// worker.md 6b: an explicit pass ends the wait the last pass ended in, as
+/// a tick's does: the second wait is a row of its own, and the time of the
+/// explicit pass is in neither.
+#[test]
+fn an_explicit_pass_ends_the_wait_the_last_pass_ended_in() {
+    let mut world = World::new("run-ends-wait");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(
+        world.store.open_wait(a).unwrap().unwrap().reason,
+        "ci_queued"
+    );
+
+    world.clock.advance(WAIT);
+    let again = run_through(&world, "t-1").unwrap();
+    assert_eq!(again.code, cli::EXIT_WAIT);
+
+    let rows: Vec<_> = (world.store.wait_rows(a).unwrap().into_iter())
+        .filter(|row| row.reason == "ci_queued")
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].ended_at, Some(rows[1].started_at), "{rows:?}");
+    assert!(rows[1].ended_at.is_none());
 }
 
 #[test]
@@ -4189,6 +4239,18 @@ pub fn fake_worker_with(
     lanes: Option<u32>,
     only_marked: bool,
 ) -> std::net::TcpStream {
+    fake_worker_jobs(shared, host, repos, lanes, None, only_marked)
+}
+
+/// [`fake_worker_with`] whose `capacity` also gives a job ceiling.
+pub fn fake_worker_jobs(
+    shared: &Shared,
+    host: &str,
+    repos: &[&str],
+    lanes: Option<u32>,
+    jobs: Option<u32>,
+    only_marked: bool,
+) -> std::net::TcpStream {
     use yard::ports::job_runner::remote::Connection;
     use yard::worker::protocol::Message;
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4198,6 +4260,7 @@ pub fn fake_worker_with(
     connection.receive(Message::Capacity {
         lanes,
         builds: None,
+        jobs,
         repos: repos.iter().map(ToString::to_string).collect(),
         only_marked,
         refuse_harness: Vec::new(),
@@ -5341,6 +5404,66 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
 }
 
 #[test]
+fn a_question_option_takes_body_or_for_and_against_and_is_refused_with_neither_or_both() {
+    let world = World::new("board-question-options");
+    let path = &world.config_path;
+    let post = |option: serde_json::Value| {
+        let mut body = serde_json::from_str::<serde_json::Value>(&question("Tier?")).unwrap();
+        body["options"] = json!([option]);
+        cli::run(&cli(
+            path,
+            &[
+                "--direct",
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "owner",
+                "--kind",
+                "question",
+                "--text",
+                &body.to_string(),
+            ],
+        ))
+    };
+    let base = || json!({"key": "B", "label": "Wait", "recommended": false});
+    let with = |fields: serde_json::Value| {
+        let mut option = base();
+        option
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        option
+    };
+    for (bad, says) in [
+        (base(), "option B needs body"),
+        (with(json!({"for": ["Quick."]})), "option B needs body"),
+        (with(json!({"body": []})), "option B has an empty body"),
+        (
+            with(json!({"body": [], "for": ["Quick."], "against": ["Costly."]})),
+            "option B has an empty body",
+        ),
+        (
+            with(json!({"body": ["Prose."], "for": [], "against": []})),
+            "option B has both body and for/against",
+        ),
+        (
+            with(json!({"body": ["Prose."], "against": ["No."]})),
+            "option B has both body and for/against",
+        ),
+    ] {
+        let error = post(bad).unwrap_err().to_string();
+        assert!(error.contains(says), "{error}");
+    }
+    let read = cli::run(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
+    assert_eq!(read.text, "", "a refused question writes nothing");
+    let prose = with(json!({"body": ["First paragraph.", "Second paragraph."]}));
+    assert_eq!(post(prose).unwrap().text, "1");
+    let argued = with(json!({"for": ["Quick."], "against": ["Late."]}));
+    assert_eq!(post(argued).unwrap().text, "2");
+}
+
+#[test]
 fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     use std::io::{BufRead, Write};
     use yard::service::server::MAX_REQUEST;
@@ -6024,8 +6147,9 @@ fn placed_on(world: &World, ticket: TicketId) -> Option<String> {
 }
 
 /// parks.md P2: a host whose worker drops holds the tickets placed there in
-/// one `host:<name>` condition, which `yard status` lists, alerts switchyard
-/// once after `alert_after_minutes`, and clears with one note on reconnect.
+/// one `host:<name>` condition, which `yard status` lists and which clears on
+/// reconnect. It raises no alert of its own: worker.md's host alert is the
+/// one (D-341-1).
 #[test]
 fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
     use yard::store::{PostFilter, PostKind};
@@ -6074,17 +6198,24 @@ fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
     world.clock.advance(Duration::from_secs(2 * 60));
     world.tick();
     world.tick();
-    let alerts = posts(&world, PostKind::Alert);
-    assert_eq!(alerts.len(), 1, "{alerts:?}");
-    // The board redacts host names: the alert says which condition, and
-    // `yard status` names the host.
-    assert!(alerts[0].starts_with("Wait host:"), "{alerts:?}");
-    assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
+    let waits = |world: &World, kind| {
+        posts(world, kind)
+            .into_iter()
+            .filter(|body| body.starts_with("Wait host:"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(waits(&world, PostKind::Alert), Vec::<String>::new());
+    assert_eq!(
+        world.ask(&["status"]).value["conditions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let _again = fake_worker(&world.shared, "far-host", &["example/widgets"]);
     world.tick();
-    let notes = posts(&world, PostKind::Note);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(waits(&world, PostKind::Note), Vec::<String>::new());
     let status = world.ask(&["status"]).value;
     assert_eq!(status["conditions"], json!([]));
 }
@@ -6139,12 +6270,18 @@ fn a_ready_ticket_goes_to_the_connected_host_with_free_lanes() {
     assert_eq!(hosts[0]["name"], "lane-host");
     assert_eq!(hosts[0]["connected"], true);
     assert_eq!(hosts[0]["in_process"], true);
-    assert_eq!(hosts[0]["lanes"], json!({"in_use": 1, "cap": 1}));
+    assert_eq!(
+        hosts[0]["lanes"],
+        json!({"in_use": 1, "cap": 1, "waiting": 1})
+    );
     assert_eq!(hosts[1]["name"], "far-host");
     assert_eq!(hosts[1]["connected"], true);
     assert_eq!(hosts[1]["in_process"], false);
     assert_eq!(hosts[1]["down_since"], json!(null));
-    assert_eq!(hosts[1]["lanes"], json!({"in_use": 1, "cap": 1}));
+    assert_eq!(
+        hosts[1]["lanes"],
+        json!({"in_use": 1, "cap": 1, "waiting": 1})
+    );
     assert_eq!(hosts[1]["builds"], json!({"in_use": 0, "cap": 1}));
 }
 
@@ -6159,7 +6296,7 @@ fn a_ticket_pinned_to_a_full_host_waits_while_another_host_has_a_lane() {
     let payload = json!({"host": "far-host"});
     world.store.append_event(b, "placed", &payload).unwrap();
     // a can go anywhere: lane-host has two lanes free, far-host one.
-    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(world.tick(), [b, a]);
     assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
     assert_eq!(world.store.held_by("run@far-host").unwrap(), [b]);
 
@@ -7271,6 +7408,7 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
     connection.receive(Message::Capacity {
         lanes: Some(1),
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7298,6 +7436,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
     connection.receive(Message::Capacity {
         lanes: Some(2),
         builds: Some(3),
+        jobs: None,
         repos: vec!["example/widgets".to_string()],
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7311,7 +7450,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
 
     assert_eq!(
         raised.text,
-        "far-host: lanes 9, builds 9; in effect lanes 2, builds 3: the host's ceiling"
+        "far-host: lanes 9, builds 9, jobs 2; in effect lanes 2, builds 3, jobs 2: the host's ceiling"
     );
     assert_eq!(
         world.store.caps("far-host").unwrap(),
@@ -7346,7 +7485,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
     let lowered = world.ask(&["caps", "--host", "far-host", "--lanes", "1"]);
     assert_eq!(
         lowered.text,
-        "far-host: lanes 1, builds 9; in effect lanes 1, builds 3: the host's ceiling"
+        "far-host: lanes 1, builds 9, jobs 1; in effect lanes 1, builds 3, jobs 1: the host's ceiling"
     );
     let unknown = world.server().answer(&Request {
         command: Cli::try_parse_from([
@@ -7392,6 +7531,7 @@ fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
     connection.receive(Message::Capacity {
         lanes: Some(0),
         builds: None,
+        jobs: None,
         repos: vec!["example/widgets".to_string()],
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7500,6 +7640,7 @@ fn worker_with_ceiling(
     connection.receive(Message::Capacity {
         lanes: None,
         builds,
+        jobs: None,
         repos: vec!["example/widgets".to_string()],
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7558,6 +7699,7 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
             connection.receive(yard::worker::protocol::Message::Capacity {
                 lanes: None,
                 builds: Some(1),
+                jobs: None,
                 repos: vec!["example/widgets".to_string()],
                 only_marked: false,
                 refuse_harness: Vec::new(),
@@ -7677,6 +7819,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
     let ceiling = |lanes, builds| Message::Capacity {
         lanes,
         builds,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -8098,6 +8241,81 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
     let _ = std::fs::remove_file(&charter);
 }
 
+/// Roles ticket R13: `yard activation cost --quality` prints, for the day,
+/// the rounds after the role's unpark with the rulings it counted, and the
+/// decision posts replaced by another role, by itself and by the owner,
+/// each with its ids; a bad `--day` is refused.
+#[test]
+fn activation_cost_quality_lists_each_figure_with_its_ids() {
+    let world = World::new("quality");
+    let id = world.ticket("ruled", TicketKind::Task);
+    let store = &world.store;
+    let event = |name: &str, payload: serde_json::Value| {
+        store.append_event(id, name, &payload).unwrap();
+    };
+    event("parked", json!({ "reason": "surveyor" }));
+    event("unparked", json!({ "by": "flywheel", "ruling": "D-1-1" }));
+    (0..3).for_each(|_| event("fix.done", json!({})));
+    event("merge.done", json!({}));
+    let decide = |sender: &str, replaces: Option<i64>| {
+        let new = yard::store::NewPost {
+            sender: sender.to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: yard::store::PostKind::Decision,
+            ticket: Some(id),
+            reply_to: None,
+            body: format!("{sender} rules."),
+        };
+        let reach = yard::store::NewReach {
+            replaces,
+            ..Default::default()
+        };
+        store.new_post_reaching(&new, Some(&reach)).unwrap().id
+    };
+    let [other, itself, owner] = [(); 3].map(|_| decide("flywheel", None));
+    decide("surveyor", Some(other));
+    decide("flywheel", Some(itself));
+    decide("owner", Some(owner));
+    let today = store.last_days(1).unwrap().remove(0);
+
+    let output = world.ask(&[
+        "activation",
+        "cost",
+        "--quality",
+        "--role",
+        "flywheel",
+        "--day",
+        &today,
+    ]);
+    let text = &output.text;
+    assert!(text.starts_with(&format!("flywheel {today}\n")), "{text}");
+    assert!(
+        text.contains("review rounds after a ruling, median 2 of 1: D-1-1 (2)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "replaced by another role or the owner within 7 days 2: P-{other} P-{owner}"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("replaced by itself (corrections) 1: P-{itself}")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("replaced by the owner 1: P-{owner}")),
+        "{text}"
+    );
+    assert!(text.contains("a D- ruling has no replace path"), "{text}");
+    assert_eq!(output.value[0]["rounds_median"], 2.0);
+    let error = refused(
+        &world,
+        &["activation", "cost", "--quality", "--day", "yesterday"],
+    );
+    assert!(error.contains("yesterday"), "{error}");
+}
+
 /// Roles ticket R14: a journal line is written only with an activation's
 /// token and stamped from it; a role's token reads only its own lines, and
 /// admin reads any.
@@ -8173,6 +8391,60 @@ fn a_journal_line_needs_an_activation_token_and_a_role_reads_only_its_own() {
     let shown = world.ask(&["journal", "show", "J-1"]);
     assert!(shown.text.starts_with("J-1 coordinator"), "{}", shown.text);
     let _ = std::fs::remove_file(&charter);
+}
+
+/// Roles ticket R18: a role's token searches and queries the store through
+/// yardd, and a lane's is refused both under every `enforce` value.
+#[test]
+fn a_role_searches_and_queries_the_store_and_a_lane_may_not() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("lookups-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let surveyor = role_token(&world, "surveyor");
+        let lane = lane_token(&world, a);
+        let note = [
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "the flaky check again",
+        ];
+        let Response::Ok(_) = ask_as(&world, &note, role_uid(), Some(&surveyor)) else {
+            panic!("{enforce}: the note was not posted");
+        };
+        let ask = |token: &str, args: &[&str]| ask_as(&world, args, role_uid(), Some(token));
+        match ask(&surveyor, &["search", "flaky", "--kind", "post"]) {
+            Response::Ok(output) => {
+                assert_eq!(output.value.as_array().unwrap().len(), 1, "{enforce}");
+                assert!(output.text.contains("[flaky]"), "{}", output.text);
+            }
+            refused => panic!("{enforce}: {refused:?}"),
+        }
+        match ask(&surveyor, &["query", "SELECT count(*) AS n FROM posts"]) {
+            Response::Ok(output) => assert_eq!(output.value["rows"], json!([[1]]), "{enforce}"),
+            refused => panic!("{enforce}: {refused:?}"),
+        }
+        match ask(&surveyor, &["query", "--schema"]) {
+            Response::Ok(output) => assert!(output.text.contains("journal_own: id, role")),
+            refused => panic!("{enforce}: {refused:?}"),
+        }
+        let why = refusal(ask(&surveyor, &["query", "SELECT * FROM tokens"]));
+        assert!(why.contains("identity table"), "{enforce}: {why}");
+        let why = refusal(ask(&surveyor, &["query", "SELECT * FROM journal"]));
+        assert!(why.contains("journal_own"), "{enforce}: {why}");
+        for args in [
+            &["search", "flaky"][..],
+            &["query", "SELECT 1"][..],
+            &["query", "--schema"][..],
+        ] {
+            let why = refusal(ask(&lane, args));
+            assert!(why.contains("search or query"), "{enforce} {args:?}: {why}");
+        }
+    }
 }
 
 /// Roles ticket R8: under identities enforcement an `improve` activation's
@@ -8585,7 +8857,7 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
     slots.set_gauges(Some(reading(40)));
     assert_eq!(world.tick(), [a]);
     assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
-    let notes = posts(&world, PostKind::Note);
+    let notes = posts(&world, PostKind::Closed);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(world.ask(&["status"]).value["conditions"], json!([]));
 }
@@ -8840,4 +9112,1070 @@ fn a_restart_after_trust_on_recovers_a_lane_hosts_review_and_leaves_the_review_w
         .collect();
     assert_eq!(left, std::slice::from_ref(&sent.key));
     assert!(!left.contains(&before.key));
+}
+
+/// Send `args` with `stdin` as a role, from the role's uid.
+fn ask_role(world: &World, token: &str, args: &[&str], stdin: &str) -> Response {
+    let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: stdin.to_string(),
+        token: Some(token.to_string()),
+    };
+    world.server().answer_from(&request, role_uid())
+}
+
+fn answered(response: Response) -> Output {
+    match response {
+        Response::Ok(output) => output,
+        Response::Error(error) => panic!("{error}"),
+    }
+}
+
+/// Upload `bytes` as `name` the way `yard post --file` does: begin, chunks
+/// of at most 512 KiB, end with the hash (D-318-1 part 1).
+fn upload_as(world: &World, token: &str, name: &str, bytes: &[u8]) -> i64 {
+    use base64::Engine as _;
+    let size = bytes.len().to_string();
+    let begun = answered(ask_role(
+        world,
+        token,
+        &["file", "begin", "--name", name, "--size", &size],
+        "",
+    ));
+    let upload = begun.value["upload"].as_i64().unwrap().to_string();
+    let mut offset = 0;
+    for chunk in bytes.chunks(yard::store::CHUNK_MAX_BYTES) {
+        let at = offset.to_string();
+        let text = base64::engine::general_purpose::STANDARD.encode(chunk);
+        answered(ask_role(
+            world,
+            token,
+            &["file", "chunk", &upload, "--offset", &at],
+            &text,
+        ));
+        offset += chunk.len();
+    }
+    let hash = yard::service::owner::sha256_hex(bytes);
+    let ended = answered(ask_role(
+        world,
+        token,
+        &["file", "end", &upload, "--hash", &hash],
+        "",
+    ));
+    ended.value["id"].as_i64().unwrap()
+}
+
+/// A world whose database disk has no floor, so an upload does not depend
+/// on the free space of the machine running the tests.
+fn files_world(name: &str) -> World {
+    enforcing_with(
+        name,
+        "\n[[hosts.lane-host.disks]]\npath = \"/\"\nmin_free_gb = 0\n",
+    )
+}
+
+/// Console 43: a role's files go up in chunks on the socket, a post takes
+/// them by id, and `yard read` and `yard file get` give them back. A role
+/// may not read another's waiting upload, remove another's file, or purge.
+#[test]
+fn a_role_posts_reads_and_removes_its_files_on_the_socket() {
+    let world = files_world("files-role");
+    let surveyor = role_token(&world, "surveyor");
+    let flywheel = role_token(&world, "flywheel");
+
+    // Over one chunk, to see the parts join.
+    let big: Vec<u8> = b"# notes\n".repeat(80_000);
+    let notes = upload_as(&world, &surveyor, "notes.md", &big);
+    let id = notes.to_string();
+    let post = answered(ask_role(
+        &world,
+        &surveyor,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "see",
+            "--file-id",
+            &id,
+        ],
+        "",
+    ));
+    let post = post.value["id"].as_i64().unwrap().to_string();
+    let read = answered(ask_role(&world, &flywheel, &["read", "--id", &post], ""));
+    assert_eq!(read.value["files"][0]["id"], json!(notes));
+    assert_eq!(read.value["files"][0]["kind"], json!("markdown"));
+    assert!(
+        read.notes
+            .iter()
+            .any(|line| line.starts_with(&format!("file\t{id}\tmarkdown\t"))),
+        "{:?}",
+        read.notes
+    );
+
+    // Another role reads it back in parts.
+    let mut got = Vec::new();
+    loop {
+        use base64::Engine as _;
+        let at = got.len().to_string();
+        let part = answered(ask_role(
+            &world,
+            &flywheel,
+            &["file", "read", &id, "--offset", &at, "--length", "524288"],
+            "",
+        ));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(part.value["bytes"].as_str().unwrap())
+            .unwrap();
+        if bytes.is_empty() {
+            break;
+        }
+        got.extend(bytes);
+    }
+    assert_eq!(got, big);
+
+    // `yard file get` names a local path: the client writes it, yardd never.
+    let out = refusal(ask_role(
+        &world,
+        &flywheel,
+        &["file", "get", &id, "--out", "/tmp/x"],
+        "",
+    ));
+    assert!(out.contains("out"), "{out}");
+    let path = refusal(ask_role(
+        &world,
+        &surveyor,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "x",
+            "--file",
+            "/etc/hosts",
+        ],
+        "",
+    ));
+    assert!(path.contains("file"), "{path}");
+
+    // Another's waiting upload is not readable; another's file not removable.
+    let waiting = upload_as(&world, &flywheel, "w.txt", b"waiting").to_string();
+    let error = refusal(ask_role(
+        &world,
+        &surveyor,
+        &["file", "read", &waiting, "--offset", "0", "--length", "10"],
+        "",
+    ));
+    assert!(error.contains("no file"), "{error}");
+    let error = refusal(ask_role(&world, &flywheel, &["file", "rm", &id], ""));
+    assert!(error.contains("remove"), "{error}");
+    let error = refusal(ask_role(&world, &flywheel, &["file", "purge"], ""));
+    assert!(error.contains("purge"), "{error}");
+
+    // Its sender removes it: the read still lists it, marked removed, and it
+    // is no longer served.
+    answered(ask_role(&world, &surveyor, &["file", "rm", &id], ""));
+    let read = answered(ask_role(&world, &flywheel, &["read", "--id", &post], ""));
+    assert_eq!(read.value["files"][0]["id"], json!(notes));
+    assert_eq!(read.value["files"][0]["removed"], json!(true));
+    assert!(
+        read.notes
+            .iter()
+            .any(|line| line.starts_with(&format!("file\t{id}\tmarkdown\t"))
+                && line.ends_with("\tremoved")),
+        "{:?}",
+        read.notes
+    );
+    let error = refusal(ask_role(
+        &world,
+        &flywheel,
+        &["file", "read", &id, "--offset", "0", "--length", "10"],
+        "",
+    ));
+    assert!(error.contains("no file"), "{error}");
+
+    // A post with no file carries an empty `files`.
+    let bare = answered(ask_role(
+        &world,
+        &surveyor,
+        &[
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "bare",
+        ],
+        "",
+    ));
+    let bare = bare.value["id"].as_i64().unwrap().to_string();
+    let read = answered(ask_role(&world, &flywheel, &["read", "--id", &bare], ""));
+    assert_eq!(read.value["files"], json!([]), "{}", read.value);
+}
+
+/// An eleventh file, an unknown id or a used one refuses the whole post.
+#[test]
+fn a_post_with_an_eleventh_unknown_or_used_file_is_refused_whole() {
+    let world = files_world("files-refused");
+    let surveyor = role_token(&world, "surveyor");
+    let ids: Vec<String> = (0..11)
+        .map(|n| {
+            upload_as(
+                &world,
+                &surveyor,
+                &format!("{n}.txt"),
+                format!("{n}").as_bytes(),
+            )
+            .to_string()
+        })
+        .collect();
+    let post = |ids: &[String]| {
+        let mut args = vec![
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "x",
+        ];
+        for id in ids {
+            args.extend(["--file-id", id.as_str()]);
+        }
+        ask_role(&world, &surveyor, &args, "")
+    };
+    let eleven = refusal(post(&ids));
+    assert!(eleven.contains("at most 10"), "{eleven}");
+    refusal(post(&["999".to_string()]));
+    answered(post(&ids[..1]));
+    let used = refusal(post(&ids[..1]));
+    assert!(used.contains(&ids[0]), "{used}");
+    let posts = world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: None,
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+}
+
+/// A lane-host with `lanes` lanes, as many build slots, and `jobs` set in
+/// its config when given.
+fn job_world(name: &str, lanes: u32, jobs: Option<u32>) -> World {
+    World::with(name, |text| {
+        let text = text
+            .replacen("lanes = 2\n", &format!("lanes = {lanes}\n"), 1)
+            .replacen("builds = 1\n", &format!("builds = {lanes}\n"), 1);
+        match jobs {
+            Some(jobs) => text.replacen("# jobs = 2\n", &format!("jobs = {jobs}\n"), 1),
+            None => text,
+        }
+    })
+}
+
+impl World {
+    /// `tickets` claimed by this host, each with a build running that no
+    /// pass waits on, counted as running so no pass starts over them: the
+    /// jobs hold their job slots as a restart finds them.
+    fn running_jobs(&self, tickets: &[TicketId]) -> Vec<String> {
+        let mut keys = Vec::new();
+        for ticket in tickets {
+            self.store
+                .claim(*ticket, "run@lane-host", Duration::from_secs(3600))
+                .unwrap();
+            keys.push(self.running_build(*ticket));
+            self.shared.lock().running.insert(*ticket);
+        }
+        let jobs = self.lanes.jobs.lock().unwrap();
+        yard::service::reserve_unfinished(
+            &self.store,
+            self.config(),
+            "lane-host",
+            &self.shared,
+            &*jobs,
+            None,
+        )
+        .unwrap();
+        keys
+    }
+
+    /// Whether any job of `ticket` was started.
+    fn started_a_job(&self, ticket: TicketId) -> bool {
+        let jobs = self.store.jobs(ticket).unwrap();
+        jobs.iter().any(|job| job.handle.is_some())
+    }
+}
+
+/// worker.md section 6a: with lanes 4 and jobs 2 on one host, four tickets
+/// are claimed and two jobs run at once; a ticket waiting on CI holds a
+/// lane and no job slot.
+#[test]
+fn with_lanes_4_and_jobs_2_four_tickets_are_claimed_and_two_jobs_run() {
+    let mut world = job_world("job-cap", 4, Some(2));
+    world.pending_ci();
+    let tickets = ["a", "b", "c", "d"].map(|title| world.ticket(title, TicketKind::Task));
+    let keys = world.running_jobs(&tickets[..2]);
+    let slots = world.shared.slots("lane-host");
+    assert_eq!(slots.jobs_in_use(), 2);
+
+    // c and d take the two free lanes; their jobs wait for a job slot.
+    assert_eq!(world.tick(), tickets[2..]);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), tickets);
+    assert_eq!(
+        slots.job_tickets(),
+        std::collections::BTreeSet::from([tickets[0], tickets[1]])
+    );
+    // Held: nothing started, no wait condition, no park, and each keeps
+    // its lane.
+    for held in &tickets[2..] {
+        assert!(!world.started_a_job(*held));
+        assert_ne!(world.last_event(*held), "parked");
+    }
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["conditions"], json!([]));
+    assert_eq!(status.value["parked"], json!([]));
+    assert_eq!(status.value["job_slots"], json!({"in_use": 2, "cap": 2}));
+    assert_eq!(
+        status.value["lanes"],
+        json!({"in_use": 4, "cap": 4, "waiting": 2})
+    );
+    assert!(
+        status
+            .text
+            .contains("\nlanes: 4 of 4\nwaiting: 2\njobs: 2 of 2\n"),
+        "{}",
+        status.text
+    );
+    assert!(
+        status
+            .text
+            .contains("; lanes 4 of 4; waiting 2; jobs 2 of 2;"),
+        "{}",
+        status.text
+    );
+
+    // The two jobs end and their passes go on; every ticket comes to wait
+    // on CI, holding its lane and no job slot.
+    world.shared.lock().running.clear();
+    for key in &keys {
+        slots.free_key(key);
+    }
+    for _ in 0..4 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), tickets);
+    for ticket in tickets {
+        assert!(world.started_a_job(ticket), "{ticket}");
+    }
+    assert_eq!(slots.jobs_in_use(), 0);
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["lanes"],
+        json!({"in_use": 4, "cap": 4, "waiting": 4})
+    );
+}
+
+/// A config with no `jobs` behaves as before: the job cap is the lane cap,
+/// so a ticket in each lane runs its job.
+#[test]
+fn a_config_with_no_jobs_caps_jobs_at_the_lane_cap() {
+    let mut world = job_world("no-job-cap", 3, None);
+    world.pending_ci();
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a, b]);
+
+    assert_eq!(world.tick(), [c]);
+    assert!(world.started_a_job(c));
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["job_slots"]["cap"], 3);
+    let caps = world.ask(&["caps", "--host", "lane-host"]);
+    assert_eq!(caps.text, "lane-host: lanes 3, builds 3, jobs 3");
+}
+
+/// `yard caps --jobs` lowers the job cap under the config's, and prints the
+/// asked and in-effect caps; asked over the config, the config holds.
+#[test]
+fn yard_caps_sets_the_job_cap_under_the_hosts_ceiling() {
+    let mut world = job_world("caps-jobs", 3, Some(2));
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a]);
+
+    let lowered = world.ask(&["caps", "--host", "lane-host", "--jobs", "1"]);
+    assert_eq!(lowered.text, "lane-host: lanes 3, builds 3, jobs 1");
+    assert_eq!(lowered.value["asked"]["jobs"], 1);
+    assert_eq!(lowered.value["effective"]["jobs"], 1);
+    assert_eq!(world.tick(), [b]);
+    assert!(!world.started_a_job(b));
+
+    let raised = world.ask(&["caps", "--host", "lane-host", "--jobs", "5"]);
+    assert_eq!(
+        raised.text,
+        "lane-host: lanes 3, builds 3, jobs 5; in effect lanes 3, builds 3, jobs 2: the host's ceiling"
+    );
+    assert_eq!(raised.value["effective"]["jobs"], 2);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [b]);
+    assert!(world.started_a_job(b));
+}
+
+/// `yard caps --jobs` on a host with no caps row stores the job cap and
+/// nothing else: the host's lanes and builds stay its config's, so a config
+/// raised later is not held down by a value the role never set.
+#[test]
+fn yard_caps_jobs_alone_stores_no_lane_or_build_cap() {
+    let world = job_world("caps-jobs-only", 3, None);
+    assert_eq!(world.store.caps("lane-host").unwrap(), None);
+    world.ask(&["caps", "--host", "lane-host", "--jobs", "2"]);
+    assert_eq!(world.store.job_cap("lane-host").unwrap(), Some(2));
+    assert_eq!(world.store.caps("lane-host").unwrap(), None);
+    // Setting the lanes stores them, and keeps the job cap.
+    world.ask(&["caps", "--host", "lane-host", "--lanes", "2"]);
+    assert_eq!(world.store.job_cap("lane-host").unwrap(), Some(2));
+    assert_eq!(world.store.caps("lane-host").unwrap().unwrap().lanes, 2);
+}
+
+/// worker.md section 6a: the job cap falls back for each source not given.
+#[test]
+fn the_job_cap_falls_back_for_each_unset_source() {
+    struct Row {
+        what: &'static str,
+        /// `jobs` in the host's config.
+        config: Option<u32>,
+        /// `yard caps --jobs`.
+        asked: Option<u32>,
+        /// The worker's `capacity` (lanes, jobs); `None` for the host in
+        /// process.
+        capacity: Option<(Option<u32>, Option<u32>)>,
+        /// (asked, ceiling, cap in effect).
+        want: (Option<u32>, Option<u32>, Option<u32>),
+    }
+    let rows = [
+        Row {
+            what: "in process, nothing set: the lane cap",
+            config: None,
+            asked: None,
+            capacity: None,
+            want: (Some(3), Some(3), Some(3)),
+        },
+        Row {
+            what: "in process, config jobs",
+            config: Some(2),
+            asked: None,
+            capacity: None,
+            want: (Some(2), Some(2), Some(2)),
+        },
+        Row {
+            what: "in process, a role over the config",
+            config: Some(2),
+            asked: Some(5),
+            capacity: None,
+            want: (Some(5), Some(2), Some(2)),
+        },
+        Row {
+            what: "in process, a role under the lanes",
+            config: None,
+            asked: Some(1),
+            capacity: None,
+            want: (Some(1), Some(3), Some(1)),
+        },
+        Row {
+            what: "worker, no capacity.jobs: capacity.lanes",
+            config: None,
+            asked: None,
+            capacity: Some((Some(2), None)),
+            want: (Some(2), Some(2), Some(2)),
+        },
+        Row {
+            what: "worker, capacity.jobs",
+            config: None,
+            asked: None,
+            capacity: Some((Some(2), Some(1))),
+            want: (Some(2), Some(1), Some(1)),
+        },
+        Row {
+            what: "worker, config jobs under capacity.jobs",
+            config: Some(1),
+            asked: None,
+            capacity: Some((None, Some(2))),
+            want: (Some(1), Some(2), Some(1)),
+        },
+        Row {
+            what: "worker, a role over capacity.jobs",
+            config: None,
+            asked: Some(5),
+            capacity: Some((None, Some(2))),
+            want: (Some(5), Some(2), Some(2)),
+        },
+        Row {
+            what: "worker, no ceiling at all: the lane cap",
+            config: None,
+            asked: None,
+            capacity: Some((None, None)),
+            want: (Some(3), None, Some(3)),
+        },
+    ];
+    for (n, row) in rows.iter().enumerate() {
+        let remote = row.capacity.is_some();
+        let host = if remote { "far-host" } else { "lane-host" };
+        let world = World::with(&format!("job-fallback-{n}"), |text| {
+            let jobs = row
+                .config
+                .map(|jobs| format!("jobs = {jobs}\n"))
+                .unwrap_or_default();
+            let text = text.replacen("lanes = 2\n", "lanes = 3\n", 1);
+            match remote {
+                false => text.replacen("# jobs = 2\n", &jobs, 1),
+                true => text
+                    .replacen(
+                        "\n[github]\n",
+                        &format!("\n[hosts.far-host]\nlanes = 3\nbuilds = 1\n{jobs}worker_token = \"keys/far.token\"\n\n[github]\n"),
+                        1,
+                    )
+                    .replacen("[service]\n", "[service]\nworker_listen = \"127.0.0.1:7979\"\n", 1),
+            }
+        });
+        let _peer = row.capacity.map(|(lanes, jobs)| {
+            fake_worker_jobs(
+                &world.shared,
+                host,
+                &["example/widgets"],
+                lanes,
+                jobs,
+                false,
+            )
+        });
+        if let Some(asked) = row.asked {
+            world.ask(&["caps", "--host", host, "--jobs", &asked.to_string()]);
+        }
+        let lanes = yard::dispatcher::caps(&world.store, world.config(), &world.shared, host)
+            .unwrap()
+            .lanes;
+        let caps =
+            yard::dispatcher::job_caps(&world.store, world.config(), &world.shared, host, lanes)
+                .unwrap();
+        assert_eq!(
+            (caps.asked, caps.ceiling, caps.cap),
+            row.want,
+            "{}",
+            row.what
+        );
+    }
+
+    // The review worker has no lanes: nothing fills in for its
+    // `capacity.jobs`.
+    let world = World::new("job-fallback-review");
+    let review = "worker:review";
+    let _peer = fake_worker_jobs(&world.shared, review, &[], None, None, false);
+    let caps =
+        yard::dispatcher::job_caps(&world.store, world.config(), &world.shared, review, 0).unwrap();
+    assert_eq!((caps.asked, caps.ceiling, caps.cap), (None, None, None));
+    let status = world.ask(&["status"]);
+    let hosts = status.value["hosts"].as_array().unwrap();
+    let entry = hosts.iter().find(|host| host["name"] == review).unwrap();
+    assert_eq!(entry["job_slots"], json!({"in_use": 0, "cap": null}));
+    assert!(
+        status
+            .text
+            .contains("\nhost worker:review: connected; jobs 0"),
+        "{}",
+        status.text
+    );
+
+    let world = World::new("job-fallback-review-cap");
+    let _peer = fake_worker_jobs(&world.shared, review, &[], None, Some(2), false);
+    let caps =
+        yard::dispatcher::job_caps(&world.store, world.config(), &world.shared, review, 0).unwrap();
+    assert_eq!(
+        (caps.asked, caps.ceiling, caps.cap),
+        (None, Some(2), Some(2))
+    );
+    let status = world.ask(&["status"]);
+    let hosts = status.value["hosts"].as_array().unwrap();
+    let entry = hosts.iter().find(|host| host["name"] == review).unwrap();
+    assert_eq!(entry["job_slots"], json!({"in_use": 0, "cap": 2}));
+}
+
+/// worker.md section 6a (D-340-2): `yardd` keeps the waiting set in memory,
+/// so after a restart it is empty and a free job slot goes to the first
+/// ticket to ask, though an urgent one that has not asked yet ranks above it.
+#[test]
+fn after_a_restart_the_first_ticket_to_ask_gets_the_free_job_slot() {
+    let mut world = job_world("restart-order", 2, Some(1));
+    world.pending_ci();
+    let [older, urgent] = ["older", "urgent"].map(|title| world.ticket(title, TicketKind::Task));
+    set_priority(&world, urgent, "urgent", Some("a user is down"));
+    for ticket in [older, urgent] {
+        world
+            .store
+            .claim(ticket, "run@lane-host", Duration::from_secs(3600))
+            .unwrap();
+    }
+    assert_eq!(world.tick(), [older, urgent]);
+    assert!(world.started_a_job(older), "the first to ask has the slot");
+}
+
+/// worker.md section 6a: a review worker connected that has sent no
+/// `capacity` yet has a job cap of zero, not none: after a restart the job it
+/// still runs holds a slot, and no second job is admitted over the cap its
+/// `capacity.jobs` then gives. With `capacity` sent and `jobs` unset it has
+/// none.
+#[test]
+fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::service::gate::{JobAsk, Rank};
+    use yard::worker::protocol::Message;
+    let world = World::new("review-no-capacity");
+    let review = "worker:review";
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let (stream, _) = tcp.accept().unwrap();
+    let connection = Arc::new(Connection::new(review, stream));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let ask = |ticket| JobAsk {
+        ticket: Some(TicketId(ticket)),
+        repo: "example/repo".to_string(),
+        fix: false,
+    };
+    let rank = |ticket| Rank {
+        level: yard::types::Priority::Normal,
+        not_fix: true,
+        fixes_main_at: None,
+        urgent_at: None,
+        unclaimed: false,
+        claimed_at: None,
+        ticket: TicketId(ticket),
+    };
+    let take = |ticket: i64, key: &str| {
+        world
+            .shared
+            .slots(review)
+            .take_job(key, &ask(ticket), rank(ticket), &Default::default())
+    };
+    // The job from before the restart holds a slot.
+    world.shared.slots(review).reserve_job("old", None, ask(1));
+    yard::dispatcher::apply_review_job_cap(&world.shared);
+    let caps =
+        yard::dispatcher::job_caps(&world.store, world.config(), &world.shared, review, 0).unwrap();
+    assert_eq!(caps.cap, Some(0));
+    assert!(take(2, "new").is_err(), "no job over an unknown cap");
+    // Its capacity gives two: one more job fits, and no more.
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: Some(2),
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+    });
+    yard::dispatcher::apply_review_job_cap(&world.shared);
+    assert!(take(2, "new").is_ok());
+    assert!(take(3, "third").is_err());
+    // With `capacity` sent and no `jobs`, there is no cap.
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+    });
+    yard::dispatcher::apply_review_job_cap(&world.shared);
+    assert!(take(3, "third").is_ok());
+}
+
+/// D-340-3: a pass reading the review worker's `capacity.jobs` cannot apply
+/// that reading after a newer one was applied. The test holds the caps lock as
+/// a pass in the middle of its read-and-set does: an older pass started now
+/// must wait for it, then read the newer `capacity`.
+#[test]
+fn an_older_review_cap_reading_does_not_overwrite_a_newer_one() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use yard::ports::job_runner::remote::Connection;
+    use yard::service::gate::{JobAsk, Rank};
+    use yard::worker::protocol::Message;
+    let world = World::new("review-cap-interleave");
+    let review = "worker:review";
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new(review, tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let capacity = |jobs| Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: Some(jobs),
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+    };
+    let take = |ticket: i64, key: &str| {
+        world.shared.slots(review).take_job(
+            key,
+            &JobAsk {
+                ticket: Some(TicketId(ticket)),
+                repo: "example/repo".to_string(),
+                fix: false,
+            },
+            Rank {
+                level: yard::types::Priority::Normal,
+                not_fix: true,
+                fixes_main_at: None,
+                urgent_at: None,
+                unclaimed: false,
+                claimed_at: None,
+                ticket: TicketId(ticket),
+            },
+            &Default::default(),
+        )
+    };
+    connection.receive(capacity(2));
+    yard::dispatcher::apply_review_job_cap(&world.shared);
+
+    let held = world.shared.caps_guard();
+    let (done, finished) = channel();
+    let older = {
+        let shared = world.shared.clone();
+        std::thread::spawn(move || {
+            yard::dispatcher::apply_review_job_cap(&shared);
+            done.send(()).unwrap();
+        })
+    };
+    assert_eq!(
+        finished.recv_timeout(Duration::from_millis(300)),
+        Err(RecvTimeoutError::Timeout),
+        "a pass read and set the cap while another held the caps lock"
+    );
+    // The worker lowers its ceiling and that is applied before the older
+    // pass goes on.
+    connection.receive(capacity(1));
+    world.shared.slots(review).set_job_caps(Some(1), Some(1));
+    drop(held);
+    older.join().unwrap();
+
+    assert!(take(1, "first").is_ok());
+    assert!(
+        take(2, "second").is_err(),
+        "the older reading restored jobs=2"
+    );
+}
+
+/// worker.md section 6a: after a restart the model jobs running count
+/// first; with the cap full no job is admitted.
+#[test]
+fn after_a_restart_a_running_job_fills_the_job_cap_and_none_is_admitted() {
+    let mut world = job_world("restart-jobs", 2, Some(1));
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    let key = world.running_build(a);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        yard::service::reserve_unfinished(
+            &world.store,
+            world.config(),
+            "lane-host",
+            &world.shared,
+            &*jobs,
+            None,
+        )
+        .unwrap();
+    }
+    let slots = world.shared.slots("lane-host");
+    assert_eq!(slots.jobs_in_use(), 1);
+
+    world.shared.lock().running.insert(a);
+    let b = world.ticket("b", TicketKind::Task);
+    assert_eq!(world.tick(), [b]);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a, b]);
+    assert!(!world.started_a_job(b));
+    assert_eq!(slots.job_tickets(), std::collections::BTreeSet::from([a]));
+
+    let _ = key;
+}
+
+/// After a restart a pending job whose stop fails holds its job slot until
+/// it is stopped.
+#[test]
+fn after_a_restart_a_pending_job_holds_its_job_slot_until_stopped() {
+    let world = job_world("restart-pending", 2, Some(1));
+    let c = world.ticket("c", TicketKind::Task);
+    let run = world.store.start_run(c, "lane-host").unwrap();
+    let pending = world.store.new_job(run, c, JobKind::Build).unwrap();
+    let shared = Shared::new(1);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.fail_next_stop();
+    let listed = [yard::worker::protocol::JobEntry {
+        key: pending.key.clone(),
+        state: yard::worker::protocol::JobDirState::Pending,
+        tools: None,
+    }];
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        Some(&listed),
+    )
+    .unwrap();
+    let fresh = shared.slots("lane-host");
+    assert!(
+        fresh.job_tickets().contains(&c),
+        "the pending job keeps its slot"
+    );
+    yard::service::stop_jobs(&world.store, "lane-host", &shared, &*jobs, c, None).unwrap();
+    assert!(!fresh.job_tickets().contains(&c), "the stop frees it");
+}
+
+/// One lane, and milestones so a ticket filed later can sort ahead of an
+/// older one in order.md's order.
+fn one_lane(name: &str) -> World {
+    let world = World::with(name, |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1).replacen(
+            "ci_start_minutes = 15\n",
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        )
+    });
+    world.pending_ci();
+    world
+}
+
+/// worker.md section 6a: a ticket parked past its lease and then unparked
+/// takes the next lane ahead of a ready ticket of its priority that
+/// order.md puts first, and behind an urgent one.
+#[test]
+fn an_unparked_ticket_whose_claim_lapsed_resumes_ahead_of_new_work() {
+    let mut world = one_lane("resume-lapsed");
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    park(&world, a, "job_failed");
+    world.clock.advance(Duration::from_secs(3 * 60 * 60));
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), []);
+    world.ask(&["unpark", &a.to_string(), "--by", "flywheel"]);
+
+    let ready = world.ticket("ready", TicketKind::Task);
+    world.store.set_milestone(ready, Some("v1")).unwrap();
+    let urgent = world.ticket("urgent", TicketKind::Task);
+    set_priority(&world, urgent, "urgent", Some("a user is down"));
+    assert_eq!(world.tick(), [urgent]);
+
+    park(&world, urgent, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    park(&world, a, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [ready]);
+}
+
+/// While main is red, its `fixes_main` ticket goes ahead of a placed urgent
+/// ticket though it was never placed.
+#[test]
+fn with_main_red_an_unplaced_fix_goes_before_a_placed_urgent_ticket() {
+    let mut world = one_lane("resume-fix");
+    let placed = world.ticket("placed", TicketKind::Task);
+    set_priority(&world, placed, "urgent", Some("a user is down"));
+    assert_eq!(world.tick(), [placed]);
+    park(&world, placed, "job_failed");
+    world.ask(&["unpark", &placed.to_string(), "--by", "flywheel"]);
+
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "main is red");
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world.store.record_main("example/widgets", true).unwrap();
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [fix]);
+}
+
+/// A placed urgent ticket goes ahead of an unplaced one whose `urgent` was
+/// set earlier.
+#[test]
+fn a_placed_urgent_ticket_goes_before_an_unplaced_one_marked_earlier() {
+    let mut world = one_lane("resume-urgent");
+    let placed = world.ticket("placed", TicketKind::Task);
+    assert_eq!(world.tick(), [placed]);
+    park(&world, placed, "job_failed");
+
+    let earlier = world.ticket("earlier", TicketKind::Task);
+    set_priority(&world, earlier, "urgent", Some("set first"));
+    world.clock.advance(Duration::from_secs(1));
+    set_priority(&world, placed, "urgent", Some("set second"));
+    world.ask(&["unpark", &placed.to_string(), "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [placed]);
+}
+
+/// A placed ticket never parked waits from its placement: placed before
+/// another ticket's unpark, it takes the lane first, whatever the ids.
+#[test]
+fn a_ticket_never_parked_is_ordered_by_its_placement_against_an_unpark() {
+    let mut world = one_lane("resume-placement");
+    let unparked = world.ticket("unparked", TicketKind::Task);
+    assert_eq!(world.tick(), [unparked]);
+    park(&world, unparked, "job_failed");
+    let placed = world.ticket("placed", TicketKind::Task);
+    assert_eq!(world.tick(), [placed]);
+    // The unpark comes after the placement, with the lane taken.
+    world.clock.advance(Duration::from_secs(60));
+    world.ask(&["unpark", &unparked.to_string(), "--by", "flywheel"]);
+    // Both claims lapse; neither is parked.
+    world.clock.advance(Duration::from_secs(3 * 60 * 60));
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), []);
+    assert_eq!(world.tick(), [placed]);
+}
+
+/// worker.md section 6a: a close runs no job, so it needs neither a job
+/// slot nor a build slot.
+#[test]
+fn a_close_needs_neither_a_job_slot_nor_a_build_slot() {
+    let mut world = job_world("close-no-slot", 3, Some(1));
+    world.pending_ci();
+    let [a, closing] = ["a", "closing"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a]);
+    world.ask(&["caps", "--host", "lane-host", "--builds", "1"]);
+    let slots = world.shared.slots("lane-host");
+    assert_eq!((slots.jobs_in_use(), slots.in_use()), (1, 1));
+
+    world.ask(&[
+        "ticket",
+        "close",
+        &closing.to_string(),
+        "--note",
+        "dup",
+        "--by",
+        "surveyor",
+    ]);
+    assert_eq!(world.tick(), [closing]);
+    assert_eq!(world.last_event(closing), "after_merge.done");
+    assert!(!world.started_a_job(closing));
+}
+
+/// A lane whose review, behaviour or verify job runs on the review worker
+/// is not waiting for a job: the review worker's slots count it.
+#[test]
+fn a_lane_whose_job_runs_on_the_review_worker_is_not_waiting() {
+    let world = job_world("waiting-review", 2, None);
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    for ticket in [a, b] {
+        world
+            .store
+            .claim(ticket, "run@lane-host", Duration::from_secs(3600))
+            .unwrap();
+    }
+    world.shared.slots("worker:review").reserve_job(
+        "a-review",
+        None,
+        yard::service::gate::JobAsk {
+            ticket: Some(a),
+            repo: "example/widgets".to_string(),
+            fix: false,
+        },
+    );
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["lanes"],
+        json!({"in_use": 2, "cap": 2, "waiting": 1})
+    );
+}
+
+/// After a restart a fix of a red main that ran over a role's cap keeps its
+/// repo's exemption: a second fix of the repo is held, though the host's
+/// ceiling has room.
+#[test]
+fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
+    let world = job_world("restart-fix", 2, Some(1));
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    for ticket in [a, b] {
+        world
+            .store
+            .set_fixes_main(ticket, true, "surveyor", Some("main is red"))
+            .unwrap();
+    }
+    world.store.record_main("example/widgets", true).unwrap();
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.start(
+        &job.key,
+        &JobSpec {
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            token: None,
+            ticket: a,
+            ticket_kind: TicketKind::Task,
+            kind: JobKind::Build,
+            worktree: PathBuf::from("w"),
+            brief: String::new(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+        },
+    )
+    .unwrap();
+    let shared = Shared::new(1);
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
+    let slots = shared.slots("lane-host");
+    assert_eq!(slots.jobs_in_use(), 1);
+    // The role's cap is 1, the host's ceiling 2.
+    slots.set_job_caps(Some(1), Some(2));
+    let effective = world.store.effective_priorities().unwrap();
+    let (ask, rank) = yard::service::gate::job_ask_in(&world.store, b, &effective)
+        .unwrap()
+        .unwrap();
+    assert!(ask.fix);
+    assert!(
+        slots
+            .take_job("second-fix", &ask, rank, &Default::default())
+            .is_err(),
+        "one fix per repo over the cap"
+    );
+}
+
+/// An owner's stop completed outside a pass frees a review's slot on the
+/// review worker, not only on the ticket's host.
+#[test]
+fn a_stop_outside_a_pass_frees_the_review_workers_job_slot() {
+    let world = job_world("stop-review", 2, None);
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let review = world.store.new_job(run, a, JobKind::Review).unwrap();
+    world.store.mark_review_sent(&review.key).unwrap();
+    let slots = world.shared.slots("worker:review");
+    slots.reserve_job(
+        &review.key,
+        None,
+        yard::service::gate::JobAsk {
+            ticket: Some(a),
+            repo: "example/widgets".to_string(),
+            fix: false,
+        },
+    );
+    assert_eq!(slots.jobs_in_use(), 1);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    yard::service::stop_jobs(&world.store, "lane-host", &world.shared, &*jobs, a, None).unwrap();
+    assert_eq!(slots.jobs_in_use(), 0);
 }

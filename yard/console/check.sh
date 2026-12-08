@@ -3,7 +3,9 @@
 #   - app.js parses, and app.test.js runs it against a stub page (when node is installed);
 #   - browser.test.js runs the page in headless Chrome: no request leaves the origin, and a wide table and long code
 #     scroll inside the post at 390px, and a thread opens at and follows its newest post at 390px and 1280px
-#     (skipped, with a line saying so, when no Chrome is found);
+#     and the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip, and @ opens
+#     the roles above it, and the box of a thread and Direct grows from two to eight lines and keeps its text, cursor and
+#     selection when a post arrives, at 390px and 1280px (skipped, with a line saying so, when no Chrome is found);
 #   - every fixture parses and has every field docs/design/console-api.md names;
 #   - every ticket, role and topic in a list has its detail fixture;
 #   - a null appears only where the contract says "or null";
@@ -242,6 +244,9 @@ def selftest(root, doc):
         ("findings[].raised null", "tickets/t-44.json", lambda d: d["findings"][0].update(raised=None), "findings[].raised"),
         ("round_causes[].causes not a list", "tickets/t-44.json", lambda d: d["round_causes"][0].update(causes=None), "round_causes[].causes"),
         ("by_cause[].share missing", "rounds.json", lambda d: d["by_cause"][0].pop("share"), "by_cause[].share"),
+        ("parks[].p90_secs missing", "rounds.json", lambda d: d["parks"][0].pop("p90_secs"), "parks[].p90_secs"),
+        ("waits[].peak_tickets missing", "rounds.json", lambda d: d["waits"][0].pop("peak_tickets"), "waits[].peak_tickets"),
+        ("unassisted.total missing", "rounds.json", lambda d: d["unassisted"].pop("total"), "unassisted.total"),
     ]
     for label, fix, mutate, want in cases:
         errs = set_at(fix, mutate)

@@ -109,6 +109,7 @@ impl CallError {
                 port,
                 wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),
                 message,
+                held_by: crate::ports::HeldBy::Port,
             },
             _ => PortError::Failed { port, message },
         }
@@ -249,6 +250,10 @@ pub enum GitCall {
     DeleteClosed {
         repo: String,
     },
+    /// What a close would save, and its workflow files (parks.md 3b).
+    ClosedWorkflows {
+        repo: String,
+    },
     /// Between the worker and its runner alone: write the commit a push or a
     /// save sends as a bundle, for the worker to push from its own
     /// repository (identities.md, ticket 16). The runner answers
@@ -256,6 +261,10 @@ pub enum GitCall {
     Bundle {
         repo: String,
         outgoing: Outgoing,
+        /// Carry the commit whole even when the base branch holds it: a
+        /// `yard park bundle` hands it to a clone that may lack it.
+        #[serde(default)]
+        whole: bool,
     },
 }
 
@@ -296,6 +305,7 @@ impl GitCall {
             | GitCall::State { .. }
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
+            | GitCall::ClosedWorkflows { .. }
             | GitCall::Bundle { .. } => None,
         }
     }
@@ -324,9 +334,10 @@ impl GitCall {
             GitCall::RemoveWorktree { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
+                | GitCall::ClosedWorkflows { .. }
                 | GitCall::DeleteClosed { .. }
                 | GitCall::Bundle {
-                    outgoing: Outgoing::Closed,
+                    outgoing: Outgoing::Closed | Outgoing::Commit(_),
                     ..
                 }
         )
@@ -337,6 +348,14 @@ impl GitCall {
 /// dir. `base/stdout` is the worker's `<key>-base/stdout`, the check's base
 /// run. A name outside this list is refused on both sides.
 pub const FILES: [&str; 4] = ["text", "stdout", "stderr", "base/stdout"];
+
+/// The reply to `events`: the lines read, each a JSON object, and whether
+/// the file had none after them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventLines {
+    pub lines: Vec<serde_json::Value>,
+    pub eof: bool,
+}
 
 /// A job file and its size when the job ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,6 +435,10 @@ pub enum Message {
     Capacity {
         lanes: Option<u32>,
         builds: Option<u32>,
+        /// The most model jobs at once (worker.md section 6a); absent from
+        /// an older worker or one that sets none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jobs: Option<u32>,
         repos: Vec<String>,
         #[serde(default)]
         only_marked: bool,
@@ -629,6 +652,34 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<String>,
     },
+    /// Worker: events `from` on of the session log of the job under `job`,
+    /// lines of its `events.jsonl` with their secrets already removed
+    /// (`docs/design/harness.md`, section 3). `yardd` stores them only when
+    /// `from` is the number it expects next, and answers `log.next` either
+    /// way. A batch with no events asks for that number alone.
+    #[serde(rename = "log.append")]
+    LogAppend {
+        job: String,
+        from: u64,
+        #[serde(default)]
+        events: Vec<serde_json::Value>,
+    },
+    /// yardd: the number the next event of `job`'s log must have. The
+    /// worker sends again from it.
+    #[serde(rename = "log.next")]
+    LogNext {
+        job: String,
+        next: u64,
+    },
+    /// Worker to its runner: the whole lines of the job's `events.jsonl`
+    /// from line `from` on, at most about `max` bytes of them and at least
+    /// one. The reply carries an [`EventLines`].
+    Events {
+        id: u64,
+        key: String,
+        from: u64,
+        max: u64,
+    },
     /// yardd: re-exec yourself, with your own binary and argv, once every
     /// call in flight has written what it writes. Carries nothing the worker
     /// executes. Not answered: the connection drops and the new process
@@ -657,7 +708,8 @@ impl Message {
             | Message::Repos { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
-            | Message::Retool { id, .. } => Some(*id),
+            | Message::Retool { id, .. }
+            | Message::Events { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -682,7 +734,8 @@ impl Message {
             | Message::Repos { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
-            | Message::Retool { id, .. } => *id = to,
+            | Message::Retool { id, .. }
+            | Message::Events { id, .. } => *id = to,
             _ => {}
         }
         self
@@ -890,6 +943,35 @@ mod tests {
     }
 
     #[test]
+    fn session_log_messages_round_trip() {
+        let events = vec![serde_json::json!({"kind": "said", "at": 1, "text": "hi"})];
+        round_trip(
+            Message::LogAppend {
+                job: "t-1-build-1-1".to_string(),
+                from: 3,
+                events,
+            },
+            "log.append",
+        );
+        round_trip(
+            Message::LogNext {
+                job: "t-1-build-1-1".to_string(),
+                next: 4,
+            },
+            "log.next",
+        );
+        round_trip(
+            Message::Events {
+                id: 2,
+                key: "t-1-build-1-1".to_string(),
+                from: 0,
+                max: 10,
+            },
+            "events",
+        );
+    }
+
+    #[test]
     fn find_round_trips() {
         let key = "t-1-build-1-1".to_string();
         round_trip(Message::Find { id: 3, key }, "find");
@@ -1057,6 +1139,7 @@ mod tests {
         let message = Message::Capacity {
             lanes: Some(2),
             builds: None,
+            jobs: Some(1),
             repos: vec!["owner/name".to_string()],
             only_marked: true,
             refuse_harness: vec!["claude".to_string()],
@@ -1126,6 +1209,7 @@ mod tests {
                 port,
                 wait: std::time::Duration::from_secs(30),
                 message: message.clone(),
+                held_by: crate::ports::HeldBy::Port,
             },
             PortError::BranchMissing {
                 port,

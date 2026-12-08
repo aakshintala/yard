@@ -85,6 +85,11 @@ pub struct Parser {
     /// A result line arrived since last taken: a turn ended.
     turn_end: bool,
     saw_stdout: bool,
+    /// Tool calls with no result yet: id, name and input.
+    calls: Vec<(String, String, String)>,
+    /// The tool calls and text blocks already given as events, so a
+    /// repeat of a message gives none twice.
+    emitted: std::collections::HashSet<String>,
 }
 
 impl Parser {
@@ -156,9 +161,27 @@ impl Parser {
                     .into_iter()
                     .flatten()
                 {
+                    let message = str_at(&ev, "/message/id").unwrap_or_default();
                     match str_at(item, "/type") {
-                        Some("tool_use") => self.tools += 1,
-                        Some("text") => self.tools = 0,
+                        Some("tool_use") => {
+                            self.tools += 1;
+                            let id = str_at(item, "/id").unwrap_or_default().to_string();
+                            if self.emitted.insert(format!("tool\0{id}")) {
+                                let name = str_at(item, "/name").unwrap_or_default().to_string();
+                                let input =
+                                    item.get("input").map(Value::to_string).unwrap_or_default();
+                                self.calls.push((id, name, input));
+                            }
+                        }
+                        Some("text") => {
+                            self.tools = 0;
+                            let text = str_at(item, "/text").unwrap_or_default();
+                            if !text.is_empty()
+                                && self.emitted.insert(format!("text\0{message}\0{text}"))
+                            {
+                                events.push(Event::Said(text.to_string()));
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -197,7 +220,21 @@ impl Parser {
                     .flatten()
                 {
                     match str_at(item, "/type") {
-                        Some("tool_result") => self.tools = self.tools.saturating_sub(1),
+                        Some("tool_result") => {
+                            self.tools = self.tools.saturating_sub(1);
+                            let id = str_at(item, "/tool_use_id").unwrap_or_default();
+                            if let Some(at) = self.calls.iter().position(|(call, _, _)| call == id)
+                            {
+                                let (_, name, input) = self.calls.remove(at);
+                                events.push(Event::Tool {
+                                    name,
+                                    input,
+                                    result: result_text(item.get("content")),
+                                    failed: item.get("is_error").and_then(Value::as_bool)
+                                        == Some(true),
+                                });
+                            }
+                        }
                         Some("text") if replay => {
                             self.given
                                 .push(str_at(item, "/text").unwrap_or_default().to_string());
@@ -225,6 +262,20 @@ impl Parser {
             _ => {}
         }
         events
+    }
+
+    /// The tool calls the run ended before they were answered, each as a
+    /// [`Event::Tool`] with an empty result.
+    pub fn flush(&mut self) -> Vec<Event> {
+        self.calls
+            .drain(..)
+            .map(|(_, name, input)| Event::Tool {
+                name,
+                input,
+                result: String::new(),
+                failed: false,
+            })
+            .collect()
     }
 
     /// The run's result. `launched` is the id the run was started with,
@@ -312,6 +363,24 @@ pub fn is_limit(text: &str) -> bool {
     .any(|p| t.contains(p))
 }
 
+/// A tool result's text: a string as it is, or the text items of a list,
+/// one per line. An item that is not text, such as an image, is named.
+pub(crate) fn result_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match str_at(item, "/type") {
+                Some("text") => str_at(item, "/text").unwrap_or_default().to_string(),
+                Some(other) => format!("[{other}]"),
+                None => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 fn usage_of(u: &Value) -> Usage {
     Usage {
         input: u64_at(u, "/input_tokens"),
@@ -393,6 +462,40 @@ mod tests {
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}"#,
         );
         assert!(!p.in_tool());
+    }
+
+    #[test]
+    fn text_and_tool_calls_are_events_once_each() {
+        let mut p = Parser::new(false);
+        let call = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#;
+        let mut events = p.line(call);
+        events.extend(p.line(call));
+        events.extend(p.line(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}],"is_error":true}]}}"#,
+        ));
+        let said = r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"done"}]}}"#;
+        events.extend(p.line(said));
+        events.extend(p.line(said));
+        p.line(r#"{"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"t2","name":"Read","input":{}}]}}"#);
+        events.extend(p.flush());
+        assert_eq!(
+            events,
+            [
+                Event::Tool {
+                    name: "Bash".into(),
+                    input: r#"{"command":"ls"}"#.into(),
+                    result: "a\nb".into(),
+                    failed: true,
+                },
+                Event::Said("done".into()),
+                Event::Tool {
+                    name: "Read".into(),
+                    input: "{}".into(),
+                    result: String::new(),
+                    failed: false,
+                },
+            ]
+        );
     }
 
     #[test]

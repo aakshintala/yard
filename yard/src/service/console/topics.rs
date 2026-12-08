@@ -511,19 +511,18 @@ impl Thread {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
 
-    /// Unread: open, not muted, the owner a member, and either no `reads`
-    /// row (a thread the owner never looked at is unread, whoever wrote
-    /// it: D-278-1 (2)) or a post newer than the owner's last look that
-    /// the owner did not write.
+    /// Unread: open, not muted, the owner a member, and a post newer than the
+    /// owner's last look (none when there is no `reads` row) that the owner
+    /// did not write. `event` posts are not in `topic.replies`. A new thread
+    /// holding only the owner's own post is read (D-214-4).
     fn unread(&self) -> bool {
+        let read = self.read.unwrap_or(0);
         self.topic.open
             && !self.muted
             && self.member(OWNER)
-            && self.read.is_none_or(|read| {
-                std::iter::once(&self.topic.root)
-                    .chain(&self.topic.replies)
-                    .any(|post| post.sender != OWNER && post.id > read)
-            })
+            && std::iter::once(&self.topic.root)
+                .chain(&self.topic.replies)
+                .any(|post| post.sender != OWNER && post.id > read)
     }
 }
 
@@ -584,13 +583,20 @@ fn question_of(post: &Post) -> Option<QuestionBody> {
 fn question_json(question: &QuestionBody) -> Value {
     let mut value = json!({
         "context": question.context,
-        "options": question.options.iter().map(|option| json!({
-            "key": option.key,
-            "label": option.label,
-            "recommended": option.recommended,
-            "for": option.for_,
-            "against": option.against,
-        })).collect::<Vec<_>>(),
+        "options": question.options.iter().map(|option| {
+            let mut value = json!({
+                "key": option.key,
+                "label": option.label,
+                "recommended": option.recommended,
+                "for": option.for_.clone().unwrap_or_default(),
+                "against": option.against.clone().unwrap_or_default(),
+            });
+            // An option written in prose (console-api.md Amendment 20).
+            if !option.body.is_empty() {
+                value["body"] = json!(option.body);
+            }
+            value
+        }).collect::<Vec<_>>(),
         "recommendation": question.recommendation,
     });
     // Only a workflow-permissions question carries its diffs
@@ -766,6 +772,7 @@ fn post_json(
     answers: &[(i64, i64)],
     topic: &Topic,
     pickups: &HashMap<i64, Vec<Pickup>>,
+    files: &[crate::store::FileRow],
 ) -> Value {
     let (picked, by_all) = picked_up(post, topic, pickups);
     let question = question_of(post);
@@ -790,6 +797,7 @@ fn post_json(
         "to": question.as_ref().map(|_| post.addressee.clone()),
         "picked_up": picked,
         "picked_up_by_all": by_all,
+        "files": files,
     })
 }
 
@@ -831,10 +839,16 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let mut value = thread_summary(store, roles, &thread)?;
     let answers = answers(&topic);
     let pickups = store.pickups_in(topic.root.id)?;
+    let ids: Vec<i64> = std::iter::once(&topic.root)
+        .chain(&topic.replies)
+        .map(|post| post.id)
+        .collect();
+    let files = store.post_files(&ids)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| {
-            let mut value = post_json(post, &answers, &topic, &pickups);
+            let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
+            let mut value = post_json(post, &answers, &topic, &pickups, on);
             // A card from `yardd` stores a detail, empty when it has none:
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
@@ -908,6 +922,9 @@ pub fn direct(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(json!({
         "role": role,
+        // roles.md R17 opens each role's standing topic with the owner; until
+        // it lands no role has one, and the page keeps the old composer rule.
+        "standing": null,
         "topics": topics,
         "next_before": next_before,
         "activity": activity,
@@ -933,7 +950,6 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     let works: Vec<Value> = store
         .works()?
         .iter()
-        .filter(|work| work.current)
         .map(|work| {
             let held: Vec<&&Thread> = open.iter().filter(|thread| in_work(thread, work)).collect();
             // Waiting: it holds open threads and each waits on the owner or
@@ -961,7 +977,10 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "open": held.iter().filter(|thread| thread.counted()).count(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
-                "unread": unread,
+                // A finished piece of work is a hidden channel (Amendment 2026-12-06 (10)): its row is
+                // here, with no unread, for the box's # panel and for a slug to resolve against.
+                "unread": if work.current { unread } else { 0 },
+                "hidden": !work.current,
                 "last_at": last_at,
             })
         })

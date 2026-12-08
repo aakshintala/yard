@@ -1,40 +1,42 @@
 home "" 0 0 899 800 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 12 867 21 bg=#e0e0e0 ink=#202020
-home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 867 12 bg=#e0e0e0 ink=#806000
-home-list "" 0 55 899 692 bg=#e0e0e0 ink=#202020
-needs-you "" 12 59 875 158 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 71 735 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 62 93 735 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 807 82 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 62 121 738 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 62 143 738 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 810 132 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 62 171 738 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 62 193 738 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 810 182 61 12 bg=#e0e0e0 ink=#808080
-- "Roles" 0 217 899 32 bg=#e0e0e0 ink=#808080
-- "Coordinator" 48 258 820 20 bg=#e0e0e0 ink=#202020
-- "1" 878 262 5 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 48 296 835 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 48 334 835 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 372 835 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 410 835 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 439 899 32 bg=#e0e0e0 ink=#808080
-- "#" 16 479 22 20 bg=#e0e0e0 ink=#808080
-- "General" 48 479 820 20 bg=#e0e0e0 ink=#202020
-- "1" 878 483 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 515 22 20 bg=#e0e0e0 ink=#808080
-- "Identities" 48 515 820 20 bg=#e0e0e0 ink=#202020
-- "1" 878 519 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 551 22 20 bg=#e0e0e0 ink=#808080
-- "Eval" 48 551 820 20 bg=#e0e0e0 ink=#202020
-- "1" 878 555 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 587 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 48 587 835 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 623 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 48 623 835 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 659 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 48 659 835 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 14 792 21 bg=#e0e0e0 ink=#202020
+home-settings "" 808 12 75 24 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 820 14 51 20 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 38 867 12 bg=#e0e0e0 ink=#806000
+home-list "" 0 58 899 689 bg=#e0e0e0 ink=#202020
+needs-you "" 12 62 875 158 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 74 735 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 62 96 735 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 807 85 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 62 124 738 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 62 146 738 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 810 135 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 62 174 738 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 62 196 738 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 810 185 61 12 bg=#e0e0e0 ink=#808080
+- "Roles" 0 220 899 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 261 820 20 bg=#e0e0e0 ink=#202020
+- "1" 878 265 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 299 835 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 337 835 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 375 835 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 413 835 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 442 899 32 bg=#e0e0e0 ink=#808080
+- "#" 16 482 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 482 820 20 bg=#e0e0e0 ink=#202020
+- "1" 878 486 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 518 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 518 820 20 bg=#e0e0e0 ink=#202020
+- "1" 878 522 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 554 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 554 820 20 bg=#e0e0e0 ink=#202020
+- "1" 878 558 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 590 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 590 835 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 626 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 626 835 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 662 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 662 835 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 748 899 52 bg=#e0e0e0 ink=#202020
 - "Home" 28 764 37 20 bg=#e0e0e0 ink=#202020
 - "System" 409 764 46 20 bg=#e0e0e0 ink=#202020

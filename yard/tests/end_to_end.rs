@@ -1836,6 +1836,7 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
             port: "github",
             wait: LIMIT_WAIT,
             message: "rate limited".to_string(),
+            held_by: yard::ports::HeldBy::Port,
         }),
         false => Ok(()),
     }
@@ -3001,6 +3002,37 @@ fn a_job_with_a_handle_and_no_recorded_tools_version_gets_it_from_its_host() {
     );
 }
 
+/// A pass that finds its job still running after a restart, started before
+/// it, ends the ticket's wait row before it waits on the job: a job that
+/// runs is no wait (worker.md section 6b).
+#[test]
+fn a_pass_that_adopts_a_running_job_ends_the_tickets_wait_row() {
+    let world = World::new();
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let (ticket, _) = running_build(&world);
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Tick).holding(true);
+    assert!(world.store.wait_set(ticket, &waiting).unwrap());
+    let open_while_it_runs = Cell::new(true);
+    let started = |_: JobKind| Ok(());
+    let wait = || {
+        open_while_it_runs.set(world.store.open_wait(ticket).unwrap().is_some());
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+
+    world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+
+    assert!(!open_while_it_runs.get(), "the row ended before the wait");
+}
+
 #[test]
 fn a_close_stops_the_tickets_running_job_and_records_it_ended_before_removing_the_worktree() {
     let world = World::new();
@@ -3139,13 +3171,15 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
 }
 
 /// yardd's notes to the owner, oldest first.
+/// The clearing lines `yardd` closed the owner's alerts with: each closes
+/// the alert's topic (console-api.md Amendment 15).
 fn owner_notes(world: &World) -> Vec<String> {
     world
         .store
         .read_posts(&yard::store::PostFilter {
             addressee: "owner",
             after: 0,
-            kind: Some(yard::store::PostKind::Note),
+            kind: Some(yard::store::PostKind::Closed),
             open_questions: false,
         })
         .unwrap()
@@ -3696,10 +3730,10 @@ fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<Stri
 
 /// Every post `yardd` wrote to a role or the owner about a wait condition.
 fn condition_posts(world: &World) -> Vec<String> {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed, Note};
     ["switchyard", "flywheel", "owner"]
         .into_iter()
-        .flat_map(|to| [Alert, Note].map(|kind| yardd_posts(world, to, kind)))
+        .flat_map(|to| [Alert, Note, Closed].map(|kind| yardd_posts(world, to, kind)))
         .flatten()
         .filter(|body| body.starts_with("Wait "))
         .collect()
@@ -3710,7 +3744,7 @@ fn condition_posts(world: &World) -> Vec<String> {
 /// `github:<repo>` alert, and park none; the outage's end gives one note.
 #[test]
 fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed};
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -3774,7 +3808,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
         conductor.run(*ticket).unwrap();
     }
     for role in ["switchyard", "flywheel", "owner"] {
-        let notes = to(role, Note);
+        let notes = to(role, Closed);
         assert_eq!(notes.len(), 1, "{role}: {notes:?}");
         let cleared = match role {
             "owner" => "GitHub answers again for",
@@ -3791,7 +3825,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
 /// clearing note.
 #[test]
 fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
-    use yard::store::PostKind::Note;
+    use yard::store::PostKind::Closed;
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -3824,7 +3858,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
     conductor.run(tickets[0]).unwrap();
     assert!(world.store.open_conditions().unwrap().is_empty());
     for role in ["switchyard", "flywheel", "owner"] {
-        assert_eq!(yardd_posts(&world, role, Note).len(), 1, "{role}");
+        assert_eq!(yardd_posts(&world, role, Closed).len(), 1, "{role}");
     }
 }
 
@@ -3860,7 +3894,7 @@ fn an_outage_of_ten_minutes_posts_nothing() {
 /// one note.
 #[test]
 fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert() {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed};
 
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -3906,7 +3940,7 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
         )
         .unwrap();
     world.run(ticket);
-    let notes = yardd_posts(&world, "switchyard", Note);
+    let notes = yardd_posts(&world, "switchyard", Closed);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("CI wait"), "{notes:?}");
     assert!(world.store.open_conditions().unwrap().is_empty());
@@ -7836,6 +7870,7 @@ impl FullHost {
         let gate = yard::service::gate::Gated {
             jobs: &world.jobs,
             slots: &slots,
+            review_slots: None,
             starts: &self.starts,
             apply_caps: &|| Ok(()),
             need: &|_| yard::service::gate::Need::default(),
@@ -11844,6 +11879,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     let gate = yard::service::gate::Gated {
         jobs: &world.jobs,
         slots: &slots,
+        review_slots: None,
         starts: &starts,
         apply_caps: &|| Ok(()),
         store: &world.store,
@@ -12110,7 +12146,8 @@ mod workflow_edit {
     }
 
     /// `yard unpark --ruling` releases the park like a bare unpark: through
-    /// the remote branch check.
+    /// the remote branch check. A branch absent at the park and still absent
+    /// is nothing pushed: the ruling is taken, and no push is recorded.
     #[test]
     fn an_unpark_with_a_ruling_checks_the_remote_head_too() {
         let remote = Arc::new(Mutex::new(None));
@@ -12133,8 +12170,16 @@ mod workflow_edit {
                 || Ok(()),
             )
         };
+        // Pushed elsewhere since the park: refused.
+        *remote.lock().unwrap() = Some(sha("c0"));
         assert!(matches!(unpark(), Err(StoreError::Refused { .. })));
-        *remote.lock().unwrap() = Some(sha("c1"));
+        // Still absent: nothing pushed, so the ruling sends it back.
+        *remote.lock().unwrap() = None;
+        unpark().unwrap();
+        let record = world.record(ticket);
+        assert_eq!(record[record.len() - 2..], ["parked", "unparked"]);
+        world.run(ticket);
+        *remote.lock().unwrap() = Some(sha("c2"));
         unpark().unwrap();
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
@@ -12187,6 +12232,492 @@ mod workflow_edit {
         world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
+    }
+
+    const RULING: &str = "Leave the workflow as it is; run the new test from the existing job.";
+
+    /// `yard unpark --ruling` by switchyard, as the console's unpark with a
+    /// note records it.
+    fn rule(world: &World, ticket: TicketId) -> Result<yard::store::Decision, StoreError> {
+        world.store.unpark_with_ruling(
+            ticket,
+            DecisionKind::Role,
+            "switchyard",
+            RULING,
+            None,
+            None,
+            false,
+            None,
+            || Ok(()),
+        )
+    }
+
+    fn ruling_refused(world: &World, ticket: TicketId) -> String {
+        match rule(world, ticket) {
+            Err(StoreError::Refused { reason, .. }) => reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// A ticket parked `workflow_edit` at the push of `c1`, with the remote
+    /// branch at `remote` when the compare read it.
+    fn parked_edit(world: &World, remote: Option<&str>) -> TicketId {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let edited = CI.replace("cargo test", "cargo test --all");
+        world.git.set_remote_head(remote);
+        world.git.set_workflow_files(&[file(&edited, None)]);
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        ticket
+    }
+
+    fn fixes(world: &World) -> Vec<yard::ports::job_runner::JobSpec> {
+        world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix)
+            .collect()
+    }
+
+    fn facts(world: &World, ticket: TicketId) -> yard::conductor::Facts {
+        let events: Vec<Event> = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .map(|row| Event::from_row(row).unwrap())
+            .collect();
+        yard::conductor::Facts::fold(&events)
+    }
+
+    /// parks.md section 3b, the first table's second row: a ruling with
+    /// nothing pushed starts one fix job with the ruling and the paths in
+    /// its brief. A fix that takes the change out goes to the check and is
+    /// pushed with the conductor's token, and it is no review round.
+    #[test]
+    fn a_ruling_with_nothing_pushed_sends_the_change_back_to_a_fix_job() {
+        let remote = Arc::new(Mutex::new(None));
+        let world = world(remote.clone());
+        let ticket = parked_edit(&world, None);
+        assert_eq!(held(&world, ticket)["remote"], serde_json::Value::Null);
+
+        let decision = rule(&world, ticket).unwrap();
+        let record = world.record(ticket);
+        assert_eq!(record[record.len() - 2..], ["parked", "unparked"]);
+        assert_eq!(
+            world.store.decisions(ticket).unwrap()[0].name(),
+            decision.name()
+        );
+
+        // The fix takes the workflow change out.
+        world.git.set_workflow_files(&[file(CI, None)]);
+        world.run(ticket);
+        let fixes = fixes(&world);
+        assert_eq!(fixes.len(), 1);
+        let brief = &fixes[0].brief;
+        assert!(brief.contains(RULING), "{brief}");
+        assert!(brief.contains(&decision.name()), "{brief}");
+        assert!(
+            brief.contains("## The workflow change was sent back"),
+            "{brief}"
+        );
+        assert!(brief.contains(PATH), "{brief}");
+        assert!(fixes[0].findings.is_empty());
+        let record = world.record(ticket);
+        let fixed = record.iter().position(|name| name == "fix.done").unwrap();
+        let after = &record[fixed..];
+        assert!(after.contains(&"check.done".to_string()), "{record:?}");
+        assert!(after.contains(&"push.done".to_string()), "{record:?}");
+        assert_eq!(world.git.pushed(), [sha("c2")]);
+        assert_eq!(record.iter().filter(|name| *name == "parked").count(), 1);
+        // No review asked for it: the round count stays where it was.
+        assert_eq!(facts(&world, ticket).fixes, 0);
+    }
+
+    /// A fix that keeps the workflow change parks `workflow_edit` again at
+    /// the push, holding its own head.
+    #[test]
+    fn a_fix_that_keeps_the_workflow_change_parks_again() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = parked_edit(&world, None);
+        rule(&world, ticket).unwrap();
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert_eq!(report.step, Step::Push);
+        assert_eq!(fixes(&world).len(), 1);
+        assert_eq!(held(&world, ticket)["commit"], "c2");
+        assert!(world.git.pushed().is_empty());
+        assert_eq!(facts(&world, ticket).fixes, 0);
+    }
+
+    /// The first row: the remote branch at the held head releases the park
+    /// whether the unpark carries a ruling or not, and the ruling is
+    /// recorded, with no fix owed.
+    #[test]
+    fn a_ruling_after_the_held_head_was_pushed_records_the_push_and_starts_no_fix() {
+        let remote = Arc::new(Mutex::new(None));
+        let world = world(remote.clone());
+        let ticket = parked_edit(&world, None);
+        *remote.lock().unwrap() = Some(sha("c1"));
+
+        let decision = rule(&world, ticket).unwrap();
+        let record = world.record(ticket);
+        assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
+        assert_eq!(
+            world.store.decisions(ticket).unwrap()[0].name(),
+            decision.name()
+        );
+        world.git.set_workflow_files(&[file(
+            &CI.replace("cargo test", "cargo test --all"),
+            Some(&CI.replace("cargo test", "cargo test --all")),
+        )]);
+        assert_eq!(world.run(ticket), done());
+        assert!(fixes(&world).is_empty());
+        assert_eq!(world.github.opened()[0].head, sha("c1"));
+    }
+
+    /// The third row: a plain unpark with nothing pushed is refused, naming
+    /// both shas.
+    #[test]
+    fn a_plain_unpark_with_nothing_pushed_is_refused_naming_both_shas() {
+        let remote = Arc::new(Mutex::new(Some(sha("c0"))));
+        let world = world(remote);
+        let ticket = parked_edit(&world, Some("c0"));
+        assert_eq!(held(&world, ticket)["remote"], "c0");
+
+        let reason = refused(&world, ticket);
+        assert!(
+            reason.contains("at c0") && reason.contains("c1"),
+            "{reason}"
+        );
+        assert_eq!(world.record(ticket).last().unwrap(), "parked");
+    }
+
+    /// The fourth row: a commit pushed between the park and the unpark that
+    /// is not the held head refuses a plain unpark and a ruling alike,
+    /// naming the three shas.
+    #[test]
+    fn a_push_of_another_commit_since_the_park_is_refused_naming_three_shas() {
+        let remote = Arc::new(Mutex::new(Some(sha("c0"))));
+        let world = world(remote.clone());
+        let ticket = parked_edit(&world, Some("c0"));
+        *remote.lock().unwrap() = Some(sha("c9"));
+
+        for reason in [refused(&world, ticket), ruling_refused(&world, ticket)] {
+            for named in ["c9", "c1", "c0"] {
+                assert!(reason.contains(named), "{named}: {reason}");
+            }
+        }
+        assert!(world.store.decisions(ticket).unwrap().is_empty());
+        assert_eq!(world.record(ticket).last().unwrap(), "parked");
+        assert!(fixes(&world).is_empty());
+    }
+
+    /// The remote at the park is read from `push.held`: after yardd starts
+    /// again, whatever git reads now, a ruling with the branch where it was
+    /// starts the fix job.
+    #[test]
+    fn after_a_restart_a_ruling_still_starts_the_fix_job() {
+        let remote = Arc::new(Mutex::new(Some(sha("c0"))));
+        let world = world(remote);
+        let ticket = parked_edit(&world, Some("c0"));
+        world.git.set_remote_head(Some("c5"));
+
+        let restarted = restart_yardd(&world);
+        rule(&world, ticket).unwrap();
+        world.git.set_workflow_files(&[file(CI, None)]);
+        restarted.run(&world, ticket).unwrap();
+        assert_eq!(fixes(&world).len(), 1);
+    }
+
+    /// A `push.held` from before `remote` was kept refuses a ruling: nothing
+    /// says whether anything was pushed.
+    #[test]
+    fn a_push_held_without_the_remote_refuses_a_ruling() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let (name, payload) = Event::Parked(yard::conductor::ParkReport {
+            step: Step::Push,
+            reason: ParkReason::WorkflowEdit,
+            seen: "The push of c1 edits a workflow".to_string(),
+            logs: Vec::new(),
+        })
+        .to_row()
+        .unwrap();
+        let held = serde_json::json!({
+            "commit": "c1",
+            "branch": "yard/t-1",
+            "paths": [PATH],
+            "permissions": [],
+            "question": null,
+        });
+        world
+            .store
+            .append_event(ticket, "push.held", &held)
+            .unwrap();
+        world.store.append_event(ticket, &name, &payload).unwrap();
+
+        let reason = ruling_refused(&world, ticket);
+        assert!(reason.contains("close the ticket"), "{reason}");
+        assert!(reason.contains("push c1"), "{reason}");
+        assert!(world.store.decisions(ticket).unwrap().is_empty());
+    }
+
+    /// A `permissions:` question the park opened is closed by yardd once the
+    /// ticket's next push holds no `permissions:` change, here a push held
+    /// again for a workflow edit of another kind.
+    #[test]
+    fn a_withdrawn_permissions_change_closes_its_question() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let job = CI.replace(
+            "    runs-on: ubuntu-latest\n",
+            "    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n",
+        );
+        world.git.set_workflow_files(&[file(&job, None)]);
+        world.run(ticket);
+        let first = held(&world, ticket)["question"].as_i64().unwrap();
+        assert!(world.store.topic(first).unwrap().open);
+
+        rule(&world, ticket).unwrap();
+        let edited = CI.replace("cargo test", "cargo test --all");
+        world.git.set_workflow_files(&[file(&edited, None)]);
+        world.run(ticket);
+        assert_eq!(held(&world, ticket)["question"], serde_json::Value::Null);
+        let topic = world.store.topic(first).unwrap();
+        assert!(!topic.open);
+        let closed = topic.replies.last().unwrap();
+        assert_eq!(closed.kind, PostKind::Closed);
+        assert_eq!(closed.sender, "yardd");
+        assert!(closed.body.contains("withdrawn"), "{}", closed.body);
+    }
+
+    /// The owner's approval of one park's question does not carry to a
+    /// later park: a later `permissions:` change asks again, and its unpark
+    /// waits on the new answer.
+    #[test]
+    fn an_earlier_approving_answer_does_not_satisfy_a_later_park() {
+        let remote = Arc::new(Mutex::new(None));
+        let world = world(remote.clone());
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let job = CI.replace(
+            "    runs-on: ubuntu-latest\n",
+            "    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n",
+        );
+        world.git.set_workflow_files(&[file(&job, None)]);
+        world.run(ticket);
+        let first = held(&world, ticket)["question"].as_i64().unwrap();
+        let answer = world
+            .store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("yardd".to_string()),
+                kind: PostKind::Answer,
+                ticket: Some(ticket),
+                reply_to: Some(first),
+                body: "A. Approve the push".to_string(),
+            })
+            .unwrap();
+        world
+            .store
+            .record_owner_write(answer.id, "phone", true)
+            .unwrap();
+
+        // A ruling sends the change back; the fix keeps the `permissions:`
+        // change, and the push parks again.
+        rule(&world, ticket).unwrap();
+        world.run(ticket);
+        let second = held(&world, ticket)["question"].as_i64().unwrap();
+        assert_ne!(second, first);
+        let pushed = held(&world, ticket)["commit"].as_str().unwrap().to_string();
+        *remote.lock().unwrap() = Some(sha(&pushed));
+        assert!(refused(&world, ticket).contains(&format!("question {second}")));
+    }
+
+    /// A question also closes when the next push goes through with no
+    /// workflow change at all.
+    #[test]
+    fn a_push_with_no_workflow_change_closes_the_parks_question() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let job = CI.replace(
+            "    runs-on: ubuntu-latest\n",
+            "    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n",
+        );
+        world.git.set_workflow_files(&[file(&job, None)]);
+        world.run(ticket);
+        let question = held(&world, ticket)["question"].as_i64().unwrap();
+        rule(&world, ticket).unwrap();
+        world.git.set_workflow_files(&[file(CI, None)]);
+        world.run(ticket);
+        assert_eq!(world.git.pushed(), [sha("c2")]);
+        assert!(!world.store.topic(question).unwrap().open);
+    }
+
+    /// A ticket parked at its push, then closed: the close's save holds the
+    /// workflow change too.
+    fn closing_with_edit(world: &World) -> TicketId {
+        let ticket = parked_edit(world, None);
+        world.git.set_closed_workflows(&[PATH]);
+        world
+            .store
+            .request_close(
+                ticket,
+                "close.requested",
+                &serde_json::json!({"reason": "split into t-9.", "by": "coordinator"}),
+            )
+            .unwrap();
+        ticket
+    }
+
+    /// parks.md section 3b, closing the ticket: the save is compared first,
+    /// and a workflow change parks `workflow_edit` with no push tried. A
+    /// ruling on that park is refused and leaves it as it is (D-262-1); an
+    /// unpark before the taker's push is refused by GitHub and leaves the
+    /// park with the refusal; an unpark after it saves with yardd's token
+    /// and finishes the close, the worktree changed since included.
+    #[test]
+    fn a_close_whose_save_changes_a_workflow_parks_for_the_taker_and_closes_after_its_push() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = closing_with_edit(&world);
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert_eq!(report.step, Step::AfterMerge);
+        for named in ["refs/yard/closed/t-1", "saved-t-1", PATH] {
+            assert!(report.seen.contains(named), "{named}: {}", report.seen);
+        }
+        assert_eq!(world.git.save_attempts(), 0);
+        let events = world.store.events(ticket).unwrap();
+        let park = events.last().unwrap();
+        // The reason's taker, not the closer.
+        assert_eq!(park.payload["for"], "switchyard");
+        let close_held = events.iter().rfind(|row| row.name == "close.held").unwrap();
+        assert_eq!(close_held.payload["commit"], "saved-t-1");
+        assert!(world.git.has_worktree(ticket));
+        assert_ne!(
+            world.store.ticket(ticket).unwrap().state,
+            TicketState::Closed
+        );
+
+        // D-262-1: a ruling is refused, names both ways on, and the park
+        // stays as it is.
+        let before = world.store.events(ticket).unwrap().len();
+        let reason = ruling_refused(&world, ticket);
+        assert!(reason.contains("refs/yard/closed/t-1"), "{reason}");
+        assert!(reason.contains("yard park move"), "{reason}");
+        assert_eq!(world.store.events(ticket).unwrap().len(), before);
+        assert!(world.store.decisions(ticket).unwrap().is_empty());
+        assert!(world.store.parked(ticket).unwrap());
+
+        // Unparked before anyone pushed: GitHub refuses the save, and the
+        // ticket parks again with the refusal.
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert!(report.seen.contains("refusing to allow"), "{}", report.seen);
+        assert_eq!(world.git.save_attempts(), 1);
+        assert!(world.git.has_worktree(ticket));
+
+        // The taker pushes the commit to the ref; the worktree changes
+        // after; the unpark saves again and the close goes on.
+        world.git.push_closed_by_hand(ticket, &[PATH]);
+        world.git.set_uncommitted(&["src/late.rs"]);
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        world.run(ticket);
+        // The save is of the worktree as it is now, not the taker's snapshot.
+        assert_eq!(world.git.saved_paths(ticket), vec!["src/late.rs"]);
+        let record = world.record(ticket);
+        let unparked = record.iter().rposition(|name| name == "unparked").unwrap();
+        assert!(
+            record[unparked..].contains(&"close.saved".to_string()),
+            "{record:?}"
+        );
+        assert_eq!(record.last().unwrap(), "after_merge.done");
+        assert_eq!(
+            world.store.ticket(ticket).unwrap().state,
+            TicketState::Closed
+        );
+        assert!(!world.git.has_worktree(ticket));
+    }
+
+    /// A save GitHub refuses for want of `workflows` that the compare did
+    /// not foresee parks `workflow_edit` with GitHub's message.
+    #[test]
+    fn a_save_github_refuses_for_workflows_parks_workflow_edit_with_its_message() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = parked_edit(&world, None);
+        world
+            .store
+            .request_close(
+                ticket,
+                "close.requested",
+                &serde_json::json!({"reason": "not wanted.", "by": "coordinator"}),
+            )
+            .unwrap();
+        world.git.refuse_next_save_for_workflows();
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert_eq!(report.step, Step::AfterMerge);
+        assert!(report.seen.contains("refusing to allow"), "{}", report.seen);
+        assert!(report.seen.contains(PATH), "{}", report.seen);
+        assert_eq!(world.git.save_attempts(), 1);
+    }
+
+    /// `yard park bundle`'s store half: the park's commit and the ref to
+    /// push it to, for its taker only; refused on any other park.
+    #[test]
+    fn a_bundle_is_the_parks_commit_for_its_taker_only() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let other = world.ticket(TicketKind::Task, &[]);
+        let ticket = parked_edit(&world, None);
+        let taker = world.store.events(ticket).unwrap().last().unwrap().payload["for"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (commit, to) = world.store.bundle_commit(ticket, &taker).unwrap();
+        assert_eq!(commit, sha("c1"));
+        assert_eq!(to, "refs/heads/yard/t-2");
+        let refused = world.store.bundle_commit(ticket, "flywheel").unwrap_err();
+        assert!(refused.to_string().contains("only its taker"), "{refused}");
+        let refused = world.store.bundle_commit(other, &taker).unwrap_err();
+        assert!(
+            refused.to_string().contains("not parked workflow_edit"),
+            "{refused}"
+        );
+
+        // The close's park holds the commit its save would have pushed.
+        world.git.set_closed_workflows(&[PATH]);
+        world
+            .store
+            .request_close(
+                ticket,
+                "close.requested",
+                &serde_json::json!({"reason": "split.", "by": "coordinator"}),
+            )
+            .unwrap();
+        world.run(ticket);
+        let (commit, to) = world.store.bundle_commit(ticket, &taker).unwrap();
+        assert_eq!(commit, sha("saved-t-2"));
+        assert_eq!(to, "refs/yard/closed/t-2");
+
+        // Released, it holds nothing to bundle.
+        world.store.unpark(ticket, &taker, || Ok(())).unwrap();
+        assert!(world.store.bundle_commit(ticket, &taker).is_err());
     }
 
     #[test]

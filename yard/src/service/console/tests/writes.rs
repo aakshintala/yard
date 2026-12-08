@@ -18,7 +18,7 @@ fn post_json(addr: SocketAddr, phone: &Authenticator, path: &str, body: &str) ->
     (status(&answer).to_string(), value)
 }
 
-fn root(world: &World, sender: &str, to: &str, kind: PostKind, body: &str) -> i64 {
+pub(super) fn root(world: &World, sender: &str, to: &str, kind: PostKind, body: &str) -> i64 {
     world
         .store
         .new_post(&NewPost {
@@ -1598,6 +1598,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         let gate = crate::service::gate::Gated {
             jobs: &runner,
             slots: &slots,
+            review_slots: None,
             starts: &shared.starts,
             apply_caps: &|| Ok(()),
             need: &|_| crate::service::gate::Need::default(),
