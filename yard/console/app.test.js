@@ -2250,7 +2250,7 @@ test("the ticket's review lists each finding with its cause and rounds", async (
 /* ---------- the quote line (console-cards.md, A quoted post in Direct; P-781) ---------- */
 const quoted = html => (html.match(/<div class="quote">[^<]*<\/div>/g) || []);
 
-test("a role's thread reply shows no quote line, the owner's Reply does, wherever the target sits", async () => {
+test("a role's thread reply shows no quote line; the owner's Reply does, unless it quotes the root or the post above", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const t = { id: 60, posts: [
     post({ id: 60, kind: "note", sender: "owner", text: "Root note" }),
@@ -2262,12 +2262,57 @@ test("a role's thread reply shows no quote line, the owner's Reply does, whereve
     post({ id: 66, sender: "owner", text: "Mine", reply_to: 60 }),                    // owner, the root
     post({ id: 67, sender: "owner", text: "Mine too", reply_to: 66 }),                // owner, directly above
     post({ id: 68, sender: "owner", text: "Mine again", reply_to: 62 }),              // owner, earlier
+    post({ id: 69, kind: "event", sender: "yardd", text: "design copied in flywheel" }),
+    post({ id: 70, sender: "owner", text: "Past the event", reply_to: 68 }),          // owner, directly above past an event
+    post({ id: 71, sender: "owner", text: "By quote", reply_to: 60, quote: { id: 64, sender: "design", line: "Third" } }), // quote.id rules
+    post({ id: 72, sender: "owner", text: "By quote, above", reply_to: 62, quote: { id: 71, sender: "owner", line: "By quote" } }),
   ] };
   const html = id => page.run(`(() => { const t = ${JSON.stringify(t)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
   for (const id of [61, 62, 64, 65]) assert.deepEqual(quoted(html(id)), [], `post ${id} shows no quote`);
-  assert.deepEqual(quoted(html(66)), ['<div class="quote">You: Root note</div>']);
-  assert.deepEqual(quoted(html(67)), ['<div class="quote">You: Mine</div>']);
+  assert.deepEqual(quoted(html(66)), [], "the owner's reply to the root shows no quote");
+  assert.deepEqual(quoted(html(67)), [], "the owner's reply to the post directly above shows no quote");
   assert.deepEqual(quoted(html(68)), ['<div class="quote">Design: Second</div>']);
+  assert.deepEqual(quoted(html(70)), [], "an event line between does not make the post above an earlier one");
+  assert.deepEqual(quoted(html(71)), ['<div class="quote">Design: Third</div>'], "quote.id, not reply_to, names the quoted post");
+  assert.deepEqual(quoted(html(72)), [], "quote.id names the post above");
+  // A Direct conversation has no root: its first message quoted from further down keeps the quote; the post above does not.
+  const d = { id: 80, work: null, members: ["owner", "design"], posts: [
+    post({ id: 80, kind: "note", text: "Opening", headline: "Opening" }),
+    post({ id: 81, sender: "owner", text: "Ok" }),
+    post({ id: 82, sender: "owner", text: "Back to the start", reply_to: 80 }),
+    post({ id: 83, sender: "owner", text: "And again", reply_to: 82 }),
+  ] };
+  const dm = id => page.run(`(() => { const t = ${JSON.stringify(d)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
+  assert.deepEqual(quoted(dm(82)), ['<div class="quote">Design: Opening</div>'], "in Direct the first message is quoted like any other");
+  assert.deepEqual(quoted(dm(83)), []);
+  assert.match(dm(80), /class="reply" data-sel="80"/, "in Direct the first message keeps Reply");
+});
+
+test("the fixtures draw a quote row only for a reply to an earlier post that is not the root", async () => {
+  const quoteOf = (hash, id) => at(hash).then(page => {
+    const m = new RegExp(`<article[^>]*id="post-${id}"[^]*?</article>`).exec(page.el("#thread").innerHTML);
+    assert.ok(m, `post ${id} is drawn`);
+    return quoted(m[0]);
+  });
+  assert.equal(fixture("threads/75.json").posts.find(p => p.id === 77).reply_to, 75, "the fixture's reply names the root");
+  assert.deepEqual(await quoteOf("#needs/topic/75", 77), [], "a reply to the root");
+  assert.equal(fixture("threads/10.json").posts.find(p => p.id === 13).reply_to, 12, "the fixture's reply names the post above");
+  assert.deepEqual(await quoteOf("#needs/topic/10", 13), [], "a reply to the post directly above");
+  assert.deepEqual(await quoteOf("#w/fiber-cutover/topic/30", 38), ['<div class="quote">Flywheel: The box can take the queue, but it has 2 workers to the Mac&#39;s 6, so merges would be about a third slower.</div>'], "a reply to an earlier post");
+});
+
+test("a thread's root has no Reply, in the button or the menu; every other post keeps it", async () => {
+  const page = await at("#needs/topic/10");
+  const html = page.el("#thread").innerHTML;
+  assert.doesNotMatch(html, /data-sel="10"/, "the root has no Reply button");
+  assert.match(html, /id="post-10"[^>]*aria-label="You, [^"]*\. Menu key for Copy text"/);
+  for (const id of [12, 13, 14, 15, 16]) assert.match(html, new RegExp(`class="reply" data-sel="${id}"`), `post ${id} keeps Reply`);
+  assert.ok(page.run(`postSheet(10)`));
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /data-replyto/, "the root's menu has no Reply");
+  assert.match(page.el("#sheet-body").innerHTML, /data-copy="10"/, "the root's menu keeps Copy text");
+  page.run(`$("#sheet").close()`);
+  assert.ok(page.run(`postSheet(12)`));
+  assert.match(page.el("#sheet-body").innerHTML, /data-replyto="12"/, "another post's menu keeps Reply");
 });
 
 /* ---------- Console 28: the thread and its rows on the phone ---------- */
