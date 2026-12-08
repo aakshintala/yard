@@ -1444,6 +1444,43 @@ mod tests {
         assert!(!prompt.contains("DELIVERED-MID-RUN"), "{prompt}");
     }
 
+    /// With a post delivered in its subject and nothing new in it, the
+    /// resume prompt of a park or a post subject leaves the subject part out
+    /// and does not put the delivered post back through it.
+    #[test]
+    fn a_delivered_post_is_not_restored_by_the_subject_part_of_a_park_resume() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let topic = h.store.parks().unwrap()[0].topic;
+        h.clock.advance(Duration::from_secs(60));
+        h.store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(topic),
+                body: "DELIVERED-MID-RUN".to_string(),
+            })
+            .unwrap();
+        let key = h.row(first).job_key();
+        crate::sends::deliver_job(&h.store, &key, &|_, _, _| Ok(harness::Sent::Sent)).unwrap();
+        // Another post, elsewhere, so not every new post was delivered.
+        h.post_on(ROLE, "surveyor", t1);
+        h.jobs.hold(false);
+        h.tick();
+        h.clock.advance(Duration::from_secs(60));
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(!prompt.contains("DELIVERED-MID-RUN"), "{prompt}");
+    }
+
     #[test]
     fn a_resume_prompt_carries_the_matched_lessons_and_a_changed_fixed_part() {
         let h = harness("");

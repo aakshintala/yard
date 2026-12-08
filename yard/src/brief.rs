@@ -444,13 +444,19 @@ fn new_on_topic(
             Some(root) => root,
             None => return Ok(None),
         },
+        // A post's subject is the topic it is in.
+        (SubjectKind::Post, Some(id)) => {
+            let post = store.post(id)?;
+            post.topic.unwrap_or(post.id)
+        }
         _ => return Ok(None),
     };
     let topic = store.topic(id)?;
     let posts: Vec<&Post> = std::iter::once(&topic.root).chain(&topic.replies).collect();
-    // A park's subject part stands unless the session was delivered a post
-    // of its topic: then what is new replaces it.
-    if subject.kind == SubjectKind::Park && !posts.iter().any(|post| delivered.contains(&post.id)) {
+    let has_delivered = posts.iter().any(|post| delivered.contains(&post.id));
+    // A park's or a post's subject part stands unless the session was
+    // delivered a post of its topic: then what is new replaces it.
+    if subject.kind != SubjectKind::Topic && !has_delivered {
         return Ok(None);
     }
     let own: std::collections::BTreeSet<i64> = posts
@@ -485,7 +491,9 @@ fn new_on_topic(
         .collect();
     let lines = entries.len();
     if entries.is_empty() && whole_entries.is_empty() {
-        return Ok(None);
+        // Nothing new, but a post was delivered: the subject part would
+        // give it again, so it is left out, not put back.
+        return Ok(has_delivered.then(String::new));
     }
     let head = heading("What is new");
     let footer = match lines {
