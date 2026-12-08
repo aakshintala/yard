@@ -275,7 +275,7 @@ window.onerror = m => done("the harness threw: " + m);
 window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
 const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
   if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
-const items = () => [...D().querySelectorAll('#thread #posts [id^="post-"], #thread #dm-posts .trow')];
+const items = () => [...D().querySelectorAll('#thread #posts [id^="post-"], #thread #chat-posts .trow')];
 const put = (ta, text) => { ta.value = text; ta.setSelectionRange(text.length, text.length); ta.dispatchEvent(new (W().InputEvent)("input", { inputType: "insertText", bubbles: true })); };
 wait("the box and the posts", () => D().querySelector("#thread #reply-text") && items().length > 10, () => {
   const ta = D().querySelector("#thread #reply-text"), cs = W().getComputedStyle(ta);
