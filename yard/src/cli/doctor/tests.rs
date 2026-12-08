@@ -219,7 +219,7 @@ fn the_example_config_in_a_directory_yardd_cannot_write_fails_naming_each_path()
     fs::write(etc.join("yard.toml"), testing::text("yard.db")).unwrap();
     fs::set_permissions(&etc, fs::Permissions::from_mode(0o555)).unwrap();
     if fs::write(etc.join("probe"), "").is_ok() {
-        // Root writes anywhere: nothing to see here.
+        eprintln!("skipped: root writes a mode 555 directory");
         let _ = fs::set_permissions(&etc, fs::Permissions::from_mode(0o755));
         let _ = fs::remove_dir_all(&dir);
         return;
@@ -340,7 +340,7 @@ fn a_harness_program_this_user_cannot_execute_fails() {
     let claude = dir.join("bin/claude");
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o670)).unwrap();
     if unsafe { libc::geteuid() } == 0 {
-        // Root executes anything with an execute bit: nothing to see here.
+        eprintln!("skipped: root executes anything with an execute bit");
         let _ = fs::remove_dir_all(&dir);
         return;
     }
@@ -380,7 +380,7 @@ fn an_existing_database_yardd_cannot_write_fails_the_start_checks() {
     fs::write(&database, "").unwrap();
     fs::set_permissions(&database, fs::Permissions::from_mode(0o444)).unwrap();
     if OpenOptions::new().write(true).open(&database).is_ok() {
-        // Root writes anyway: nothing to see here.
+        eprintln!("skipped: root writes a mode 444 file");
         let _ = fs::remove_dir_all(&dir);
         return;
     }
