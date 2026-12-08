@@ -469,16 +469,21 @@ fn closes(post: &Post, root: &Post, replies: &[Post]) -> bool {
 }
 
 /// The event text of the owner's reopen; a role's reads
-/// "<Role name> reopened this thread: <why>" (D-274-1, 3). [`CLOSES`] and
-/// the idle sweep spell both in SQL.
-const OWNER_REOPENED: &str = "The owner unarchived this thread";
+/// "<Role name> reopened this thread: <why>" (D-274-1, 3; console-api.md,
+/// Amendment 2026-12-06 (10)). [`CLOSES`] and the idle sweep spell both in
+/// SQL.
+const OWNER_REOPENED: &str = "The owner reopened this thread";
+
+/// The owner's reopen as written before Done replaced Archive: stored
+/// events still say it, and still mark a reopen.
+const OWNER_UNARCHIVED: &str = "The owner unarchived this thread";
 
 /// What marks an event as a reopen, beside its `reply_to`: only
-/// `reopen_topic` writes either text. A member added, a placement and a
+/// `reopen_topic` writes these texts. A member added, a placement and a
 /// continuation are events too, and a member added names the post that
 /// brought it in, which may be an answer that closes the topic.
 fn reopen_text(body: &str) -> bool {
-    body == OWNER_REOPENED || body.contains(" reopened this thread: ")
+    body == OWNER_REOPENED || body == OWNER_UNARCHIVED || body.contains(" reopened this thread: ")
 }
 
 /// Whether `event` is the reopen of the close `close`: a reopen `event`
@@ -507,7 +512,8 @@ pub(super) const CLOSES: &str = "((c.kind = 'closed' OR (c.kind = 'answer' AND N
      (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL)))
      AND NOT EXISTS (SELECT 1 FROM posts o WHERE o.topic = c.topic AND o.kind = 'event'
                      AND o.reply_to = c.id AND o.id > c.id
-                     AND (o.body = 'The owner unarchived this thread'
+                     AND (o.body IN ('The owner reopened this thread',
+                                     'The owner unarchived this thread')
                           OR o.body LIKE '% reopened this thread: %')))";
 
 /// Whether being the addressee of `post` makes its addressee owe. The owner
@@ -2018,10 +2024,15 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 impl Store {
     /// Close, from `yardd`, each open topic the owner started and each
     /// alert root from `yardd` to the owner that has had no post but events
-    /// for `days` days and holds no unanswered question. A reopen counts as
+    /// for `days` days and holds no unanswered question; none when `days`
+    /// is 0. A reopen counts as
     /// a post, so a thread reopened today waits `days` again (D-274-1, 1).
     /// Returns the `closed` posts.
     pub fn idle_close(&self, days: u32) -> Result<Vec<Post>, StoreError> {
+        // 0 is off, the default (console-api.md, Amendment 2026-12-06 (10)).
+        if days == 0 {
+            return Ok(Vec::new());
+        }
         let mut closed = Vec::new();
         for id in self.idle_candidates(days, None)? {
             closed.extend(self.close_if_idle(id, days)?);
@@ -2049,7 +2060,8 @@ impl Store {
                           AND (p.kind <> 'event' OR (EXISTS
                                (SELECT 1 FROM posts c WHERE c.id = p.reply_to AND c.topic = r.id
                                   AND c.kind IN ('closed', 'answer'))
-                               AND (p.body = 'The owner unarchived this thread'
+                               AND (p.body IN ('The owner reopened this thread',
+                                               'The owner unarchived this thread')
                                     OR p.body LIKE '% reopened this thread: %')))) <= ?1
                    AND (?2 IS NULL OR r.id = ?2)
                  ORDER BY r.id"
@@ -3919,6 +3931,28 @@ mod thread_tests {
     }
 
     #[test]
+    fn the_idle_sweep_closes_nothing_at_zero_days() {
+        let (store, clock) = store();
+        let idle = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        clock.advance(Duration::from_secs(400 * 24 * 3600));
+        assert!(store.idle_close(0).unwrap().is_empty());
+        assert!(store.topic(idle).unwrap().open);
+        assert_eq!(store.idle_close(14).unwrap().len(), 1, "on when set");
+    }
+
+    #[test]
+    fn a_reopen_written_as_unarchived_still_reopens() {
+        let (store, _) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        let close = store.close_topic(root, "owner", None).unwrap();
+        let topic = store.topic(root).unwrap();
+        store
+            .topic_event(&topic.root, Some(close.id), OWNER_UNARCHIVED.to_string())
+            .unwrap();
+        assert!(store.topic(root).unwrap().open);
+    }
+
+    #[test]
     fn a_reopen_opens_the_topic_keeps_its_posts_and_adds_nothing_owed() {
         let (store, _) = store();
         let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
@@ -3928,7 +3962,7 @@ mod thread_tests {
         store.set_muted(root, "owner", true).unwrap();
         let close = store.close_topic(root, "owner", None).unwrap();
         let event = store.reopen_topic(root, "owner", None).unwrap();
-        assert_eq!(event.body, "The owner unarchived this thread");
+        assert_eq!(event.body, "The owner reopened this thread");
         assert_eq!(
             (event.kind, event.sender.as_str(), event.reply_to),
             (PostKind::Event, "yardd", Some(close.id))

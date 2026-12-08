@@ -927,7 +927,7 @@ pub struct Console {
     pub session_days: u32,
     /// Days with no post after which `yardd` closes a topic the owner
     /// started, or its own alert to the owner, that holds no unanswered
-    /// question.
+    /// question. 0, the default, is off.
     #[serde(default = "idle_close_days")]
     pub idle_close_days: u32,
     /// Whether a keep-list answer, `pause`, `resume` and each action button
@@ -1083,8 +1083,10 @@ fn triage() -> String {
     DEFAULT_TRIAGE.to_string()
 }
 
+/// Off: Done closes a thread, so nothing is closed for being idle
+/// (console-api.md, Amendment 2026-12-06 (10)).
 fn idle_close_days() -> u32 {
-    14
+    0
 }
 
 fn session_days() -> u32 {

@@ -1025,17 +1025,17 @@ test("Enter sends and Shift+Enter makes a new line; Enter while composing or on 
   }
 });
 
-test("Archive is on each open row, named Archive, and closes after a confirm; the thread's bar has it only in ⋯", async () => {
-  const posts = [];
-  const page = await liveAt("#needs/topic/10", posts);
-  const glyph = /<button type="button" class="ico" data-archive="10" aria-label="Archive" title="Archive">/;
-  assert.match(page.el("#list").innerHTML, glyph);
-  assert.doesNotMatch(page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0], /data-archive=/, "the bar holds no Archive of its own (Amendment 2026-12-07 (19))");
-  await page.click({ dataset: { archive: "10" } });
-  assert.match(page.el("#sheet-body").innerHTML, /Archive this thread\? It becomes read-only\./);
-  assert.deepEqual(posts, [], "nothing before the confirm");
-  await page.click({ dataset: { sheet: "ok" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics/10/close", {}, false]]);
+test("Done is on each open row, named Done, and closes in one press with Undo; the thread's bar has it only in ⋯", async () => {
+  for (const open of [liveAt, phoneAt]) {
+    const posts = [];
+    const page = await open("#needs/topic/10", posts);
+    const glyph = /<button type="button" class="ico" data-done="10" aria-label="Done" title="Done">/;
+    assert.match(page.el("#list").innerHTML, glyph);
+    assert.doesNotMatch(page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0], /data-done=/, "the bar holds no Done of its own (Amendment 2026-12-07 (19))");
+    await page.click({ dataset: { done: "10" } });
+    assert.deepEqual(posts.slice(0, 1), [["api/topics/10/close", {}, false]], "one press, no confirm");
+    assert.match(page.el("#toast").innerHTML, /Done[\s\S]*Undo/);
+  }
 });
 
 test("Mute and Unmute are one control on each row and in the thread's ⋯ menu", async () => {
@@ -1063,13 +1063,21 @@ test("New thread is an empty thread with the box only, opens with its channel pi
   assert.equal(page.ctx.location.hash, "w/eval/topic/99");
 });
 
-test("an archived thread and the one continuing it link to each other; Continue starts a thread that continues it", async () => {
+test("a done thread offers Reopen and a box that reopens it; it and the one continuing it link to each other; Continue starts a thread that continues it", async () => {
   const posts = [];
   const page = await liveAt("#w/identities/topic/80", posts);
   let html = page.el("#thread").innerHTML;
-  assert.match(html, /This thread is archived\./);
+  assert.match(html.match(/<header class="one">[\s\S]*?<\/header>/)[0], /<span class="etag done">Done<\/span>/);
   assert.match(html, /Continued in <a href="#w\/identities\/topic\/85">Sign-in page, second pass<\/a>/);
-  assert.doesNotMatch(html, /data-archive=|<textarea/);
+  assert.match(html, /<textarea[^>]*aria-label="Write in this thread, which reopens it"/);
+  await page.click({ dataset: { more: "80" } });
+  assert.deepEqual([...page.el("#sheet-body").innerHTML.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").trim()), ["Reopen", "Continue in a new thread", "Your picture", "Cancel"]);
+  await page.click({ dataset: { reopen: "80" } });
+  assert.deepEqual(posts.shift(), ["api/topics/80/reopen", {}, false]);
+  page.go("w/identities/topic/80"); await settle();
+  typeIn(page, boxNow(page, 80), "One more thing");
+  await page.click({ dataset: { send: "80" }, disabled: false });
+  assert.equal(posts.shift()[0], "api/topics/80/reply", "the owner's reply to a done thread is sent; the server reopens it");
   page.go("w/identities/topic/85"); await settle();
   assert.match(page.el("#thread").innerHTML, /Continues <a href="#w\/identities\/topic\/80">Sign-in page wording<\/a>/);
   page.go("w/identities/topic/80"); await settle();
@@ -1440,13 +1448,14 @@ test("All threads says finished channels are included and that a thread you're n
   assert.match(page.el("#list").innerHTML, /finished channels included\. A thread you're not in is read-only until you write in it\./);
 });
 
-test("All threads lists archived topics and threads the owner is not in, and the latter offer a write that adds the owner", async () => {
+test("All threads lists done topics and threads the owner is not in, and the latter offer a write that adds the owner", async () => {
   const page = await at("#all");
   const list = page.el("#list").innerHTML;
   const row = id => list.match(new RegExp(`<div class="trow[^"]*" data-row="${id}">[\\s\\S]*?</button>`));
-  assert.ok(row(80), "the archived topic is listed");
-  assert.match(row(80)[0], /archived/);
-  assert.doesNotMatch(list, /data-archive="80"/, "an archived topic offers no Archive");
+  assert.ok(row(80), "the done topic is listed");
+  assert.match(row(80)[0], /class="trow[^"]*is-done/);
+  assert.match(row(80)[0], /Done/);
+  assert.doesNotMatch(list, /data-done="80"/, "a done topic offers no Done");
   assert.ok(row(50), "a topic the owner is not in is listed");
   assert.match(row(50)[0], /not you/);
   const open = await at("#all/topic/50");
@@ -3310,7 +3319,7 @@ test("the owner's post shows a grey tick, a filled blue one when picked up by al
 test("the owner's closing post carries a grey tick; a role's closing post carries none", async () => {
   const page = await at("#w/identities/topic/80");
   const closed = page.el("#thread").innerHTML.match(/<p class="event" id="post-82">[^]*?<\/p>/)[0];
-  assert.match(closed, /You archived this thread at [^.]*\.<span class="tick" role="img" aria-label="Sent"/);
+  assert.match(closed, /You marked this thread done at [^.]*\.<span class="tick" role="img" aria-label="Sent"/);
   assert.doesNotMatch(page.run(`postHtml({ id: 9, at: 1, sender: "flywheel", kind: "closed", text: "", tags: [], cc: [], picked_up: [], picked_up_by_all: false }, threadCtx({ id: 1, posts: [] }))`), /tick/);
 });
 
@@ -4216,8 +4225,8 @@ test("an entry shows the root text, cut with Show more, and the reply line with 
   await page.click({ dataset: { whole: "85" } });
   assert.match(entryOf(chatNow(page), 85), />Show more</);
   assert.doesNotMatch(e10, /showmore/, "a root that was not cut has no Show more");
-  assert.match(e10, /<span class="rowacts"><button[^>]*data-mute="10"[^>]*>[\s\S]*?<\/button><button[^>]*data-archive="10"[^>]*aria-label="Archive"/, "an open entry has Mute and Archive on hover and focus");
-  assert.doesNotMatch(entryOf(html, 80), /data-archive|rowacts/, "a done entry has no row actions");
+  assert.match(e10, /<span class="rowacts"><button[^>]*data-mute="10"[^>]*>[\s\S]*?<\/button><button[^>]*data-done="10"[^>]*aria-label="Done"/, "an open entry has Mute and Done on hover and focus");
+  assert.doesNotMatch(entryOf(html, 80), /data-done|rowacts/, "a done entry has no row actions");
 });
 
 test("the needs you tag and the bold reply line follow the reads; a done entry has neither", async () => {
@@ -4649,4 +4658,34 @@ test("a reference to an answer whose post is folded away scrolls to its question
   page.document.querySelector = s => s === "#post-35" ? null : s === asked ? { scrollIntoView: o => { went = o; } } : real(s);
   await page.click({ dataset: { post: "35" }, getAttribute: () => "#post-35" });
   assert.deepEqual(JSON.parse(JSON.stringify(went)), { block: "center" });
+});
+
+/* ---------- Console 38: Done in place of Archive ---------- */
+test("a done thread's open question draws no answer buttons", async () => {
+  const open = await liveAt("#needs/topic/10", []);
+  assert.match(open.el("#thread").innerHTML, /data-pick=/, "the open thread asks");
+  const base = live([]);
+  const fetch = async (url, opt) => {
+    const r = await base(url, opt);
+    if (!/api\/topics\/10$/.test(String(url))) return r;
+    const t = JSON.parse(await r.text()); t.state = "closed";
+    return { ok: true, status: 200, text: async () => JSON.stringify(t) };
+  };
+  const page = boot({ fixtures: false, fetch, hash: "#needs/topic/10", wide: true });
+  await settle();
+  const html = page.el("#thread").innerHTML;
+  assert.doesNotMatch(html, /data-pick=/);
+  assert.match(html.match(/<header class="one">[\s\S]*?<\/header>/)[0], /<span class="etag done">Done<\/span>/);
+});
+
+test("no Archive or Unarchive wording is left in the page, and no Archived list", async () => {
+  const src = ["app.js", "index.html"].map(f => fs.readFileSync(path.join(__dirname, f), "utf8")).join("\n");
+  assert.doesNotMatch(src.replace(/archbar/g, ""), /archiv/i);
+  const text = html => html.replace(/<[^>]+>/g, " ");
+  for (const [boot, hash] of [[liveAt, "#needs"], [liveAt, "#all"], [liveAt, "#w/identities"], [liveAt, "#w/identities/topic/80"],
+    [phoneAt, "#needs"], [phoneAt, "#all"], [phoneAt, "#w/identities/topic/80"]]) {
+    const page = await boot(hash, []);
+    for (const sel of ["#list", "#thread", ".ctop"]) assert.doesNotMatch(text(page.el(sel).innerHTML || ""), /archiv/i, `${hash} ${sel}`);
+    if (/topic\/80$/.test(hash)) { await page.click({ dataset: { more: "80" } }); assert.doesNotMatch(text(page.el("#sheet-body").innerHTML), /archiv/i); }
+  }
 });

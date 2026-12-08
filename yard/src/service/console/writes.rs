@@ -34,7 +34,7 @@ pub enum Target {
     Title(String),
     Reply(String),
     Close(String),
-    /// `POST /api/topics/{id}/reopen`: Unarchive.
+    /// `POST /api/topics/{id}/reopen`: Reopen, and Done's Undo.
     Reopen(String),
     Answer(String),
     Note(String),
@@ -649,6 +649,12 @@ pub fn run(
                 files,
             } = parse(body)?;
             let id = post_id(id)?;
+            // The owner's reply to a done thread reopens it first, in this
+            // write's transaction: the event, then the reply
+            // (console-api.md, Amendment 2026-12-06 (10)).
+            if !store.topic(id)?.open {
+                store.reopen_topic(id, OWNER, None)?;
+            }
             let reply_to = match reply_to {
                 None => id,
                 Some(quoted) => {
@@ -692,7 +698,7 @@ pub fn run(
         Target::Reopen(id) => {
             let Nothing {} = parse(body)?;
             let event = store.reopen_topic(post_id(id)?, OWNER, None)?;
-            Ok((json!({ "ok": true, "text": "Unarchived" }), Some(event.id)))
+            Ok((json!({ "ok": true, "text": "Reopened" }), Some(event.id)))
         }
         Target::Answer(id) => {
             let Choice {
