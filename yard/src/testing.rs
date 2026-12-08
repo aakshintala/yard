@@ -276,7 +276,12 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
         build_yard_with(cargo.as_os_str(), &yard);
-        assert!(std::process::Command::new(&yard).status().unwrap().success());
+        assert!(
+            std::process::Command::new(&yard)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 
     #[test]
