@@ -33,20 +33,26 @@
       "sender": "switchyard",
       "kind": "alert",
       "text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
+      "detail": null,
+      "card": false,
       "headline": "The socket test failed on the box: the path it makes is longer than Linux allows.",
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 51,
       "at": 1796204400000,
       "sender": "flywheel",
       "kind": "reply",
-      "text": "Seen again on the box, in a merge this time.",
+      "text": "Seen again on the box, in a merge this time.\nWhat I looked at, so nobody has to look again:\n- run 1: the socket path under the run folder was 91 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 2: the socket path under the run folder was 92 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 3: the socket path under the run folder was 93 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 4: the socket path under the run folder was 94 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 5: the socket path under the run folder was 95 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 6: the socket path under the run folder was 96 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 7: the socket path under the run folder was 97 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 8: the socket path under the run folder was 98 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 9: the socket path under the run folder was 99 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 10: the socket path under the run folder was 100 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 11: the socket path under the run folder was 101 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 12: the socket path under the run folder was 102 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 13: the socket path under the run folder was 103 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 14: the socket path under the run folder was 104 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 15: the socket path under the run folder was 105 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 16: the socket path under the run folder was 106 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 17: the socket path under the run folder was 107 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 18: the socket path under the run folder was 108 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 19: the socket path under the run folder was 109 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 20: the socket path under the run folder was 110 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 21: the socket path under the run folder was 111 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 22: the socket path under the run folder was 112 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 23: the socket path under the run folder was 113 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 24: the socket path under the run folder was 114 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 25: the socket path under the run folder was 115 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 26: the socket path under the run folder was 116 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 27: the socket path under the run folder was 117 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 28: the socket path under the run folder was 118 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 29: the socket path under the run folder was 119 bytes; Linux allows 107, and the merge's own folder adds 19.\n- run 30: the socket path under the run folder was 120 bytes; Linux allows 107, and the merge's own folder adds 19.\nThe Mac passes because its run folder is shorter. Switchyard, the config is yours.",
+      "detail": null,
+      "card": false,
       "headline": "Seen again on the box, in a merge this time. That's twice in 7 days.",
       "tags": [
         "switchyard"
@@ -55,7 +61,9 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 52,
@@ -63,17 +71,29 @@
       "sender": "switchyard",
       "kind": "reply",
       "text": "The path was too long for Linux. Fixed in the config.",
+      "detail": null,
+      "card": false,
       "headline": "The path was too long for Linux. Fixed in the config.",
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
   "continues": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
+  "root_more": false,
+  "repliers": [
+    "switchyard",
+    "flywheel"
+  ],
+  "unread": false,
+  "activity": []
 }

@@ -197,6 +197,15 @@ impl Store {
         ticket: TicketId,
         ids: &[FindingId],
     ) -> Result<Vec<Finding>, StoreError> {
+        Ok(self
+            .findings(ticket)?
+            .into_iter()
+            .filter(|finding| ids.contains(&finding.id))
+            .collect())
+    }
+
+    /// Every finding of the ticket, open or closed, oldest first.
+    pub fn findings(&self, ticket: TicketId) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT findings.id, review_id, body, state, cause
              FROM findings JOIN reviews ON reviews.id = findings.review_id
@@ -213,10 +222,7 @@ impl Store {
                 })
             })?
             .collect::<Result<_, _>>()?;
-        Ok(findings
-            .into_iter()
-            .filter(|finding| ids.contains(&finding.id))
-            .collect())
+        Ok(findings)
     }
 
     /// Record a verify of `commit` in one transaction under the claim.

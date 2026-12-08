@@ -136,6 +136,7 @@ impl World {
             jobs,
             git: &self.git,
             config: Config {
+                quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
@@ -148,6 +149,7 @@ impl World {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 0,
             },
         };
         conductor.run(ticket).unwrap().outcome
@@ -302,6 +304,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     });
     std::fs::write(bin.join("questions.json"), record.to_string()).unwrap();
     let model = Model {
+        harness: None,
         model: "example/builder".to_string(),
         effort: None,
         family: "example".to_string(),
@@ -315,6 +318,12 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     }
     let jobs = LiveJobRunner::new(LiveConfig {
         lease: None,
+        credential_config: None,
+        url: None,
+        token: None,
+        api_url: None,
+        own_uid_sends: false,
+        send_dir: None,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         delegate,
         path: None,
@@ -329,7 +338,10 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         check_tmp: root.join("tmp"),
         check_env: Vec::new(),
         check_timeout: Duration::from_secs(60),
+        base_timeout: Duration::from_secs(60),
+        failed_test_pattern: None,
         job_timeout: Some(Duration::from_secs(60)),
+        harness: Default::default(),
     });
     let ticket = world.ticket();
 

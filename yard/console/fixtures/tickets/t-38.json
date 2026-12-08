@@ -117,5 +117,9 @@
     }
   ],
   "title": "Ready list skips tickets whose claim lease expired",
-  "tone": "bad"
+  "tone": "bad",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": []
 }

@@ -32,17 +32,26 @@
       "sender": "coordinator",
       "kind": "alert",
       "text": "Fixed by pinning the time zone.",
+      "detail": null,
+      "card": false,
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
   "continues": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "Fixed by pinning the time zone.",
+  "root_more": false,
+  "repliers": [],
+  "unread": false,
+  "activity": []
 }

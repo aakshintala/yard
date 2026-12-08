@@ -1,6 +1,7 @@
 //! Jobs: one fresh piece of work per step. The real runner shells out to the
 //! `delegate` binary; yard never embeds it.
 
+pub mod builtin;
 pub mod fake;
 pub mod live;
 pub mod reading;
@@ -38,6 +39,10 @@ pub enum JobKind {
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
     Activation,
+    /// The console's summary of a topic (`console-api.md`, "Summarise"): one
+    /// short model session the owner waits for. It is outside the job cap
+    /// (D-340-1): it takes no job slot and no build slot.
+    Summarise,
 }
 
 /// What an activation's job needs beyond its brief.
@@ -119,10 +124,56 @@ pub struct JobSpec {
     /// section (move.md section 9); empty when the repo's config names
     /// none. The conductor fills it as the job starts.
     pub docs: String,
+    /// The harnesses the ticket's `not-harness:<name>` marks keep its jobs
+    /// off (move.md section 9): the pick skips each list entry whose
+    /// `harness` is one of them. Empty for an unmarked ticket.
+    pub not_harness: Vec<String>,
     /// The lane token the job runs with, as `YARD_TOKEN` and nowhere else.
     /// Minted by yardd as the job starts, under the ticket's live claim;
     /// `None` until then.
     pub token: Option<LaneToken>,
+    /// What the quota readings say as the job starts
+    /// (`docs/design/models.md`, section 3). Empty when no reading is
+    /// stored.
+    pub quota: QuotaView,
+    /// The commit the job is for, when the step names one: the head a
+    /// review or verify judges. The review worker fetches it into a
+    /// checkout of its own (identities.md ticket 6). `None` otherwise.
+    pub head: Option<crate::types::CommitSha>,
+}
+
+/// The quota readings as a pick reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuotaView {
+    /// The providers that may not run, each with why: `<provider>
+    /// depleted until <time>`.
+    pub out: std::collections::BTreeMap<String, String>,
+    /// The providers known to have room (`healthy` or `warning`): their
+    /// entries are tried before those of providers with no reading.
+    pub known: std::collections::BTreeSet<String>,
+    /// The entries (`<model>[:<effort>]`) this logical job has already
+    /// started on in the pass, each of which failed on a limit: a quota
+    /// retry never takes one again, so the retries are bounded by the
+    /// list's length whatever the readings say (section 3).
+    pub tried: std::collections::BTreeSet<String>,
+    /// The entry the failed job before this one ran on, when that job never
+    /// reached a model and this is its one retry: the retry starts on the
+    /// same entry, whatever the readings say now (section 3).
+    pub same: Option<String>,
+}
+
+impl QuotaView {
+    /// Why a quota retry passes over `entry`.
+    pub fn tried_why(entry: &str) -> String {
+        format!("{entry} hit its limit on this job")
+    }
+
+    /// Whether `why`, the reason an entry was passed over, is one quota
+    /// gives: its provider is out, or this job already hit its limit on it.
+    pub fn gives(&self, why: &str) -> bool {
+        self.out.values().any(|out| out == why)
+            || self.tried.iter().any(|entry| Self::tried_why(entry) == why)
+    }
 }
 
 /// A lane token, on its way to a job's environment. Its `Debug` never
@@ -185,6 +236,17 @@ pub struct Pick {
     /// effort left out, so a later reader knows which list the job used.
     /// Empty from a runner that keeps no list.
     pub list: Vec<(String, String)>,
+    /// The name of every entry of the whole list, past the one chosen too,
+    /// that the ticket's `not-harness` marks pass over. A job an earlier
+    /// pass left with its inputs written is kept only when its entry is not
+    /// one of them.
+    pub marked: Vec<String>,
+    /// No entry was chosen, and every entry the host does not refuse the
+    /// harness of is passed over by the ticket's `not-harness` marks (or the
+    /// host refuses them all): the host can run no harness entry of the
+    /// step (`host:<name>:harness`, parks.md section 1). Whether the host
+    /// itself refused any is no part of it.
+    pub harness_gap: bool,
 }
 
 /// The runner's own name for a job it started.
@@ -210,6 +272,11 @@ pub struct JobResult {
     #[serde(default)]
     pub usage: Usage,
     pub output: JobOutput,
+    /// Where the harness's own error output is, when the job has any: read
+    /// only to tell a provider's limit message (`docs/design/models.md`,
+    /// section 2), never shown as the job's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errors: Option<String>,
 }
 
 /// What a question pass's `DESCRIPTION:` line says of a ticket's two
@@ -256,7 +323,7 @@ impl Description {
 
 /// What a job's record says it used. A field the record lacks is `None`:
 /// unknown, never 0.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -265,10 +332,48 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
     /// Whether `cost_usd` is the runner's estimate rather than a billed figure.
     pub cost_estimated: Option<bool>,
+    /// The harness's session id, the harness that ran the job, its version
+    /// and the model id its stream gave. Set for a `builtin` harness only.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub harness_version: Option<String>,
+    #[serde(default)]
+    pub model_reported: Option<String>,
+    /// How many times a passing failure was retried; the counts above are
+    /// summed over the attempts.
+    #[serde(default)]
+    pub retries: Option<u32>,
+    /// How many messages the job's supervisor refused because they came
+    /// from the job's own user (`docs/design/harness.md` section 2).
+    #[serde(default)]
+    pub sends_refused: Option<u32>,
+    /// Whether `cost_usd` is the harness session's total rather than this
+    /// run's own: a resumed job on Claude Code reports the session's cost
+    /// so far (`docs/design/roles.md`, section 10; P-467). `None` when the
+    /// record names no harness.
+    #[serde(default)]
+    pub cost_per_session: Option<bool>,
+    /// The job's wall time as its record gives it.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
 }
 
 // A cost is read from JSON, which has no NaN.
 impl Eq for Usage {}
+
+/// A Verifier's evidence that a finding it keeps open still stands: `line`,
+/// quoted from `file` at the commit it verified, still shows the defect, and
+/// `why` says why the fix's named test does not cover it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quote {
+    pub file: String,
+    pub line: String,
+    #[serde(default)]
+    pub why: String,
+}
 
 /// The part of a job's result the conductor parses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -303,6 +408,11 @@ pub enum JobOutput {
         /// worker's reading is the worker's. Absent when none is open.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reading: Option<String>,
+        /// For each open finding the verify quoted, the line that still
+        /// shows it. An open finding with none, or whose quote the verified
+        /// commit does not hold, is unverified (D-203-1).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        quotes: Vec<(FindingId, Quote)>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
@@ -480,11 +590,14 @@ pub enum CheckEnd {
     Failed,
     /// It ran past `check_timeout_secs` and was killed.
     TimedOut,
-    /// Its supervisor ended with no `exit` written, as when the service
-    /// stops: nothing says the check failed.
+    /// It did not run to an end, and nothing says the change is at fault:
+    /// its supervisor ended with no `exit` written, as when the service
+    /// stops; it exited 75, the build slot's wait running out
+    /// (`CARGO_SLOT_MAX_WAIT`); or a signal other than yard's timeout killed
+    /// it, as the host running out of memory does.
     Lost,
     /// Anything else: the command never ran (`exit 126`, `exit 127`), was
-    /// stopped or killed by a signal, or its temp dir could not be removed.
+    /// stopped by yard, or its temp dir could not be removed.
     NotRun(String),
 }
 
@@ -494,8 +607,9 @@ impl CheckEnd {
         match exit {
             "0" => CheckEnd::Passed,
             "timeout" => CheckEnd::TimedOut,
-            "lost" => CheckEnd::Lost,
+            "lost" | "signal" => CheckEnd::Lost,
             _ => match exit.strip_prefix("exit ").map(str::parse::<i32>) {
+                Some(Ok(75)) => CheckEnd::Lost,
                 Some(Ok(126 | 127)) | Some(Err(_)) | None => CheckEnd::NotRun(exit.to_string()),
                 Some(Ok(_)) => CheckEnd::Failed,
             },
@@ -548,11 +662,58 @@ pub trait JobRunner {
         Ok(None)
     }
 
+    /// Give the running session of `job` the message `text`
+    /// (`docs/design/harness.md` section 2) and return the answer once its
+    /// supervisor gives one: `Sent` when the model was given it mid-run,
+    /// `Held` when it is given in one more turn before the job's end, and
+    /// `Ended` when the job takes no more messages. A runner that reaches no
+    /// running session answers `Ended`, and the message goes to the next
+    /// brief.
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        let _ = (job, text);
+        Ok(harness::Sent::Ended)
+    }
+
+    /// The tools version the started job `job` runs with, and the harnesses
+    /// on its host whose skills it does not pin, when its runner pins tools
+    /// (`docs/design/worker.md`, section 9); `None` for an unpinned job.
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        let _ = job;
+        None
+    }
+
+    /// What a check of this runner's repo runs on its host, as configured:
+    /// the command line, then each `check_env` entry, yard's own before the
+    /// host's `worker.toml` ones, placeholders left unfilled. A check's
+    /// receipt is keyed by its hash (pipeline.md section 5). `None` when the
+    /// runner cannot tell: such a check neither uses a receipt nor writes
+    /// one.
+    fn check_command(&self) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Whether this runner's model jobs can run `yard job end`, as a job on
+    /// a host with the CLI and a lane token can. The conductor requires a
+    /// build to record its result through the tool only when they can.
+    fn ends_through_tool(&self) -> bool {
+        false
+    }
+
     /// Whether the ended job `job` can be resumed: its session kept, so a
     /// new prompt reaches the same model with what it already did.
     fn can_resume(&self, job: &JobHandle) -> bool {
         let _ = job;
         false
+    }
+
+    /// The actor the record of a `kind` job's result carries: the identity
+    /// of the worker the job ran in when that worker writes the record, as
+    /// the review worker does for review and verify jobs once trust is on
+    /// (identities.md ticket 6). `None`: the conductor's own record, with
+    /// no actor, as before trust.
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        let _ = kind;
+        None
     }
 
     /// Resume the ended job `from` under `key` with `prompt`, as a new job of
@@ -571,6 +732,37 @@ pub trait JobRunner {
             port: "job_runner",
             message: format!("job {} cannot be resumed", from.0),
         })
+    }
+
+    /// [`JobRunner::start`] for a caller that counted the job's slot on a
+    /// route: `review` is `Some(true)` for the review worker, `Some(false)`
+    /// for the ticket's host. A runner that routes a job by what it reads as
+    /// it launches (review trust) reads it once and refuses the launch when
+    /// it reads the other route (`remote::REROUTED`), so a slot is never
+    /// counted on a host the job does not run on. A runner that does not
+    /// route ignores it.
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        let _ = review;
+        self.start(key, spec)
+    }
+
+    /// [`JobRunner::resume`] for a caller that counted the job's slot on a
+    /// route, as for [`JobRunner::start_routed`].
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        let _ = review;
+        self.resume(key, from, spec, prompt)
     }
 }
 

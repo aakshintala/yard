@@ -1,0 +1,118 @@
+//! The real `yardd` binary at start (t-201): a job the runner never started
+//! is ended as not started, so the next pass runs it again and the ticket
+//! does not park for it.
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use yard::ports::clock::SystemClock;
+use yard::ports::job_runner::{JobKind, JobState};
+use yard::store::{NewTicket, Store, TicketKind};
+use yard::types::Tier;
+
+/// The daemon, killed when the test ends.
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn yardd_started_ends_a_job_its_runner_never_started_as_not_started() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    // A single-host config: the example is the box's, with a worker.
+    let text = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+        .replace(
+            "briefs = \"briefs\"",
+            &format!("briefs = {:?}", briefs.display().to_string()),
+        );
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let config = yard::config::Config::parse(&text, &dir).unwrap();
+    assert!(!config.remote(&config.service.host));
+
+    // A build recorded on the daemon's host, for a runner that never got it.
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let run = store.start_run(ticket, &config.service.host).unwrap();
+    store.new_job(run, ticket, JobKind::Build).unwrap();
+
+    let child = Command::new(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _daemon = Daemon(child);
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let ended = loop {
+        let jobs = store.jobs(ticket).unwrap();
+        if let Some(job) = jobs.into_iter().find(|job| job.state.is_some()) {
+            break job;
+        }
+        assert!(Instant::now() < deadline, "yardd never ended the job");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(ended.state, Some(JobState::Failed));
+    assert!(ended.never_started(), "{:?}", ended.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn yardd_refuses_to_start_on_a_time_zone_the_system_lacks() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-zone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    let text = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+        .replace(
+            "briefs = \"briefs\"",
+            &format!("briefs = {:?}", briefs.display().to_string()),
+        );
+    let text =
+        format!("{text}\n[console]\nlisten = \"127.0.0.1:0\"\ntime_zone = \"Nowhere/Land\"\n");
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    yard::config::Config::parse(&text, &dir).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("time_zone") && stderr.contains("Nowhere/Land"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

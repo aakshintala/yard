@@ -1,0 +1,409 @@
+//! The harness layer: starts a model's command-line agent (its harness),
+//! reads its stream and holds the run until it ends. It depends on nothing
+//! in the `yard` crate. See yard/docs/design/harness.md section 1.
+//!
+//! The operations of section 1 map to:
+//! - Start and Resume: [`run`] with [`Spec::resume`] unset or set.
+//! - Events: the callback [`run`] calls as each [`Event`] arrives.
+//! - Send: [`Handle::send`].
+//! - Stop: [`Handle::stop`].
+//! - Result: the [`Finished`] that [`run`] returns.
+
+pub mod claude;
+pub mod fiber;
+mod inbox;
+pub mod pricing;
+mod process;
+pub mod status;
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+pub(crate) use inbox::Inbox;
+
+/// A run's token counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl Usage {
+    pub fn add(&mut self, other: &Usage) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+    }
+
+    /// Each count less `other`'s, none below zero.
+    pub fn minus(&self, other: &Usage) -> Usage {
+        Usage {
+            input: self.input.saturating_sub(other.input),
+            output: self.output.saturating_sub(other.output),
+            cache_read: self.cache_read.saturating_sub(other.cache_read),
+            cache_write: self.cache_write.saturating_sub(other.cache_write),
+        }
+    }
+
+    /// The larger of each count.
+    pub fn most(&self, other: &Usage) -> Usage {
+        Usage {
+            input: self.input.max(other.input),
+            output: self.output.max(other.output),
+            cache_read: self.cache_read.max(other.cache_read),
+            cache_write: self.cache_write.max(other.cache_write),
+        }
+    }
+}
+
+/// What the stream shows, as it arrives.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// The harness's session id, the first time the stream shows it.
+    Session(String),
+    /// What a turn of the model added to the run's usage: its counts when
+    /// first seen, then the growth of each repeat of its message. The events
+    /// sum to the run's usage.
+    Usage(Usage),
+    /// The harness compacted the session's context.
+    Compacted { before: u64, after: u64 },
+}
+
+/// How a run's process ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Ended {
+    /// It exited by itself.
+    #[default]
+    Exited,
+    /// [`Handle::stop`] stopped it.
+    Stopped,
+    /// No output for the idle window.
+    Idle,
+    /// No output for the tool idle window while a tool ran.
+    ToolIdle,
+    /// The job's deadline passed.
+    TimedOut,
+}
+
+/// The answer to [`Handle::send`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    /// The harness confirmed the model was given the message.
+    Sent,
+    /// Not given mid-run; given when the turn ends.
+    Held,
+    /// The run is over.
+    Ended,
+}
+
+/// One attempt's result.
+#[derive(Debug, Clone, Default)]
+pub struct Outcome {
+    /// The final text. Empty when the harness reported an error.
+    pub text: String,
+    /// The harness's own error or limit message. Never part of `text`.
+    pub error: Option<String>,
+    /// The error is a usage limit.
+    pub limit: bool,
+    /// The harness's `is_error`; None when it gave no result.
+    pub is_error: Option<bool>,
+    /// The provider's HTTP status on an error the harness reported.
+    pub api_error_status: Option<u16>,
+    /// This run's own usage.
+    pub usage: Usage,
+    /// This run's own cost as the harness reported it.
+    pub cost_usd: Option<f64>,
+    /// The harness reported the cost as its own estimate, not a charge.
+    pub cost_estimated: bool,
+    pub session_id: Option<String>,
+    /// The harness's version, from its stream.
+    pub version: Option<String>,
+    /// The model id the stream gives.
+    pub model: Option<String>,
+    pub clean_exit: bool,
+    /// The tail of the harness's stderr.
+    pub stderr: String,
+    pub ended: Ended,
+}
+
+/// The harnesses this crate can drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    Claude,
+    /// Sessions run in Fiber's hub, a daemon reached over a socket; they do
+    /// not get the job's environment.
+    Fiber,
+}
+
+impl Driver {
+    /// The driver for a configured harness name; None when there is none.
+    pub fn named(name: &str) -> Option<Driver> {
+        match name {
+            "claude" => Some(Driver::Claude),
+            "fiber" => Some(Driver::Fiber),
+            _ => None,
+        }
+    }
+
+    pub const NAMES: [&str; 2] = ["claude", "fiber"];
+}
+
+/// What to run.
+#[derive(Debug, Clone)]
+pub struct Spec {
+    pub driver: Driver,
+    /// The harness's program, a name on `PATH` or a path. Fiber's sessions
+    /// run in its hub, which is reached by socket, so its program is not
+    /// run.
+    pub program: String,
+    pub cwd: PathBuf,
+    pub model: String,
+    /// `low`, `medium`, `high`, `xhigh` or `max`; the model's default when
+    /// absent.
+    pub effort: Option<String>,
+    /// The brief. The status instruction is added to it.
+    pub prompt: String,
+    /// Added to the inherited environment. A Fiber session runs in the
+    /// hub and gets none of it; `FIBER_HOME` here names the hub.
+    pub env: Vec<(String, String)>,
+    /// The session to continue; None starts a new one.
+    pub resume: Option<String>,
+    pub idle: Duration,
+    pub tool_idle: Duration,
+    pub deadline: Option<Instant>,
+    /// Between the stop signal and the kill.
+    pub grace: Duration,
+}
+
+/// Steers a run from another thread: stop it, or give it a message.
+#[derive(Clone, Default)]
+pub struct Handle {
+    stop: Arc<AtomicBool>,
+    pub(crate) inbox: Arc<Inbox>,
+}
+
+impl std::fmt::Debug for Handle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handle")
+            .field("stopping", &self.stopping())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Handle {
+    /// Stop the run's process group: a signal, the grace period, a kill.
+    /// No later attempt starts.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Give the running session a message, and block until it is answered.
+    /// Claude Code takes it on its standard input while a turn runs: `sent`
+    /// once the stream shows the model was given it, `held` when the
+    /// attempt ends first. Fiber takes it as the hub's steer request while
+    /// its turn runs: `sent` once the hub applies it, else `held`. A held
+    /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
+    pub fn send(&self, message: &str) -> Sent {
+        self.inbox.send(message)
+    }
+
+    /// [`Handle::send`] in two steps: the message is accepted when this
+    /// returns, after every message accepted before it, and the answer is
+    /// waited for with [`Posted::answer`].
+    pub fn post(&self, message: &str) -> Posted {
+        Posted(self.inbox.submit(message))
+    }
+}
+
+/// A message accepted by [`Handle::post`], and not yet answered.
+pub struct Posted(std::sync::mpsc::Receiver<Sent>);
+
+impl Posted {
+    /// Block until the message is answered.
+    pub fn answer(self) -> Sent {
+        self.0.recv().unwrap_or(Sent::Ended)
+    }
+}
+
+/// The prompt of the turn that gives held messages: each as it was sent,
+/// then the status instruction, so the turn's text is the run's result.
+pub fn held_prompt(messages: &[String]) -> String {
+    let mut prompt = messages.join("\n\n");
+    prompt.push_str(
+        "\n\nThese messages arrived after your last turn began. Act on them, then end as \
+         before: your final message is your whole report again.",
+    );
+    status::with_instruction(&prompt)
+}
+
+/// A run's result over all its attempts.
+#[derive(Debug, Clone)]
+pub struct Finished {
+    /// The last attempt.
+    pub last: Outcome,
+    /// `DONE`, `BLOCKED` and the rest of [`status::STATUSES`].
+    pub status: &'static str,
+    /// Usage summed over the attempts.
+    pub usage: Usage,
+    pub cost_usd: Option<f64>,
+    /// The cost was worked out from the usage, not reported.
+    pub cost_estimated: bool,
+    /// Attempts after the first.
+    pub retries: u32,
+}
+
+/// At most this many retries of a passing failure.
+pub const MAX_RETRIES: u32 = 2;
+
+/// The prompt a retry resumes the session with.
+pub const RETRY_PROMPT: &str =
+    "Your last turn ended on a provider error. Continue the task from where you stopped.";
+
+/// Whether an attempt ended on a passing failure worth resuming: a
+/// provider's 5xx, or a 401 when none was retried yet.
+pub fn retryable(o: &Outcome, retried_401: bool) -> bool {
+    o.ended == Ended::Exited
+        && o.session_id.is_some()
+        && match o.api_error_status {
+            Some(s) if (500..600).contains(&s) => true,
+            Some(401) => !retried_401,
+            _ => false,
+        }
+}
+
+/// Start or resume a session and hold it to its end, resuming it after a
+/// passing failure at most [`MAX_RETRIES`] times. `on` gets each event as
+/// it arrives. The run stops early when `handle` is stopped.
+pub fn run(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) -> Finished {
+    run_with_clock(spec, handle, &SystemClock, on)
+}
+
+/// The time the watchdog reads: the idle windows and the deadline are
+/// judged against it. Tests give it a clock they move.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+
+/// The real time.
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// `run`, with the time the watchdog reads given.
+pub fn run_with_clock(
+    spec: &Spec,
+    handle: &Handle,
+    clock: &dyn Clock,
+    on: &mut dyn FnMut(&Event),
+) -> Finished {
+    let mut attempt = spec.clone();
+    attempt.prompt = status::with_instruction(&spec.prompt);
+    let mut usage = Usage::default();
+    let mut reported = Some(0.0);
+    let mut estimated = false;
+    let mut retries = 0;
+    let mut retried_401 = false;
+    let mut session = None;
+    let last = loop {
+        let out = process::attempt(&attempt, handle, clock, on);
+        handle.inbox.detach();
+        usage.add(&out.usage);
+        reported = reported.zip(out.cost_usd).map(|(a, b)| a + b);
+        estimated |= out.cost_estimated;
+        session = out.session_id.clone().or(session);
+        if retries < MAX_RETRIES && !handle.stopping() && retryable(&out, retried_401) {
+            retried_401 |= out.api_error_status == Some(401);
+            retries += 1;
+            attempt.resume = out.session_id.clone();
+            attempt.prompt = status::with_instruction(RETRY_PROMPT);
+            continue;
+        }
+        // Messages the session has not read are given in one more turn, and
+        // again while any wait; with none the inbox closes in this step.
+        if out.ended == Ended::Exited
+            && out.error.is_none()
+            && !handle.stopping()
+            && let Some(id) = session.clone()
+            && let Some(messages) = handle.inbox.take_waiting()
+        {
+            attempt.resume = Some(id);
+            attempt.prompt = held_prompt(&messages);
+            continue;
+        }
+        break out;
+    };
+    handle.inbox.close();
+    let (cost_usd, cost_estimated) = match reported {
+        Some(c) => (Some(c), estimated),
+        None => (pricing::cost(&spec.model, &usage), true),
+    };
+    let status = if last.ended == Ended::Exited {
+        status::derive(&last.text, last.is_error, last.clean_exit)
+    } else {
+        "ERROR"
+    };
+    Finished {
+        status,
+        usage,
+        cost_usd,
+        cost_estimated,
+        retries,
+        last,
+    }
+}
+
+/// The version a harness's program prints for `--version`, first line.
+pub fn version(program: &str) -> Result<String, String> {
+    let out = std::process::Command::new(program)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("--version exited {}", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_5xx_or_one_401_is_a_passing_failure() {
+        let at = |s| Outcome {
+            api_error_status: Some(s),
+            session_id: Some("s".into()),
+            ..Outcome::default()
+        };
+        assert!(retryable(&at(500), false));
+        assert!(retryable(&at(529), true));
+        assert!(retryable(&at(401), false));
+        assert!(!retryable(&at(401), true));
+        assert!(!retryable(&at(404), false));
+        let stopped = Outcome {
+            ended: Ended::Stopped,
+            ..at(500)
+        };
+        assert!(!retryable(&stopped, false));
+    }
+}

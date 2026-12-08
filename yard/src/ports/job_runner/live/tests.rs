@@ -1,7 +1,8 @@
 //! The live runner against a fake `delegate`: a shell script each test
 //! writes and puts on the `PATH` the runner is given, so the bare name
 //! `delegate` is looked up as it is in use. `run` prints `job-<n>` and keeps
-//! its arguments, and its `YARD_TOKEN` (or `unset`) in `run-<n>.token`. `watch` prints the test's `record.json`, or exits 1 while a
+//! its arguments, and its `YARD_TOKEN` (or `unset`) in `run-<n>.token`,
+//! its `YARD_URL` in `run-<n>.url` and its `YARD_CONFIG` in `run-<n>.config`. `watch` prints the test's `record.json`, or exits 1 while a
 //! `<id>.running` file exists. Per job, a `<id>.exit1` file makes `watch` exit
 //! 1 every time, `<id>.flaky` makes it exit 1 once, and `<id>.exit2` makes it
 //! fail with exit 2. `status` prints `<id>: RUNNING` while it runs, otherwise
@@ -39,6 +40,8 @@ run|resume)
     echo "$@" > "$dir/run-$n.args"
     echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
     printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
+    printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
+    printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
     hold() {
         echo $$ > "$dir/run-started.tmp" && mv "$dir/run-started.tmp" "$dir/run-started"
         while [ ! -f "$dir/release" ] && [ -d "$dir" ]; do sleep 0.01; done
@@ -82,6 +85,7 @@ impl Setup {
         let root =
             std::env::temp_dir().join(format!("yard-live-{}-{n}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
+        crate::testing::remove_at_exit(&root);
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::create_dir_all(root.join("worktree")).unwrap();
         let delegate = root.join("bin/delegate");
@@ -89,17 +93,13 @@ impl Setup {
         fs::set_permissions(&delegate, fs::Permissions::from_mode(0o755)).unwrap();
         // Every check here runs under `root`, so this config is nearer than the
         // machine's own and keeps checks from starting a real sccache server.
-        fs::create_dir_all(root.join(".cargo")).unwrap();
-        fs::write(
-            root.join(".cargo/config.toml"),
-            "[build]\nrustc-wrapper = \"\"\n",
-        )
-        .unwrap();
+        no_rustc_wrapper(&root);
         Setup { root }
     }
 
     fn config(&self) -> LiveConfig {
         let model = |name: &str, effort: Option<&str>| Model {
+            harness: None,
             model: name.to_string(),
             effort: effort.map(str::to_string),
             family: name.to_string(),
@@ -143,8 +143,17 @@ impl Setup {
             worktrees: self.root.join("worktrees"),
             check_tmp: self.root.join("tmp"),
             check_timeout: Duration::from_secs(30),
+            base_timeout: Duration::from_secs(30),
+            failed_test_pattern: None,
             job_timeout: None,
             lease: None,
+            harness: Harnesses::default(),
+            credential_config: None,
+            url: None,
+            token: None,
+            api_url: None,
+            own_uid_sends: false,
+            send_dir: None,
         }
     }
 
@@ -281,6 +290,9 @@ impl Setup {
             cause: Cause::TestGap,
         };
         JobSpec {
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
             token: None,
             ticket: TicketId(3),
             ticket_kind: TicketKind::Task,
@@ -523,6 +535,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     let runner = setup.runner();
     let text = setup.record("DONE", "Closed the topic.");
     let spec = JobSpec {
+        head: None,
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -629,6 +642,7 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     assert_eq!(
         without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open,
             new: vec![],
@@ -956,6 +970,63 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
     assert!(tmp.is_dir());
 }
 
+/// No test that runs a live check reaches the machine's sccache. The tests
+/// that run one, here and outside this module, run again as a child of this
+/// test binary, with the machine's wrapper a stub `sccache` that logs its
+/// arguments: named by `RUSTC_WRAPPER`, by the `HOME`'s cargo config, and
+/// first on `PATH`. The stub is never asked to start the shared server. The
+/// tests here that start a server on purpose use stubs of their own, which log
+/// under their own roots, not to this test's log.
+#[test]
+fn no_live_check_test_starts_the_machines_sccache_server() {
+    let setup = Setup::new("no-test-sccache");
+    let home = setup.root.join("home");
+    let stub = setup.root.join("stub/sccache");
+    setup.stub(&stub);
+    fs::create_dir_all(home.join(".cargo")).unwrap();
+    fs::write(
+        home.join(".cargo/config.toml"),
+        format!(
+            "[build]\nrustc-wrapper = {:?}\n",
+            stub.display().to_string()
+        ),
+    )
+    .unwrap();
+    let real = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(stub.parent().unwrap().to_path_buf()).chain(std::env::split_paths(&real)),
+    )
+    .unwrap();
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "cli::tests::run_wires_the_live_adapters_from_the_config",
+            "worker::tests::",
+            "ports::job_runner::live::tests::",
+            "--skip",
+            "no_live_check_test_starts_the_machines_sccache_server",
+        ])
+        .env("PATH", path)
+        .env("HOME", &home)
+        .env("RUSTC_WRAPPER", &stub)
+        .env_remove("CARGO_HOME")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("test cli::tests::run_wires_the_live_adapters_from_the_config ... ok"),
+        "{stdout}"
+    );
+    let log = fs::read_to_string(setup.root.join("sccache.log")).unwrap_or_default();
+    assert!(!log.contains("--start-server"), "{log}");
+}
+
 /// The nearest cargo config decides: a worktree naming another wrapper starts
 /// no sccache server.
 #[test]
@@ -1064,6 +1135,8 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             "/result/usage/cacheWriteTokens",
             "/result/costUsd",
             "/result/costEstimated",
+            "/result/backend",
+            "/result/durationMs",
             "/progress/tokensSoFar"
         ]
     );
@@ -1120,7 +1193,22 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             cache_write_tokens: Some(0),
             cost_usd: Some(0.0148),
             cost_estimated: Some(true),
+            cost_per_session: Some(false),
+            duration_ms: Some(84_213),
+            ..Usage::default()
         }
+    );
+
+    // Claude Code reports a resumed session's cost so far (P-467).
+    let claude = documented.replace(r#""backend":"cursor""#, r#""backend":"claude""#);
+    fs::write(setup.bin("record.json"), claude).unwrap();
+    let job = runner
+        .start("t-3-build-1-3", &setup.spec(JobKind::Build))
+        .unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    assert_eq!(
+        runner.result(&job).unwrap().usage.cost_per_session,
+        Some(true)
     );
 }
 
@@ -1178,6 +1266,7 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     let runner = LiveJobRunner::new(setup.config());
     let docs = "## Repo docs\n\nRead these files of the repo before you start:\n\n- `AGENTS.md`\n";
     let spec = JobSpec {
+        head: None,
         token: None,
         docs: docs.to_string(),
         ..setup.spec(JobKind::Build)
@@ -1193,6 +1282,47 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
         !prompt.contains("{{") && !prompt.contains("Repo docs"),
         "{prompt}"
     );
+}
+
+/// Both review briefs compare against the repo's own base branch.
+#[test]
+fn a_review_for_a_repo_on_develop_names_origin_develop() {
+    let setup = Setup::new("base-branch");
+    let mut config = LiveConfig {
+        base_branch: "develop".to_string(),
+        ..setup.config()
+    };
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Behaviour, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+    for kind in [JobKind::Review, JobKind::Behaviour] {
+        let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
+        assert!(
+            prompt.contains("against `origin/develop`"),
+            "{kind}: {prompt}"
+        );
+        assert!(!prompt.contains("{{"), "{kind}: {prompt}");
+    }
+}
+
+/// A check's failed tests are read with the repo's `failed_test_pattern`.
+#[test]
+fn a_check_reads_its_failed_tests_with_the_repos_pattern() {
+    let setup = Setup::new("failed-pattern");
+    let runner = LiveJobRunner::new(LiveConfig {
+        failed_test_pattern: Some(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string()),
+        ..setup.config()
+    });
+    let dir = setup.root.join("state").join("t-3-check-1-1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("stdout"),
+        "        PASS [   0.003s] widgets store::a\n        FAIL [   0.004s] widgets store::b\n",
+    )
+    .unwrap();
+    assert_eq!(runner.check_failed("t-3-check-1-1").unwrap(), ["store::b"]);
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
@@ -1239,6 +1369,7 @@ fn question_prompt(kind: TicketKind) -> String {
         .models
         .insert((JobKind::Questions, Tier::Normal), reviewer);
     let spec = JobSpec {
+        head: None,
         token: None,
         ticket_kind: kind,
         ..setup.spec(JobKind::Questions)
@@ -1304,6 +1435,7 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
             JobKind::Verify,
             "```yard-verify\n{\"open\": [7]}\n```",
             JobOutput::Verify {
+                quotes: Vec::new(),
                 reading: None,
                 open: vec![FindingId(7)],
                 new: vec![],
@@ -1446,9 +1578,18 @@ fn the_check_does_not_inherit_the_runners_environment() {
     assert!(names.contains(&"TMPDIR"), "{names:?}");
     assert!(names.contains(&"PATH"), "{names:?}");
     let listed = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
+    // What every git process yard starts gets (identities.md, ticket 7).
+    let git = [
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_ALLOW_PROTOCOL",
+    ];
     let shell = ["PWD", "OLDPWD", "SHLVL", "_", "CARGO_PKG_NAME", "TMPDIR"];
     for name in names {
-        assert!(listed.contains(&name) || shell.contains(&name), "{name}");
+        assert!(
+            listed.contains(&name) || shell.contains(&name) || git.contains(&name),
+            "{name}"
+        );
     }
 }
 
@@ -1478,6 +1619,7 @@ fn a_check_reaches_the_credential_helper_with_its_config() {
         .to_string();
     let runner = LiveJobRunner::new(live);
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -1829,6 +1971,7 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     assert_eq!(
         without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open,
             new: vec![],
@@ -2007,6 +2150,7 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
     let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
     let approve = Some(JobOutput::Review { findings: vec![] });
     let closed = Some(JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: vec![],
         new: vec![],
@@ -2112,6 +2256,7 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
     assert_eq!(
         verify(block),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(7)],
             new: vec!["a.rs:3: leaks".to_string()],
@@ -2187,11 +2332,124 @@ fn the_family_rules_are_against_the_recorded_authors() {
 /// An entry of `family` named `model`.
 fn entry(model: &str, family: &str) -> Model {
     Model {
+        harness: None,
         model: model.to_string(),
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
     }
+}
+
+/// An entry of `family` named `model` whose `harness` is `harness`.
+fn harnessed_entry(model: &str, family: &str, harness: &str) -> Model {
+    Model {
+        harness: Some(harness.to_string()),
+        ..entry(model, family)
+    }
+}
+
+/// move.md section 9: a ticket marked `not-harness:<name>` skips each entry
+/// whose `harness` is that name, for every job kind, reviews and verifies
+/// included, and the job starts on the entry the pick took. With every
+/// entry skipped nothing is chosen, and that is no host's harness gap.
+#[test]
+fn a_not_harness_mark_skips_that_harnesses_entries_for_every_kind() {
+    let setup = Setup::new("not-harness");
+    let mut config = setup.config();
+    let list = vec![
+        harnessed_entry("example/a-1", "a", "fiber"),
+        harnessed_entry("example/b-1", "b", "codex"),
+    ];
+    for kind in [JobKind::Build, JobKind::Review, JobKind::Verify] {
+        config.models.insert((kind, Tier::Normal), list.clone());
+    }
+    let runner = LiveJobRunner::new(config);
+    for kind in [JobKind::Build, JobKind::Review, JobKind::Verify] {
+        let mut spec = setup.spec(kind);
+        spec.authors.clear();
+        assert_eq!(
+            runner.pick(&spec).unwrap().chosen.unwrap().model,
+            "example/a-1"
+        );
+        spec.not_harness = vec!["fiber".to_string()];
+        let pick = runner.pick(&spec).unwrap();
+        assert_eq!(pick.chosen.unwrap().model, "example/b-1", "{kind}");
+        assert_eq!(
+            pick.skipped,
+            [(
+                "example/a-1".to_string(),
+                "the ticket is marked not-harness:fiber".to_string()
+            )]
+        );
+        assert!(!pick.harness_gap);
+        assert_eq!(
+            runner.prepare(&spec).unwrap().model.as_deref(),
+            Some("example/b-1")
+        );
+        spec.not_harness = vec!["codex".to_string(), "fiber".to_string()];
+        let pick = runner.pick(&spec).unwrap();
+        assert_eq!(pick.chosen, None);
+        assert_eq!(pick.skipped.len(), 2);
+        // The marks leave nothing, and the host refused none: still a gap
+        // for a ticket marked for a host (D-164-1).
+        assert!(pick.harness_gap);
+    }
+}
+
+/// A fix whose build's family has an entry the ticket's marks pass over takes
+/// the next entry of another family instead of waiting for the first.
+#[test]
+fn a_fix_does_not_wait_for_a_build_family_entry_the_marks_pass_over() {
+    let setup = Setup::new("not-harness-fix");
+    let mut config = setup.config();
+    let list = vec![
+        harnessed_entry("example/a-1", "a", "fiber"),
+        harnessed_entry("example/b-1", "b", "codex"),
+    ];
+    config.models.insert((JobKind::Fix, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Fix);
+    spec.authors.clear();
+    spec.builder = Some("a".to_string());
+    assert_eq!(
+        runner.pick(&spec).unwrap().chosen.unwrap().model,
+        "example/a-1"
+    );
+    spec.not_harness = vec!["fiber".to_string()];
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "example/b-1");
+    assert!(!pick.harness_gap);
+}
+
+/// D-164-1: a host that refuses a harness, with the ticket's marks taking
+/// the rest, can run no harness entry of the step; an entry left for
+/// another reason (a family rule) is no harness gap.
+#[test]
+fn a_host_refusal_with_the_marks_taking_the_rest_is_a_harness_gap() {
+    let setup = Setup::new("harness-gap");
+    let mut config = setup.harnessed(Via::Delegate, &["claude"]);
+    // `example/` is served by `claude`, which this host refuses.
+    let list = vec![
+        entry("example/a-1", "a"),
+        harnessed_entry("other/b-1", "b", "fiber"),
+    ];
+    config.models.insert((JobKind::Review, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Review);
+    spec.authors.clear();
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "other/b-1");
+    assert!(!pick.harness_gap);
+    spec.not_harness = vec!["fiber".to_string()];
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen, None);
+    assert!(pick.harness_gap);
+    // The family rule, not the harness, takes the entry left.
+    spec.not_harness.clear();
+    spec.authors = vec!["b".to_string()];
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen, None);
+    assert!(!pick.harness_gap);
 }
 
 /// A review skips an entry of the build's family and takes the next; the
@@ -2265,6 +2523,98 @@ fn a_fix_takes_the_builds_family_when_it_is_second_on_the_list() {
     );
 }
 
+/// F-1208, F-1212: the build's family is a preference only while the list
+/// has an entry of it that may run. With every entry of it out (or already
+/// tried by this job), a fix takes another family's entry that may run.
+#[test]
+fn a_fix_takes_another_family_when_every_entry_of_the_builds_is_out() {
+    let setup = Setup::new("pick-fix-out");
+    let mut config = setup.config();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    config.models.insert((JobKind::Fix, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Fix);
+    spec.builder = Some("a".to_string());
+    let pick = |spec: &JobSpec| {
+        JobRunner::pick(&runner, spec)
+            .unwrap()
+            .chosen
+            .map(|chosen| chosen.model)
+    };
+    // The build's family has room: it is taken, though it is not alone.
+    assert_eq!(pick(&spec).as_deref(), Some("a-1"));
+    // Its provider is out: the other family runs.
+    spec.quota
+        .out
+        .insert("p-a".to_string(), "p-a depleted".to_string());
+    assert_eq!(pick(&spec).as_deref(), Some("b-1"));
+    // The same when its entry failed on a limit in this pass, whatever the
+    // reading says.
+    spec.quota.out.clear();
+    spec.quota.tried.insert("a-1".to_string());
+    assert_eq!(pick(&spec).as_deref(), Some("b-1"));
+    // Both out: no entry, and each says why.
+    spec.quota
+        .out
+        .insert("p-b".to_string(), "p-b depleted".to_string());
+    let none = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(none.chosen, None);
+    assert_eq!(
+        none.skipped,
+        [
+            (
+                "a-1".to_string(),
+                "a-1 hit its limit on this job".to_string()
+            ),
+            ("b-1".to_string(), "p-b depleted".to_string()),
+        ]
+    );
+}
+
+/// F-1209, F-1213: an entry this job already hit a limit on is not taken
+/// again, though its reading no longer says it is out.
+#[test]
+fn a_quota_retry_never_takes_an_entry_it_has_tried() {
+    let setup = Setup::new("pick-tried");
+    let mut config = setup.config();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    config.models.insert((JobKind::Build, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.quota.tried.insert("a-1".to_string());
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "b-1");
+    spec.quota.tried.insert("b-1".to_string());
+    assert_eq!(JobRunner::pick(&runner, &spec).unwrap().chosen, None);
+}
+
+/// F-1240, F-1243: the retry of a job that never reached a model stays on
+/// the entry that job ran on, though its provider has since been marked
+/// out and an entry before it has come back; an entry the ticket's marks
+/// pass over is not kept.
+#[test]
+fn a_retry_that_never_reached_a_model_stays_on_its_entry() {
+    let setup = Setup::new("pick-same");
+    let mut config = setup.config();
+    let mut marked = entry("a-1", "a");
+    marked.harness = Some("claude".to_string());
+    let list = vec![entry("a-0", "a"), marked, entry("b-1", "b")];
+    config.models.insert((JobKind::Build, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.quota.same = Some("b-1".to_string());
+    spec.quota
+        .out
+        .insert("p-b".to_string(), "p-b depleted".to_string());
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "b-1");
+    // Its own rules still apply: a mark set since moves it along.
+    spec.quota.same = Some("a-1".to_string());
+    spec.not_harness = vec!["claude".to_string()];
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "a-0");
+}
+
 /// A verify may close a finding as older than the change; it must be one it
 /// was sent, and not also left open.
 #[test]
@@ -2274,6 +2624,7 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
     assert_eq!(
         verify("```yard-verify\n{\"open\": [8], \"preexisting\": [7]}\n```"),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(8)],
             new: vec![],
@@ -2307,6 +2658,7 @@ fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere()
              \"environment\"}, \"elsewhere\": [\"src/a.rs:3: leaks\"]}\n```"
         ),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(7), FindingId(8)],
             new: vec![],
@@ -2326,6 +2678,44 @@ fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere()
         "{\"open\": [], \"causes\": {\"7\": \"disputed\"}}",
         "{\"open\": [], \"causes\": {\"7\": \"mixed\"}}",
         "{\"open\": [8], \"preexisting\": [7], \"causes\": {\"7\": \"test_gap\"}}",
+    ];
+    for block in refused {
+        assert_eq!(
+            verify(&format!("```yard-verify\n{block}\n```")),
+            None,
+            "{block}"
+        );
+    }
+}
+
+/// A verify quotes, per finding it keeps open, the line that still shows it
+/// and why the fix's test does not cover it (D-203-1). A quote for a finding
+/// it was not sent, or one with no line, fails the parse.
+#[test]
+fn a_verify_quotes_the_line_that_still_shows_a_finding_it_keeps_open() {
+    let sent = [FindingId(7)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    let JobOutput::Verify { quotes, .. } = verify(
+        "```yard-verify\n{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"src/a.rs\", \
+         \"line\": \"  let n = s.split(',');\", \"why\": \"split_test passes one field\"}}}\n```",
+    )
+    .unwrap() else {
+        panic!("not a verify");
+    };
+    assert_eq!(
+        quotes,
+        [(
+            FindingId(7),
+            Quote {
+                file: "src/a.rs".to_string(),
+                line: "  let n = s.split(',');".to_string(),
+                why: "split_test passes one field".to_string(),
+            }
+        )]
+    );
+    let refused = [
+        "{\"open\": [], \"quotes\": {\"9\": {\"file\": \"a\", \"line\": \"b\"}}}",
+        "{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"a\"}}}",
     ];
     for block in refused {
         assert_eq!(
@@ -2567,6 +2957,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
             jobs: &runner,
             git: &git,
             config: Config {
+                quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: Duration::from_secs(600),
@@ -2579,6 +2970,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 0,
             },
         };
         let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
@@ -2606,6 +2998,8 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let setup = Setup::new("check-base");
     let lane = setup.repo();
     let tip = setup.advance_main();
+    // The branch holds main's head: only then is the base run made.
+    run_git(&lane, &["merge", "--quiet", "--no-edit", "origin/main"]);
     let mut config = setup.config();
     config.check = setup.script(
         "check.sh",
@@ -2623,6 +3017,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2656,6 +3051,49 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     assert!(!worktrees.contains("checkout"), "{worktrees}");
 }
 
+/// A branch behind main's head is stale (D-241-1): the conductor merges main
+/// in and checks again before any base verdict, so the failed check makes no
+/// base run and no checkout, and `check_tests` never runs.
+#[test]
+fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
+    let setup = Setup::new("check-base-stale");
+    let lane = setup.repo();
+    setup.advance_main();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo \"ran in $(git rev-parse --abbrev-ref HEAD)\"\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_tests = Some(format!("{} -- --exact", config.check));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
+        }
+    );
+    assert!(!setup.root.join(format!("state/{key}-base")).exists());
+    let clone = setup.root.join("clones/example/widgets");
+    let worktrees = run_git(&clone, &["worktree", "list"]);
+    assert!(!worktrees.contains("checkout"), "{worktrees}");
+}
+
 #[test]
 fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
     let setup = Setup::new("check-build-error");
@@ -2665,6 +3103,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2686,7 +3125,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
 }
 
 #[test]
-fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
+fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
     let setup = Setup::new("check-base-timeout");
     let lane = setup.repo();
     let mut config = setup.config();
@@ -2696,11 +3135,12 @@ fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
          echo 'test widgets::a ... FAILED'\n\
          exit 101\n",
     );
-    config.check_timeout = Duration::from_secs(1);
+    config.base_timeout = Duration::from_secs(1);
     config.check_tests = Some(config.check.clone());
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2724,6 +3164,130 @@ fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
 }
 
 #[test]
+fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
+    let setup = Setup::new("check-base-longer");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then sleep 3; fi\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_timeout = Duration::from_secs(1);
+    config.base_timeout = Duration::from_secs(30);
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: vec!["widgets::a".to_string()],
+            exit: "exit 101".to_string(),
+        }
+    );
+}
+
+/// A check launched from an order runs under the order's timeouts, not the
+/// runner's own: the runner here is built the way a worker builds it, from
+/// the order's check settings.
+fn run_check_under_order_timeouts(
+    name: &str,
+    script: &str,
+    check_timeout_ms: u64,
+    base_timeout_ms: u64,
+) -> (Setup, String, JobOutput) {
+    let setup = Setup::new(name);
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script("check.sh", script);
+    config.check_tests = Some(config.check.clone());
+    let spec = JobSpec {
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let mut order = LiveJobRunner::new(config.clone()).prepare(&spec).unwrap();
+    let check = order.check.as_mut().unwrap();
+    check.check_timeout_ms = check_timeout_ms;
+    check.base_timeout_ms = Some(base_timeout_ms);
+    let runner = LiveJobRunner::new(config.with_check(order.check.as_ref().unwrap()));
+    let key = "t-3-check-1-1";
+    let job = runner.launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let output = runner.result(&job).unwrap().output;
+    (setup, key.to_string(), output)
+}
+
+#[test]
+fn a_check_launched_from_an_order_is_killed_at_the_orders_check_timeout() {
+    let (setup, key, output) =
+        run_check_under_order_timeouts("order-check-timeout", "sleep 30 & wait\n", 1_000, 30_000);
+    let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
+    assert_eq!(exit, "timeout");
+    assert!(matches!(output, JobOutput::Check { .. }));
+}
+
+#[test]
+fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
+    let (setup, key, output) = run_check_under_order_timeouts(
+        "order-base-timeout",
+        "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then sleep 30 & wait; fi\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+        30_000,
+        1_000,
+    );
+    let base = setup.root.join(format!("state/{key}-base"));
+    assert_eq!(fs::read_to_string(base.join("exit")).unwrap(), "timeout");
+    assert_eq!(
+        output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
+        }
+    );
+}
+
+#[test]
+fn an_order_carries_its_repos_timeouts_to_the_runner() {
+    let setup = Setup::new("order-timeouts");
+    let order = CheckOrder {
+        check: "true".to_string(),
+        check_tests: None,
+        base_branch: "develop".to_string(),
+        check_timeout_ms: 5_400_000,
+        check_env: Vec::new(),
+        base_timeout_ms: Some(600_000),
+        failed_test_pattern: None,
+    };
+    let runner = LiveJobRunner::new(setup.config().with_check(&order));
+    assert_eq!(runner.check_order(), order);
+    // An older order without a base timeout takes the check's.
+    let older = CheckOrder {
+        base_timeout_ms: None,
+        ..order
+    };
+    let runner = LiveJobRunner::new(setup.config().with_check(&older));
+    assert_eq!(runner.check_order().base_timeout_ms, Some(5_400_000));
+}
+
+#[test]
 fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree() {
     let setup = Setup::new("check-base-stop");
     let lane = setup.repo();
@@ -2738,6 +3302,7 @@ fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree(
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2770,6 +3335,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
     let setup = Setup::new("check-base-chained");
     let lane = setup.repo();
     let tip = setup.advance_main();
+    run_git(&lane, &["merge", "--quiet", "--no-edit", "origin/main"]);
     let mut config = setup.config();
     let script = setup.script(
         "check.sh",
@@ -2786,6 +3352,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2820,6 +3387,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2857,6 +3425,7 @@ fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
     let runner = LiveJobRunner::new(config.clone());
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2901,6 +3470,7 @@ fn a_check_that_times_out_after_naming_failing_tests_skips_the_base_and_says_it_
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2938,6 +3508,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3003,6 +3574,7 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3034,6 +3606,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane.clone(),
         ..setup.spec(JobKind::Check)
@@ -3050,7 +3623,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
 
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
-    let late = runner.check_command(&base, &dir, &checkout, &shell);
+    let late = runner.base_command(&base, &dir, &checkout, &shell).unwrap();
     runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);
@@ -3076,6 +3649,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
     assert!(runner.find(key).unwrap().is_none());
 
     let deep = JobSpec {
+        head: None,
         token: None,
         tier: Tier::Deep,
         repair: None,
@@ -3139,6 +3713,7 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     let lines: Vec<String> = (1..=250).map(|n| format!("line {n}")).collect();
     fs::write(&log, lines.join("\n")).unwrap();
     let spec = JobSpec {
+        head: None,
         token: None,
         repair: Some(CheckFailure {
             tests: vec!["widgets::holds_three".to_string()],
@@ -3164,6 +3739,7 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
 fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
     let setup = Setup::new("merge");
     let spec = JobSpec {
+        head: None,
         token: None,
         conflict: Some(MergeConflict {
             main: CommitSha("abc123".to_string()),
@@ -3194,6 +3770,7 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
     let section =
         "This branch (t-3): Widget\n\n- `src/lib.rs`: main moves\n\n```diff\n+{{brief}}\n```";
     let spec = JobSpec {
+        head: None,
         token: None,
         merge_review: Some(section.to_string()),
         ..setup.spec(JobKind::Review)
@@ -3255,6 +3832,7 @@ fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
     let runner = setup.runner();
     for (n, log) in [&secret, &link, &dotted].into_iter().enumerate() {
         let spec = JobSpec {
+            head: None,
             token: None,
             repair: Some(CheckFailure {
                 tests: vec!["widgets::holds_three".to_string()],
@@ -3395,6 +3973,52 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// A pinned job runs its version's `delegate`, but the supervisor holds it to
+/// its timeout with the host's own: a version that is gone, or whose
+/// `delegate` cannot watch or cancel, never decides when the job stops
+/// (`docs/design/worker.md`, section 9).
+#[test]
+fn a_pinned_jobs_timeout_cancels_it_with_the_hosts_delegate_not_its_versions() {
+    let setup = Setup::new("pinned-timeout");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    // A version whose `delegate` starts the job like the live one and can
+    // do nothing else.
+    let version = setup.root.join("tools/v1");
+    fs::create_dir_all(version.join("bin")).unwrap();
+    let pinned = version.join("bin/delegate");
+    fs::write(
+        &pinned,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in run|resume) exec {} \"$@\" ;; esac\n\
+             : > {}/used-$1\nexit 2\n",
+            p(&setup.bin("delegate")),
+            p(&version),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&pinned, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let mut order = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    order.tools = Some(OrderTools {
+        dir: version.clone(),
+        skills: Vec::new(),
+    });
+    let runner = setup.runner();
+    let key = "t-3-build-1-1";
+    runner.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert!(setup.bin("run-1.args").exists(), "the pinned delegate ran");
+
+    started_ago(&setup, key, 2 * MINUTE);
+    wait_for_file(&setup.bin("job-1.cancelled"));
+    assert!(!version.join("used-cancel").exists());
+    assert!(!version.join("used-watch").exists());
 }
 
 /// #181: a `delegate run` that hangs before it prints a job id is killed at
@@ -3583,18 +4207,34 @@ fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
     }
 }
 
-/// parks.md section 2: each of the five status briefs carries both
-/// `STATUS: BLOCKED` forms word for word.
+/// parks.md section 2: each status brief carries both `STATUS: BLOCKED`
+/// forms word for word. The build brief ends through `yard job end` instead.
 #[test]
-fn the_five_status_briefs_carry_both_blocked_forms() {
+fn the_status_briefs_carry_both_blocked_forms() {
     let environment = "end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.";
     let denied = "End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.";
-    for name in ["build", "fix", "merge", "check-repair", "diagnose"] {
+    for name in ["fix", "merge", "check-repair", "diagnose"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
         let brief = fs::read_to_string(path).unwrap();
         assert!(brief.contains(environment), "{name}");
         assert!(brief.contains(denied), "{name}");
     }
+}
+
+/// `docs/design/pipeline.md`, P2: the build brief ends through `yard job
+/// end` with its three outcomes and asks for no `STATUS:` line.
+#[test]
+fn the_build_brief_ends_through_the_tool() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/build.md");
+    let brief = fs::read_to_string(path).unwrap();
+    assert!(brief.contains("`yard job end <outcome> --form <file>`"));
+    for outcome in ["`done`", "`question`", "`blocked`"] {
+        assert!(brief.contains(outcome), "{outcome}");
+    }
+    for field in ["`changed`", "`check`", "`left_out`", "`weakened`"] {
+        assert!(brief.contains(field), "{field}");
+    }
+    assert!(!brief.contains("STATUS:"));
 }
 
 /// A failed job whose last line is a `STATUS: BLOCKED denied:` form gives a
@@ -3757,6 +4397,134 @@ fn a_model_job_gets_its_lane_token_in_its_environment_only() {
     );
 }
 
+/// What [`in_process_job_gets_yard_url_and_no_yard_config`] sets in the
+/// child it starts: the `YARD_CONFIG` a `yardd` would have in its own
+/// environment.
+const YARD_CONFIG_CHILD: &str = "YARD_TEST_RUNNER_YARD_CONFIG_CHILD";
+
+/// A model job and an activation started in process reach `yardd` at its
+/// network API (`YARD_URL`) and are never given a `YARD_CONFIG`, though the
+/// runner's own environment holds one: with it, the job's `yard` would reach
+/// the socket, where `yardd`'s own user is admin. The environment is
+/// process-wide and tests run in threads, so the runner runs in a process
+/// of its own: this test starts the test binary on
+/// [`in_process_jobs_under_a_yard_config`] with `YARD_CONFIG` set.
+#[test]
+fn in_process_job_gets_yard_url_and_no_yard_config() {
+    let exe = std::env::current_exe().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = format!("{module}::in_process_jobs_under_a_yard_config");
+    let out = Command::new(&exe)
+        .args(["--exact", child.as_str(), "--test-threads=1"])
+        .env(YARD_CONFIG_CHILD, "1")
+        .env("YARD_CONFIG", "/etc/yard/yard.toml")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("1 passed"), "the child ran nothing: {text}");
+}
+
+/// The child of the test above. Without [`YARD_CONFIG_CHILD`] it passes at
+/// once.
+#[test]
+fn in_process_jobs_under_a_yard_config() {
+    if std::env::var_os(YARD_CONFIG_CHILD).is_none() {
+        return;
+    }
+    assert_eq!(
+        std::env::var_os("YARD_CONFIG").as_deref(),
+        Some(std::ffi::OsStr::new("/etc/yard/yard.toml"))
+    );
+    let setup = Setup::new("in-process-url");
+    let url = "http://127.0.0.1:7878";
+    let runner = LiveJobRunner::new(LiveConfig {
+        api_url: Some(Ok(url.to_string())),
+        ..setup.config()
+    });
+    setup.record("DONE", "Built.");
+    let mut spec = setup.spec(JobKind::Build);
+    spec.token = Some(LaneToken("yard_lane_inprocess".to_string()));
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let job = runner.start("t-0-activation-1000-9", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+
+    for (n, token) in [(1, "yard_lane_inprocess"), (2, "role-token-for-9")] {
+        let read = |what: &str| fs::read_to_string(setup.bin(&format!("run-{n}.{what}"))).unwrap();
+        assert_eq!(read("token"), token);
+        assert_eq!(read("url"), url, "run {n}");
+        assert_eq!(read("config"), "unset", "run {n}");
+    }
+}
+
+/// With no address for `yardd`'s network API in the config, a job that
+/// carries a token does not start: its `yard` would otherwise reach the
+/// socket as admin. The refusal names the settings that are missing, and
+/// nothing of the job is left behind. A job with no token starts as before.
+#[test]
+fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
+    let setup = Setup::new("no-api-url");
+    let runner = LiveJobRunner::new(LiveConfig {
+        api_url: Some(Err(crate::config::NO_JOB_API_URL.to_string())),
+        ..setup.config()
+    });
+    setup.record("DONE", "Built.");
+    let mut spec = setup.spec(JobKind::Build);
+    spec.token = Some(LaneToken("yard_lane_nourl".to_string()));
+    let error = runner
+        .start("t-3-build-1-1", &spec)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("[client] url"), "{error}");
+    assert!(error.contains("[console] listen"), "{error}");
+    assert!(!setup.root.join("state/t-3-build-1-1").exists());
+    assert_eq!(setup.runs(), 0);
+
+    let activation = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let error = runner
+        .start("t-0-activation-1000-9", &activation)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("[console] listen"), "{error}");
+    assert_eq!(setup.runs(), 0);
+
+    let job = runner
+        .start("t-3-build-1-2", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(setup.runs(), 1);
+}
+
 /// A failed check's base run gets the check's lane token, and the order
 /// on disk never holds it. A check with no token has none in its base run either.
 #[test]
@@ -3778,6 +4546,7 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
         let runner = LiveJobRunner::new(config);
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
             ..setup.spec(JobKind::Check)
@@ -3820,6 +4589,7 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
         config.check_tests = Some(config.check.clone());
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
             ..setup.spec(JobKind::Check)
@@ -3861,4 +4631,567 @@ fn a_check_gets_its_lane_token_in_its_environment_only() {
     assert!(log.contains("token=yard_lane_check"), "{log}");
     let order = fs::read_to_string(setup.root.join("state/t-3-check-1-1").join(ORDER)).unwrap();
     assert!(!order.contains("yard_lane_check"), "{order}");
+}
+
+/// A stand-in `claude`: writes its argv, its first stdin line and the job env beside
+/// itself, runs `claude.pre` when there is one, prints `claude.stdout` and `claude.stderr`, holds while `claude.hold`
+/// exists, and exits with `claude.exit` (default 0).
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+n=$(( $(cat "$dir/claude.count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$dir/claude.count"
+printf '%s\n' "$@" > "$dir/claude-$n.argv"
+printf '%s %s' "$DELEGATE_JOB_ID" "$DELEGATE_JOB_CHAIN" > "$dir/claude-$n.env"
+head -n 1 > "$dir/claude-$n.stdin"
+[ -f "$dir/claude.pre" ] && . "$dir/claude.pre"
+[ -f "$dir/claude.stdout" ] && cat "$dir/claude.stdout"
+[ -f "$dir/claude.stderr" ] && cat "$dir/claude.stderr" >&2
+while [ -f "$dir/claude.hold" ]; do sleep 0.05; done
+exit $(cat "$dir/claude.exit" 2>/dev/null || echo 0)
+"#;
+
+/// A recorded Claude Code stream of the harness crate.
+fn recorded(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("harness/tests/streams")
+        .join(name);
+    fs::read_to_string(path).unwrap()
+}
+
+impl Setup {
+    /// The config with `example/` models served by a harness `claude`
+    /// taking `via`, its program the stand-in, and a host refusing
+    /// `refuse`.
+    fn harnessed(&self, via: Via, refuse: &[&str]) -> LiveConfig {
+        let program = self.bin("claude");
+        fs::write(&program, FAKE_CLAUDE).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = self.config();
+        config.harness = Harnesses {
+            table: [(
+                "claude".to_string(),
+                Harness {
+                    program: p(&program).to_string(),
+                    models: vec!["example/".to_string()],
+                    via,
+                    carries_env: true,
+                },
+            )]
+            .into(),
+            idle_secs: 30,
+            tool_idle_secs: 30,
+            refuse: refuse.iter().map(ToString::to_string).collect(),
+        };
+        config
+    }
+
+    fn job_dir(&self, key: &str) -> PathBuf {
+        self.root.join("state").join(key)
+    }
+}
+
+/// A host that refuses a harness starts no job on it, on either path, and
+/// its pick passes the harness's entries over.
+#[test]
+fn a_refused_harness_runs_no_job_on_either_path() {
+    for via in [Via::Delegate, Via::Builtin] {
+        let setup = Setup::new("refused");
+        let runner = LiveJobRunner::new(setup.harnessed(via, &["claude"]));
+        let spec = setup.spec(JobKind::Build);
+        let pick = runner.pick(&spec).unwrap();
+        assert_eq!(pick.chosen, None);
+        assert_eq!(
+            pick.skipped,
+            vec![(
+                "example/builder".to_string(),
+                "this host refuses harness claude".to_string()
+            )]
+        );
+        let error = runner.start("t-3-build-1-1", &spec).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("this host refuses harness claude"),
+            "{error}"
+        );
+        assert_eq!(setup.runs(), 0);
+        assert!(!setup.bin("claude.count").exists());
+
+        // An order prepared where nothing is refused is refused at launch.
+        let order = LiveJobRunner::new(setup.harnessed(via, &[]))
+            .prepare(&spec)
+            .unwrap();
+        assert_eq!(order.harness.as_ref().unwrap().builtin, via == Via::Builtin);
+        let error = runner.launch("t-3-build-1-2", &order).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("this host refuses harness claude"),
+            "{error}"
+        );
+        assert!(!setup.job_dir("t-3-build-1-2").exists());
+        assert!(!setup.bin("claude.count").exists());
+        assert_eq!(setup.runs(), 0);
+    }
+}
+
+/// Refusing another harness leaves this one's jobs alone, and a check
+/// never has a harness to refuse.
+#[test]
+fn a_host_refusing_another_harness_runs_this_one() {
+    let setup = Setup::new("other");
+    setup.record("DONE", "built");
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Delegate, &["codex"]));
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(setup.runs(), 1);
+}
+
+/// `yard supervise` holds a builtin harness itself: delegate is never run,
+/// and the job dir gets the session, the events and the record.
+#[test]
+fn a_builtin_job_is_held_by_the_supervisor() {
+    let setup = Setup::new("builtin");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(setup.runs(), 0, "delegate ran");
+
+    let env = fs::read_to_string(setup.bin("claude-1.env")).unwrap();
+    assert_eq!(env, format!("{key} {key}"));
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(argv.contains("--model\nexample/builder\n"), "{argv}");
+    assert!(!argv.contains("--effort"), "{argv}");
+    let stdin = fs::read_to_string(setup.bin("claude-1.stdin")).unwrap();
+    assert!(stdin.contains("STATUS: NEEDS_CONTEXT."), "{stdin}");
+
+    let dir = setup.job_dir(key);
+    let session = "4aa8b2ac-3012-4e9c-aa62-f2bdd8cde647";
+    assert_eq!(fs::read_to_string(dir.join("session")).unwrap(), session);
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let kinds: Vec<String> = events
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["kind"].to_string())
+        .collect();
+    assert_eq!(kinds, ["\"usage\"", "\"usage\"", "\"end\""]);
+    assert!(!events.contains("hello-yard"), "{events}");
+
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(100));
+    assert_eq!(
+        result.usage,
+        Usage {
+            input_tokens: Some(4),
+            output_tokens: Some(96),
+            cache_read_tokens: Some(37_766),
+            cache_write_tokens: Some(20_197),
+            cost_usd: Some(0.00446546),
+            cost_estimated: Some(false),
+            session_id: Some(session.to_string()),
+            harness: Some("claude".to_string()),
+            harness_version: Some("2.1.337".to_string()),
+            model_reported: Some("claude-haiku-5-5".to_string()),
+            retries: Some(0),
+            sends_refused: Some(0),
+            ..Usage::default()
+        }
+    );
+    assert!(runner.can_resume(&job));
+
+    // The resume continues the session and counts only its own turns.
+    fs::write(setup.bin("claude.stdout"), recorded("resumed.stdout")).unwrap();
+    let next = runner
+        .resume("t-3-build-1-2", &job, &setup.spec(JobKind::Build), "go on")
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&next, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let argv = fs::read_to_string(setup.bin("claude-2.argv")).unwrap();
+    assert!(argv.contains(&format!("--resume\n{session}\n")), "{argv}");
+    let usage = runner.result(&next).unwrap().usage;
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens, usage.cost_usd),
+        (Some(2), Some(16), Some(0.00043372))
+    );
+}
+
+/// The harness's own error message is kept in `stderr` and nowhere else
+/// in the job dir.
+#[test]
+fn a_harness_error_is_kept_to_stderr() {
+    let setup = Setup::new("harness-error");
+    fs::write(setup.bin("claude.stdout"), recorded("harness-error.stdout")).unwrap();
+    fs::write(setup.bin("claude.stderr"), recorded("harness-error.stderr")).unwrap();
+    fs::write(setup.bin("claude.exit"), "1").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let error = "There's an issue with the selected model";
+    let dir = setup.job_dir(key);
+    let mut seen = Vec::new();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if text.contains(error) {
+            seen.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    assert_eq!(seen, ["stderr"]);
+    let result = runner.result(&job).unwrap();
+    assert!(!format!("{result:?}").contains(error));
+}
+
+/// An entry's effort reaches the harness: the model alone is `--model`'s
+/// value and the effort is `--effort`'s, and the order carries both.
+#[test]
+fn a_builtin_job_starts_with_the_entrys_effort() {
+    let setup = Setup::new("effort");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let spec = setup.spec(JobKind::Review);
+    let order = runner.prepare(&spec).unwrap();
+    let harness = order.harness.unwrap();
+    assert_eq!(harness.model, "example/reviewer");
+    assert_eq!(harness.effort.as_deref(), Some("medium"));
+    let job = runner.start("t-3-review-1-1", &spec).unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(argv.contains("--model\nexample/reviewer\n"), "{argv}");
+    assert!(argv.contains("--effort\nmedium\n"), "{argv}");
+}
+
+/// A stopped job fails, and still gives the usage its turns ran up.
+#[test]
+fn a_stopped_builtin_job_keeps_its_usage() {
+    let setup = Setup::new("su");
+    let stream = recorded("clean-end.stdout");
+    let turns: Vec<&str> = stream
+        .lines()
+        .filter(|line| line.contains("\"type\":\"assistant\"") || line.contains("\"init\""))
+        .collect();
+    fs::write(setup.bin("claude.stdout"), turns.join("\n") + "\n").unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let dir = setup.job_dir(key);
+    let until = Instant::now() + MINUTE;
+    while builtin::tokens_so_far(&dir).is_none() {
+        assert!(Instant::now() < until, "no usage");
+        thread::sleep(Duration::from_millis(20));
+    }
+    runner.stop(key).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = runner.result(&job).unwrap();
+    assert!(result.tokens.unwrap() > 0, "{result:?}");
+    assert!(result.usage.output_tokens.unwrap() > 0, "{result:?}");
+    assert_eq!(
+        result.usage.session_id.as_deref(),
+        Some("4aa8b2ac-3012-4e9c-aa62-f2bdd8cde647")
+    );
+    assert!(result.log.ends_with("stderr"), "{}", result.log);
+}
+
+/// A write the supervisor cannot make fails the job, rather than leaving a
+/// success a resume cannot continue.
+#[test]
+fn a_builtin_job_whose_session_cannot_be_written_fails() {
+    let setup = Setup::new("session-unwritable");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let key = "t-3-build-1-1";
+    // A directory where the file goes: the write cannot be made.
+    let blocker = setup.job_dir(key).join("session");
+    fs::write(
+        setup.bin("claude.pre"),
+        format!("mkdir '{}'\n", blocker.display()),
+    )
+    .unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(stderr.contains("could not be written"), "{stderr}");
+    assert!(!runner.can_resume(&job));
+}
+
+/// A stop reaches the supervisor on `ctl`: it stops the harness and
+/// records the end.
+#[test]
+fn a_builtin_job_stops_through_ctl() {
+    let setup = Setup::new("ctl-stop");
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.stdout"), init + "\n").unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let dir = setup.job_dir(key);
+    let until = Instant::now() + MINUTE;
+    while !dir.join("session").exists() {
+        assert!(Instant::now() < until, "no session");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_millis(50)).unwrap(),
+        None
+    );
+    runner.stop(key).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("exit")).unwrap().trim(),
+        "stopped"
+    );
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    assert!(events.contains("\"ended\":\"stopped\""), "{events}");
+    assert!(
+        fs::read_to_string(dir.join("stderr"))
+            .unwrap()
+            .contains("the job was stopped")
+    );
+    assert!(!dir.join("ctl").exists());
+}
+/// repos.md section 5: a host's `check_env` entry `NAME=value` sets the
+/// variable, and as it comes after the repo's it wins; a bare name passes
+/// on the worker's own.
+#[test]
+fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
+    let entries = [
+        "CARGO_BUILD_JOBS=8",
+        "YARD_TEST_UNSET_BY_NO_ONE",
+        "PATH",
+        "CARGO_BUILD_JOBS=2",
+    ];
+    let path = OsString::from("/pinned");
+    let values = super::check_env_values(entries.into_iter(), Some(&path));
+    assert_eq!(
+        values,
+        [
+            ("PATH", OsString::from("/pinned")),
+            ("CARGO_BUILD_JOBS", OsString::from("2"))
+        ]
+    );
+}
+
+/// The stand-in's `claude.pre` for a send test: the recorded stream up to
+/// its result, then one message line read from standard input into
+/// `claude.read` and replayed as the model given it, then the result.
+fn reading_one_message(setup: &Setup) {
+    let stream = recorded("clean-end.stdout");
+    let (result, before): (Vec<&str>, Vec<&str>) = stream
+        .lines()
+        .partition(|line| line.contains("\"type\":\"result\""));
+    fs::write(setup.bin("claude.before"), before.join("\n") + "\n").unwrap();
+    fs::write(setup.bin("claude.after"), result.join("\n") + "\n").unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\n\
+         IFS= read -r m\n\
+         printf '%s\\n' \"$m\" > \"$dir/claude.read\"\n\
+         printf '%s\\n' \"$m\" | sed 's/^{/{\"isReplay\":true,/'\n\
+         cat \"$dir/claude.after\"\n\
+         exit 0\n",
+    )
+    .unwrap();
+}
+
+/// Wait until the job's supervisor has its `ctl` and the session has begun.
+fn wait_for_session(dir: &Path) {
+    let until = Instant::now() + MINUTE;
+    while !dir.join("session").exists() || !dir.join("ctl").exists() {
+        assert!(
+            Instant::now() < until,
+            "no session: {:?}",
+            fs::read_to_string(dir.join("supervise.log"))
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const DECISION: &str = "[yard] decision P-1 by surveyor, while you work:\n\
+                        - P-1 by surveyor: Use the new crate.";
+
+/// harness.md section 2: where the worker and the jobs are different users,
+/// the supervisor takes a `send` only from a uid not its own. One from its
+/// own uid is closed unanswered and counted, and the session reads nothing.
+#[test]
+fn a_send_from_the_jobs_own_uid_is_refused_and_counted() {
+    let setup = Setup::new("sendown");
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.before"), init + "\n").unwrap();
+    // Whatever reaches standard input before the stop is kept.
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\ncat > \"$dir/claude.read\" &\n",
+    )
+    .unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let dir = setup.job_dir(key);
+    wait_for_session(&dir);
+
+    let refused = runner.send(&job, DECISION);
+    assert!(refused.is_err(), "{refused:?}");
+    runner.stop(key).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
+    assert_eq!(runner.result(&job).unwrap().usage.sends_refused, Some(1));
+}
+
+/// harness.md section 2: where the worker and the jobs are one user, the
+/// supervisor is started to take a `send` from its own uid, and a decision
+/// reaches the running session before its result.
+#[test]
+fn on_a_one_user_host_a_decision_reaches_the_running_session() {
+    let setup = Setup::new("send1");
+    reading_one_message(&setup);
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.own_uid_sends = true;
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+
+    assert_eq!(runner.send(&job, DECISION).unwrap(), harness::Sent::Sent);
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(setup.bin("claude.read")).unwrap()).unwrap();
+    assert_eq!(read["message"]["content"][0]["text"], DECISION);
+    assert_eq!(runner.result(&job).unwrap().usage.sends_refused, Some(0));
+    // The run is over: a later message is not taken.
+    assert_eq!(runner.send(&job, "late").unwrap(), harness::Sent::Ended);
+}
+
+/// The stand-in's `claude.pre` for a send test that reads two messages, each
+/// into `claude.read` and replayed, before the result.
+fn reading_two_messages(setup: &Setup) {
+    reading_one_message(setup);
+    let pre = fs::read_to_string(setup.bin("claude.pre")).unwrap();
+    let again = "IFS= read -r m\n\
+                 printf '%s\\n' \"$m\" >> \"$dir/claude.read\"\n\
+                 printf '%s\\n' \"$m\" | sed 's/^{/{\"isReplay\":true,/'\n";
+    // The first message is read after the stream before the result.
+    fs::write(
+        setup.bin("claude.pre"),
+        pre.replace("> \"$dir/claude.read\"\n", ">> \"$dir/claude.read\"\n")
+            .replace(
+                "cat \"$dir/claude.after\"",
+                &format!("{again}cat \"$dir/claude.after\""),
+            ),
+    )
+    .unwrap();
+}
+
+/// harness.md section 2, "The path": the supervisor also listens on a socket
+/// in the send directory, which the worker enters when it cannot enter the
+/// job's own directory, and takes a `send` there in the order it was
+/// written.
+#[test]
+fn a_send_through_the_send_socket_reaches_the_session_in_order() {
+    let setup = Setup::new("sendsock");
+    reading_two_messages(&setup);
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.own_uid_sends = true;
+    let sends = setup.root.join("sends");
+    config.send_dir = Some(sends.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+    let socket = sends.join(key);
+    assert!(socket.exists(), "no send socket at {}", socket.display());
+    assert!(
+        !socket.starts_with(setup.job_dir(key)),
+        "the send socket is in the job's own directory"
+    );
+
+    // Both are accepted before either is answered.
+    let first = builtin::post(&socket, "first").unwrap();
+    let second = builtin::post(&socket, "second").unwrap();
+    assert_eq!(first.answer().unwrap(), harness::Sent::Sent);
+    assert_eq!(second.answer().unwrap(), harness::Sent::Sent);
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read: Vec<String> = fs::read_to_string(setup.bin("claude.read"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            v["message"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(read, ["first", "second"]);
+    assert!(!socket.exists(), "the send socket outlives the run");
+}
+
+/// `[hosts.<name>] send_mid_run` false: a local runner answers `ended` too,
+/// and nothing reaches the session.
+#[test]
+fn a_local_runner_with_send_mid_run_off_answers_ended() {
+    let setup = Setup::new("sendoff");
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.before"), init + "\n").unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\ncat > \"$dir/claude.read\" &\n",
+    )
+    .unwrap();
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.own_uid_sends = true;
+    let runner = LiveJobRunner::new(config).with_send_mid_run(false);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+
+    assert_eq!(runner.send(&job, DECISION).unwrap(), harness::Sent::Ended);
+    runner.stop(key).unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
 }

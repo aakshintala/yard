@@ -138,32 +138,36 @@ Rejected: reading the required checks from the ruleset alone. A repo may require
 
 | Cap | Where set | Meaning |
 |---|---|---|
-| Host | `[hosts.<name>] lanes`, `builds`; the worker's `capacity`; any role through `yard caps` | Everything on the host, as today |
+| Host | `[hosts.<name>] lanes`, `builds`, `jobs`; the worker's `capacity` (`lanes`, `builds`, `jobs`); any role through `yard caps --lanes`, `--builds`, `--jobs` | Everything on the host. `jobs` counts model jobs running at once, beside the lanes; with none set it is the lane cap (worker.md section 6a) |
 | Repo on a host | `[repos.<name>] lanes`, `builds` | This repo's most on any one host. A repo with no value may use the whole host |
 
 The dispatcher places a ticket only when both the host's cap and the repo's have room. A small repo sharing a host with a large one sets nothing; the large one's ceiling is what keeps a slot free for the small one.
 
-`yard caps --host <h> --lanes <n> --builds <n>` changes a host's caps while the service runs (#184, D25); any role or admin raises or lowers them. A cap never takes effect above the host's ceiling: its worker's `capacity`, or for a host that runs in process its `[hosts.<name>] lanes` and `builds`. `yard caps` prints the effective cap beside the one asked for when they differ (identities.md ticket 17).
+`yard caps --host <h> --lanes <n> --builds <n> --jobs <n>` changes a host's caps while the service runs (#184, D25); any role or admin raises or lowers them. A cap never takes effect above the host's ceiling: its worker's `capacity`, or for a host that runs in process its `[hosts.<name>] lanes`, `builds` and `jobs` (for jobs, `capacity.jobs`, else `capacity.lanes`; in process, `jobs`, else `lanes`: worker.md section 6a). `yard caps` prints the effective cap beside the one asked for when they differ (identities.md ticket 17).
 
 Guards stop a full host from taking more work. The worker reports the numbers in each heartbeat:
 
 | Guard | Config, in `worker.toml` | Effect past the limit |
 |---|---|---|
 | Free space on each disk a build writes to | `[[disks]]` entries of `path` and `min_free_gb`. Default: the lanes disk at 20. A host whose build tool keeps its registry, compiler cache or logs on another disk lists that disk too | The host is offered no new ticket and starts no build; running work goes on |
-| Available memory | `min_avail_mem_pct` (default 10): the memory the system says a new process can have (`MemAvailable` on Linux), not free memory. A host that caches files shows no free memory while builds still fit | The same |
+| Available memory | `min_avail_mem_pct` (default 10): the memory the system says a new process can have, not free memory: `MemAvailable` on Linux; on macOS the free, inactive and speculative pages of `vm_stat` times the page size (D-180-1). A host that caches files shows no free memory while builds still fit | The same |
 | Memory pressure, Linux only | `max_mem_pressure` (default none): the 60-second `some` average from `/proc/pressure/memory`. It rises before available memory runs out | The same |
 
-Each is a wait condition, `host:<name>:disk` or `host:<name>:memory` (parks.md section 1), so one alert goes to switchyard and nothing parks.
+Each is a wait condition, `host:<name>:disk` or `host:<name>:memory` (parks.md section 1), so one alert goes to switchyard and nothing parks. A condition opens when the first pass waits on it: a ready ticket would have been placed on the host, or a placed ticket's start or build is held. It counts the tickets placed on the host that it holds, as `host:<name>` does, and closes when the host is back within the limit. A host past a limit with nothing waiting opens no record; its state shows on System and in `yard status` from its reading (D-180-1).
+
+A worker sends its first reading as it connects, and yardd forgets the last one each time it registers. Until the first one arrives the host is offered no ticket and starts no build, and no condition opens (D-180-1).
+
+A host that runs in process has no worker: yardd reads its disks and memory itself each tick, with the same defaults (the lanes disk, `worktrees`, at 20 GB; 10% available memory). Such a host takes the same keys from `[hosts.<name>]`: `[[hosts.<name>.disks]]`, `min_avail_mem_pct` and `max_mem_pressure` (D-180-1).
 
 A floor read when a ticket is placed does not stop three link steps peaking together. So a build is admitted by what it needs, each time one starts:
 
 | Rule | Detail |
 |---|---|
-| Memory | Each running build holds a promise of `build_mem_gb`. A new build starts only while available memory, minus what the running builds may still grow by (each one's promise less the memory it uses now, never below zero), is at least its own `build_mem_gb` plus the floor. The read, the test and the new promise happen under one lock in the runner, so two builds cannot pass on one reading. The promise is dropped when the build ends. A build that does not fit waits for its slot as if none were free |
+| Memory | Each running build holds a promise of `build_mem_gb`. A new build starts only while available memory, minus what the running builds may still grow by (each one's promise less the memory it uses now, never below zero), is at least its own `build_mem_gb` plus the floor. The read, the test and the new promise happen under one lock in yardd's build slots for the host, against the host's latest reading, so two builds cannot pass on one reading. Until S6 records a build's own memory, a running build's whole promise counts. The promise is dropped when the build ends. A build that does not fit waits for its slot as if none were free |
 | Disk | The same, with `build_free_gb` on the lanes disk, promised only to a build whose slot directory is empty or was just removed by the cap: a warm directory already holds its space |
 | Setting them | Section 6 reports each repo's peak memory per build and its build directory's size; the role that owns the host sets the two keys from those. Until they are set, `builds` alone bounds the host, as today |
 
-A build's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or its test runner's thread variable in `check_env`. Builds at once times threads per build should not pass the host's cores; `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` does. `worker.toml` gains `check_env`, appended after the repo's, so a small host can lower them for itself.
+A build's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or its test runner's thread variable in `check_env`. Builds at once times threads per build should not pass the host's cores; `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` does. `worker.toml` gains `check_env`, appended after the repo's, so a small host can lower them for itself: an entry `NAME=value` sets the variable, and as it comes later it overrides the repo's.
 
 ## 6. What to measure
 
@@ -191,11 +195,11 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 
 | Where | Change |
 |---|---|
-| contracts.md Config | The `[repos.<name>]` keys of section 2; `worker.toml` `[[disks]]`, `min_avail_mem_pct`, `max_mem_pressure`, `check_env` |
+| contracts.md Config | The `[repos.<name>]` keys of section 2; `worker.toml` `[[disks]]`, `min_avail_mem_pct`, `max_mem_pressure`, `check_env`; the same guard keys in `[hosts.<name>]` for a host that runs in process |
 | contracts.md Conductor | CI is green by section 4's rule; the merge step judges the checks again |
 | contracts.md Service | Main is red by `main_checks`; the two host guards as wait conditions; `yard caps`; `yard cache clear` |
 | contracts.md Events, `check.started` | Adds `slot` |
-| worker.md section 2, `heartbeat` | Adds `disks[]` (`path`, `free_gb`), `avail_mem_pct`, `mem_pressure` |
+| worker.md section 2, `heartbeat` | Adds `gauges`: `disks[]` (`path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`), `memory` (`total_mb`, `avail_mb`), `mem_pressure`, and the floors `min_avail_mem_pct` and `max_mem_pressure` |
 | spec.md 4.4 | "Builds and checks take a slot ..." gains: a build's directory belongs to its slot, and the conductor's check runs in the slot's own checkout |
 
 ## Tickets

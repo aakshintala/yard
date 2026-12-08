@@ -10,7 +10,8 @@ use crate::store::{NewTicket, TicketKind};
 use crate::types::Tier;
 
 struct World {
-    dir: PathBuf,
+    /// Removed when the world drops, pass or fail.
+    dir: crate::testing::TempDir,
     /// The console's config, for a test that calls it directly.
     config: Config,
     addr: SocketAddr,
@@ -35,6 +36,8 @@ struct Stops(
     std::sync::Mutex<Vec<TicketId>>,
     /// What every worktree holds, as the stop reads it.
     std::sync::Mutex<Option<crate::ports::git::WorktreeState>>,
+    /// What a pass reports, for a test that runs one.
+    std::sync::Mutex<Option<crate::conductor::Report>>,
 );
 
 impl Stops {
@@ -49,7 +52,10 @@ impl Lanes for Stops {
         _: TicketId,
         _: &Shared,
     ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
-        unreachable!("the console runs no pass")
+        match self.5.lock().unwrap().clone() {
+            Some(report) => Ok(report),
+            None => unreachable!("the console runs no pass"),
+        }
     }
 
     fn main_ci(
@@ -79,6 +85,10 @@ impl Lanes for Stops {
         }
     }
 
+    fn stop_job(&self, _: TicketId, _: &str) -> Result<(), crate::conductor::ConductorError> {
+        Ok(())
+    }
+
     fn worktree_state(
         &self,
         _: TicketId,
@@ -93,12 +103,6 @@ impl Lanes for Stops {
         _: &str,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the console adopts nothing")
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -156,9 +160,7 @@ fn world_from(
     passkeys: Option<bool>,
     text: &str,
 ) -> World {
-    let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::TempDir::new("console", name);
     let mut config = Config::parse(text, &dir).unwrap();
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
@@ -168,6 +170,10 @@ fn world_from(
         idle_close_days: 14,
         signed_writes: false,
         triage: "surveyor".to_string(),
+        yardd_replies_to: None,
+        workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        time_zone: None,
+        app_ids: Vec::new(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -186,6 +192,10 @@ fn world_from(
             idle_close_days: 14,
             signed_writes,
             triage: "surveyor".to_string(),
+            yardd_replies_to: None,
+            workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+            time_zone: None,
+            app_ids: Vec::new(),
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -259,6 +269,29 @@ fn only_the_console_assets_are_served_with_cache_control_no_cache() {
     assert_eq!(header(&post, "cache-control"), None, "{post}");
 }
 
+/// The app is called Yard wherever a name is shown: the tab, the header and
+/// the home screen, and no screen text calls it the console
+/// (console-cards.md, The name).
+#[test]
+fn the_served_pages_name_the_app_yard() {
+    let world = world("name", Duration::from_secs(5));
+    let index = body(&get(world.addr, "/")).to_string();
+    assert!(index.contains("<title>Yard</title>"), "{index}");
+    let enrol = body(&get(world.addr, "/enrol")).to_string();
+    assert!(
+        enrol.contains("<title>Yard: register a passkey</title>"),
+        "{enrol}"
+    );
+    for page in [&index, &enrol] {
+        assert!(page.contains(r#"<meta name="apple-mobile-web-app-title" content="Yard">"#));
+        assert!(!page.to_lowercase().contains("console"), "{page}");
+    }
+    // The header is drawn by the script into the nav column.
+    let script = body(&get(world.addr, "/app.js")).to_string();
+    assert!(script.contains(r##"$("#nav").innerHTML = `<h1>Yard</h1>"##));
+    assert!(script.contains(r#"document.title = n ? `(${n}) Yard` : "Yard";"#));
+}
+
 #[test]
 fn the_page_and_its_files_are_served_with_their_types() {
     let world = world("files", Duration::from_secs(5));
@@ -267,6 +300,11 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
+        (
+            "/vendor/markdown-it.min.js",
+            "text/javascript; charset=utf-8",
+            MARKDOWN_JS,
+        ),
     ] {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "200", "{path}");
@@ -426,7 +464,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     );
     assert_eq!(
         value["launching"],
-        json!({"on": false, "paused_by": "owner", "reason": null})
+        json!({"on": false, "paused_by": "owner", "reason": null, "since": null})
     );
     assert_eq!(
         value["mains"],
@@ -445,7 +483,8 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 
 /// `recorded_answers` lists the owner answers recorded in session in the
 /// last 30 days by when they were recorded, newest first, retracted ones
-/// marked; one recorded 31 days ago is gone.
+/// marked; one recorded 31 days ago is gone, though it still replaces an
+/// answer the owner said before it, and each says whether it holds.
 #[test]
 fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
     let world = world("system-answers", Duration::from_secs(5));
@@ -484,6 +523,7 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 "recorded_at": 130 * day,
                 "topic": null,
                 "retracted": true,
+                "holds": false,
             },
             {
                 "decision": live.name(),
@@ -493,6 +533,9 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 "recorded_at": 102 * day,
                 "topic": null,
                 "retracted": false,
+                // "Too old." was recorded before the window but said later,
+                // on the same ticket, so it holds over this one.
+                "holds": false,
             },
         ])
     );
@@ -578,6 +621,7 @@ fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
             "recorded_at": said_at.0,
             "topic": topic,
             "retracted": false,
+            "holds": true,
         }])
     );
 }
@@ -913,10 +957,13 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod command;
 mod parks;
 mod passkey;
+mod pictures;
 mod roles;
 mod rounds;
+mod system;
 mod threads;
 mod tickets;
 mod topics;
@@ -942,7 +989,44 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
     connection.receive(Message::Capacity {
         lanes: Some(1),
         builds: Some(0),
+        jobs: None,
         repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
     });
     assert_eq!(caps(), (json!(1), json!(0)));
+}
+
+#[test]
+fn the_app_site_association_lists_app_ids_and_is_404_while_unset() {
+    let world = world_with(
+        "aasa",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net"),
+    );
+    let path = "/.well-known/apple-app-site-association";
+    assert_eq!(status(&get(world.addr, path)), "404");
+
+    let mut config = world.config.clone();
+    let apps = [
+        "ABCDE12345.com.example.yard",
+        "ABCDE12345.com.example.other",
+    ];
+    config.console.as_mut().unwrap().app_ids = apps.map(str::to_string).to_vec();
+    let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let answer = get(addr, path);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(header(&answer, "content-type"), Some("application/json"));
+    let file: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(file, json!({ "webcredentials": { "apps": apps } }));
 }

@@ -12,11 +12,19 @@ use crate::types::Tier;
 /// the test gave one.
 type Scripted = (JobState, JobOutput, Option<String>);
 
+/// What a test runs as a job starts, given the job's key: the job's own
+/// `yard job end`, say.
+type OnStart = Box<dyn FnOnce(&str) + Send>;
+
 /// A job runner that runs nothing. Every job succeeds at once with empty
 /// output (a review approves, a verify closes every finding) unless a test
 /// scripted that kind's next job with [`FakeJobRunner::script`].
 pub struct FakeJobRunner {
     scripted: RefCell<HashMap<JobKind, VecDeque<Scripted>>>,
+    /// The next job of a kind's error output, as a test scripted it, and
+    /// where each started job's is.
+    errors: RefCell<HashMap<JobKind, VecDeque<(String, bool)>>>,
+    error_files: RefCell<HashMap<String, String>>,
     jobs: RefCell<Vec<(JobSpec, Scripted)>>,
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
@@ -26,17 +34,36 @@ pub struct FakeJobRunner {
     fail_start: std::cell::Cell<Option<bool>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
+    /// The harnesses this runner's host refuses, read off each list entry's
+    /// own `harness`.
+    refused: RefCell<Vec<String>>,
     resumable: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
     held: std::cell::Cell<bool>,
+    tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
+    on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
+    check_command: RefCell<Option<Vec<String>>>,
+    through_tool: std::cell::Cell<bool>,
+    /// The files this runner wrote under the temp dir, removed when it drops.
+    written: RefCell<Vec<std::path::PathBuf>>,
 }
 
 impl FakeJobRunner {
+    /// Say that this runner's jobs can run `yard job end`, as a live
+    /// runner's do: a build must then record its result through it.
+    pub fn through_tool(&self) {
+        self.through_tool.set(true);
+    }
+
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
+            through_tool: std::cell::Cell::new(false),
+            written: RefCell::new(Vec::new()),
             scripted: RefCell::new(HashMap::new()),
+            errors: RefCell::new(HashMap::new()),
+            error_files: RefCell::new(HashMap::new()),
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
@@ -45,11 +72,15 @@ impl FakeJobRunner {
             fail_start: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
+            refused: RefCell::new(Vec::new()),
             resumable: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
             held: std::cell::Cell::new(false),
+            tools: RefCell::new(HashMap::new()),
+            on_start: RefCell::new(HashMap::new()),
+            check_command: RefCell::new(None),
         }
     }
 
@@ -57,6 +88,18 @@ impl FakeJobRunner {
     /// for a job that reports no usage. 100 until set.
     pub fn use_tokens(&self, tokens: Option<u64>) {
         self.tokens.set(tokens);
+    }
+
+    /// Say what the job `handle` runs with, as its host would read it.
+    pub fn set_tools(&self, handle: &str, tools: crate::worker::protocol::JobTools) {
+        self.tools.borrow_mut().insert(handle.to_string(), tools);
+    }
+
+    /// Say what [`JobRunner::check_command`] gives from now on: `None`, the
+    /// default, for no receipts.
+    pub fn use_check_command(&self, command: Option<&[&str]>) {
+        *self.check_command.borrow_mut() =
+            command.map(|parts| parts.iter().map(|part| part.to_string()).collect());
     }
 
     /// Hold every job running: [`JobRunner::wait_for`] says it still runs
@@ -83,6 +126,12 @@ impl FakeJobRunner {
         self.lists.borrow_mut().insert((kind, tier), list);
     }
 
+    /// Say that this runner's host refuses the harnesses `names` from now
+    /// on: a list entry whose `harness` is one of them is passed over.
+    pub fn refuse_harness(&self, names: &[&str]) {
+        *self.refused.borrow_mut() = names.iter().map(ToString::to_string).collect();
+    }
+
     /// Set how the next unscripted job of `kind` ends.
     pub fn script(&self, kind: JobKind, state: JobState, output: JobOutput) {
         self.scripted
@@ -100,6 +149,36 @@ impl FakeJobRunner {
             .entry(kind)
             .or_default()
             .push_back((state, output, Some(text.to_string())));
+    }
+
+    /// Give the next job of `kind` this error output, as a builtin harness
+    /// writes its limit message to `stderr` and not to the job's text.
+    pub fn script_errors(&self, kind: JobKind, errors: &str) {
+        self.errors
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back((errors.to_string(), false));
+    }
+
+    /// [`FakeJobRunner::script_errors`] with the error output at `path`,
+    /// which a test may make one that cannot be read.
+    pub fn script_errors_at(&self, kind: JobKind, path: &str) {
+        self.errors
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back((path.to_string(), true));
+    }
+
+    /// Run `hook` with the key of the next job of `kind` as it starts, before
+    /// it ends: what the job itself does while it runs.
+    pub fn on_start(&self, kind: JobKind, hook: impl FnOnce(&str) + Send + 'static) {
+        self.on_start
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back(Box::new(hook));
     }
 
     /// The spec of every job started so far, oldest first.
@@ -155,12 +234,34 @@ impl FakeJobRunner {
         let text =
             text.or_else(|| matches!(spec.kind, JobKind::Build | JobKind::Fix).then(String::new));
         let log = match text {
-            Some(text) => Some(write_text(&text)?),
+            Some(text) => Some(self.write_text(&text)?),
+            None => None,
+        };
+        let hook = self
+            .on_start
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front);
+        if let Some(hook) = hook {
+            hook(key);
+        }
+        let errors = self
+            .errors
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front);
+        let errors = match errors {
+            Some((path, true)) => Some(path),
+            Some((text, false)) => Some(self.write_text(&text)?),
             None => None,
         };
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
-        Ok(JobHandle(format!("job-{}", jobs.len())))
+        let handle = format!("job-{}", jobs.len());
+        if let Some(errors) = errors {
+            self.error_files.borrow_mut().insert(handle.clone(), errors);
+        }
+        Ok(JobHandle(handle))
     }
 
     fn job(&self, handle: &JobHandle) -> Result<(JobState, JobOutput, Option<String>), PortError> {
@@ -177,23 +278,88 @@ impl FakeJobRunner {
     }
 }
 
+/// A test that ends, passing or panicking, leaves none of the runner's job
+/// files behind.
+impl Drop for FakeJobRunner {
+    fn drop(&mut self) {
+        for path in self.written.get_mut().drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 impl Default for FakeJobRunner {
     fn default() -> FakeJobRunner {
         FakeJobRunner::new()
     }
 }
 
-/// Write a scripted job's text to a fresh file under the temp dir and return
-/// its path.
-fn write_text(text: &str) -> Result<String, PortError> {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("yard-fake-job-{}-{n}.txt", std::process::id()));
-    std::fs::write(&path, text).map_err(|error| PortError::Failed {
-        port: "job_runner",
-        message: format!("{}: {error}", path.display()),
-    })?;
-    Ok(path.display().to_string())
+impl FakeJobRunner {
+    /// Write a scripted job's text to a fresh file under the temp dir and
+    /// return its path. The runner removes the file when it drops.
+    fn write_text(&self, text: &str) -> Result<String, PortError> {
+        self.write_with(|file| std::io::Write::write_all(file, text.as_bytes()))
+    }
+
+    /// [`FakeJobRunner::write_text`] with the write itself handed in, so a
+    /// test can make it fail part way.
+    fn write_with(
+        &self,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> Result<String, PortError> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("yard-fake-job-{}-{n}.txt", std::process::id()));
+        // Owned before it is written: a process that exits as it writes
+        // still leaves nothing.
+        remove_at_exit(&path);
+        self.written.borrow_mut().push(path.clone());
+        write_or_remove(&path, write).map_err(|error| PortError::Failed {
+            port: "job_runner",
+            message: format!("{}: {error}", path.display()),
+        })?;
+        Ok(path.display().to_string())
+    }
+}
+
+/// Create `path` and fill it with `write`. A write that fails, as on a full
+/// disk, removes the partial file before the error goes back.
+pub(crate) fn write_or_remove(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let written = std::fs::File::create(path).and_then(|mut file| {
+        write(&mut file)?;
+        file.sync_all()
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+/// Every job file a fake runner wrote in this process, removed again as the
+/// process exits: a runner a test hands to a thread that never ends is never
+/// dropped.
+static WRITTEN: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn remove_at_exit(path: &std::path::Path) {
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if written.is_empty() {
+        // SAFETY: `remove_written` is an `extern "C" fn()` that does not unwind.
+        unsafe { libc::atexit(remove_written) };
+    }
+    written.push(path.to_path_buf());
+}
+
+extern "C" fn remove_written() {
+    // Wait for the list rather than skip it: a holder only pushes one path,
+    // and other threads still run while the process exits, so it lets go.
+    let written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    for path in written.iter() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn default_output(kind: JobKind) -> JobOutput {
@@ -202,6 +368,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             findings: Vec::new(),
         },
         JobKind::Verify => JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: Vec::new(),
@@ -228,15 +395,28 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn ends_through_tool(&self) -> bool {
+        self.through_tool.get()
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.check_command.borrow().clone()
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         if let Some(list) = self.lists.borrow().get(&(spec.kind, spec.tier)) {
-            return Some(live::pick_from(list, spec));
+            let refused = self.refused.borrow();
+            return Some(live::pick_refused(list, spec, |entry| {
+                entry.harness.clone().filter(|name| refused.contains(name))
+            }));
         }
         let chosen = self.models.borrow().get(&spec.kind).cloned()?;
         Some(Pick {
             chosen: Some(chosen),
             skipped: Vec::new(),
             list: Vec::new(),
+            marked: Vec::new(),
+            harness_gap: false,
         })
     }
 
@@ -253,6 +433,10 @@ impl JobRunner for FakeJobRunner {
                 })
             }
         }
+    }
+
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.tools.borrow().get(&job.0).cloned()
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
@@ -329,8 +513,47 @@ impl JobRunner for FakeJobRunner {
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: self.tokens.get(),
-            usage: *self.usage.borrow(),
+            usage: self.usage.borrow().clone(),
             output,
+            errors: self.error_files.borrow().get(&job.0).cloned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write that fails part way, as on a full disk, leaves no partial file.
+    #[test]
+    fn a_failed_write_leaves_no_partial_file() {
+        let runner = FakeJobRunner::new();
+        let mut began = false;
+        let error = runner
+            .write_with(|file| {
+                std::io::Write::write_all(file, b"half a job")?;
+                began = file.metadata()?.len() > 0;
+                Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+            })
+            .unwrap_err();
+        assert!(began, "the write began");
+        let PortError::Failed { message, .. } = error else {
+            panic!("{error:?}");
+        };
+        let file = message.split(": ").next().unwrap();
+        assert!(file.contains("yard-fake-job-"), "{message}");
+        assert!(!std::path::Path::new(file).exists(), "{file} was left");
+        // The runner still owns the path, as it did before the write.
+        assert_eq!(runner.written.borrow().len(), 1);
+    }
+
+    /// A write that succeeds keeps its file until the runner drops.
+    #[test]
+    fn a_written_file_goes_when_the_runner_drops() {
+        let runner = FakeJobRunner::new();
+        let path = runner.write_text("a job").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a job");
+        drop(runner);
+        assert!(!std::path::Path::new(&path).exists());
     }
 }

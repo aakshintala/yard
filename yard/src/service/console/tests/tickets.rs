@@ -100,6 +100,7 @@ fn to_ci(world: &World, id: TicketId, pr: i64) {
             Event::Checked {
                 job: JobId(3),
                 commit: sha("a"),
+                receipt: None,
             },
             Event::Pushed { commit: sha("a") },
             Event::PrOpened { pr: PrNumber(pr) },
@@ -181,6 +182,7 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
             &findings,
             |review, ids| {
                 Event::Reviewed {
+                    node: None,
                     job: job.id,
                     review,
                     commit: sha("a"),
@@ -257,6 +259,7 @@ fn a_reviewer_is_named_by_its_review_entry_whatever_an_earlier_entry_says() {
         &world,
         id,
         &[Event::Reviewed {
+            node: None,
             job: job.id,
             review: ReviewId(1),
             commit: sha("a"),
@@ -301,6 +304,7 @@ fn a_reviewer_takes_no_display_from_another_tiers_entry() {
         &world,
         id,
         &[Event::Reviewed {
+            node: None,
             job: job.id,
             review: ReviewId(1),
             commit: sha("a"),
@@ -364,6 +368,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         &[
             Event::CiPassed { commit: sha("a") },
             Event::Reviewed {
+                node: None,
                 job: job.id,
                 review: ReviewId(1),
                 commit: sha("a"),
@@ -581,6 +586,35 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "404", "{path}");
     }
+}
+
+/// D-164-1: a ticket in flight that holds a host's harness wait reads
+/// "waits for a harness on <name>", and `GET /api/system` lists the wait
+/// among the conditions.
+#[test]
+fn a_ticket_waiting_for_a_harness_says_so_and_the_system_lists_the_wait() {
+    let world = world("tickets-harness", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Marked", "", None);
+    to_ci(&world, id, 7);
+    let name = crate::store::harness_condition("mac");
+    world
+        .store
+        .harness_hold(&name, id, "review", crate::types::Tier::Normal, &[])
+        .unwrap();
+
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["position"], "waits for a harness on mac");
+    assert_eq!(one["tone"], "warn");
+    let system = json_of(&world, "/api/system");
+    let conditions = system["conditions"].as_array().unwrap();
+    assert_eq!(conditions.len(), 1, "{conditions:?}");
+    assert_eq!(conditions[0]["name"], "host:mac:harness");
+    assert_eq!(conditions[0]["role"], "switchyard");
+    assert_eq!(conditions[0]["detail"], format!("{id} at review"));
+
+    world.store.condition_release(&name, id).unwrap();
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_ne!(one["position"], "waits for a harness on mac");
 }
 
 #[test]

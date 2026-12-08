@@ -33,13 +33,17 @@
       "sender": "owner",
       "kind": "note",
       "text": "The sign-in page reads like a legal notice.",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 81,
@@ -47,13 +51,17 @@
       "sender": "design",
       "kind": "reply",
       "text": "Rewritten.",
+      "detail": null,
+      "card": false,
       "headline": "Rewritten in plain words: one line on what a passkey is.",
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 82,
@@ -61,13 +69,17 @@
       "sender": "owner",
       "kind": "closed",
       "text": "",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
@@ -78,5 +90,12 @@
       "title": "Sign-in page, second pass"
     }
   ],
-  "reading": []
+  "reading": [],
+  "root_text": "The sign-in page reads like a legal notice.",
+  "root_more": false,
+  "repliers": [
+    "design"
+  ],
+  "unread": false,
+  "activity": []
 }

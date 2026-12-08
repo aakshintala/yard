@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{CliError, Output, escape, word};
 use crate::config::Config;
-use crate::store::{Lesson, LessonKind, NewLesson, SessionDay, Store, Subject};
+use crate::store::{Lesson, LessonKind, NewLesson, RoleSession, SessionDay, Store, Subject};
 use crate::types::Timestamp;
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -22,11 +22,13 @@ pub enum LessonCommand {
         /// command, quirk or fact. A command lesson holds a code span.
         #[arg(long, value_parser = parse_lesson_kind)]
         kind: LessonKind,
-        /// always, repo:<owner/name>, tool:<name>, kind:<subject kind> or
-        /// ticket:<id>; repeat for each. always stands alone.
+        /// always, repo:<owner/name>, tool:<name>, kind:<subject kind>,
+        /// park:<reason> or ticket:<id>; repeat for each. always stands
+        /// alone.
         #[arg(long, required = true)]
         scope: Vec<String>,
-        /// What it was learned from: P-<post>, E-<event seq> or M-<miss>.
+        /// What it was learned from: P-<post>, E-<event seq>, M-<miss>,
+        /// A-<activation>, J-<journal line> or R-<refusal>.
         #[arg(long)]
         evidence: String,
         /// The lesson: one line, at most 400 bytes.
@@ -44,7 +46,8 @@ pub enum LessonCommand {
         /// The new scopes; repeat for each.
         #[arg(long, required = true)]
         scope: Vec<String>,
-        /// What shows the need: P-<post>, E-<event seq> or M-<miss>.
+        /// What shows the need: P-<post>, E-<event seq>, M-<miss>,
+        /// A-<activation>, J-<journal line> or R-<refusal>.
         #[arg(long)]
         evidence: String,
     },
@@ -56,7 +59,8 @@ pub enum LessonCommand {
         /// Why it is retired.
         #[arg(long)]
         why: String,
-        /// What shows it: P-<post>, E-<event seq> or M-<miss>.
+        /// What shows it: P-<post>, E-<event seq>, M-<miss>,
+        /// A-<activation>, J-<journal line> or R-<refusal>.
         #[arg(long)]
         evidence: Option<String>,
     },
@@ -100,10 +104,69 @@ pub enum SessionCommand {
         wall_ms: i64,
         #[arg(long)]
         turns: i64,
+        /// The day's cost in USD as the transcript reports it.
+        #[arg(long = "cost", alias = "cost-usd")]
+        cost_usd: Option<f64>,
         /// Who records it. Default: the caller.
         #[arg(long)]
         by: Option<String>,
     },
+    /// A role's sessions, the most recently active first: one per ticket,
+    /// topic or post the role worked on (roles.md, section 10).
+    List {
+        #[arg(long)]
+        role: Option<String>,
+    },
+    /// One session: its activations, oldest first, and the path of each
+    /// one's log.
+    Show {
+        #[arg(value_parser = parse_session)]
+        id: i64,
+    },
+    /// Start the session's next activation in a new conversation from a
+    /// full brief.
+    Reset {
+        #[arg(value_parser = parse_session)]
+        id: i64,
+        /// The session's role or the owner. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// Why it starts over.
+        #[arg(long)]
+        why: String,
+    },
+}
+
+/// A session id: `S-<n>` or `<n>`.
+fn parse_session(text: &str) -> Result<i64, String> {
+    text.strip_prefix("S-")
+        .unwrap_or(text)
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("`{text}` is not a session: write S-<n>"))
+}
+
+/// One line of `yard session list`.
+fn session_line(session: &RoleSession, activations: usize) -> String {
+    let job = session.job.as_deref().unwrap_or("-");
+    let reset = match (&session.reset_at, &session.reset_why) {
+        (Some(at), Some(why)) => format!(
+            " reset {} by {}: {}",
+            crate::store::format_at(*at),
+            session.reset_by.as_deref().unwrap_or("-"),
+            escape(why)
+        ),
+        _ => String::new(),
+    };
+    let ended = session
+        .last_ended_at
+        .map_or("-".to_string(), crate::store::format_at);
+    format!(
+        "S-{} {} {} {}\t{activations} activations\tlast ended {ended}\tconversation {job}\t\
+         compactions {}{reset}",
+        session.id, session.role, session.kind, session.key, session.compactions
+    )
 }
 
 fn parse_lesson_kind(text: &str) -> Result<LessonKind, String> {
@@ -262,17 +325,67 @@ pub(super) fn miss(
 }
 
 pub(super) fn session_command(command: &SessionCommand, store: &Store) -> Result<Output, CliError> {
-    let SessionCommand::Record {
-        role,
-        day,
-        tokens_in,
-        cache_read,
-        cache_write,
-        tokens_out,
-        wall_ms,
-        turns,
-        by,
-    } = command;
+    let (role, day, tokens_in, cache_read, cache_write, tokens_out, wall_ms, turns, cost_usd, by) =
+        match command {
+            SessionCommand::List { role } => {
+                let sessions = store.role_sessions(role.as_deref())?;
+                let mut lines = Vec::new();
+                for session in &sessions {
+                    let count = store.session_activations(session.id)?.len();
+                    lines.push(session_line(session, count));
+                }
+                return Output::new(sessions, lines.join("\n"));
+            }
+            SessionCommand::Show { id } => {
+                let session = store.role_session(*id)?;
+                let activations = store.session_activations(*id)?;
+                let mut text = session_line(&session, activations.len());
+                for row in &activations {
+                    text += &format!(
+                        "\n{}\tresumed {}\tlog: {}",
+                        super::activation_line(row),
+                        if row.resumed { "yes" } else { "no" },
+                        row.log.as_deref().unwrap_or("-")
+                    );
+                }
+                return Output::new(
+                    json!({"session": session, "activations": activations}),
+                    text,
+                );
+            }
+            SessionCommand::Reset { id, by, why } => {
+                let session = store.reset_session(*id, super::named(by)?, why)?;
+                let text = format!(
+                    "S-{} starts its next activation from a full brief",
+                    session.id
+                );
+                return Output::new(session, text);
+            }
+            SessionCommand::Record {
+                role,
+                day,
+                tokens_in,
+                cache_read,
+                cache_write,
+                tokens_out,
+                wall_ms,
+                turns,
+                cost_usd,
+                by,
+            } => (
+                role,
+                day,
+                tokens_in,
+                cache_read,
+                cache_write,
+                tokens_out,
+                wall_ms,
+                turns,
+                cost_usd,
+                by,
+            ),
+        };
+
     let recorded = store.record_session_day(&SessionDay {
         role: role.clone(),
         day: day.clone(),
@@ -282,11 +395,16 @@ pub(super) fn session_command(command: &SessionCommand, store: &Store) -> Result
         tokens_out: *tokens_out,
         wall_ms: *wall_ms,
         turns: *turns,
+        cost_usd: *cost_usd,
         recorded_by: super::named(by)?.to_string(),
         recorded_at: Timestamp(0),
     })?;
+    let cost = match recorded.cost_usd {
+        Some(cost) => format!("\t${cost:.2}"),
+        None => String::new(),
+    };
     let text = format!(
-        "{}\t{}\tin {}\tcache read {}\tcache write {}\tout {}\twall {} ms\t{} turns",
+        "{}\t{}\tin {}\tcache read {}\tcache write {}\tout {}\twall {} ms\t{} turns{cost}",
         recorded.role,
         recorded.day,
         recorded.tokens_in,

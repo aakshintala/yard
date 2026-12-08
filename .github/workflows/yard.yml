@@ -58,6 +58,21 @@ jobs:
           YARD_TOKEN: dummy
           YARD_URL: http://127.0.0.1:9
         run: cargo test
+      # tests/lane_uid.rs (identities.md ticket 5) needs a lane user, a
+      # socket group this job's user is in, and a user only in that group.
+      # Make them, then run it from a fresh login of this user, so the new
+      # group is live; the run above skipped it.
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          me="$(id -un)"
+          sudo groupadd yard-test-clients
+          sudo useradd --no-create-home --shell /usr/sbin/nologin --gid yard-test-clients yard-test-client
+          sudo useradd --no-create-home --shell /usr/sbin/nologin --user-group yard-test-lane
+          sudo usermod -aG yard-test-clients "$me"
+          YARD_TEST_LANE_USER=yard-test-lane \
+          YARD_TEST_SOCKET_USER=yard-test-client \
+          YARD_TEST_SOCKET_GROUP=yard-test-clients \
+            sudo -E -u "$me" env "PATH=$PATH" cargo test --test lane_uid -- --nocapture
 
   # Lanes run their local check on macOS; this catches a test that passes on
   # Linux and fails there. Formatting and the console check do not depend on

@@ -2,7 +2,7 @@
 //! adapter reads, in the shapes GitHub's REST reference documents.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -42,12 +42,72 @@ fn key() -> &'static (String, Vec<u8>) {
     })
 }
 
-/// The key written to a file of the test's own, as config names it.
-pub(crate) fn key_file(test: &str) -> PathBuf {
+/// The key written to a file of the test's own, as config names it. The file
+/// goes when the guard drops, pass or fail: hold it while the key is read.
+pub(crate) fn key_file(test: &str) -> KeyFile {
+    key_file_with(test, |file| {
+        std::io::Write::write_all(file, key().0.as_bytes())
+    })
+}
+
+/// [`key_file`] with the write itself handed in, so a test can make it fail
+/// part way.
+fn key_file_with(
+    test: &str,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> KeyFile {
     let path =
         std::env::temp_dir().join(format!("yard-github-key-{}-{test}.pem", std::process::id()));
-    std::fs::write(&path, &key().0).unwrap();
-    path
+    // The guard first, so the path is owned before the write begins; a write
+    // that fails part way removes its partial file before the test fails.
+    let file = KeyFile(path);
+    crate::ports::job_runner::fake::write_or_remove(&file.0, write).unwrap();
+    file
+}
+
+/// A key write that fails part way, as on a full disk, fails the test and
+/// leaves no partial key file behind.
+#[test]
+fn a_failed_key_write_leaves_no_partial_file() {
+    let path =
+        std::env::temp_dir().join(format!("yard-github-key-{}-failed.pem", std::process::id()));
+    let failed = std::panic::catch_unwind(|| {
+        key_file_with("failed", |file| {
+            std::io::Write::write_all(file, b"-----BEGIN RSA PRIV")?;
+            Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+        })
+    });
+    assert!(failed.is_err(), "a failed write fails the test");
+    assert!(!path.exists(), "{} was left", path.display());
+}
+
+/// A key file [`key_file`] wrote, removed on drop.
+pub(crate) struct KeyFile(PathBuf);
+
+impl std::ops::Deref for KeyFile {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for KeyFile {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// As the path's: a test writes `{key:?}` into a config as a quoted path.
+impl std::fmt::Debug for KeyFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Drop for KeyFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 struct Harness {
@@ -55,6 +115,8 @@ struct Harness {
     store: Rc<Store>,
     clock: Arc<FakeClock>,
     slept: Rc<RefCell<Vec<Duration>>>,
+    /// The Apps' key file, removed when the harness drops.
+    key: KeyFile,
 }
 
 fn harness(stub: &Stub, test: &str) -> Harness {
@@ -88,7 +150,8 @@ fn harness_on(stub: &Stub, test: &str, store: Store, clock: Arc<FakeClock>) -> H
     let logger = store.clone();
     let slept = Rc::new(RefCell::new(Vec::new()));
     let sleeps = slept.clone();
-    let config = live_config(stub, key_file(test));
+    let key = key_file(test);
+    let config = live_config(stub, key.to_path_buf());
     let github = LiveGitHub::new(
         config,
         clock.clone(),
@@ -100,6 +163,7 @@ fn harness_on(stub: &Stub, test: &str, store: Store, clock: Arc<FakeClock>) -> H
         store,
         clock,
         slept,
+        key,
     }
 }
 
@@ -463,6 +527,51 @@ fn open_pr_returns_the_branch_s_open_pr_and_sets_its_body() {
     let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
     assert_eq!(sent["title"], open_pr_request().title);
     assert_eq!(jwt_claims(&stub.sent()[0].authorization)["iss"], "101");
+}
+
+#[test]
+fn merged_pr_reads_the_title_and_body_of_the_pr_by_number_or_by_commit() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls/7",
+            200,
+            r#"{"title": "Faster delegate", "body": "Why.\n\n## For running work\nRestart."}"#,
+        ),
+        reply(
+            &format!("GET /repos/example/widgets/commits/{sha}/pulls"),
+            200,
+            r#"[{"title": "Closed, not merged", "body": null, "merged_at": null},
+                {"title": "Merged", "body": null, "merged_at": "2026-12-01T00:00:00Z"}]"#,
+        ),
+        reply(
+            &format!("GET /repos/example/widgets/commits/{sha}/pulls"),
+            200,
+            "[]",
+        ),
+    ]);
+    let h = harness(&stub, "merged-pr");
+    let commit = CommitSha(sha.to_string());
+
+    let by_number = h
+        .github
+        .merged_pr(REPO, &commit, Some(PrNumber(7)))
+        .unwrap();
+    assert_eq!(
+        by_number.map(|text| (text.title, text.body)),
+        Some((
+            "Faster delegate".to_string(),
+            "Why.\n\n## For running work\nRestart.".to_string()
+        ))
+    );
+    let by_commit = h.github.merged_pr(REPO, &commit, None).unwrap().unwrap();
+    assert_eq!(
+        (by_commit.title.as_str(), by_commit.body.as_str()),
+        ("Merged", "")
+    );
+    assert_eq!(h.github.merged_pr(REPO, &commit, None).unwrap(), None);
 }
 
 #[test]
@@ -1216,7 +1325,7 @@ fn a_call_log_that_cannot_be_written_does_not_fail_the_call_and_is_reported_once
     let warned = Rc::new(RefCell::new(Vec::new()));
     let warnings = warned.clone();
     let github = LiveGitHub::new(
-        live_config(&stub, key_file("log-down")),
+        live_config(&stub, h.key.to_path_buf()),
         h.clock.clone(),
         Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
     )
@@ -1279,16 +1388,18 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
         .unwrap()
         .id;
     let (git, jobs) = (FakeGit::new(), FakeJobRunner::new());
+    let passes = crate::testing::TempDir::new("gh-passes", "conductor");
     let conductor = Conductor {
         store: &h.store,
         github: &h.github,
         jobs: &jobs,
         git: &git,
         config: Config {
+            quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: Duration::from_secs(600),
-            passes: std::env::temp_dir().join(format!("yard-gh-passes-{}", std::process::id())),
+            passes: passes.to_path_buf(),
             deep_paths: Vec::new(),
             ci_start: Duration::from_secs(15 * 60),
             required_checks: Vec::new(),
@@ -1297,6 +1408,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             environment_hints: Vec::new(),
             docs: Default::default(),
             merge: Default::default(),
+            receipt_days: 0,
         },
     };
 
@@ -1730,8 +1842,9 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
     let (store, clock) = store();
     let store = Rc::new(store);
     let logger = store.clone();
+    let key = key_file("scoped");
     let github = LiveGitHub::new(
-        live_config(&stub, key_file("scoped")),
+        live_config(&stub, key.to_path_buf()),
         clock,
         Box::new(move |call| logger.record_github_call(call)),
     )
@@ -1769,7 +1882,7 @@ fn a_scoped_token_whose_calls_cannot_be_logged_is_withheld() {
     let stub = Stub::start(vec![installation(), token(1)]);
     let h = harness(&stub, "scoped-unlogged");
     let github = LiveGitHub::new(
-        live_config(&stub, key_file("scoped-unlogged")),
+        live_config(&stub, h.key.to_path_buf()),
         h.clock.clone(),
         Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
     )
@@ -1800,7 +1913,8 @@ fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() 
     let (store, clock) = store();
     let asked = Rc::new(RefCell::new(Vec::new()));
     let fetched = asked.clone();
-    let mut config = live_config(&stub, key_file("gh-token"));
+    let key = key_file("gh-token");
+    let mut config = live_config(&stub, key.to_path_buf());
     config.agents = TokenSource::GhToken {
         fetch: Box::new(move |repo| {
             fetched.borrow_mut().push(repo.to_string());
@@ -2022,4 +2136,190 @@ fn an_issue_state_reads_410_as_closed_and_404_as_an_error() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("404") && error.contains("#50"), "{error}");
+}
+
+#[test]
+fn issues_since_lists_every_state_by_update_and_leaves_out_pulls() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/issues?state=all&sort=updated&direction=asc\
+             &since=2026-12-01T09%3A59%3A59Z&per_page=100&page=1",
+            200,
+            r#"[
+                {"number": 3, "title": "Open", "body": null, "labels": [{"name": "yard"}],
+                 "milestone": null, "user": {"login": "stranger"}, "state": "open",
+                 "updated_at": "2026-12-01T10:00:00Z"},
+                {"number": 4, "title": "A pull", "body": "", "labels": [], "milestone": null,
+                 "user": {"login": "member"}, "pull_request": {}, "state": "open",
+                 "updated_at": "2026-12-01T10:05:00Z"},
+                {"number": 5, "title": "Shut", "body": "Done.", "labels": [],
+                 "milestone": {"title": "v1"}, "user": {"login": "member"},
+                 "state": "closed", "updated_at": "2026-12-01T10:10:00Z"}
+            ]"#,
+        ),
+    ]);
+    let h = harness(&stub, "issues-since");
+    let polled = h
+        .github
+        .issues_since(REPO, Some("2026-12-01T10:00:00Z"))
+        .unwrap();
+    let read: Vec<(i64, IssueState, &str, Option<&str>)> = polled
+        .iter()
+        .map(|p| {
+            (
+                p.issue.number.0,
+                p.state,
+                p.updated_at.as_str(),
+                p.issue.milestone.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        vec![
+            (3, IssueState::Open, "2026-12-01T10:00:00Z", None),
+            (5, IssueState::Closed, "2026-12-01T10:10:00Z", Some("v1")),
+        ]
+    );
+    assert_eq!(polled[0].issue.author, "stranger");
+    assert_eq!(polled[0].issue.labels, vec!["yard".to_string()]);
+}
+
+#[test]
+fn create_and_write_issue_find_the_milestone_and_send_each_change() {
+    let milestones = "GET /repos/example/widgets/milestones?state=all&per_page=100&page=1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(milestones, 200, r#"[{"number": 2, "title": "v1"}]"#),
+        reply(
+            "POST /repos/example/widgets/issues",
+            201,
+            r#"{"number": 12}"#,
+        ),
+        reply(milestones, 200, r#"[{"number": 2, "title": "v1"}]"#),
+        reply(
+            "POST /repos/example/widgets/milestones",
+            201,
+            r#"{"number": 3, "title": "v2"}"#,
+        ),
+        reply(
+            "PATCH /repos/example/widgets/issues/12",
+            200,
+            r#"{"number": 12}"#,
+        ),
+        reply("POST /repos/example/widgets/issues/12/labels", 200, "[]"),
+        reply(
+            "DELETE /repos/example/widgets/issues/12/labels/area%3Aold%20one",
+            404,
+            r#"{"message": "Label does not exist"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "create-write-issue");
+    let number = h
+        .github
+        .create_issue(&NewIssue {
+            repo: REPO.to_string(),
+            title: "Made in yard".to_string(),
+            body: "The body.".to_string(),
+            labels: vec!["yard".to_string()],
+            milestone: Some("v1".to_string()),
+        })
+        .unwrap();
+    assert_eq!(number, IssueNumber(12));
+    h.github
+        .write_issue(
+            REPO,
+            number,
+            &IssueWrite {
+                title: Some("Renamed".to_string()),
+                body: None,
+                add_labels: vec!["bug".to_string()],
+                remove_labels: vec!["area:old one".to_string()],
+                milestone: Some(Some("v2".to_string())),
+            },
+        )
+        .unwrap();
+    let sent = stub.sent();
+    let body = |n: usize| -> Value { serde_json::from_str(&sent[n].body).unwrap() };
+    assert_eq!(
+        body(3),
+        serde_json::json!({"title": "Made in yard", "body": "The body.", "labels": ["yard"],
+                           "milestone": 2})
+    );
+    assert_eq!(body(5), serde_json::json!({"title": "v2"}));
+    assert_eq!(
+        body(6),
+        serde_json::json!({"title": "Renamed", "milestone": 3})
+    );
+    assert_eq!(body(7), serde_json::json!({"labels": ["bug"]}));
+}
+
+const EXPORT: &str = "<!-- yard:export t-1 -->";
+
+/// The export's comment is found by its marker on the App's own comment,
+/// edited in place when its text differs and left alone when it is the same.
+#[test]
+fn an_export_comment_is_edited_in_place_or_left_alone() {
+    use crate::ports::github::CommentWrite;
+    let comments = "GET /repos/example/widgets/issues/9/comments?per_page=100&page=1";
+    let posted = serde_json::json!([
+        { "id": 1, "user": { "login": "outsider" }, "body": format!("{EXPORT}\n\nforged") },
+        { "id": 5, "user": { "login": "agents[bot]" }, "body": format!("{EXPORT}\n\nold") },
+    ])
+    .to_string();
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(comments, 200, &posted),
+        reply("PATCH /repos/example/widgets/issues/comments/5", 200, "{}"),
+        reply(comments, 200, &posted),
+    ]);
+    let h = harness(&stub, "export-comment");
+    let wrote = h.github.upsert_comment(REPO, IssueNumber(9), EXPORT, "new");
+    assert_eq!(wrote.unwrap(), CommentWrite::Edited);
+    let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(sent["body"], format!("{EXPORT}\n\nnew"));
+    let same = h.github.upsert_comment(REPO, IssueNumber(9), EXPORT, "old");
+    assert_eq!(same.unwrap(), CommentWrite::Unchanged);
+    assert_eq!(stub.lines().len(), 5, "{:?}", stub.lines());
+}
+
+/// A label is added by name, and one the issue does not carry is removed
+/// with success.
+#[test]
+fn a_process_label_is_added_and_a_missing_one_removed_quietly() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("POST /repos/example/widgets/issues/9/labels", 200, "[]"),
+        reply(
+            "DELETE /repos/example/widgets/issues/9/labels/needs%20triage",
+            404,
+            r#"{"message": "Label does not exist"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "export-labels");
+    h.github.add_label(REPO, IssueNumber(9), "blocked").unwrap();
+    h.github
+        .remove_label(REPO, IssueNumber(9), "needs triage")
+        .unwrap();
+    let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
+    assert_eq!(sent["labels"], serde_json::json!(["blocked"]));
+}
+
+#[test]
+fn the_poll_cursor_is_sent_one_second_early_across_a_year_boundary() {
+    use crate::store::stamp_before;
+    assert_eq!(
+        stamp_before("2027-01-01T00:00:00Z", 1).as_deref(),
+        Some("2026-12-31T23:59:59Z")
+    );
+    assert_eq!(
+        stamp_before("2028-03-01T00:00:00Z", 1).as_deref(),
+        Some("2028-02-29T23:59:59Z")
+    );
+    assert_eq!(stamp_before("000000000012", 1), None);
 }

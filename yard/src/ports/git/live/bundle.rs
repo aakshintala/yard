@@ -1,0 +1,596 @@
+//! Pushes and remote deletes that never run where a lane can write
+//! (identities.md, section 5 and ticket 16).
+//!
+//! A job can plant a hook, an `fsmonitor` command, a credential helper or a
+//! rewritten URL in its worktree's git config, or through the worktree in its
+//! clone's, and git runs it with whatever token is in its environment. So a
+//! lane host's worker splits each write in two:
+//!
+//! - The runner, with the lane's read-only token, writes the commit to send
+//!   as a bundle file in the worktree ([`LiveGit::bundle`]) and replies with
+//!   its bytes.
+//! - The worker keeps one bare repository per repo under a root only its
+//!   user can write. It checks the bundle holds exactly the commit it was
+//!   told of, fetches it from the bundle, which runs nothing of the lane's,
+//!   and pushes by refspec from there with its own token
+//!   ([`LiveGit::push_bundled`]). It deletes remote refs from there too.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+
+use super::{LiveGit, REMOTE, failed, repo_path};
+use crate::ports::PortError;
+use crate::ports::git::{Git, Worktree};
+use crate::types::{CommitSha, TicketId};
+
+/// Which commit a bundle carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outgoing {
+    /// The worktree's head, for [`Git::push`].
+    Head,
+    /// What [`Git::save_wip`] saves.
+    Wip,
+    /// What [`Git::save_closed`] saves; nothing when there is no worktree.
+    Closed,
+}
+
+/// The runner's reply to a `bundle` call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bundled {
+    pub commit: CommitSha,
+    /// For [`Outgoing::Head`]: the remote branch the local one tracks, as
+    /// the worktree's config says. A lane can write that config, so the
+    /// worker never pushes where this names: it checks it against the branch
+    /// yardd imported the ticket on, and refuses a push that differs.
+    pub target: Option<String>,
+    /// The bundle file, base64; `None` when `commit` is already in the base
+    /// branch as the clone last fetched it, so there is nothing to carry.
+    pub bundle: Option<String>,
+}
+
+/// Where the worker's push goes.
+pub enum PushTo {
+    /// The ticket's own branch `yard/t-<n>`.
+    Branch(String),
+    /// The remote branch yardd imported the ticket on: only a fast-forward
+    /// of its head as just fetched, never the base branch, and never a
+    /// branch the remote no longer has.
+    Imported(String),
+    /// A ref of yard's own, replaced whatever it held.
+    Forced(String),
+}
+
+/// The one ref a ticket's bundle holds.
+pub fn bundle_ref(ticket: TicketId) -> String {
+    format!("refs/yard/bundle/{ticket}")
+}
+
+/// Where the worker fetches a bundle to in its own repository.
+fn incoming_ref(ticket: TicketId) -> String {
+    format!("refs/yard/incoming/{ticket}")
+}
+
+/// The repo whose lane worktree is `worktree`, from its path under
+/// `worktrees`: `<worktrees>/<owner>/<name>/t-<n>`, for `ticket`.
+pub fn repo_of(
+    worktrees: &Path,
+    worktree: &Worktree,
+    ticket: TicketId,
+) -> Result<String, PortError> {
+    let relative = worktree.path.strip_prefix(worktrees).ok();
+    let parts: Vec<&str> = relative
+        .map(|relative| relative.iter().filter_map(|part| part.to_str()).collect())
+        .unwrap_or_default();
+    match parts.as_slice() {
+        [owner, name, last] if *last == ticket.to_string() => {
+            let repo = format!("{owner}/{name}");
+            repo_path(&repo)?;
+            Ok(repo)
+        }
+        _ => Err(not_a_worktree(worktrees, worktree)),
+    }
+}
+
+fn not_a_worktree(worktrees: &Path, worktree: &Worktree) -> PortError {
+    failed(format!(
+        "{} is not a lane worktree under {}",
+        worktree.path.display(),
+        worktrees.display()
+    ))
+}
+
+impl LiveGit {
+    /// The runner's half: the commit `outgoing` names in `ticket`'s worktree
+    /// of `repo`, written as a bundle that holds the one ref
+    /// [`bundle_ref`]. It leaves out what the base branch held when the
+    /// clone last fetched it, which the worker's repository has too. `None`
+    /// only for [`Outgoing::Closed`] with no worktree.
+    pub fn bundle(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: Outgoing,
+    ) -> Result<Option<Bundled>, PortError> {
+        self.bundle_with(repo, ticket, outgoing, false)
+    }
+
+    /// [`LiveGit::bundle`]; with `whole`, a commit the base branch holds
+    /// still comes as a bundle (of all its history), for a taker's clone
+    /// that may not have it.
+    pub fn bundle_with(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: Outgoing,
+        whole: bool,
+    ) -> Result<Option<Bundled>, PortError> {
+        let worktree = self.located(&repo_path(repo)?, ticket);
+        let path = &worktree.path;
+        if outgoing == Outgoing::Closed && !path.exists() {
+            return Ok(None);
+        }
+        let commit = match outgoing {
+            Outgoing::Head => self.head(path)?,
+            Outgoing::Wip => self.wip_commit(&worktree)?,
+            Outgoing::Closed => self.closed_commit(&worktree, ticket)?,
+        };
+        let target = match outgoing {
+            Outgoing::Head => self.tracked(path, &worktree.branch)?,
+            _ => None,
+        };
+        let base = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let have = self.exists(path, &base)?;
+        let held = have && self.contains(path, &commit.0, &base)?;
+        if held && !whole {
+            return Ok(Some(Bundled {
+                commit,
+                target,
+                bundle: None,
+            }));
+        }
+        let git_dir = PathBuf::from(self.git(path, &["rev-parse", "--absolute-git-dir"])?);
+        let file = git_dir.join("yard-bundle");
+        let name = bundle_ref(ticket);
+        let written = {
+            // The ref is in the clone, which every lane of the repo shares.
+            let _clone = self.lock_clone_of(&worktree)?;
+            self.git(path, &["update-ref", &name, &commit.0])?;
+            let file = super::path_text(&file)?;
+            let mut args = vec!["bundle", "create", "--quiet", file, name.as_str()];
+            if have && !held {
+                args.extend(["--not", base.as_str()]);
+            }
+            let written = self.git(path, &args);
+            let deleted = self.git(path, &["update-ref", "-d", &name]);
+            written.and(deleted)
+        };
+        let read = written.and_then(|_| {
+            fs::read(&file).map_err(|error| failed(format!("{}: {error}", file.display())))
+        });
+        let _ = fs::remove_file(&file);
+        Ok(Some(Bundled {
+            commit,
+            target,
+            bundle: Some(STANDARD.encode(read?)),
+        }))
+    }
+
+    /// The worker's half, on an adapter whose `clones` root is the worker's
+    /// own root of bare repositories and whose token is the worker's. Under
+    /// the bare repository's lock, which a delete of the ticket's branch
+    /// takes too, ask `source` for the bundle and where it goes, fetch the
+    /// bundle into the bare repository and push its commit there. `source`
+    /// runs only once the lock is held, so whatever it checks (the
+    /// connection, the ticket's tombstone) is checked after any wait for
+    /// another ticket's push, and no delete runs between it and the push.
+    /// The bundle must hold exactly one ref, [`bundle_ref`] of `ticket`, at
+    /// `bundled.commit`; anything else is refused. `None` when `source` has
+    /// nothing to push.
+    pub fn push_bundled(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        source: impl FnOnce() -> Result<Option<(Bundled, PushTo)>, PortError>,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let relative = repo_path(repo)?;
+        let _bare = self.lock_clone(&relative)?;
+        let bare = self.bare_repo(repo)?;
+        let Some((bundled, to)) = source()? else {
+            return Ok(None);
+        };
+        let commit = &bundled.commit.0;
+        // The remote's heads first: the bundle leaves out what the base
+        // branch holds, and a push to a branch checks against its head now.
+        let heads = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
+        self.git(&bare, &["fetch", "--quiet", "--prune", REMOTE, &heads])?;
+        match &bundled.bundle {
+            Some(data) => self.fetch_bundle(&bare, ticket, commit, data)?,
+            None if self.exists(&bare, commit)? => {}
+            None => {
+                return Err(failed(format!(
+                    "{repo}: {commit} came with no bundle and is not on the remote"
+                )));
+            }
+        }
+        match to {
+            PushTo::Forced(reference) => {
+                let refspec = format!("+{commit}:{reference}");
+                self.git(&bare, &["push", "--quiet", REMOTE, &refspec])?;
+            }
+            PushTo::Branch(branch) => {
+                let refspec = format!("{commit}:refs/heads/{branch}");
+                self.git(&bare, &["push", "--quiet", REMOTE, &refspec])?;
+            }
+            PushTo::Imported(target) => self.push_imported(&bare, commit, &target)?,
+        }
+        let _ = self.git(&bare, &["update-ref", "-d", &incoming_ref(ticket)]);
+        Ok(Some(bundled.commit))
+    }
+
+    /// Check the bundle `data` holds `ticket`'s one ref at `commit`, then
+    /// fetch it into `bare`. Fetching a bundle reads data: nothing of the
+    /// lane's runs.
+    fn fetch_bundle(
+        &self,
+        bare: &Path,
+        ticket: TicketId,
+        commit: &str,
+        data: &str,
+    ) -> Result<(), PortError> {
+        let bytes = STANDARD
+            .decode(data)
+            .map_err(|error| failed(format!("the bundle for {ticket} is not base64: {error}")))?;
+        let dir = self.clones.join(".bundles");
+        fs::create_dir_all(&dir).map_err(|error| failed(format!("{}: {error}", dir.display())))?;
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let file = dir.join(format!("{ticket}-{}-{n}.bundle", std::process::id()));
+        fs::write(&file, bytes).map_err(|error| failed(format!("{}: {error}", file.display())))?;
+        let fetched = (|| {
+            let text = super::path_text(&file)?;
+            let heads = self.git(bare, &["bundle", "list-heads", text])?;
+            let expected = format!("{commit} {}", bundle_ref(ticket));
+            if heads.lines().map(str::trim).collect::<Vec<_>>() != [expected.as_str()] {
+                return Err(failed(format!(
+                    "the bundle for {ticket} must hold only {expected}; it holds: {}",
+                    heads.lines().collect::<Vec<_>>().join(", ")
+                )));
+            }
+            let incoming = incoming_ref(ticket);
+            let refspec = format!("+{}:{incoming}", bundle_ref(ticket));
+            self.git(bare, &["fetch", "--quiet", text, &refspec])?;
+            let got = self.git(bare, &["rev-parse", &incoming])?;
+            match got == commit {
+                true => Ok(()),
+                false => Err(failed(format!(
+                    "the bundle for {ticket} gave {got}, not {commit}"
+                ))),
+            }
+        })();
+        let _ = fs::remove_file(&file);
+        fetched
+    }
+
+    /// Push `commit` to the imported branch `target`: only as a
+    /// fast-forward of that branch's head as just fetched, leased on that
+    /// head, and never to the base branch. A branch the remote no longer has
+    /// is never made again: the push fails with [`PortError::BranchMissing`].
+    fn push_imported(&self, bare: &Path, commit: &str, target: &str) -> Result<(), PortError> {
+        if target == self.main {
+            return Err(failed(format!(
+                "the ticket's branch is imported on the base branch {target}: refusing to push there"
+            )));
+        }
+        let gone = || PortError::BranchMissing {
+            port: "git",
+            message: format!("the branch `{target}` is not on the remote"),
+        };
+        let seen = format!("refs/remotes/{REMOTE}/{target}");
+        if !self.exists(bare, &seen)? {
+            return Err(gone());
+        }
+        let seen = self.git(bare, &["rev-parse", &seen])?;
+        if !self.contains(bare, &seen, commit)? {
+            return Err(failed(format!(
+                "pushing {commit} to {target} is not a fast-forward of {seen}"
+            )));
+        }
+        let heads = format!("refs/heads/{target}");
+        let lease = format!("--force-with-lease={heads}:{seen}");
+        let refspec = format!("{commit}:{heads}");
+        let args = ["push", "--quiet", &lease, REMOTE, &refspec];
+        let push = self.run(bare, &args)?;
+        if push.success {
+            return Ok(());
+        }
+        if self
+            .git(bare, &["ls-remote", "--heads", REMOTE, &heads])?
+            .is_empty()
+        {
+            return Err(gone());
+        }
+        Err(push.failure(&args))
+    }
+
+    /// The worker's [`Git::delete_branch`], from its bare repository: the
+    /// branch is `imported` when the ticket took one, else its own. Under the
+    /// repository's lock, so it never runs between a push's fetch and the
+    /// push itself.
+    pub fn delete_bare_branch(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError> {
+        let _bare = self.lock_clone(&repo_path(repo)?)?;
+        self.bare_repo(repo)?;
+        // A bare repository has no branch config: with no `imported`, the
+        // branch deleted is the ticket's own. `delete_branch` takes no lock.
+        self.delete_branch(repo, ticket, imported)
+    }
+
+    /// The worker's [`Git::delete_closed`], from its bare repository.
+    pub fn delete_bare_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        {
+            let _bare = self.lock_clone(&repo_path(repo)?)?;
+            self.bare_repo(repo)?;
+        }
+        self.delete_closed(repo, ticket)
+    }
+
+    /// The bare repository of `repo` under the `clones` root, made on first
+    /// use with `origin` at `https://github.com/<repo>.git`. One already
+    /// there keeps its own `origin`; one a stopped start left without an
+    /// `origin` gets it. The caller holds its lock.
+    fn bare_repo(&self, repo: &str) -> Result<PathBuf, PortError> {
+        let path = self.clones.join(repo_path(repo)?);
+        if !path.join("HEAD").is_file() {
+            let parent = path.parent().unwrap_or(&self.clones);
+            fs::create_dir_all(parent)
+                .map_err(|error| failed(format!("{}: {error}", parent.display())))?;
+            let text = super::path_text(&path)?;
+            self.git(parent, &["init", "--quiet", "--bare", text])?;
+        }
+        if !self.run(&path, &["remote", "get-url", REMOTE])?.success {
+            let url = format!("https://github.com/{repo}.git");
+            self.git(&path, &["remote", "add", REMOTE, &url])?;
+        }
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    const TICKET: TicketId = TicketId(1);
+
+    fn run(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A remote with `main`, a lane's repo with two commits on top of it,
+    /// and a worker whose bare repository of `example/widgets` pushes there.
+    struct Stand {
+        dir: PathBuf,
+        lane: PathBuf,
+        git: LiveGit,
+        /// What `main` holds on the remote.
+        base: String,
+        /// The lane's two commits, oldest first.
+        commits: [String; 2],
+    }
+
+    impl Stand {
+        fn new(name: &str) -> Stand {
+            let dir =
+                std::env::temp_dir().join(format!("yard-bundle-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let remote = dir.join("remote.git");
+            run(
+                &dir,
+                &[
+                    "init",
+                    "--quiet",
+                    "--bare",
+                    "-b",
+                    "main",
+                    remote.to_str().unwrap(),
+                ],
+            );
+            let lane = dir.join("lane");
+            run(
+                &dir,
+                &["init", "--quiet", "-b", "main", lane.to_str().unwrap()],
+            );
+            run(
+                &lane,
+                &["commit", "--quiet", "--allow-empty", "-m", "first"],
+            );
+            run(
+                &lane,
+                &["push", "--quiet", remote.to_str().unwrap(), "main"],
+            );
+            let base = run(&lane, &["rev-parse", "HEAD"]);
+            run(&lane, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+            let one = run(&lane, &["rev-parse", "HEAD"]);
+            run(&lane, &["commit", "--quiet", "--allow-empty", "-m", "two"]);
+            let two = run(&lane, &["rev-parse", "HEAD"]);
+            let root = dir.join("bare");
+            let bare = root.join("example/widgets");
+            fs::create_dir_all(&bare).unwrap();
+            run(&bare, &["init", "--quiet", "--bare"]);
+            run(
+                &bare,
+                &["remote", "add", "origin", remote.to_str().unwrap()],
+            );
+            Stand {
+                git: LiveGit::new(&root, &root),
+                dir,
+                lane,
+                base,
+                commits: [one, two],
+            }
+        }
+
+        /// A bundle of `refs` as they point in the lane's repo, base64,
+        /// leaving out what `main` holds.
+        fn bundle(&self, refs: &[(&str, &str)]) -> String {
+            let file = self.dir.join("made.bundle");
+            let mut args = vec!["bundle", "create", "--quiet", file.to_str().unwrap()];
+            for (name, commit) in refs {
+                run(&self.lane, &["update-ref", name, commit]);
+                args.push(name);
+            }
+            args.extend(["--not", self.base.as_str()]);
+            run(&self.lane, &args);
+            STANDARD.encode(fs::read(&file).unwrap())
+        }
+
+        fn push(&self, commit: &str, bundle: String) -> Result<(), PortError> {
+            let bundled = Bundled {
+                commit: CommitSha(commit.to_string()),
+                target: None,
+                bundle: Some(bundle),
+            };
+            let to = PushTo::Branch("yard/t-1".to_string());
+            self.git
+                .push_bundled("example/widgets", TICKET, || Ok(Some((bundled, to))))
+                .map(drop)
+        }
+
+        fn remote_branch(&self) -> String {
+            let remote = self.dir.join("remote.git");
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(remote)
+                .args([
+                    "for-each-ref",
+                    "--format=%(objectname)",
+                    "refs/heads/yard/t-1",
+                ])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+    }
+
+    impl Drop for Stand {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_bundle_of_the_expected_commit_lands_on_the_tickets_branch() {
+        let stand = Stand::new("lands");
+        let [_, two] = &stand.commits;
+        let bundle = stand.bundle(&[("refs/yard/bundle/t-1", two)]);
+        stand.push(two, bundle).unwrap();
+        assert_eq!(&stand.remote_branch(), two);
+    }
+
+    #[test]
+    fn a_bundle_whose_ref_is_another_commit_is_refused() {
+        let stand = Stand::new("other-commit");
+        let [one, two] = &stand.commits;
+        let bundle = stand.bundle(&[("refs/yard/bundle/t-1", one)]);
+        let error = stand.push(two, bundle).unwrap_err().to_string();
+        assert!(error.contains("must hold only"), "{error}");
+        assert_eq!(stand.remote_branch(), "");
+    }
+
+    #[test]
+    fn a_bundle_with_another_ref_beside_the_expected_one_is_refused() {
+        let stand = Stand::new("two-refs");
+        let [one, two] = &stand.commits;
+        let refs = [
+            ("refs/yard/bundle/t-1", two.as_str()),
+            ("refs/heads/main", one.as_str()),
+        ];
+        let bundle = stand.bundle(&refs);
+        let error = stand.push(two, bundle).unwrap_err().to_string();
+        assert!(error.contains("must hold only"), "{error}");
+        assert_eq!(stand.remote_branch(), "");
+    }
+
+    #[test]
+    fn a_bundle_of_the_commit_under_another_name_is_refused() {
+        let stand = Stand::new("other-name");
+        let [_, two] = &stand.commits;
+        let bundle = stand.bundle(&[("refs/yard/bundle/t-2", two)]);
+        let error = stand.push(two, bundle).unwrap_err().to_string();
+        assert!(error.contains("must hold only"), "{error}");
+        assert_eq!(stand.remote_branch(), "");
+    }
+
+    #[test]
+    fn a_push_to_an_imported_base_branch_is_refused() {
+        let stand = Stand::new("base");
+        let [_, two] = &stand.commits;
+        let bundled = Bundled {
+            commit: CommitSha(two.clone()),
+            target: Some("main".to_string()),
+            bundle: Some(stand.bundle(&[("refs/yard/bundle/t-1", two)])),
+        };
+        let to = PushTo::Imported("main".to_string());
+        let error = stand
+            .git
+            .push_bundled("example/widgets", TICKET, || Ok(Some((bundled, to))))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("refusing to push there"), "{error}");
+    }
+
+    #[test]
+    fn a_source_that_fails_under_the_lock_pushes_nothing() {
+        let stand = Stand::new("fenced");
+        let result = stand.git.push_bundled("example/widgets", TICKET, || {
+            Err(failed("the connection has dropped".to_string()))
+        });
+        assert!(result.is_err());
+        assert_eq!(stand.remote_branch(), "");
+    }
+
+    #[test]
+    fn a_bare_repository_a_stopped_start_left_without_an_origin_gets_one() {
+        let dir =
+            std::env::temp_dir().join(format!("yard-bundle-{}-no-origin", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let repo = dir.join("example/widgets");
+        fs::create_dir_all(&repo).unwrap();
+        run(&repo, &["init", "--quiet", "--bare"]);
+        let git = LiveGit::new(&dir, &dir);
+        git.bare_repo("example/widgets").unwrap();
+        assert_eq!(
+            run(&repo, &["remote", "get-url", "origin"]),
+            "https://github.com/example/widgets.git"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

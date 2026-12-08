@@ -304,6 +304,10 @@ impl Store {
     /// finding takes cause `implementation`, `unparked` carries `not_a_gap`
     /// and `causes`, and the one miss per finding is against `review`.
     ///
+    /// On a `surveyor` park `unparked` names, as `findings`, the findings
+    /// held for surveyor: they leave the hold and one fix round runs with
+    /// the ruling in its brief (D-239-4).
+    ///
     /// On a `no_ci_job` park `proof` is required, and `unparked` carries
     /// its `ci_job` or `waive_proof`; on any other park it is refused
     /// (review-rounds.md, section 2c).
@@ -373,9 +377,12 @@ impl Store {
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its
         // taker then (review-rounds.md, section 1d).
-        let findings = match facts.environment_findings().is_empty() {
-            true => facts.spec_gaps(),
-            false => Vec::new(),
+        // A ruling on a `surveyor` park names the findings held for surveyor:
+        // they leave the hold and one fix round runs (D-239-4).
+        let findings = match open_park(&rows) {
+            Some(ParkReason::Surveyor) => facts.surveyor.clone(),
+            _ if facts.environment_findings().is_empty() => facts.spec_gaps(),
+            _ => Vec::new(),
         };
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
         if let Some(body) = body {
@@ -488,14 +495,24 @@ impl Store {
         ratified_by: Option<&str>,
     ) -> Result<Decision, StoreError> {
         self.ticket(ticket)?;
-        let now = self.now();
+        // From an activation, refused while another session recorded a
+        // decision on the ticket it has not read (roles.md section 5).
+        if let Some(by) = decided_by {
+            self.guard_decision(by, Some(ticket), None)?;
+        }
+        let activation = self
+            .activation
+            .as_ref()
+            .filter(|(_, role)| Some(role.as_str()) == decided_by)
+            .map(|(id, _)| *id);
+        let now = self.decision_at()?;
         let ratified_at = ratified_by.map(|_| now);
         let n: i64 = self.conn.query_row(
             "INSERT INTO decisions
                  (ticket_id, n, kind, text, doc, decided_by, ratified_by, ratified_at, at,
-                  after_seq)
+                  after_seq, activation)
              SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1)
+                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1), ?9
              FROM decisions WHERE ticket_id = ?1
              RETURNING n",
             params![
@@ -506,7 +523,8 @@ impl Store {
                 decided_by,
                 ratified_by,
                 ratified_at.map(|at| at.0),
-                now.0
+                now.0,
+                activation
             ],
             |row| row.get(0),
         )?;
@@ -533,6 +551,111 @@ impl Store {
     pub fn decisions(&self, ticket: TicketId) -> Result<Vec<Decision>, StoreError> {
         self.select_decisions("WHERE ticket_id = ?1 ORDER BY n", params![ticket.0])
     }
+
+    /// Every decision `role` recorded at or after `since`, newest first
+    /// (`yard read --decisions --by`): its decision posts, and the rulings
+    /// and team decisions it made on tickets. An owner answer it recorded
+    /// in session is the owner's, not listed (that is `--for`).
+    pub fn decisions_by(
+        &self,
+        role: &str,
+        since: Timestamp,
+    ) -> Result<Vec<RoleDecision>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {}, EXISTS (SELECT 1 FROM posts n WHERE n.replaces = p.id)
+             FROM posts p
+             WHERE p.kind = 'decision' AND p.sender = ?1 AND p.at >= ?2",
+            super::posts::COLUMNS
+                .split(", ")
+                .map(|column| format!("p.{column}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))?;
+        let posts = statement.query_map(params![role, since.0], |row| {
+            let post = super::posts::row_post(row)?;
+            let replaced: bool = row.get(super::posts::COLUMN_COUNT)?;
+            Ok(RoleDecision {
+                name: format!("P-{}", post.id),
+                ticket: post.ticket,
+                at: post.at,
+                standing: if replaced {
+                    Standing::Replaced
+                } else {
+                    Standing::Holds
+                },
+                text: post.body,
+                rank: (0, post.id),
+            })
+        })?;
+        let mut listed = posts.collect::<Result<Vec<_>, _>>()?;
+        let rows = self.select_decisions(
+            "WHERE decided_by = ?1 AND kind IN ('role', 'team') AND at >= ?2 ORDER BY id",
+            params![role, since.0],
+        )?;
+        // The rows come in the order written across every ticket, so the
+        // position breaks a tie in time (`n` restarts on each ticket).
+        listed.extend(
+            rows.into_iter()
+                .zip(0..)
+                .map(|(decision, order)| RoleDecision {
+                    name: decision.name(),
+                    ticket: decision.ticket,
+                    at: decision.at,
+                    standing: match decision {
+                        Decision {
+                            retracted_at: Some(_),
+                            ..
+                        } => Standing::Replaced,
+                        Decision {
+                            kind: DecisionKind::Team,
+                            ratified_by: None,
+                            ..
+                        } => Standing::Awaiting,
+                        _ => Standing::Holds,
+                    },
+                    text: decision.text,
+                    rank: (1, order),
+                }),
+        );
+        listed.sort_by_key(|decision| std::cmp::Reverse((decision.at, decision.rank)));
+        Ok(listed)
+    }
+}
+
+/// Whether a role's decision stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    /// It is in force.
+    Holds,
+    /// A later decision replaced it, or it was withdrawn.
+    Replaced,
+    /// A team decision no second role has ratified yet.
+    Awaiting,
+}
+
+impl Standing {
+    pub fn word(self) -> &'static str {
+        match self {
+            Standing::Holds => "holds",
+            Standing::Replaced => "replaced",
+            Standing::Awaiting => "awaiting its ratifier",
+        }
+    }
+}
+
+/// One decision a role recorded, as `yard read --decisions --by` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleDecision {
+    /// `P-<id>` for a decision post, `D-<ticket>-<n>` for a ruling.
+    pub name: String,
+    pub ticket: Option<TicketId>,
+    pub at: Timestamp,
+    pub standing: Standing,
+    pub text: String,
+    /// Orders decisions recorded in one millisecond.
+    #[serde(skip)]
+    rank: (u8, i64),
 }
 
 #[cfg(test)]
@@ -664,6 +787,7 @@ mod tests {
                 &bodies,
                 |review, ids| {
                     Event::Reviewed {
+                        node: None,
                         job,
                         review,
                         commit: commit.clone(),

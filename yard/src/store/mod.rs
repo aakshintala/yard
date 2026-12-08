@@ -6,6 +6,7 @@
 mod activations;
 mod archive;
 mod brief_facts;
+pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
@@ -14,26 +15,46 @@ mod descriptions;
 mod events;
 mod experiment;
 mod filings;
+mod flakes;
 mod github_calls;
+mod guard;
+mod handoffs;
 mod import;
+mod improve;
+pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
+mod issue_sync;
+mod journal;
 mod lessons;
+mod marks;
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
 mod owner;
 mod owner_said;
 mod parks;
+mod pause;
+mod pickups;
+mod pictures;
 mod posts;
+mod quota;
 mod reach;
+mod receipts;
+mod review_trust;
 mod reviews;
 mod roles;
 mod rounds;
 mod runs;
 mod service;
+mod sessions;
+pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
 mod tickets;
 mod tokens;
+mod tools;
+pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
+mod triage;
 mod workflow_edits;
+mod workflow_question;
 mod works;
 
 use std::path::Path;
@@ -57,19 +78,30 @@ pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
-    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
-    parse_day,
+    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
+    format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
-pub use conditions::{OpenCondition, condition_roles};
-pub use decisions::{Decision, DecisionKind, Proof, round_limit_acknowledgement};
+pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
+pub use decisions::{
+    Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
+};
 pub use events::EventRow;
-pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
+pub use experiment::{
+    CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
+};
+pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
-pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
+pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
+pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
+pub use issue_sync::Published;
+#[cfg(test)]
+pub(crate) use journal::tests as journal_tests;
+pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
 };
+pub use marks::{MARK_CHANGED, MARKS_JSON, Mark, MarkChange, MarkSet, RoleMark, mark_set};
 pub use overrides::{
     OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
     pushed_source, ran_allowed, refused_twice,
@@ -79,27 +111,45 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
-    is_wip, last_record, open_stop,
+    PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation,
+    is_stop_event, is_wip, last_record, open_stop,
+};
+pub use pause::Pause;
+pub use pickups::Pickup;
+#[cfg(test)]
+pub use pictures::samples as picture_samples;
+pub use pictures::{
+    PICTURE_CLEARED, PICTURE_MAX_BYTES, PICTURE_SET, Picture, PictureSet, PictureType,
+    check_picture, too_large as picture_too_large,
 };
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
-    PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
-    closed_headline, fit_headline, post_activations, post_headline, red_main_title,
+    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Topic, Unstarted,
+    check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
+    post_activations, post_headline, red_main_title, replaced_text_headline,
 };
+pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use receipts::{ReceiptKey, command_hash};
+pub use review_trust::{
+    REVIEW_WORKER, Trust, counting, is_review_record, may_write_review_record, record_actor,
+};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
-pub use rounds::RoundsReport;
-pub use runs::{Job, Run, Spent, TokenSum};
-pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
+pub use rounds::{ParkStat, RoundsReport};
+pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use service::{
+    BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
+};
 pub use slots::Caps;
 pub use tickets::{
-    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
-    TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
+    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, Ticket,
+    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
-pub use workflow_edits::{BranchHeads, PUSH_HELD};
+pub use triage::{TriageFacts, Untriaged, WorkFacts};
+pub use workflow_edits::{BranchHeads, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -183,6 +233,8 @@ pub enum StoreError {
     NotInTopic(i64),
     #[error("topic {0} is closed")]
     TopicClosed(i64),
+    #[error("topic {0} is open: only a closed topic is reopened")]
+    TopicOpen(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]
     NotAParty { name: String, topic: i64 },
     #[error(
@@ -210,6 +262,9 @@ pub enum StoreError {
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),
+    /// A picture was refused: `code` is `type`, `size` or `dimensions`.
+    #[error("{reason}")]
+    Picture { code: &'static str, reason: String },
     #[error(
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]
@@ -220,6 +275,9 @@ pub enum StoreError {
     PastTime(String),
     #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]
     CommitmentCap { role: String, cap: u32 },
+    /// A limit on repeating commitments (roles.md section 2a) refused it.
+    #[error("{0}")]
+    Repeat(String),
     #[error("the text is blank")]
     BlankCommitmentText,
     #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
@@ -232,11 +290,19 @@ pub enum StoreError {
     CommitmentNotLive { id: i64, state: String },
     #[error("\"{0}\" is not a scope; the forms are: {forms}", forms = lessons::SCOPE_FORMS)]
     BadScope(String),
+    #[error(
+        "\"park:{0}\" names no park reason; the reasons are: {reasons}",
+        reasons = lessons::park_reasons().join(", ")
+    )]
+    BadParkReason(String),
     #[error("name at least one scope with --scope")]
     NoScope,
     #[error("the scope always cannot be combined with another scope")]
     AlwaysWithOthers,
-    #[error("\"{0}\" is not evidence: name a post P-<id>, an event E-<seq> or a miss M-<id>")]
+    #[error(
+        "\"{0}\" is not evidence: name a post P-<id>, an event E-<seq>, a miss M-<id>, an \
+         activation A-<id>, a journal line J-<id> or a refusal R-<id>"
+    )]
     BadEvidence(String),
     #[error("evidence {0} does not exist")]
     NoEvidence(String),
@@ -275,9 +341,19 @@ pub enum StoreError {
     NoParkEvent(i64),
     #[error("no activation A-{0}")]
     NoActivation(i64),
+    #[error("no session S-{0}")]
+    NoSession(i64),
+    #[error("journal line J-{0} does not exist")]
+    NoJournalLine(i64),
+    /// A journal rule refused the call (roles.md, section 10).
+    #[error("{0}")]
+    Journal(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
+    /// The decision guard refused a decision (roles.md section 5).
+    #[error("{0}")]
+    UnreadDecisions(String),
     #[error("\"{0}\" is not a kind of miss: context or commitment")]
     BadMissKind(String),
     #[error("say why, with --why")]
@@ -316,9 +392,24 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::ports::github::live::TokenCache>,
+    /// The hosts whose claims (`run@<host>`) take only tickets marked for
+    /// them whose text came from inside the team (identities.md section 3).
+    /// [`Store::claim`] holds a claim to it inside its transaction. Empty
+    /// for a store that claims for no host.
+    only_marked: std::collections::BTreeSet<String>,
     /// How yardd reads a remote branch's head with its own token, to
     /// release a `workflow_edit` park: none in a store opened elsewhere.
     branch_heads: Option<workflow_edits::BranchHeads>,
+    /// The tools repo (`[tools] repo`): a merge into it asks for a deploy.
+    tools_repo: Option<String>,
+    /// The activation whose token this request carries, and its role: the
+    /// posts that role writes are stamped with it (D-170-1, 1).
+    activation: Option<(i64, String)>,
+    /// The name the request's actor resolves to (`flywheel`, `owner`,
+    /// `admin`, `lane:t-1`), set where yardd serves a call; `None` in a
+    /// store opened by the CLI itself, whose caller is not known. Pick-ups
+    /// by the caller are recorded for it (console-api.md, ticket 23).
+    caller: Option<String>,
 }
 
 impl Store {
@@ -368,12 +459,37 @@ impl Store {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
             .try_with_routing(config.park_routing())?
             .with_environment_hints(config)
-            .with_redactor(crate::ports::github::redact::Known::from_config(config));
+            .with_redactor(crate::ports::github::redact::Known::from_config(config))
+            .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
+            // Until a caller that hears the workers says otherwise, a host
+            // that runs through a worker is taken to take only marked
+            // tickets, as `dispatcher::only_marked` takes one not heard from.
+            .with_only_marked(
+                config
+                    .hosts
+                    .keys()
+                    .filter(|host| config.remote(host))
+                    .cloned()
+                    .collect(),
+            );
         store.route_backfilled()?;
         Ok(store)
     }
 
     fn connect(path: &Path) -> Result<Connection, StoreError> {
+        // A new store is made 0600, which its `-wal` and `-shm` files copy,
+        // so it is `yard`'s alone even outside its 0700 directory
+        // (deploy/INSTALL.md, paths and modes). One that exists keeps its
+        // mode, and a directory that is missing or closed is left to SQLite
+        // to report.
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path);
+        }
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
@@ -399,7 +515,11 @@ impl Store {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
         };
         store.migrate()?;
         Ok(store)
@@ -749,6 +869,87 @@ pub(crate) mod testing {
         out
     }
 
+    /// An ended, settled activation of `role` on a ticketless post subject,
+    /// started at `started` and ended at `ended` (ms), with `figures` as
+    /// its tokens in, cache read, cache write, tokens out and wall time,
+    /// and `hash` as its stable part's hash. Returns its id.
+    pub(crate) fn ended_activation(
+        store: &Store,
+        role: &str,
+        (started, ended): (i64, i64),
+        figures: [Option<i64>; 5],
+        hash: &str,
+    ) -> i64 {
+        let [tokens_in, cache_read, cache_write, tokens_out, wall_ms] = figures;
+        store
+            .conn
+            .query_row(
+                "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason,
+                     queued_at, started_at, ended_at, tokens_in, cache_read, cache_write,
+                     tokens_out, wall_ms, stable_hash)
+                 VALUES (?1, 'improve', NULL, 'ended', 'settled', ?2, ?2, ?3, ?4, ?5, ?6, ?7,
+                     ?8, ?9)
+                 RETURNING id",
+                rusqlite::params![
+                    role,
+                    started,
+                    ended,
+                    tokens_in,
+                    cache_read,
+                    cache_write,
+                    tokens_out,
+                    wall_ms,
+                    hash
+                ],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// A running activation of `role` on a ticketless post subject.
+    /// Returns its id.
+    pub(crate) fn running_activation(store: &Store, role: &str) -> i64 {
+        let id = ended_activation(store, role, (0, 1), [None; 5], "h");
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET state = 'running', end_reason = NULL, ended_at = NULL
+                 WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .unwrap();
+        id
+    }
+
+    /// Mark activation `id` as resuming `resumes`'s harness session, as a
+    /// resume (`docs/design/roles.md`, section 10) will.
+    pub(crate) fn set_resumed(store: &Store, id: i64, resumes: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET resumes = ?2, resumed = 1 WHERE id = ?1",
+                rusqlite::params![id, resumes],
+            )
+            .unwrap();
+    }
+
+    /// Mark activation `id` as following `earlier` without resuming its
+    /// harness session: a fresh conversation.
+    pub(crate) fn set_follows(store: &Store, id: i64, earlier: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET resumes = ?2, resumed = 0 WHERE id = ?1",
+                rusqlite::params![id, earlier],
+            )
+            .unwrap();
+    }
+
+    /// Run `sql` on the store's connection: a fixture no command writes.
+    pub(crate) fn execute(store: &Store, sql: &str, params: impl rusqlite::Params) {
+        store.conn.execute(sql, params).unwrap();
+    }
+
     /// Mark lesson `id` as last loaded into a brief at `at`, as an
     /// activation's start will.
     pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {
@@ -899,7 +1100,11 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
         };
         store
             .conn
@@ -1221,7 +1426,11 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

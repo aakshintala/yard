@@ -293,6 +293,17 @@ fn the_owner_enrols_a_passkey_with_a_code_and_its_public_key_is_stored() {
     assert_eq!(body(&get(world.addr, "/enrol.js")), ENROL_JS);
 }
 
+/// The passkey prompt names the app as everywhere else: "Yard"
+/// (console-cards.md, The name).
+#[test]
+fn the_passkey_prompt_names_the_relying_party_yard() {
+    let world = world_with_signed_writes("rp-name", true);
+    code(&world, "named", "phone");
+    let options = post(world.addr, "/auth/enrol/options", &json!({"code": "named"}));
+    assert_eq!(status(&options), "200", "{options}");
+    assert_eq!(json_body(&options)["publicKey"]["rp"]["name"], "Yard");
+}
+
 #[test]
 fn a_code_enrols_once_and_not_when_wrong_or_expired() {
     let (world, _phone) = enrolled("codes");
@@ -753,12 +764,7 @@ fn every_method_but_get_and_head_under_api_needs_a_session() {
     let (world, phone) = enrolled("methods");
     let s = Some(phone.session.as_str());
     for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "post"] {
-        for path in [
-            TEST_WRITE,
-            "/api/system",
-            "/api/topics/1/reply",
-            "/api/nothing",
-        ] {
+        for path in [TEST_WRITE, "/api/system", "/api/topics/1/reply"] {
             let answer = request(world.addr, None, method, path, "{}", None);
             refused_with(&answer, "sign_in", "sign in");
             assert_eq!(header(&answer, "cache-control"), Some("no-store"));
@@ -790,6 +796,68 @@ fn every_method_but_get_and_head_under_api_needs_a_session() {
     let assertion = sign(world.addr, &phone, "/api/system", "{}");
     let answer = request(world.addr, s, "POST", "/api/system", "{}", Some(&assertion));
     assert_eq!(status(&answer), "405", "{answer}");
+}
+
+/// A write to a path with no route is 404 `not_found` with a session and
+/// without one, and with no challenge: it is not refused as wanting the
+/// owner's passkey (t-366). `/api/topics/{id}/summary` has no route until
+/// Console 17 (t-120) builds it.
+#[test]
+fn an_unrouted_write_with_a_session_is_not_found_not_an_auth_error() {
+    let (world, phone) = enrolled("unrouted");
+    for session in [Some(phone.session.as_str()), None] {
+        for path in [
+            "/api/topics/1/summary",
+            "/api/nothing",
+            "/api/topics/1/nothing",
+        ] {
+            for method in ["POST", "DELETE"] {
+                let answer = request(world.addr, session, method, path, "{}", None);
+                assert_eq!(status(&answer), "404", "{method} {path}: {answer}");
+                let value: Value = serde_json::from_str(body(&answer)).unwrap();
+                assert_eq!(value["error"], json!("not_found"), "{answer}");
+                assert_eq!(value["ok"], json!(false), "{answer}");
+            }
+        }
+    }
+    // A bearer token that is no live session does not come first, and nor
+    // does a valid session at a nested path under a prefix with routes.
+    for path in [
+        "/api/topics/1/summary",
+        "/api/nothing",
+        "/api/roles/flywheel/nothing",
+        "/api/roles/flywheel/activations/more",
+        "/api/direct/flywheel/nothing",
+        "/api/pictures/a/b",
+        "/api/pictures/",
+    ] {
+        let expired = send_with(
+            world.addr,
+            None,
+            "POST",
+            path,
+            "{}",
+            "Authorization: Bearer expired\r\n",
+        );
+        assert_eq!(status(&expired), "404", "bearer {path}: {expired}");
+        let answer = request(
+            world.addr,
+            Some(phone.session.as_str()),
+            "POST",
+            path,
+            "{}",
+            None,
+        );
+        assert_eq!(status(&answer), "404", "{path}: {answer}");
+        let value: Value = serde_json::from_str(body(&answer)).unwrap();
+        assert_eq!(value["error"], json!("not_found"), "{answer}");
+    }
+    // A path that has a route still meets its tier first.
+    refused_with(
+        &request(world.addr, None, "POST", "/api/topics/1/reply", "{}", None),
+        "sign_in",
+        "sign in",
+    );
 }
 
 #[test]
@@ -849,6 +917,17 @@ fn a_console_with_no_relying_party_takes_no_writes_and_enrols_nothing() {
     code(&world, "code", "phone");
     let answer = post(world.addr, "/auth/enrol/options", &json!({"code": "code"}));
     assert_eq!(status(&answer), "404", "{answer}");
+    // The enrol page shows this error as it is: it names the app Yard, and
+    // "console" only as the config section to set (console-cards.md, The name).
+    let error = json_body(&answer)["error"].as_str().unwrap().to_string();
+    assert!(error.starts_with("Yard has no passkey set up"), "{error}");
+    assert!(
+        !error.replace("[console]", "").contains("console"),
+        "{error}"
+    );
+    let write = request(world.addr, None, "POST", TEST_WRITE, "{}", None);
+    let error = json_body(&write)["detail"].as_str().unwrap().to_string();
+    assert!(error.starts_with("Yard has no passkey set up"), "{error}");
     let answer = post(world.addr, "/auth/login/options", &json!({}));
     assert_eq!(status(&answer), "404", "{answer}");
 }
@@ -882,6 +961,7 @@ fn a_session_that_ends_after_admission_writes_nothing() {
                 assertion: assertion.map(String::as_str),
                 challenge: None,
                 session: Some(&phone.session),
+                bearer: false,
                 body: signed_body.as_bytes(),
             })
             .unwrap();
@@ -924,6 +1004,10 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         idle_close_days: 14,
         signed_writes: false,
         triage: "surveyor".to_string(),
+        yardd_replies_to: None,
+        workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        time_zone: None,
+        app_ids: Vec::new(),
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));
@@ -1047,4 +1131,256 @@ fn the_origin_read_needs_no_session_and_names_the_configured_origin() {
         json_body(&get(bare.addr, "/auth/origin")),
         json!({ "origin": null })
     );
+}
+
+/// Send a JSON `body` with `method` and the header lines `head` alone: no
+/// `Origin` and no cookie unless `head` has them.
+fn raw(addr: SocketAddr, method: &str, path: &str, head: &str, body: &str) -> String {
+    let text = format!(
+        "{method} {path} HTTP/1.1\r\nContent-Type: application/json\r\n{head}\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    send(addr, text.as_bytes())
+}
+
+/// Sign `authenticator` in asking for a token: the token.
+fn token_for(addr: SocketAddr, authenticator: &Authenticator) -> String {
+    let credential = login_assertion(addr, authenticator);
+    let body = json!({ "credential": credential, "token": true });
+    let answer = post(addr, "/auth/login", &body);
+    assert_eq!(status(&answer), "200", "{answer}");
+    json_body(&answer)["token"].as_str().unwrap().to_string()
+}
+
+const FOREIGN: &str = "Origin: https://evil.example\r\n";
+
+#[test]
+fn a_sign_in_that_asks_for_a_token_gets_one_and_no_cookie() {
+    let (world, phone) = enrolled("token-login");
+    let credential = login_assertion(world.addr, &phone);
+    let body = json!({ "credential": credential, "token": true });
+    let answer = post(world.addr, "/auth/login", &body);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(header(&answer, "set-cookie"), None, "{answer}");
+    let answer = json_body(&answer);
+    let token = answer["token"].as_str().unwrap();
+    assert_eq!(answer["expires_at"], world.store.now().0 + 7 * 86_400_000);
+    assert_eq!(answer["text"], "Signed in with phone");
+    // A new session like the cookie's, kept by its hash only.
+    assert_eq!(URL_SAFE_NO_PAD.decode(token).unwrap().len(), 32);
+    assert_ne!(token, phone.session);
+    let hash = crate::service::owner::sha256_hex(token.as_bytes());
+    assert_eq!(world.store.session(&hash).unwrap().unwrap().label, "phone");
+    assert!(world.store.session(token).unwrap().is_none());
+
+    // `"token": false` is today's sign-in, with its cookie.
+    let credential = login_assertion(world.addr, &phone);
+    let body = json!({ "credential": credential, "token": false });
+    let answer = post(world.addr, "/auth/login", &body);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert!(json_body(&answer).get("token").is_none(), "{answer}");
+    let cookie = header(&answer, "set-cookie").unwrap();
+    assert!(cookie.starts_with("yard_session="), "{cookie}");
+    let credential = login_assertion(world.addr, &phone);
+    let answer = post(
+        world.addr,
+        "/auth/login",
+        &json!({ "credential": credential, "token": "yes" }),
+    );
+    assert_eq!(status(&answer), "400", "{answer}");
+}
+
+#[test]
+fn a_bearer_token_is_the_session_wherever_the_cookie_is_and_skips_the_origin_rule() {
+    let (world, phone) = enrolled_with("bearer", false);
+    let addr = world.addr;
+    let token = token_for(addr, &phone);
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let reply = r#"{"text": "hi"}"#;
+    let to = "/api/topics/999/reply";
+    // Past the session check to the write, which finds no post: from
+    // another site, and with no Origin at all.
+    for head in [format!("{bearer}{FOREIGN}"), bearer.clone()] {
+        let answer = raw(addr, "POST", to, &head, reply);
+        assert_eq!(status(&answer), "404", "{head}: {answer}");
+    }
+    assert_eq!(status(&raw(addr, "GET", "/api/nav", &bearer, "")), "200");
+
+    // Every other rule on a write stands: a one-use write needs its challenge.
+    let foreign = format!("{bearer}{FOREIGN}");
+    refused_with(
+        &raw(addr, "POST", TEST_WRITE, &foreign, "{}"),
+        "challenge_required",
+        "one-use challenge",
+    );
+    let asked = json!({"method": "POST", "path": TEST_WRITE, "body": "{}"}).to_string();
+    let issued = raw(addr, "POST", "/auth/challenge", &foreign, &asked);
+    assert_eq!(status(&issued), "200", "{issued}");
+    let id = json_body(&issued)["id"].as_str().unwrap().to_string();
+    let head = format!("{foreign}X-Yard-Challenge: {id}\r\n");
+    let answer = raw(addr, "POST", TEST_WRITE, &head, "{}");
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(json_body(&answer)["by"], "phone");
+
+    // A bad bearer is 401 even with a good cookie and Origin, for a write
+    // and a read alike: the cookie is not read.
+    let cookie = format!("Cookie: yard_session={}\r\n", phone.session);
+    let good_origin = format!("Origin: {}\r\n", origin(addr));
+    for bad in ["Bearer nope", "Bearer", "bearer  "] {
+        let head = format!("Authorization: {bad}\r\n{cookie}{good_origin}");
+        refused_with(&raw(addr, "POST", to, &head, reply), "sign_in", "bearer");
+        let answer = raw(addr, "GET", "/api/nav", &head, "");
+        assert_eq!(status(&answer), "401", "{bad}: {answer}");
+    }
+    // The cookie alone still works; with no bearer, a foreign Origin is 403.
+    let head = format!("{cookie}{good_origin}");
+    assert_eq!(status(&raw(addr, "POST", to, &head, reply)), "404");
+    let head = format!("{cookie}{FOREIGN}");
+    assert_eq!(status(&raw(addr, "POST", to, &head, reply)), "403");
+    assert_eq!(status(&raw(addr, "POST", to, FOREIGN, reply)), "403");
+}
+
+#[test]
+fn a_bearer_signed_write_needs_an_assertion_bound_to_the_bearer_session() {
+    let (world, phone) = enrolled("bearer-signed");
+    let addr = world.addr;
+    let token = token_for(addr, &phone);
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let foreign = format!("{bearer}{FOREIGN}");
+    let body = r#"{"text": "héllo"}"#;
+
+    // No assertion: refused, with or without an Origin.
+    for head in [&bearer, &foreign] {
+        refused(
+            &raw(addr, "POST", TEST_WRITE, head, body),
+            "needs your passkey",
+        );
+    }
+
+    // A challenge asked for with the bearer, signed by the passkey.
+    let ask_with_bearer = |head: &str| {
+        let asked = json!({"method": "POST", "path": TEST_WRITE, "body": body}).to_string();
+        let options = raw(addr, "POST", "/auth/challenge", head, &asked);
+        assert_eq!(status(&options), "200", "{options}");
+        phone.get(&json_body(&options), &origin(addr))
+    };
+    let assertion = ask_with_bearer(&foreign);
+    let with = format!("{foreign}X-Yard-Assertion: {assertion}\r\n");
+    let answer = raw(addr, "POST", TEST_WRITE, &with, body);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(
+        json_body(&answer),
+        json!({"ok": true, "by": "phone", "signed": true})
+    );
+    // Replayed: the challenge was consumed.
+    refused(
+        &raw(addr, "POST", TEST_WRITE, &with, body),
+        "expired or was used",
+    );
+
+    // A challenge issued to the cookie session is not the bearer's.
+    let assertion = sign(addr, &phone, TEST_WRITE, body);
+    let with = format!("{bearer}X-Yard-Assertion: {assertion}\r\n");
+    let answer = raw(addr, "POST", TEST_WRITE, &with, body);
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert_eq!(json_body(&answer)["error"], "assertion_required");
+
+    // And the reverse: the bearer's challenge does not run on the cookie.
+    let assertion = ask_with_bearer(&bearer);
+    let answer = request(
+        addr,
+        Some(&phone.session),
+        "POST",
+        TEST_WRITE,
+        body,
+        Some(&assertion),
+    );
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert_eq!(json_body(&answer)["error"], "assertion_required");
+}
+
+#[test]
+fn a_role_or_worker_token_is_no_console_session_and_a_session_is_no_command_token() {
+    use clap::Parser;
+    let (world, phone) = enrolled("bearer-kinds");
+    let addr = world.addr;
+    for (identity, value) in [
+        ("role:surveyor", "yard_role_testtokenfortheconsole"),
+        ("worker:lane-host", "yard_worker_testtokenfortheconsole"),
+    ] {
+        let new = crate::store::NewToken {
+            identity: identity.to_string(),
+            hash: crate::service::actor::hash(value),
+            scope: json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: None,
+        };
+        world.store.issue_token(&new, "admin").unwrap();
+        let head = format!("Authorization: Bearer {value}\r\n");
+        let answer = raw(addr, "POST", "/api/topics/999/reply", &head, "{}");
+        refused_with(&answer, "sign_in", "bearer");
+    }
+    let token = token_for(addr, &phone);
+    let cli =
+        crate::cli::Cli::try_parse_from(["yard", "--config", "unused.toml", "status"]).unwrap();
+    let status_body = serde_json::to_string(&crate::cli::request(&cli.command).unwrap()).unwrap();
+    let head = format!("Authorization: Bearer {token}\r\n");
+    let answer = raw(addr, "POST", COMMAND, &head, &status_body);
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert_eq!(body(&answer), r#"{"error":"unauthorized"}"#);
+}
+
+#[test]
+fn a_token_session_ends_at_logout_at_session_days_and_on_revoke() {
+    let (world, phone) = enrolled("token-ends");
+    let addr = world.addr;
+    let reply = r#"{"text": "hi"}"#;
+    let to = "/api/topics/999/reply";
+    let works = |token: &str| {
+        let head = format!("Authorization: Bearer {token}\r\n");
+        status(&raw(addr, "POST", to, &head, reply)) == "404"
+    };
+
+    // Logout sent with the token ends it, sets no cookie, and leaves the
+    // cookie's session.
+    let token = token_for(addr, &phone);
+    assert!(works(&token));
+    let head = format!("Authorization: Bearer {token}\r\n");
+    let answer = raw(addr, "POST", "/auth/logout", &head, "{}");
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(header(&answer, "set-cookie"), None, "{answer}");
+    assert!(!works(&token));
+    let s = Some(phone.session.as_str());
+    assert_eq!(status(&request(addr, s, "POST", to, reply, None)), "404");
+
+    let token = token_for(addr, &phone);
+    world.clock.advance(Duration::from_secs(7 * 86_400 - 1));
+    assert!(works(&token));
+    world.clock.advance(Duration::from_secs(1));
+    assert!(!works(&token));
+
+    let token = token_for(addr, &phone);
+    assert!(works(&token));
+    let id = world.store.owner_credentials().unwrap()[0].id;
+    world.store.revoke_owner_credential(id, "admin").unwrap();
+    assert!(!works(&token));
+}
+
+#[test]
+fn a_preflight_naming_authorization_is_granted_nothing() {
+    let (world, _phone) = enrolled("preflight");
+    let addr = world.addr;
+    let asks = "Access-Control-Request-Method: POST\r\n\
+                Access-Control-Request-Headers: authorization, content-type\r\n";
+    for from in [FOREIGN.to_string(), format!("Origin: {}\r\n", origin(addr))] {
+        let head = format!("{from}{asks}");
+        let answer = raw(addr, "OPTIONS", "/api/topics/1/reply", &head, "");
+        assert!(
+            !answer.to_ascii_lowercase().contains("access-control-allow"),
+            "{answer}"
+        );
+    }
 }

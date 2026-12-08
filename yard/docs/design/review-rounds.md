@@ -250,12 +250,20 @@ How the conductor reads it: `JobOutput::Diagnosis` parses the block as `review` 
 
 How it is recorded: `diagnose.done` gains `verdict` (`confirmed` or `not_found`), `file`, `line`, `test`, `command`, `local`, `ci_job` and `ruled_out`, each absent where the verdict has none. A `diagnose.done` with no `verdict` (records from before this design) is read as `confirmed`, so nothing in flight parks. The build brief's diagnosis section (`with_diagnosis` in `drive.rs`) quotes the file, line and reproduction ahead of the report path, and the build brief adds: "The reproduction above must pass when you are done; keep it as a test."
 
+A cause with no reproduction. A diagnosis can find the cause by reading and still have nothing that fails today: no test covers the code, and the diagnose job writes no file (`briefs/diagnose.md`), so it cannot add one. Its block then fails the parse and the ticket parks `job_failed`. That is the intended end, not a defect in the parse: a `bug` builds only against a reproduction that already fails.
+
+What the taker does with it:
+- Close the ticket and file the work as a `task`, with the cause in its body and "a test that fails on main for this cause" as its first done-when item. A `task` has no diagnosis step, so the build writes the test first.
+- The same goes for a defect whose cause a role has already confirmed before filing: it is filed as a `task` with the cause and the failing test as the first item, not as a `bug`. `bug` means the cause is not yet known.
+
+Rejected for now: a third verdict that names a test to be written, or a `--cause-file` on `yard ticket new`. Each is a second path into the build with a cause no run has checked. It has come up once (t-242). The self-improvement run counts `job_failed` parks at the diagnose step whose error is the missing reproduction; three in a week reopens this.
+
 ### 2b. `CAUSE NOT FOUND` parks
 
 | Item | Value |
 |---|---|
 | Park reason | `cause_not_found`, new in `ParkReason` |
-| When | The last `diagnose.done` has verdict `not_found` and no `unparked` with a `ruling` or `diagnose.again` follows it |
+| When | The last `diagnose.done` has verdict `not_found` and no `unparked` with a `ruling`, no `diagnose.again` and no `capture.filed` follows it |
 | Step | `diagnose` |
 | `seen` | `no cause found; ruled out: <ruled_out joined by " \| ">` |
 | Who | The roles whose `parks` list holds `cause_not_found`; surveyor when none does |
@@ -266,6 +274,7 @@ The role's moves:
 |---|---|---|
 | Answer with the cause | `yard unpark <ticket> --ruling "<file>:<line>: <cause>; reproduce with <test or command>"` | Records the `role` decision and `unparked` with `ruling`. The position takes the ruling as the diagnosis and goes to build; the build brief carries it in its Amendments |
 | Run the diagnosis once more on the deep list | `yard diagnose again <ticket> --by <role>` | Appends `diagnose.again` {`by`} and `unparked` in one transaction. The position runs `diagnose` again; `drive.rs` picks the model from the `deep` tier's list of the `diagnose` step, walked by models.md section 3. Refused, writing nothing, when the record already holds a `diagnose.again`. Also refused, writing nothing, when `diagnose` is one list for every tier or its `deep` list equals the list the first job used; the refusal says that no deep diagnose list is configured and names the two ways on: configure `[models.diagnose]` by tier, or use one of the park's other two moves. A second `not_found` parks again, and then only the other two moves remain (D-155-1) |
+| Capture more evidence | `yard ticket capture <ticket> --title <text> --body-file <path> --by <role>` | Files an internal capture ticket and holds this one until the next sighting, then diagnoses again on the list the first diagnosis used (move.md section 4a, D-168-1). Does not use up `diagnose.again` |
 | Close | `yard ticket close <ticket> --reason <why>` | As today |
 
 Spec 4.4 says the conductor "does not go up a rung on failure (#2)". That stays: the conductor never raises a model by itself. `diagnose.again` is a role's move, once per ticket.

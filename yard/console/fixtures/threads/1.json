@@ -65,6 +65,8 @@
       "sender": "coordinator",
       "kind": "question",
       "text": "Create the 22 eval repos now?",
+      "detail": null,
+      "card": false,
       "headline": "Create the 22 eval repos now?",
       "tags": [],
       "cc": [],
@@ -101,11 +103,18 @@
         "recommendation": "A: the run tonight is the point, and empty repos cost nothing."
       },
       "answered": null,
-      "to": "owner"
+      "to": "owner",
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
   "continues": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "Create the 22 eval repos now?",
+  "root_more": false,
+  "repliers": [],
+  "unread": true,
+  "activity": []
 }
