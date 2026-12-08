@@ -28,6 +28,7 @@ let updatedAt = null;
 
 /* ---------- loading ---------- */
 const PAGE = 20; // closed topics per page, as yardd pages them
+const STARTED = 30; // a channel's threads per page, in started order
 /* The thread lists; a ticket page and a role sheet still read the topic lists of the sections before amendment 2. */
 const threadQuery = name => name.startsWith("topics?") && !/[?&](ticket|role)=/.test(name);
 function source(name) {
@@ -57,6 +58,11 @@ function fixtureThreads(name, text) {
     q.get("all") ? true : q.get("needs") ? owed(t) : q.get("work") ? t.work === q.get("work")
       : q.get("general") ? mine(t) && !t.work && !isDirect(t) : mine(t));
   const kept = all.filter(keep);
+  // In started order: the newest 30 roots below `before`, oldest first within the page, as yardd pages a channel.
+  if (q.get("order") === "started") {
+    const below = kept.filter(t => !q.get("before") || t.id < Number(q.get("before"))).sort((a, b) => b.id - a.id), page = below.slice(0, STARTED).reverse();
+    return JSON.stringify({ topics: page, next_before: below.length > STARTED ? page[0].id : null });
+  }
   if (st === "open") return JSON.stringify({ topics: kept, next_before: null });
   // Closed pages by the closing post, any by the last post: newest first, 20 to a page, as yardd does.
   const cursor = t => st === "closed" ? t.closed_post : t.last_id, before = Number(q.get("before")) || Infinity;
@@ -87,9 +93,11 @@ async function load(name) {
 function listSource(view = state.view) {
   if (view === "system") return "system";
   if (view.startsWith("dm/")) return `direct/${encodeURIComponent(view.slice(3))}`;
-  if (view.startsWith("w/")) return `topics?work=${encodeURIComponent(view.slice(2))}`;
+  // A channel reads as a chat: every thread, open or done, by when it started (Amendment 2026-12-05 (5), (10)).
+  if (view.startsWith("w/")) return `topics?work=${encodeURIComponent(view.slice(2))}&state=any&order=started`;
+  if (view === "general") return "topics?general=1&state=any&order=started";
   // Needs you is the owner's own open threads: those that need the owner first, then "Yours, nothing needed".
-  return { needs: "topics?state=open", general: "topics?general=1", all: "topics?all=1&state=any" }[view] || "topics?state=open";
+  return { needs: "topics?state=open", all: "topics?all=1&state=any" }[view] || "topics?state=open";
 }
 /* The endpoints behind the open item; the first is its main one. */
 function openSources() {
@@ -149,7 +157,7 @@ async function refresh() {
       if (systemSources().some(n => !names.has(n))) again = true;   // the role list just arrived: read each role's days too
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
-      if (await syncDmOlder()) changed.push(true);
+      if (await syncChatOlder()) changed.push(true);
       if (await syncListOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
@@ -614,55 +622,192 @@ async function syncListOlder() {
     return !same;
   } catch (e) { errors[name] = e.message; return false; }
 }
-/* A Direct page lists the threads with the role, oldest first; "Show older" fetches the page before by `next_before`. */
-const dmOlder = { topics: [], next: undefined };
-const dmTopics = d => (d ? dmOlder.topics.concat(d.topics) : []);
-async function directPage(role, before) {
-  const r = await getJSON(source(`direct/${encodeURIComponent(role)}?before=${encodeURIComponent(before)}`));
+/* ---------- a channel as a chat (Amendment 2026-12-05 (5), "Inside a channel or a role"; Amendment 2026-12-06 (10)) ----------
+   A channel (a piece of work, a stream or General) and a role's page read alike: one entry per thread, open or done, by
+   when it started, oldest at the top, with a line for each day. The page opens at the newest; older entries load 30 at a
+   time as the owner scrolls up; the box at the foot starts a thread there. From 900px, while a thread is open beside it,
+   the same entries stand in the list column. */
+const chatView = (view = state.view) => view === "general" || view.startsWith("w/") || view.startsWith("dm/");
+const chatOlder = { topics: [], next: undefined, loading: null };
+const chatTopics = d => (d ? chatOlder.topics.concat(d.topics) : []);
+const chatNext = d => (chatOlder.next === undefined ? d.next_before : chatOlder.next);
+const withBefore = (name, before) => `${name}${name.includes("?") ? "&" : "?"}before=${encodeURIComponent(before)}`;
+async function chatPage(name, before) {
+  const n = withBefore(name, before), r = await getJSON(source(n));
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return JSON.parse(await r.text());
+  let text = await r.text();
+  if (FIXTURES && n.startsWith("topics?")) text = fixtureThreads(n, text);
+  return JSON.parse(text);
 }
 /* Older pages are read again on every poll, from the newest page's cursor down to the oldest held: a thread that starts
    shifts the newest page by one, and a reply, close or read in a held thread, here or on another device, changes its
    row without moving any cursor. True when the list changed. */
-async function syncDmOlder() {
-  const view = state.view, first = view.startsWith("dm/") ? data[listSource()] : null;
-  if (!first || !dmOlder.topics.length) return false;
-  const role = view.slice(3), held = dmOlder.next;
+async function syncChatOlder() {
+  const view = state.view, name = listSource(), first = chatView(view) ? data[name] : null;
+  if (!first || !chatOlder.topics.length) return false;
+  const held = chatOlder.next;
   try {
     const got = [];
     let before = first.next_before, next = before;
     while (before != null) {
-      const j = await directPage(role, before);
+      const j = await chatPage(name, before);
       got.unshift(...j.topics); next = before = j.next_before;
       if (held != null && before != null && Number(before) <= Number(held)) break;
     }
     if (state.view !== view) return false;
     const onFirst = new Set(first.topics.map(t => t.id));
     const kept = got.filter(t => !onFirst.has(t.id));
-    const same = dmOlder.next === next && JSON.stringify(dmOlder.topics) === JSON.stringify(kept);
-    dmOlder.topics = kept; dmOlder.next = next;
+    const same = chatOlder.next === next && JSON.stringify(chatOlder.topics) === JSON.stringify(kept);
+    chatOlder.topics = kept; chatOlder.next = next;
     return !same;
-  } catch (e) { errors[listSource()] = e.message; return false; }
+  } catch (e) { errors[name] = e.message; return false; }
 }
-function directPostsHtml(d) {
-  const role = state.view.slice(3), topics = dmTopics(d);
-  const next = dmOlder.next === undefined ? d.next_before : dmOlder.next;
-  return (next != null ? `<button type="button" class="btn" data-dm-older="${esc(next)}">Show older</button>` : "")
-    + (topics.length ? topics.map(t => threadRow(t, true)).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`)
-    + activityFoot(d.activity);
+/* The page before the oldest held: by "Load older threads", or by scrolling near the top. One at a time per view. */
+async function loadChatOlder(before) {
+  const view = state.view, name = listSource();
+  if (chatOlder.loading === view) return;
+  chatOlder.loading = view;
+  try {
+    const j = await chatPage(name, before);
+    if (state.view === view && String(chatNext(data[name] || {})) === String(before)) {
+      // A thread already shown is not shown twice; a page that brings nothing and moves no cursor changes nothing.
+      const shown = new Set(chatTopics(data[name]).map(t => String(t.id))), fresh = j.topics.filter(t => !shown.has(String(t.id)));
+      if (!fresh.length && String(j.next_before) === String(before)) return;
+      chatOlder.topics = fresh.concat(chatOlder.topics); chatOlder.next = j.next_before;
+      render(); if (!state.open) renderPane();
+    }
+  } catch (err) { toast(`Could not load older threads: ${err.message}`); }
+  finally { if (chatOlder.loading === view) chatOlder.loading = null; }
 }
-function directHtml(d) {
-  const role = state.view.slice(3);
-  return `<header><h2>${esc(nameOf(role))}</h2><p class="where">Just you and this role. For anything about a channel, a thread there keeps the others in. <a href="#${esc(state.view)}/r/${esc(role)}">Status sheet</a></p></header>
-    <div class="posts" id="dm-posts">${directPostsHtml(d)}</div>
-    ${composerHtml({ id: `dm.${role}`, direct: role })}`;
+/* Root texts the owner asked to see whole ("Show more"): the thread's own read holds it. */
+const wholeRoots = new Set();
+const rootText = t => { const v = wholeRoots.has(String(t.id)) && data[`topics/${t.id}`]; return v && v.posts.length ? { text: v.posts[0].text, more: false } : { text: t.root_text, more: t.root_more }; };
+/* One entry: who started it and when, a "needs you" tag or "Done" beside the name, the root's text, cut at 600 bytes with
+   "Show more", then one line of the replies: how many, the marks of up to three roles that replied, latest first, and
+   the time of the last; bold with a dot while it holds unread posts. A thread with no reply has no such line. A done
+   entry is dimmed and never unread or tagged. */
+function entryHtml(t) {
+  const done = t.state !== "open", ask = !done && owed(t), fresh = !done && unread(t);
+  const cur = state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id);
+  const tag = done ? `<span class="etag done">Done</span>` : ask ? `<span class="etag ask">needs you</span>` : "";
+  const root = rootText(t), wholeShown = wholeRoots.has(String(t.id)) && !root.more && t.root_more;
+  const seen = t.sightings_7d == null ? "" : `<span class="eseen">${t.sightings_7d === 1 ? "Seen once in 7 days" : `Seen ${t.sightings_7d} times in 7 days`}</span>`;
+  const act = done ? "" : activityHtml(t.activity);
+  const replies = t.replies > 0 ? `<span class="rl${fresh ? " new" : ""}">${(t.repliers || []).map(r => mark(r, true)).join("")}<span class="rn">${plural(t.replies, "reply", "replies")}</span> <span class="rt">last ${esc(when(t.last_at))}</span>${fresh ? `<i class="udot" aria-hidden="true"></i>${SR(". New replies")}` : ""}</span>` : "";
+  const alone = fresh && !replies ? `<i class="udot" aria-hidden="true"></i>${SR(". New")}` : "";
+  return `<div class="trow entry${done ? " is-done" : ""}${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
+    <button type="button" class="t e${ask ? " ask" : ""}${fresh ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>${mark(t.from)}<span class="eb">
+      <span class="eh"><b>${esc(nameOf(t.from))}</b> <time>${esc(when(t.at))}</time>${tag}${t.muted ? '<span class="mlabel">muted</span>' : ""}${alone}</span>
+      <span class="etext">${esc(root.text)}${root.more ? "…" : ""}</span>${seen}${replies}${act ? `<span class="eact">${act}</span>` : ""}</span></button>
+    ${root.more || wholeShown ? `<button type="button" class="showmore" data-whole="${esc(t.id)}" aria-expanded="${wholeShown}">${wholeShown ? "Show less" : "Show more"}</button>` : ""}
+    ${done ? "" : `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}`}</div>`;
 }
+/* The entries with their day lines, "Load older threads" above them while older ones remain. */
+function chatEntriesHtml(d) {
+  const ts = chatTopics(d), next = chatNext(d), v = state.view;
+  let h = next != null ? `<button type="button" class="btn older" data-chat-older="${esc(next)}">Load older threads</button>` : "", prev = null;
+  for (const t of ts) {
+    if (!prev || dayKey(t.at) !== dayKey(prev.at)) h += `<p class="day" role="separator">${esc(dayLabel(t.at))}</p>`;
+    h += entryHtml(t);
+    prev = t;
+  }
+  if (!ts.length) h += v.startsWith("dm/") ? `<p class="empty">Nothing between you and ${esc(v.slice(3))} yet.</p>`
+    : `<p class="empty">No threads here yet.${v.startsWith("w/") ? ` Start one below, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
+  return h + (v.startsWith("dm/") ? activityFoot(d.activity) : "");
+}
+function chatTitle() {
+  const v = state.view, w = v.startsWith("w/") ? workOf(v.slice(2)) : null;
+  return v.startsWith("dm/") ? nameOf(v.slice(3)) : v === "general" ? "General" : w ? w.name : v.slice(2);
+}
+function chatLine() {
+  const v = state.view, w = v.startsWith("w/") ? workOf(v.slice(2)) : null;
+  if (v.startsWith("dm/")) return `Just you and this role. For anything about a channel, a thread there keeps the others in. <a href="#${esc(v)}/r/${esc(v.slice(3))}">Status sheet</a>`;
+  if (w && w.kind === "stream") return `${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.`;
+  return w ? esc(w.scope) : v === "general" ? "Threads that belong to no channel." : "";
+}
+/* The pane: the channel's name and line, the new-replies button, the entries, then the box. */
+const newRepliesButton = () => `<button type="button" class="new nr" data-unread-step hidden>Threads with new replies</button>`;
+const chatHead = () => `<header><div><h2>${esc(chatTitle())}</h2><p class="where">${chatLine()}</p></div><div class="chattools">${newRepliesButton()}<button type="button" class="new" data-go="${esc(state.view)}/new/thread">New thread</button></div></header>`;
+function chatHtml(d) {
+  return `${chatHead()}<div class="posts chat" id="chat-posts">${chatEntriesHtml(d)}</div>${composerHtml(composerCtx())}`;
+}
+/* The list column's form, beside an open thread from 900px. */
+function chatListHtml() {
+  const v = state.view, name = listSource(), d = data[name];
+  let h = `<header><h2 id="list-title">${esc(chatTitle())}</h2><button type="button" class="new" data-go="${esc(v)}/new/thread">New thread</button></header>`;
+  const line = chatLine();
+  if (line) h += `<p class="scope">${line}</p>`;
+  return h + (d ? `<div class="chat">${chatEntriesHtml(d)}</div>` : failed(name));
+}
+const chatPosts = () => document.querySelector("#thread #chat-posts");
+/* The region between the pinned header and the box in which the chat's entries show. */
+function chatWindow(posts) {
+  const box = scrollBox(posts), page = box === document.scrollingElement;
+  const foot = document.querySelector("#thread .composer"), head = document.querySelector("#thread > header");
+  let top = page ? 0 : box.getBoundingClientRect().top, bottom = page ? window.innerHeight : box.getBoundingClientRect().bottom;
+  if (page && head) top = Math.max(top, head.getBoundingClientRect().bottom);
+  if (foot) bottom = Math.min(bottom, foot.getBoundingClientRect().top);
+  return { box, top, bottom };
+}
+/* Unread entries not on screen, each with where it stands: above the window (-1) or below it (1). */
+function unreadOff() {
+  const posts = chatPosts();
+  if (state.open || !chatView() || !posts || !canMeasure() || !posts.getClientRects().length) return [];
+  const w = chatWindow(posts);
+  return [...posts.querySelectorAll(".trow")].filter(e => e.querySelector(".t.unread")).map(e => {
+    const r = e.getBoundingClientRect();
+    return { e, side: r.bottom <= w.top + 1 ? -1 : r.top >= w.bottom - 1 ? 1 : 0 };
+  }).filter(x => x.side);
+}
+/* "<n> threads with new replies", while any unread entry is off screen. */
+function syncNewReplies() {
+  const b = document.querySelector("#thread [data-unread-step]");
+  if (!b) return;
+  const n = unreadOff().length;
+  b.hidden = !n;
+  b.textContent = n ? `${n} ${n === 1 ? "thread" : "threads"} with new replies` : "Threads with new replies";
+}
+/* Steps to each in turn: the nearest above the screen first (the page opens at the newest), then the nearest below. Going to
+   an entry does not read it, so the entries gone to in this round are remembered and passed over; when none is left, the
+   round starts again. */
+const stepped = { view: null, ids: new Set() };
+function stepNewReplies() {
+  const off = unreadOff();
+  if (stepped.view !== state.view) { stepped.view = state.view; stepped.ids = new Set(); }
+  const pick = () => {
+    const left = off.filter(x => !stepped.ids.has(x.e.dataset.row)), above = left.filter(x => x.side < 0), below = left.filter(x => x.side > 0);
+    return above.length ? above[above.length - 1] : below[0];
+  };
+  let to = pick();
+  if (!to && off.length) { stepped.ids = new Set(); to = pick(); }
+  if (!to) { syncNewReplies(); return; }
+  stepped.ids.add(to.e.dataset.row);
+  to.e.scrollIntoView({ block: "center" });
+  const b = to.e.querySelector(".t");
+  if (b) b.focus({ preventScroll: true });
+  syncNewReplies();
+}
+/* Near the top of a chat, the page before is loaded; the first entry on screen stays where it stood (renderPane). */
+const NEAR_TOP = 240;
+function olderOnScroll() {
+  if (!chatView() || !canMeasure()) return;
+  // Beside an open thread (from 900px) the entries stand in the list column, which scrolls itself.
+  const list = state.open ? (wide() ? $("#list") : null) : null, posts = state.open ? list && $("#list .chat") : chatPosts();
+  if (!posts || !posts.getClientRects().length) return;
+  const d = data[listSource()], next = d && chatNext(d);
+  if (next == null) return;
+  const first = posts.querySelector(".trow, .empty");
+  let fromTop;
+  if (list) fromTop = first ? list.getBoundingClientRect().top - first.getBoundingClientRect().top : list.scrollTop;
+  else { const w = chatWindow(posts); fromTop = first ? w.top - first.getBoundingClientRect().top : w.box.scrollTop; }
+  if (fromTop <= NEAR_TOP) loadChatOlder(next);
+}
+const afterChat = () => { syncNewReplies(); olderOnScroll(); };
 
 /* ---------- rendering ---------- */
 /* A rewrite of the list destroys the node the browser anchors the scroll to. Note the first row on screen before it, and put it back after. */
 const rowKey = r => `${r.dataset.id ?? ""}|${r.textContent}`;
-const listRows = () => [...document.querySelectorAll("#list .t")];
+const listRows = () => [...document.querySelectorAll(chatView() && !state.open ? "#thread #chat-posts .t" : "#list .t")];
 function anchorRow(box) {
   const top = box.getBoundingClientRect ? box.getBoundingClientRect().top : 0, rows = listRows();
   const i = rows.findIndex(r => r.getBoundingClientRect().bottom > top);
@@ -681,7 +826,7 @@ function focusKey(regions) {
   const a = document.activeElement;
   if (!a || !a.dataset || !regions.some(r => r.contains(a))) return null;
   const q = v => String(v).replace(/["\\]/g, "\\$&");
-  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" || k === "listOlder" ? `[data-${k === "older" ? "older" : "list-older"}]` : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" carries the next cursor, which changes
+  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" ? "[data-older]" : k === "chatOlder" ? "[data-chat-older]" : k === "listOlder" ? "[data-list-older]" : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" and "Load older threads" carry the next cursor, which changes
   const href = a.getAttribute && a.getAttribute("href");
   if (href) sel += `[href="${q(href)}"]`;
   return sel || null;
@@ -692,7 +837,7 @@ function restoreFocus(sel, regions) {
 }
 const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
 const touch = () => !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
-const pane = () => state.view === "system" || state.view.startsWith("dm/");   // a view with no list spans both right columns
+const pane = () => state.view === "system" || chatView();   // System, and a channel or a role's page, span both right columns
 function render() {
   const regions = [$("#nav"), $("#list")], key = focusKey(regions);
   markSeen();
@@ -700,30 +845,38 @@ function render() {
   const n = data.nav ? data.nav.needs_you : 0;
   document.title = n ? `(${n}) Yard` : "Yard";
   $("#app").dataset.view = pane() && !state.open ? "pane" : "threads";
-  if (!pane()) {
-    const box = wide() ? $("#list") : document.scrollingElement, held = box && box.scrollTop > 0 ? anchorRow(box) : null;
-    $("#list").innerHTML = listHtml();
+  if (!pane() || (chatView() && state.open)) {   // a chat stands in the list column beside its open thread
+    const list = $("#list"), first = list.dataset.view !== state.view;
+    const box = wide() ? list : document.scrollingElement, held = !first && box && box.scrollTop > 0 ? anchorRow(box) : null;
+    list.innerHTML = chatView() ? chatListHtml() : listHtml();
+    list.dataset.view = state.view;
     if (held) holdRow(box, held);
-  } else if (!state.open) renderPane();
+    else if (first && chatView() && wide()) list.scrollTop = list.scrollHeight;   // it opens at the newest
+  } else {
+    $("#list").dataset.view = "";
+    if (!state.open) renderPane();
+  }
   restoreFocus(key, regions);
 }
-/* System and Direct have no list: they take the list and thread columns together. */
+/* System and a chat have no list: they take the list and thread columns together. */
 function renderPane() {
   const name = listSource(), d = data[name], col = $("#thread");
-  const direct = state.view.startsWith("dm/"), posts = col.querySelector("#dm-posts");
-  const was = direct ? standBefore(`dm:${state.view}`) : null;
-  if (d && direct && col.dataset.pane === state.view && posts) {   // a poll redraws the posts and the composer's parts, never the box
-    const regions = [posts], key = focusKey(regions);
-    posts.innerHTML = directPostsHtml(d);
+  const chat = chatView(), posts = col.querySelector("#chat-posts"), skey = `chat:${state.view}`;
+  const was = chat ? standBefore(skey) : null;
+  if (d && chat && col.dataset.pane === state.view && posts) {   // a poll redraws the header, the entries and the composer's parts, never the box
+    const key = focusKey([col]);
+    col.querySelector("header").outerHTML = chatHead();
+    posts.innerHTML = chatEntriesHtml(d);
     syncComposer();
-    restoreFocus(key, regions);
-    standAfter(`dm:${state.view}`, dmSnap(d), was);
+    restoreFocus(key, [col]);
+    standAfter(skey, chatSnap(d), was);
+    afterChat();
     return;
   }
-  col.dataset.pane = d && direct ? state.view : ""; col.dataset.topic = "";
-  col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : directHtml(d);
+  col.dataset.pane = d && chat ? state.view : ""; col.dataset.topic = "";
+  col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : chatHtml(d);
   fitBox();
-  if (d && direct) standAfter(`dm:${state.view}`, dmSnap(d), was);
+  if (d && chat) { standAfter(skey, chatSnap(d), was); afterChat(); }
 }
 /* ---------- where the thread stands ----------
    A thread, and a Direct page, opens at its newest post. While the newest post is in view a new one is scrolled to; when
@@ -736,9 +889,9 @@ function renderPane() {
    whether it is on the newest page. */
 const stand = { key: null, seen: new Map(), behind: false };
 const topicSnap = t => new Map([[String(t.id), { last: Math.max(Number(t.last_id) || 0, ...t.posts.map(p => Number(p.id) || 0)), first: true }]]);
-const dmSnap = d => new Map([...dmOlder.topics.map(t => [t, false]), ...d.topics.map(t => [t, true])].map(([t, first]) => [String(t.id), { last: Number(t.last_id) || 0, first }]));
+const chatSnap = d => new Map([...chatOlder.topics.map(t => [t, false]), ...d.topics.map(t => [t, true])].map(([t, first]) => [String(t.id), { last: Number(t.last_id) || 0, first }]));
 const arrived = (seen, snap) => [...snap].some(([id, r]) => seen.has(id) ? r.last > seen.get(id).last : r.first);
-const standPosts = () => document.querySelector("#thread #posts, #thread #dm-posts");
+const standPosts = () => document.querySelector("#thread #posts, #thread #chat-posts");
 const canMeasure = () => typeof window.getComputedStyle === "function" && !!document.scrollingElement;
 /* The element that scrolls the posts: the posts box from 900px, the page under it. */
 function scrollBox(el) {
@@ -825,6 +978,8 @@ document.addEventListener("scroll", e => {   // the owner scrolled down to the n
   if (quoting) placeQuote();   // Quote follows its selection
   const posts = standPosts();
   if (stand.behind && posts && canMeasure() && newestInView(posts)) { stand.behind = false; syncNewButton(); }
+  if (chatPosts()) afterChat();   // the new-replies count, and older entries near the top
+  else olderOnScroll();           // beside an open thread, the list column's entries
 }, true);
 /* The phone's thread covers the list, so the page must not scroll under it and the covered columns are inert. */
 function syncLock() {
@@ -1393,7 +1548,7 @@ function composerFoot(c) {
 const sendLabel = () => state.pick ? "Send answer" : "Send";
 function composerHtml(c) {
   const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
-  const label = c.isNew ? "The first message" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : "Write in this thread";
+  const label = c.isNew ? "The first message" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : c.channel ? `Start a thread in ${chatTitle()}` : "Write in this thread";
   return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
     <div class="row"><button type="button" class="attach" data-attach><span class="lbl">Attach</span></button><label hidden>Attach files<input type="file" id="attach-input" multiple></label>
     <textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Message, # a channel, or @ a role" : "Message, or @ a role"}">${esc(draft.get(c.id))}</textarea>
@@ -1415,6 +1570,9 @@ function composerCtx() {
   if (o && o.kind === "new") return { id: "new", isNew: true };
   if (o && o.kind === "topic") return { id: String(o.id), thread: data[`topics/${o.id}`] };
   if (state.view.startsWith("dm/")) return { id: `dm.${state.view.slice(3)}`, direct: state.view.slice(3) };
+  // A channel's box starts a thread in it: a piece of work's sets `work`; General's goes as a new thread with no channel picked.
+  if (state.view.startsWith("w/")) return { id: `chan.${state.view.slice(2)}`, channel: true, work: state.view.slice(2) };
+  if (state.view === "general") return { id: "general", channel: true, work: null };   // not chan.general: a piece of work may be called general
   return { id: "none" };
 }
 const BACK = `<button type="button" class="back" data-back aria-label="Back">Back</button>`;
@@ -1543,7 +1701,7 @@ function applyRoute({ view, open }) {
   closeMenu(false);
   state.jump = null;   // set at the end: the first drawing below opens the thread at its newest post
   const viewChanged = view !== state.view;
-  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; resetListOlder(); }
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); chatOlder.topics = []; chatOlder.next = undefined; resetListOlder(); }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (viewChanged || !same) { stand.key = null; stand.behind = false; }
   if (!same) {
@@ -2171,7 +2329,7 @@ function jumpTo() {
     if (el && el.classList) el.classList.toggle("marked", false);
   }, MARK_MS);
 }
-const rowTopic = id => [data[listSource()], listOlder.name === listSource() ? listOlder : null, data[`topics/${id}`]].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
+const rowTopic = id => [data[listSource()], listOlder.name === listSource() ? listOlder : null, data[`topics/${id}`], { topics: chatOlder.topics }].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
 /* A title is one line of 1 to 120 bytes after trimming, as yardd takes it. */
 const titleOf = () => { const i = $("#rn-title"); return i ? i.value.trim() : ""; };
 function renameSheet(id) {
@@ -2445,16 +2603,19 @@ async function sendComposer(b) {
         // Until the role has a standing topic (roles.md R17), writing on its page replies in the newest open thread with it,
         // by when it started, and starts a note with it only when none is open (console-api.md, the Direct composer).
         const newestOf = ts => ts.filter(t => t.state === "open").reduce((a, t) => !a || Number(t.id) > Number(a.id) ? t : a, null);
-        let newest = newestOf((state.view === `dm/${c.direct}` ? dmTopics(first) : first.topics || []));
+        let newest = newestOf((state.view === `dm/${c.direct}` ? chatTopics(first) : first.topics || []));
         // Pages are by when a thread started, newest first: the first page holding an open thread holds the newest one, so
         // read on past the pages held until one does, without keeping them.
-        let next = state.view === `dm/${c.direct}` && dmOlder.topics.length ? dmOlder.next : first.next_before;
+        let next = state.view === `dm/${c.direct}` && chatOlder.topics.length ? chatOlder.next : first.next_before;
         try {
-          while (!newest && next != null) { const j = await directPage(c.direct, next); newest = newestOf(j.topics || []); next = j.next_before; }
+          while (!newest && next != null) { const j = await chatPage(`direct/${c.direct}`, next); newest = newestOf(j.topics || []); next = j.next_before; }
         } catch (err) { toast(`Could not look for an open thread: ${err.message}`); return; }
         if (newest) { path = `topics/${newest.id}/reply`; body = { text, reply_to: null, tags, cc }; done = "Sent"; }
         else { path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started"; }
       }
+    } else if (c.channel) {
+      path = "topics"; done = "Thread started";
+      body = c.work ? { text, work: c.work, to: null, tags, cc, continues: null } : { text, ...newThreadTo({ text: named.text, picks: named.picks.filter(p => !isChan(p)) }), continues: null };
     } else if (c.thread) {
       path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags, cc }; done = "Sent";
     } else return;
@@ -2588,16 +2749,17 @@ document.addEventListener("click", async e => {
   if (d.retract) { retractSheet(d.retract); return; }
   if (d.picture) { if (d.picture === "sheet") pictureSheet(); else await pictureWrite(d.picture); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
-  if (d.dmOlder) {
-    if (b.disabled) return;
-    b.disabled = true;
-    try {
-      const role = state.view.slice(3), j = await directPage(role, d.dmOlder);
-      if (state.view === `dm/${role}`) {
-        dmOlder.topics = j.topics.concat(dmOlder.topics); dmOlder.next = j.next_before; renderPane();
-      }
-    } catch (err) { toast(`Could not load older threads: ${err.message}`); }
-    b.disabled = false;
+  if (d.chatOlder) { if (!b.disabled) { b.disabled = true; await loadChatOlder(d.chatOlder); b.disabled = false; } return; }
+  if (d.unreadStep !== undefined) { stepNewReplies(); return; }
+  if (d.whole) {   // Show more: the root's whole text, from the thread's own read; Show less cuts it again
+    const id = String(d.whole);
+    if (wholeRoots.has(id)) wholeRoots.delete(id);
+    else {
+      if (!data[`topics/${id}`]) await load(`topics/${id}`);
+      if (!data[`topics/${id}`]) { toast(`Could not load the thread: ${errors[`topics/${id}`] || "no answer"}`); return; }
+      wholeRoots.add(id);
+    }
+    render(); if (!state.open) renderPane();
     return;
   }
   if (d.listOlder) {
@@ -2678,7 +2840,7 @@ function swipeEnd(dx, width) {
   return null;
 }
 let gesture = null;
-const slide = (row, x) => { const t = row.querySelector(".t"); if (t) t.style.transform = x ? `translateX(${x}px)` : ""; };
+const slide = (row, x) => { for (const t of [row.querySelector(".t"), row.querySelector(".showmore")]) if (t) t.style.transform = x ? `translateX(${x}px)` : ""; };
 function unswipe(except) {
   for (const r of document.querySelectorAll(".trow[data-swiped]")) if (r !== except) { delete r.dataset.swiped; slide(r, 0); }
 }
