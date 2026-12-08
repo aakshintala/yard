@@ -84,8 +84,7 @@ pub(crate) fn yard_binary() -> PathBuf {
 /// Build the `yard` binary into the target dir that holds `yard`, as
 /// `target/debug/yard` lies in `target`.
 fn build_yard(yard: &Path) {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    build_yard_with(&cargo, yard);
+    build_yard_with(std::ffi::OsStr::new(env!("CARGO")), yard);
 }
 
 /// The cargo arguments that put `yard` at the path it is wanted at: the
@@ -130,11 +129,34 @@ fn build_args(yard: &Path) -> Vec<std::ffi::OsString> {
     args
 }
 
+/// The build's command: cargo by the absolute path it had when this crate was
+/// compiled, and an environment set here, not inherited. Other tests in the
+/// process change `PATH` or put fake programs first, and the first test to
+/// call `yard_binary()` runs this at whatever moment that is; so nothing a
+/// test may have changed reaches the build. `PATH`, `RUSTC` and
+/// `RUSTC_WRAPPER` are as cargo had them at compile time.
+fn build_command(cargo: &std::ffi::OsStr, yard: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(cargo);
+    command.args(build_args(yard)).env_clear();
+    let pinned: [(&str, Option<&str>); 7] = [
+        ("PATH", option_env!("PATH")),
+        ("HOME", option_env!("HOME")),
+        ("CARGO_HOME", option_env!("CARGO_HOME")),
+        ("RUSTUP_HOME", option_env!("RUSTUP_HOME")),
+        ("RUSTUP_TOOLCHAIN", option_env!("RUSTUP_TOOLCHAIN")),
+        ("RUSTC", option_env!("RUSTC")),
+        ("RUSTC_WRAPPER", option_env!("RUSTC_WRAPPER")),
+    ];
+    for (name, value) in pinned {
+        if let Some(value) = value {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
 fn build_yard_with(cargo: &std::ffi::OsStr, yard: &Path) {
-    let out = std::process::Command::new(cargo)
-        .args(build_args(yard))
-        .output()
-        .expect("cargo runs");
+    let out = build_command(cargo, yard).output().expect("cargo runs");
     assert!(
         out.status.success() && yard.exists(),
         "building {} failed: {}",
@@ -194,6 +216,34 @@ impl Drop for TempDir {
 
 mod tests {
     use super::*;
+
+    /// The build runs cargo by an absolute path with a cleared environment
+    /// that only holds what was fixed at compile time, so a test that changes
+    /// `PATH` or `RUSTC` in the process cannot reach it.
+    #[test]
+    fn the_build_does_not_inherit_the_test_processs_environment() {
+        let cargo = std::ffi::OsStr::new(env!("CARGO"));
+        let command = build_command(cargo, Path::new("/t/target/debug/yard"));
+        assert!(Path::new(command.get_program()).is_absolute());
+        let allowed = [
+            "PATH",
+            "HOME",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "RUSTC",
+            "RUSTC_WRAPPER",
+        ];
+        for (name, value) in command.get_envs() {
+            let name = name.to_str().unwrap();
+            assert!(allowed.contains(&name), "{name} is set");
+            assert!(value.is_some(), "{name} is removed, not pinned");
+        }
+        if let Some(path) = option_env!("PATH") {
+            let set = command.get_envs().find(|(n, _)| *n == "PATH");
+            assert_eq!(set.and_then(|(_, v)| v), Some(std::ffi::OsStr::new(path)));
+        }
+    }
 
     /// The guard's dir is gone once the guard drops, and also when the test
     /// holding it panics.
