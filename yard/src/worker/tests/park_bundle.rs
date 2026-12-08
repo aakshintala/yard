@@ -40,6 +40,24 @@ fn parked(name: &str, step: &str) -> (Lane, LiveLanes, Store, CommitSha) {
             .append_event(lane.ticket, crate::store::PUSH_HELD, &held)
             .unwrap();
     }
+    if step == "after_merge" {
+        // As the close does: an untracked file, and the commit it would
+        // save recorded when it parks.
+        fs::write(worktree.path.join("notes.txt"), "not committed\n").unwrap();
+        let saved = lane
+            .git
+            .closed_workflows(REPO, lane.ticket)
+            .unwrap()
+            .unwrap();
+        let held = serde_json::json!({
+            "commit": saved.commit,
+            "reference": format!("refs/yard/closed/{}", lane.ticket),
+            "paths": [".github/workflows/ci.yml"],
+        });
+        store
+            .append_event(lane.ticket, crate::store::CLOSE_HELD, &held)
+            .unwrap();
+    }
     let park = serde_json::json!({
         "step": step,
         "reason": "workflow_edit",
@@ -134,7 +152,20 @@ fn a_close_park_bundles_what_the_close_saves_untracked_files_included() {
     let (lane, lanes, store, head) = parked("bundle-close", "after_merge");
     let ticket = lane.ticket;
     let worktree = lane.git.worktree(REPO, ticket).unwrap();
-    fs::write(worktree.path.join("notes.txt"), "not committed\n").unwrap();
+    let recorded = store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .find(|event| event.name == crate::store::CLOSE_HELD)
+        .unwrap()
+        .payload["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The worktree changes while parked: the taker still gets the commit
+    // the park holds.
+    fs::write(worktree.path.join("notes.txt"), "changed while parked\n").unwrap();
+    fs::write(worktree.path.join("more.txt"), "new\n").unwrap();
     let output =
         crate::service::server::park_bundle(&store, &lanes, ticket, &switchyard()).unwrap();
     let out = lane.dir.join("closed.bundle");
@@ -142,6 +173,7 @@ fn a_close_park_bundles_what_the_close_saves_untracked_files_included() {
     assert_eq!(output.value["ref"], format!("refs/yard/closed/{ticket}"));
     let (fresh, got) = fetched(&lane, &out, ticket);
     assert_eq!(output.value["commit"], got);
+    assert_eq!(got, recorded);
     // The saved commit: the worktree's files on top of its head.
     assert_eq!(git_out(&fresh, &["rev-parse", &format!("{got}^")]), head.0);
     assert_eq!(

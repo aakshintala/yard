@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use super::{Screen, State, home, mark, settings};
+use super::{Device, Screen, State, home, mark, settings};
 use crate::client::Fetch;
 use crate::client::picture::{self, Written, WriteError};
 use crate::pictures;
@@ -141,7 +141,7 @@ fn remove(st: &mut State) {
     work(st, |fetch, origin| Ok((picture::clear(fetch, origin), None)));
 }
 
-pub fn view(p: &Picture, k: &Kit, back: bool) -> El {
+pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
     let now = if p.hash.is_some() {
         "Your picture now."
     } else {

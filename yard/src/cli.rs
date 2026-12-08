@@ -38,6 +38,7 @@ pub mod check_perms;
 pub mod doctor;
 mod journal;
 mod lessons;
+mod search;
 pub use archive::ArchiveCommand;
 pub use journal::JournalCommand;
 pub use lessons::{LessonCommand, SessionCommand};
@@ -598,6 +599,38 @@ pub enum Command {
     Journal {
         #[command(subcommand)]
         command: JournalCommand,
+    },
+    /// Full-text search over the text of posts, decisions, journal lines,
+    /// lessons and commitments, newest first (roles.md, section 10). A
+    /// role finds only its own journal lines. Not for a lane.
+    Search {
+        /// The words; a record matches when it holds every one.
+        #[arg(required = true)]
+        words: Vec<String>,
+        #[arg(long, value_parser = ["post", "decision", "journal", "lesson", "commitment"])]
+        kind: Option<String>,
+        /// Records written by this role: a post's sender, a decision's maker.
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long, value_parser = parse_ticket)]
+        ticket: Option<TicketId>,
+        /// Only records written within `<n>h` or `<n>d`.
+        #[arg(long, value_parser = parse_since)]
+        since: Option<i64>,
+        /// At most this many. Default 50.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Run one read-only SELECT over the tables `--schema` lists: at most
+    /// 500 rows and 5 seconds (roles.md, section 10). A role reads its
+    /// journal lines through the view `journal_own`. Not for a lane.
+    Query {
+        /// The SELECT.
+        #[arg(required_unless_present = "schema", conflicts_with = "schema")]
+        select: Option<String>,
+        /// Print the tables a query may read and their columns.
+        #[arg(long)]
+        schema: bool,
     },
     /// A role's activations. `brief` prints the brief one would get.
     Activation {
@@ -1714,6 +1747,7 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
          journal {} lines, {per} per activation, {} activations wrote none\t\
+         lookups {} searches, {} queries, {} found nothing, {} session shows\t\
          long session: {session}",
         day.role,
         day.day,
@@ -1730,6 +1764,10 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         day.misses_by_others,
         day.journal_lines,
         day.journal_none,
+        day.searches,
+        day.queries,
+        day.lookups_empty,
+        day.session_shows,
     )
 }
 
@@ -2089,7 +2127,13 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
-        return run_live(cli, &yard);
+        let output = run_live(cli, &yard)?;
+        return match &cli.command {
+            Command::Park {
+                command: ParkCommand::Bundle { out, .. },
+            } => write_bundle(output, out),
+            _ => Ok(output),
+        };
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let mut request = request(&cli.command)?;
@@ -2488,6 +2532,9 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
     Ok(match command {
         Command::Run { ticket, .. }
         | Command::Adopt { ticket, .. }
+        | Command::Park {
+            command: ParkCommand::Bundle { ticket, .. },
+        }
         | Command::Unpark { ticket, .. } => Some(store.ticket(*ticket)?.repo),
         _ => None,
     })
@@ -2857,6 +2904,24 @@ pub fn execute_store_on(
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::Journal { command } => journal::journal_command(command, store),
+        Command::Search {
+            words,
+            kind,
+            role,
+            ticket,
+            since,
+            limit,
+        } => {
+            let filter = crate::store::SearchFilter {
+                kind: kind.clone(),
+                role: role.clone(),
+                ticket: *ticket,
+                since: since.map(|span| Timestamp(store.now().0.saturating_sub(span))),
+                limit: *limit,
+            };
+            search::search(store, &words.join(" "), &filter)
+        }
+        Command::Query { select, schema } => search::query(store, select.as_deref(), *schema),
         Command::Activation { command } => activation_command(command, store, config),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
