@@ -46,6 +46,14 @@ const NEWEST_FLOOR: usize = 100;
 const ENTRY_MIN: usize = 10;
 /// The role's activations part 8 lists.
 const ACTIVATIONS_CAP: usize = 10;
+/// A headline, and a line for a post that is not the role's business,
+/// shows this many bytes of its text (section 10, Headlines).
+const HEADLINE_TEXT_MAX: usize = 150;
+/// A correction shows this many bytes of the correcting decision.
+const CORRECTION_MAX: usize = 400;
+/// The part of the full brief and of a boundary prompt that holds the
+/// headlines.
+pub const HEADLINES: &str = "What your other sessions wrote";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BriefError {
@@ -236,7 +244,25 @@ pub fn build(
     let (applied, left_out) = (ids(&cut.kept), ids(&cut.left_out));
     parts.push(hold(lessons));
     parts.push(subject_part);
-    parts.push(hold(decisions(store, role, &about)?));
+    parts.push(hold(decisions(store, role, &about, None)?));
+    // The session the subject has, if any yet: its own writes are no
+    // headlines, and its journal lines are listed again below.
+    let session = store.find_session(name, subject, about.ticket)?;
+    let none = std::collections::BTreeSet::new();
+    parts.push(hold(headlines(
+        store,
+        name,
+        role,
+        &about,
+        session.as_ref().map(|session| session.id),
+        None,
+        &none,
+    )?));
+    let key = match &session {
+        Some(session) => Some(session.key.clone()),
+        None => crate::store::session_of(about.ticket, subject.kind, subject.id),
+    };
+    parts.push(hold(journal(store, name, role, key.as_deref())?));
     parts.push(hold(factory(store, name, role, &about)?));
     parts.push(match note {
         Some(_) => triage_ask(subject),
@@ -260,11 +286,401 @@ pub fn build(
     })
 }
 
+/// The session a resumed activation goes on from (roles.md section 10,
+/// "Boundaries").
+pub struct Resuming {
+    /// The session's last activation.
+    pub id: i64,
+    pub end_reason: String,
+    pub ended_at: Timestamp,
+    /// The session.
+    pub session: i64,
+    /// The write sequence number the session's last prompt read the store
+    /// at: everything after it is new to the session.
+    pub shown_seq: i64,
+    /// The stable part the session last saw, if recorded.
+    pub fixed_hash: Option<String>,
+}
+
+/// The boundary prompt a resumed session gets in place of `brief` (roles.md
+/// section 10, "Boundaries"). It opens with how long ago the session last
+/// ran and the line to read again what it read before. Then: the fixed part
+/// whole, marked as replacing the earlier one, when it changed since the
+/// session last saw it; what is new on its subject (a topic's posts since
+/// `shown_seq`, each one addressed to the role, tagging it or replying to
+/// one of its posts whole and every other one a line; else the subject
+/// part, the park or the fired commitment); what changed since `shown_seq`:
+/// corrections to the session's own decisions, never cut; headlines of
+/// what the role's other sessions wrote; the decisions part 7 would carry
+/// that were recorded since, whole; the matched lessons added, replaced or
+/// retired since; then the factory now and the ask. Only this prompt is
+/// budgeted, part by part as the brief is; the session's own context is
+/// not.
+pub fn resume_prompt(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    brief: &Brief,
+    subject: Subject,
+    last: &Resuming,
+) -> Result<String, BriefError> {
+    let part = |name: &str| {
+        brief
+            .parts
+            .iter()
+            .find(|part| part.name == name)
+            .map_or("", |part| part.text.as_str())
+    };
+    let now = store.now();
+    let ago = now.0.saturating_sub(last.ended_at.0) / 60_000;
+    let mut text = format!(
+        "This session last ran {}h {}m ago: A-{} ended {} at {}. Read a file or document again \
+         before you rely on what you read earlier.\n\n",
+        ago / 60,
+        ago % 60,
+        last.id,
+        last.end_reason,
+        when(last.ended_at)
+    );
+    if last
+        .fixed_hash
+        .as_deref()
+        .is_some_and(|hash| hash != brief.stable_hash())
+    {
+        text += "The fixed part of your brief changed. It replaces the earlier one:\n\n";
+        text += "<yard-fixed>\n";
+        text += &brief.text()[..brief.stable_bytes];
+        text += "</yard-fixed>\n\n";
+    }
+    let written = store.written_after(last.shown_seq)?;
+    let new_posts: std::collections::BTreeSet<i64> = written
+        .iter()
+        .filter(|(kind, _, _)| kind == "post")
+        .map(|(_, id, _)| *id)
+        .collect();
+    match new_on_topic(store, name, role, subject, &new_posts)? {
+        Some(posts) => text += &posts,
+        None => text += part("Subject"),
+    }
+    let about = about(store, subject)?;
+    // Corrections first, never cut: the session holds its own earlier
+    // conclusion word for word.
+    let corrections = store.corrections(last.session, last.shown_seq)?;
+    let corrected: std::collections::BTreeSet<String> = corrections
+        .iter()
+        .map(|correction| format!("P-{}", correction.post))
+        .collect();
+    if !corrections.is_empty() {
+        text += &heading("Corrections to your decisions");
+        for correction in &corrections {
+            text += &format!(
+                "- P-{} by {}, {}, corrects your P-{}: {}\n",
+                correction.post,
+                correction.sender,
+                when(correction.at),
+                correction.corrects,
+                crate::cli::escape(&first_bytes(correction.body.trim(), CORRECTION_MAX))
+            );
+        }
+        text += "\n";
+    }
+    text += &hold(headlines(
+        store,
+        name,
+        role,
+        &about,
+        Some(last.session),
+        Some(last.shown_seq),
+        &corrected,
+    )?)
+    .text;
+    let new_decisions: std::collections::BTreeSet<(u8, i64)> = written
+        .iter()
+        .filter_map(|(kind, id, _)| match kind.as_str() {
+            "post" => Some((0, *id)),
+            "decision" => Some((1, *id)),
+            _ => None,
+        })
+        .collect();
+    text += &hold(decisions(store, role, &about, Some(&new_decisions))?).text;
+    text += &changed_lessons(store, name, role, subject, part("Subject"), &written)?;
+    for part_name in ["The factory now", "The ask"] {
+        text += part(part_name);
+    }
+    Ok(text)
+}
+
+/// What is new on a topic subject since the session's cursor: each post in
+/// `new_posts` not written by the role, whole when it is addressed to the
+/// role, tags it or replies to one of its posts, else one line, within
+/// `subject_max_bytes`. None for a subject that is not a topic, or when
+/// nothing is new: the caller shows the subject part then.
+fn new_on_topic(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    subject: Subject,
+    new_posts: &std::collections::BTreeSet<i64>,
+) -> Result<Option<String>, BriefError> {
+    let (SubjectKind::Topic, Some(id)) = (subject.kind, subject.id) else {
+        return Ok(None);
+    };
+    let topic = store.topic(id)?;
+    let posts: Vec<&Post> = std::iter::once(&topic.root).chain(&topic.replies).collect();
+    let own: std::collections::BTreeSet<i64> = posts
+        .iter()
+        .filter(|post| post.sender == name)
+        .map(|post| post.id)
+        .collect();
+    let now = store.now();
+    let mut whole_entries: Vec<String> = Vec::new();
+    let entries: Vec<String> = posts
+        .iter()
+        .filter(|post| new_posts.contains(&post.id) && post.sender != name)
+        .filter_map(|post| {
+            let whole = post.addressee == name
+                || post.tags.iter().any(|tag| tag == name)
+                || post.reply_to.is_some_and(|to| own.contains(&to));
+            if whole {
+                whole_entries.push(post_entry(post, None));
+                None
+            } else {
+                Some(format!(
+                    "- P-{} {} from {} to {}, {} ago: {}\n",
+                    post.id,
+                    post.kind.word(),
+                    post.sender,
+                    post.addressee,
+                    crate::store::age_words(now.0 - post.at.0),
+                    crate::cli::escape(&first_bytes(post.brief_body().trim(), HEADLINE_TEXT_MAX))
+                ))
+            }
+        })
+        .collect();
+    let lines = entries.len();
+    if entries.is_empty() && whole_entries.is_empty() {
+        return Ok(None);
+    }
+    let head = heading("What is new");
+    let footer = match lines {
+        0 => String::new(),
+        _ => format!(
+            "\nA line is a post that is not addressed to you; `yard read --topic {}` for its text.\n",
+            topic.root.id
+        ),
+    };
+    // A post that is addressed to the role, tags it or replies to its post
+    // is given whole, outside the budget; only the lines are cut.
+    let whole: String = whole_entries.concat();
+    let room = role
+        .subject_max_bytes
+        .saturating_sub(head.len() + footer.len() + whole.len() + 1);
+    let left_out = format!("new posts left out; `yard read --topic {}`", topic.root.id);
+    Ok(Some(format!(
+        "{head}{whole}{}{footer}\n",
+        first_and_newest(&entries, room, &left_out)
+    )))
+}
+
+/// The lessons of `name` matching `subject` that were added, replaced or
+/// retired among `written`, within `lessons_matched_max_bytes`; empty when
+/// none were. `rendered` is the subject part, for `tool:` scopes.
+fn changed_lessons(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    subject: Subject,
+    rendered: &str,
+    written: &[(String, i64, String)],
+) -> Result<String, BriefError> {
+    let mut entries = Vec::new();
+    for (kind, id, op) in written.iter().rev() {
+        if kind != "lesson" {
+            continue;
+        }
+        let lesson = store.lesson(*id)?;
+        if lesson.role != name || !store.lesson_matches_in(&lesson, subject, rendered)? {
+            continue;
+        }
+        let what = match (op.as_str(), lesson.replaces) {
+            ("retired", _) => "retired".to_string(),
+            (_, Some(old)) => format!("replaces L-{old}"),
+            _ => "added".to_string(),
+        };
+        entries.push(format!(
+            "- L-{} {what}: {}\n",
+            lesson.id,
+            crate::cli::escape(&lesson.text)
+        ));
+    }
+    if entries.is_empty() {
+        return Ok(String::new());
+    }
+    let left_out = |n| {
+        format!(
+            "{n} lesson changes left out; `yard lesson list --role {name} --subject {subject} --history`\n"
+        )
+    };
+    Ok(fit(
+        "Lessons changed since you last ran",
+        &entries,
+        role.lessons_matched_max_bytes,
+        "",
+        left_out,
+    )
+    .0
+    .text)
+}
+
+/// The first `max` bytes of `text`, at a character boundary, uncut by any
+/// mark.
+fn first_bytes(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// One headline: the write's kind and id, its ticket or topic, its age and
+/// the first 150 bytes of its text, on one line.
+fn headline(write: &crate::store::Write, now: Timestamp) -> String {
+    let place = match (write.ticket, write.topic) {
+        (Some(ticket), _) => format!(" on {ticket}"),
+        (None, Some(topic)) => format!(" in topic P-{topic}"),
+        (None, None) => String::new(),
+    };
+    format!(
+        "- {} {}{place}, {} ago: {}\n",
+        write.what,
+        write.name,
+        crate::store::age_words(now.0 - write.at.0),
+        crate::cli::escape(&first_bytes(write.text.trim(), HEADLINE_TEXT_MAX))
+    )
+}
+
+/// One write as `yard read --by` lists it: its headline with the whole
+/// text.
+pub fn write_line(write: &crate::store::Write, now: Timestamp) -> String {
+    let place = match (write.ticket, write.topic) {
+        (Some(ticket), _) => format!(" on {ticket}"),
+        (None, Some(topic)) => format!(" in topic P-{topic}"),
+        (None, None) => String::new(),
+    };
+    format!(
+        "{} {} {}{place}, {} ago: {}",
+        when(write.at),
+        write.what,
+        write.name,
+        crate::store::age_words(now.0 - write.at.0),
+        crate::cli::escape(write.text.trim())
+    )
+}
+
+/// The headlines part (section 10, Headlines): one line per write of the
+/// role's other sessions than `session`, after `after` when given; in a
+/// full brief (no `after`) the newest writes, journal lines left out
+/// because the journal part carries them. Writes on the subject's ticket
+/// first, then on tickets joined to it by a blocker edge, then in its repo,
+/// then the rest, newest first within each; whole lines within
+/// `headlines_max_bytes`, then the left-out line. `skip` names writes shown
+/// elsewhere in the prompt.
+fn headlines(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    about: &About,
+    session: Option<i64>,
+    after: Option<i64>,
+    skip: &std::collections::BTreeSet<String>,
+) -> Result<Part, BriefError> {
+    let joined = match about.ticket {
+        Some(ticket) => store.joined_tickets(ticket)?,
+        None => Vec::new(),
+    };
+    let mut writes: Vec<crate::store::Write> = store
+        .role_writes(name, session, after)?
+        .into_iter()
+        .filter(|write| after.is_some() || write.kind != crate::store::WriteKind::Journal)
+        .filter(|write| !skip.contains(&write.name))
+        .collect();
+    let group = |write: &crate::store::Write| -> u8 {
+        match write.ticket {
+            Some(ticket) if Some(ticket) == about.ticket => 0,
+            Some(ticket) if joined.contains(&ticket) => 1,
+            _ if write.repo.is_some() && write.repo == about.repo => 2,
+            _ => 3,
+        }
+    };
+    writes.sort_by_key(|write| (group(write), std::cmp::Reverse(write.seq)));
+    let now = store.now();
+    let entries: Vec<String> = writes.iter().map(|write| headline(write, now)).collect();
+    let left_out = |n: usize| {
+        let since = writes[writes.len() - n.min(writes.len())..]
+            .iter()
+            .map(|write| write.at)
+            .min()
+            .unwrap_or(now);
+        format!(
+            "{n} writes left out; `yard read --by {name} --since {}`\n",
+            when(since)
+        )
+    };
+    Ok(fit(
+        HEADLINES,
+        &entries,
+        role.headlines_max_bytes,
+        "None.\n",
+        left_out,
+    )
+    .0)
+}
+
+/// `entries`, each ending in a blank line, within `room` bytes: the first
+/// and the newest ones, and in place of the middle a line counting the posts
+/// left out with `left_out` (section 6). The newest is cut before it is left
+/// out, so what came last always shows.
+fn first_and_newest(entries: &[String], room: usize, left_out: &str) -> String {
+    let total: usize = entries.iter().map(String::len).sum();
+    if total <= room {
+        return entries.concat();
+    }
+    let n = entries.len();
+    let line = |left: usize| match left {
+        0 => String::new(),
+        left => format!("{left} {left_out}\n\n"),
+    };
+    let free = room.saturating_sub(if n > 1 { line(n).len() } else { 0 });
+    let first = cut_entry(&entries[0], if n > 1 { free / 2 } else { free });
+    let mut used = first.len();
+    let mut newest: Vec<String> = Vec::new();
+    for entry in entries[1..].iter().rev() {
+        let remaining = free.saturating_sub(used);
+        if entry.len() <= remaining {
+            used += entry.len();
+            newest.push(entry.clone());
+        } else {
+            let piece = cut_entry(entry, remaining);
+            if newest.is_empty() && !piece.is_empty() {
+                newest.push(piece);
+            }
+            break;
+        }
+    }
+    let shown = usize::from(!first.is_empty()) + newest.len();
+    let mut text = first;
+    if n > 1 {
+        text += &line(n - shown);
+    }
+    newest.iter().rev().for_each(|entry| text.push_str(entry));
+    text
+}
+
 /// `text` with each line that opens `### P-` marked with a backslash, so
 /// text written outside the team (a post body, an activation's final text)
 /// cannot pass for the head of a post entry: [`shown_posts`] counts a post
 /// as shown by that head alone.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         if line.starts_with("### P-") {
@@ -279,7 +695,7 @@ fn plain(text: &str) -> String {
 /// `### P-<id> `, the head [`post_entry`] writes and a cut entry keeps.
 /// Free text is passed through [`plain`] first, so only a head [`post_entry`]
 /// wrote opens a line this way.
-fn shown_posts(text: &str) -> Vec<i64> {
+pub fn shown_posts(text: &str) -> Vec<i64> {
     text.lines()
         .filter_map(|line| line.strip_prefix("### P-")?.split(' ').next()?.parse().ok())
         .collect()
@@ -289,7 +705,7 @@ fn shown_posts(text: &str) -> Vec<i64> {
 /// holds: the brief's cap is hard. Config load keeps every budget above
 /// what a part's heading and left-out lines need, so this cuts nothing in
 /// practice.
-fn hold(mut part: Part) -> Part {
+pub(crate) fn hold(mut part: Part) -> Part {
     if part.text.len() > part.budget {
         let mut end = part.budget;
         while !part.text.is_char_boundary(end) {
@@ -339,13 +755,13 @@ fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefEr
         .ok_or_else(|| StoreError::NoParkEvent(seq).into())
 }
 
-fn heading(name: &str) -> String {
+pub(crate) fn heading(name: &str) -> String {
     format!("## {name}\n\n")
 }
 
 /// A fixed text part: the heading and the text, cut at `budget` only by
 /// the caller's check.
-fn whole(name: &'static str, body: &str, budget: usize) -> Part {
+pub(crate) fn whole(name: &'static str, body: &str, budget: usize) -> Part {
     let mut text = heading(name);
     text.push_str(body.trim_end());
     text.push_str("\n\n");
@@ -355,7 +771,7 @@ fn whole(name: &'static str, body: &str, budget: usize) -> Part {
 /// Entries kept whole, in order, while they and the left-out line for the
 /// rest fit `budget` bytes with the heading. Returns the text and how many
 /// entries were kept.
-fn fit(
+pub(crate) fn fit(
     name: &'static str,
     entries: &[String],
     budget: usize,
@@ -393,7 +809,7 @@ fn fit(
 
 /// `text` cut to at most `max` bytes at a character boundary, marked when
 /// cut.
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
@@ -556,7 +972,7 @@ pub fn matched_lessons(
     Ok(matched(store, name, role, subject, &rendered.text)?.1)
 }
 
-fn when(at: Timestamp) -> String {
+pub(crate) fn when(at: Timestamp) -> String {
     crate::store::format_at(at)
 }
 
@@ -611,6 +1027,14 @@ fn returning(earlier: &[EarlierActivation]) -> String {
         newest.id,
         cut(&plain(&newest.final_text), FINAL_TEXT_MAX)
     );
+    // A resume that failed shows the text of the session it tried to go on.
+    if let Some((id, final_text)) = &newest.resumed_text {
+        text += &format!(
+            "A-{id}'s final text, which A-{} tried to resume:\n{}\n\n",
+            newest.id,
+            cut(&plain(final_text), FINAL_TEXT_MAX)
+        );
+    }
     text
 }
 
@@ -657,12 +1081,10 @@ fn subject_part(
 ) -> Result<Part, BriefError> {
     let budget = role.subject_max_bytes;
     let id = subject.id.unwrap_or_default();
-    let by_ticket = matches!(subject.kind, SubjectKind::Park | SubjectKind::Due);
-    let earlier = store.earlier_activations(
-        name,
-        Some(&subject.to_string()),
-        if by_ticket { about.ticket } else { None },
-    )?;
+    // The earlier activations are the session's: those of the role on the
+    // subject's ticket when it has one, whatever their subject, which is
+    // what `Store::session_before` follows.
+    let earlier = store.earlier_activations(name, Some(&subject.to_string()), about.ticket)?;
     let block = returning(&earlier);
     let since = earlier.first().map(|activation| activation.ended_at);
     let title = "Subject";
@@ -1137,7 +1559,26 @@ pub fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, Sto
         .collect())
 }
 
-fn repo_entry(decision: &RepoDecision) -> String {
+/// The `repo` decisions recorded since an activation last read decisions,
+/// in any repo, each marked new and naming its repo: what every form of
+/// `yard read --decisions` prints first for an activation (roles.md
+/// section 5).
+pub fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String> {
+    decisions
+        .iter()
+        .map(|decision| {
+            let repo = decision
+                .post
+                .decision
+                .as_ref()
+                .and_then(|reach| reach.repo.as_deref())
+                .unwrap_or("?");
+            format!("new: in {repo}: {}", repo_entry(decision))
+        })
+        .collect()
+}
+
+pub(crate) fn repo_entry(decision: &RepoDecision) -> String {
     let post = &decision.post;
     let reach = post.decision.as_ref();
     let doc = reach.and_then(|reach| reach.doc.as_deref()).unwrap_or("-");
@@ -1154,18 +1595,36 @@ fn repo_entry(decision: &RepoDecision) -> String {
     )
 }
 
-fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefError> {
-    let name = "Decisions";
+/// Part 7. With `new`, the boundary prompt's form: only the decisions
+/// recorded since the session's cursor, named in `new` by (0, post) or
+/// (1, decision row), each whole, with the part's left-out lines counting
+/// those.
+fn decisions(
+    store: &Store,
+    role: &Role,
+    about: &About,
+    new: Option<&std::collections::BTreeSet<(u8, i64)>>,
+) -> Result<Part, BriefError> {
+    let name = match new {
+        Some(_) => "Decisions since you last ran",
+        None => "Decisions",
+    };
     let budget = role.decisions_max_bytes;
     let head = heading(name);
-    let line = |text: &str| format!("{}\n", cut(text, DECISION_ENTRY_MAX - 1));
+    let line = |text: &str| match new {
+        Some(_) => format!("{text}\n"),
+        None => format!("{}\n", cut(text, DECISION_ENTRY_MAX - 1)),
+    };
+    let fresh = |rank: &(u8, i64)| new.is_none_or(|new| new.contains(rank));
     // Each ticket whose decisions qualify, with how many: the subject first,
     // then each joined ticket in the joined group's order.
     let mut tickets: Vec<(TicketId, usize)> = Vec::new();
     // Each entry with its ticket, or none for a `repo` decision.
     let mut entries: Vec<(Option<TicketId>, String)> = Vec::new();
     if let Some(ticket) = about.ticket {
-        let (same, joined) = ticket_groups(store, ticket, false)?;
+        let (mut same, mut joined) = ticket_groups(store, ticket, false)?;
+        same.retain(|entry| fresh(&entry.rank));
+        joined.retain(|entry| fresh(&entry.rank));
         tickets.push((ticket, same.len()));
         for entry in &joined {
             match tickets.iter_mut().find(|(id, _)| *id == entry.ticket) {
@@ -1179,10 +1638,11 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
             .chain(joined.iter().take(JOINED_CAP));
         entries.extend(shown.map(|e| (Some(e.ticket), line(&e.text))));
     }
-    let repo = match &about.repo {
+    let mut repo = match &about.repo {
         Some(repo) => store.live_repo_decisions(repo)?,
         None => Vec::new(),
     };
+    repo.retain(|decision| fresh(&(0, decision.post.id)));
     entries.extend(
         repo.iter()
             .map(|decision| (None, line(&repo_entry(decision)))),
@@ -1279,6 +1739,86 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     text.push_str(&left_out(&entries[..kept], budget.saturating_sub(used)));
     text.push('\n');
     Ok(Part { name, text, budget })
+}
+
+/// One journal line as a brief shows it: its id, the activation and
+/// session that lead to its source, its age, and its text on one line.
+fn journal_entry(line: &crate::store::JournalLine, now: Timestamp) -> String {
+    format!(
+        "- {} A-{} {}, {} ago: {}\n",
+        line.name(),
+        line.activation,
+        line.session_id,
+        crate::store::age_words(now.0 - line.at.0),
+        crate::cli::escape(&line.text)
+    )
+}
+
+/// The journal part (section 10): the role's newest open lines, whole,
+/// within `journal_max_bytes`, heading included; then the newest open lines
+/// written on `session` that the first list left out, within
+/// `journal_session_max_bytes`, which also holds the left-out line.
+fn journal(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    session: Option<&str>,
+) -> Result<Part, BriefError> {
+    let part = "Your journal";
+    let now = store.now();
+    let lines = store.open_journal(name)?;
+    let mut text = heading(part);
+    if lines.is_empty() {
+        text.push_str("None.\n\n");
+        return Ok(Part {
+            name: part,
+            text,
+            budget: role.journal_max_bytes + role.journal_session_max_bytes,
+        });
+    }
+    let mut shown = vec![false; lines.len()];
+    for (index, line) in lines.iter().enumerate() {
+        let entry = journal_entry(line, now);
+        if text.len() + entry.len() > role.journal_max_bytes {
+            break;
+        }
+        text.push_str(&entry);
+        shown[index] = true;
+    }
+    let left_out = |n: usize| match n {
+        0 => String::new(),
+        n => format!("{n} lines left out; `yard journal list --role {name}`\n"),
+    };
+    // The left-out line, at its longest, is reserved before any line of
+    // the session's own list.
+    let reserve = left_out(lines.len()).len();
+    let room = role.journal_session_max_bytes.saturating_sub(reserve + 1);
+    if let Some(session) = session {
+        let head = "### Also on this session\n";
+        let mut own = String::new();
+        for (index, line) in lines.iter().enumerate() {
+            if shown[index] || line.session_id != session {
+                continue;
+            }
+            let entry = journal_entry(line, now);
+            if head.len() + own.len() + entry.len() > room {
+                break;
+            }
+            own.push_str(&entry);
+            shown[index] = true;
+        }
+        if !own.is_empty() {
+            text.push_str(head);
+            text.push_str(&own);
+        }
+    }
+    text.push_str(&left_out(shown.iter().filter(|shown| !**shown).count()));
+    text.push('\n');
+    Ok(Part {
+        name: part,
+        text,
+        budget: role.journal_max_bytes + role.journal_session_max_bytes,
+    })
 }
 
 fn factory(store: &Store, name: &str, role: &Role, about: &About) -> Result<Part, BriefError> {
@@ -2628,10 +3168,19 @@ mod tests {
             commitments_max_bytes: min,
             subject_max_bytes: min,
             decisions_max_bytes: min,
+            journal_max_bytes: min,
+            journal_session_max_bytes: min,
             factory_max_bytes: min,
             ..Role::default()
         };
         let root = write(&store, PostKind::Note, Some(t1), &"r".repeat(5000));
+        let a = crate::store::journal_tests::running(&store, ROLE, "park:1", Some(t1.0));
+        let store = store.with_activation(a, ROLE);
+        for n in 0..20 {
+            store
+                .add_journal(&format!("line {n} {}", "j".repeat(300)), None)
+                .unwrap();
+        }
         for n in 0..30 {
             reply(&store, &root, &format!("reply {n} {}", "x".repeat(300)));
         }
@@ -2668,6 +3217,151 @@ mod tests {
             )
             .contains("commitments left out")
         );
+    }
+
+    /// A store writing as an activation of `role` on `ticket`.
+    fn journaling(store: Store, role: &str, ticket: TicketId) -> Store {
+        let a = crate::store::journal_tests::running(&store, role, "park:1", Some(ticket.0));
+        store.with_activation(a, role)
+    }
+
+    #[test]
+    fn a_journal_line_reaches_the_roles_next_brief_on_another_session_and_no_other_roles() {
+        let (store, _) = store();
+        let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
+        let other = write(&store, PostKind::Note, Some(t2), "on the other ticket");
+        let store = journaling(store, ROLE, t1);
+        let line = store
+            .add_journal("rejected the retry: the flake is in the fixture", None)
+            .unwrap();
+        let built = brief(&store, &format!("topic:{}", other.id));
+        let journal = part(&built, "Your journal");
+        assert!(
+            journal.contains(&format!(
+                "- J-{} A-{} ticket:{}, 1 minute ago: rejected the retry",
+                line.id, line.activation, t1.0
+            )),
+            "{journal}"
+        );
+        let theirs = build(
+            &store,
+            "surveyor",
+            &Role::default(),
+            Subject::parse(&format!("topic:{}", other.id)).unwrap(),
+            PREAMBLE,
+            CHARTER,
+            &Triage::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            part(&theirs, "Your journal"),
+            "## Your journal\n\nNone.\n\n"
+        );
+        // A closed line is in no brief.
+        let closing = store.add_journal("retry done", Some(line.id)).unwrap();
+        let journal = part(
+            &brief(&store, &format!("topic:{}", other.id)),
+            "Your journal",
+        )
+        .to_string();
+        assert!(
+            !journal.contains(&format!("- {} ", line.name())),
+            "{journal}"
+        );
+        assert!(
+            journal.contains(&format!("- {} ", closing.name())),
+            "{journal}"
+        );
+    }
+
+    #[test]
+    fn two_hundred_journal_lines_stay_within_both_budgets_with_the_left_out_count() {
+        let (store, _) = store();
+        let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
+        let root = write(&store, PostKind::Note, Some(t1), "subject");
+        let store = journaling(store, ROLE, t1);
+        for n in 0..100 {
+            store
+                .add_journal(&format!("on this session {n} {}", "s".repeat(n)), None)
+                .unwrap();
+        }
+        let store = journaling(store, ROLE, t2);
+        for n in 0..100 {
+            store
+                .add_journal(&format!("elsewhere {n} {}", "e".repeat(n)), None)
+                .unwrap();
+        }
+        let role = Role::default();
+        let built = brief_with(&store, &role, &format!("topic:{}", root.id));
+        fits(&built);
+        let journal = part(&built, "Your journal");
+        let (newest, rest) = journal.split_once("### Also on this session\n").unwrap();
+        assert!(newest.len() <= role.journal_max_bytes, "{}", newest.len());
+        assert!(
+            rest.len() <= role.journal_session_max_bytes,
+            "{}",
+            rest.len()
+        );
+        let entries = journal
+            .lines()
+            .filter(|line| line.starts_with("- J-"))
+            .count();
+        assert!(
+            rest.lines()
+                .filter(|line| line.starts_with("- J-"))
+                .all(|line| line.contains(&format!("ticket:{}", t1.0)))
+        );
+        assert!(
+            journal.ends_with(&format!(
+                "{} lines left out; `yard journal list --role {ROLE}`\n\n",
+                200 - entries
+            )),
+            "{journal}"
+        );
+    }
+
+    #[test]
+    fn an_old_line_on_this_session_shows_in_the_second_list_when_the_first_is_full() {
+        let (store, clock) = store();
+        let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
+        let root = write(&store, PostKind::Note, Some(t1), "subject");
+        let store = journaling(store, ROLE, t1);
+        let old = store
+            .add_journal("holding: surveyor owes the scope ruling", None)
+            .unwrap();
+        clock.advance(Duration::from_secs(3 * 24 * 3600));
+        let store = journaling(store, ROLE, t2);
+        for n in 0..40 {
+            store
+                .add_journal(&format!("newer elsewhere {n} {}", "n".repeat(150)), None)
+                .unwrap();
+        }
+        let role = Role::default();
+        let journal = part(
+            &brief_with(&store, &role, &format!("topic:{}", root.id)),
+            "Your journal",
+        )
+        .to_string();
+        let (newest, rest) = journal.split_once("### Also on this session\n").unwrap();
+        let entry = format!("- {} ", old.name());
+        assert!(!newest.contains(&entry), "{newest}");
+        assert!(
+            rest.starts_with(&format!(
+                "- {} A-{} ticket:{}, 3 days ago: holding: surveyor owes",
+                old.name(),
+                old.activation,
+                t1.0
+            )),
+            "{rest}"
+        );
+        // Another ticket's brief leaves the old line out.
+        let other = write(&store, PostKind::Note, Some(t2), "the other");
+        let journal = part(
+            &brief_with(&store, &role, &format!("topic:{}", other.id)),
+            "Your journal",
+        )
+        .to_string();
+        assert!(!journal.contains(&entry), "{journal}");
     }
 
     #[test]

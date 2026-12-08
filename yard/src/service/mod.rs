@@ -457,6 +457,22 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// `yard park bundle`: the commit `outgoing` names in the ticket's
+    /// worktree, as a bundle the runner on the ticket's host writes
+    /// ([`Git::park_bundle`]). A remote host's comes back over its worker's
+    /// connection.
+    fn park_bundle(
+        &self,
+        ticket: TicketId,
+        outgoing: crate::ports::git::live::bundle::Outgoing,
+    ) -> Result<Option<crate::ports::git::live::bundle::Bundled>, ConductorError> {
+        let _ = outgoing;
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no git, so cannot bundle {ticket}'s commit"),
+        }))
+    }
+
     /// Whether `path` is a file on `repo`'s base branch, read in this box's
     /// own clone after a fetch (`yard unpark --not-a-gap`).
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
@@ -522,7 +538,12 @@ pub fn run_pass(
     let host = &host.to_string();
     let held_by = holder(host);
     let slots = shared.slots(host);
-    let apply_caps = || dispatcher::apply_caps(ports.store, config, shared, host).map(drop);
+    let review_slots = shared.slots(crate::store::REVIEW_WORKER);
+    let apply_caps = || {
+        dispatcher::apply_caps(ports.store, config, shared, host)?;
+        dispatcher::apply_review_job_cap(shared);
+        Ok(())
+    };
     let store = ports.store;
     let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
     let redactor = Redactor::from_config(config, Box::new(issued));
@@ -541,6 +562,7 @@ pub fn run_pass(
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
+        review_slots: Some(&review_slots),
         starts: &shared.starts,
         apply_caps: &apply_caps,
         need: &need,
@@ -646,6 +668,12 @@ pub fn reserve_unfinished(
         let repo = store.ticket(job.ticket)?.repo;
         Ok(gate::Need::of(config, &repo, job.ticket))
     };
+    // A model job holds a job slot as it did (worker.md section 6a). A
+    // pending one may already be starting: it holds its slot until it is
+    // found running, or it is stopped.
+    // What it asks includes whether it is its repo's fix of a red main, so
+    // the exemption a fix that ran over a role's cap used is still used.
+    let ask = |job: &UnfinishedJob| gate::job_ask_of(store, job.ticket);
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
         // A job sent to the review worker is its, not this host's: the pass
@@ -659,6 +687,9 @@ pub fn reserve_unfinished(
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
                 slots.reserve_with(&job.key, Some(&handle), need(&job)?);
+            }
+            if gate::takes_a_job(job.kind) {
+                slots.reserve_job(&job.key, Some(&handle), ask(&job)?);
             }
             continue;
         } else {
@@ -676,6 +707,9 @@ pub fn reserve_unfinished(
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
                 if gate::takes_a_slot(job.kind) {
                     slots.reserve_with(&job.key, None, need(&job)?);
+                }
+                if gate::takes_a_job(job.kind) {
+                    slots.reserve_job(&job.key, None, ask(&job)?);
                 }
                 shared.lock().unstopped.insert(job.key, job.ticket);
             }
@@ -753,6 +787,7 @@ pub fn stop_jobs(
 ) -> Result<(), ServiceError> {
     let wanted = |key: &String| keys.is_none_or(|keys| keys.contains(key));
     let slots = shared.slots(host);
+    let review_slots = shared.slots(crate::store::REVIEW_WORKER);
     let mut seen = Vec::new();
     for job in store.unfinished_jobs_on(host)? {
         if job.ticket != ticket || !wanted(&job.key) {
@@ -765,6 +800,8 @@ pub fn stop_jobs(
         {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;
+                // A job sent to the review worker counts under its slots.
+                review_slots.free_key(&job.key);
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {
@@ -779,6 +816,7 @@ pub fn stop_jobs(
         .filter(|key| !seen.contains(key))
     {
         slots.free_key(key);
+        review_slots.free_key(key);
         shared.lock().unstopped.remove(key);
     }
     Ok(())
@@ -802,13 +840,14 @@ impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         // The conductor's claims are held to the host marks as the workers
         // say now which hosts take only marked tickets.
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
-            .with_held_tokens(self.tokens.clone())
-            .with_only_marked(dispatcher::only_marked_hosts(&self.config, shared));
+        let store = self.pass_store(shared)?;
         let repo = store.ticket(ticket)?.repo;
-        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let mut live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, &self.config);
         known(&self.config, host)?;
+        live.jobs = live
+            .jobs
+            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host));
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
@@ -829,6 +868,7 @@ impl Lanes for LiveLanes {
                     lane_token: self.lane_token(),
                     policy: live.jobs,
                     review: None,
+                    send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
                 };
                 (&remote_jobs, &remote_git)
             }
@@ -1056,6 +1096,24 @@ impl Lanes for LiveLanes {
         Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
     }
 
+    fn park_bundle(
+        &self,
+        ticket: TicketId,
+        outgoing: crate::ports::git::live::bundle::Outgoing,
+    ) -> Result<Option<crate::ports::git::live::bundle::Bundled>, ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        // As `adopt` reads it: on the ticket's host, through its worker when
+        // it has one; a ticket `yard host forget` took is on this box.
+        let host = ticket_host(&store, &self.config, ticket)?;
+        let git: Box<dyn Git> = match dispatcher::forgotten(&store.events(ticket)?) {
+            Some(_) => Box::new(live.git),
+            None => self.git(&host, live.git)?,
+        };
+        Ok(git.park_bundle(&repo, ticket, outgoing)?)
+    }
+
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
@@ -1128,6 +1186,21 @@ fn live_ports(
 }
 
 impl LiveLanes {
+    /// The store a pass writes through. An alert it raises (GitHub down, a
+    /// check queued too long) is routed by whether the job runner on
+    /// `[service] host` is connected, so it is told as the dispatcher's is.
+    fn pass_store(&self, shared: &Shared) -> Result<Store, StoreError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
+            .with_held_tokens(self.tokens.clone())
+            .with_only_marked(dispatcher::only_marked_hosts(&self.config, shared));
+        store.set_runner_up(dispatcher::connected(
+            &self.config,
+            shared,
+            &self.config.service.host,
+        ));
+        Ok(store)
+    }
+
     fn lane_token(&self) -> LaneToken {
         lane_token_from(&self.config, &self.lane_tokens)
     }
@@ -1142,6 +1215,7 @@ impl LiveLanes {
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
             policy: live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?.jobs,
             review: Some(repo.to_string()),
+            send_mid_run: true,
         })
     }
 
@@ -1172,8 +1246,11 @@ impl LiveLanes {
                 lane_token: self.lane_token(),
                 policy: live,
                 review: None,
+                send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
             }),
-            false => Box::new(live),
+            false => Box::new(
+                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host)),
+            ),
         })
     }
 }
@@ -1213,6 +1290,8 @@ pub enum ServiceError {
     WorkerToken(String),
     #[error("review trust is on, and {0}")]
     ReviewTrust(String),
+    #[error("{0}")]
+    TimeZone(String),
     #[error("{0}")]
     Key(String),
     #[error("the yard binary: {0}")]
@@ -1387,6 +1466,8 @@ pub fn started(
     shared.read_local_gauges();
     shared.lock().keys = keys;
     shared.lock().restore_pause(store)?;
+    // No wait of an earlier run is still open.
+    store.waiters_reset()?;
     Ok(shared)
 }
 
@@ -1396,6 +1477,14 @@ pub fn started(
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
+    // Before any thread starts: it sets the process's time zone.
+    crate::store::cards::set_process_zone(
+        config
+            .console
+            .as_ref()
+            .and_then(|console| console.time_zone.as_deref()),
+    )
+    .map_err(ServiceError::TimeZone)?;
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
@@ -1693,6 +1782,44 @@ mod tests {
         let git = lanes.git(&host, LiveGit::new(&dir, &dir)).unwrap();
         let error = git.current_head(&worktree).unwrap_err();
         assert!(matches!(error, PortError::HostDown { .. }), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pass_store_knows_whether_the_job_runner_that_starts_activations_is_connected() {
+        let dir = temp_dir("pass-store");
+        let charter = dir.join("charter.md");
+        std::fs::write(&charter, "# Flywheel\n").unwrap();
+        let roles = format!(
+            "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 100\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        );
+        let local = crate::config::testing::text("yard.db") + &roles;
+        // The same service host, run by a worker no one has connected.
+        let remote = local
+            .replacen(
+                "builds = 1\n",
+                "builds = 1\nworker_token = \"keys/lane.token\"\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        let lanes = |text: &str| LiveLanes {
+            config: Config::parse(text, &dir).unwrap(),
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
+            lane_tokens: LaneTokens::default(),
+        };
+        let shared = Shared::new(1);
+        let up = lanes(&local).pass_store(&shared).unwrap();
+        assert!(up.can_start("flywheel").unwrap());
+        let down = lanes(&remote).pass_store(&shared).unwrap();
+        assert!(!down.can_start("flywheel").unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

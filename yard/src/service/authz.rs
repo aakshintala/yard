@@ -3,8 +3,8 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, JobCommand, LessonCommand, RoleCommand,
-    TicketCommand, TokenCommand, WorkCommand,
+    ActivationCommand, Command, CommitmentCommand, JobCommand, JournalCommand, LessonCommand,
+    RoleCommand, TicketCommand, TokenCommand, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -229,6 +229,14 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's labels or milestone"),
             },
+            // move.md section 4a: a capture is a role's ruling on a
+            // `cause_not_found` park; identities.md section 1 gives it to
+            // every role.
+            TicketCommand::Capture { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("file a capture ticket"),
+            },
             // move.md section 3: a role can set a hold on any ticket that is
             // not running; switchyard is a role.
             TicketCommand::Hold { .. } => match who {
@@ -237,8 +245,12 @@ pub fn authorize(
                 _ => refuse("set a ticket's holds"),
             },
         },
-        // pipeline.md, "Contract changes": every identity may read it.
-        Command::Events { .. } | Command::Status { .. } | Command::Pipeline { .. } => Ok(()),
+        // pipeline.md, "Contract changes": every identity may read it; so
+        // too where waiting went (worker.md section 6b).
+        Command::Events { .. }
+        | Command::Status { .. }
+        | Command::Pipeline { .. }
+        | Command::Waits { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
@@ -321,6 +333,15 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("run a diagnosis again: only a role may"),
         },
+        // Only the park's taker gets its commit: the handler holds the
+        // caller to the park's record (parks.md section 3b).
+        Command::Park {
+            command: crate::cli::ParkCommand::Bundle { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("get a park's commit: only the park's taker may"),
+        },
         Command::Park { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
@@ -383,6 +404,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("forget a host"),
         },
+        // Any role may hand yardd's alert to the owner (console-api.md
+        // Amendment 15).
+        Command::Alert { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("hand an alert on"),
+        },
         // Turning review trust on is admin's alone (identities.md ticket 6).
         Command::Review { .. } => match who {
             Admin => Ok(()),
@@ -426,6 +454,20 @@ pub fn authorize(
                 "set another role's mark",
             ),
             _ => refuse("set a role's mark: only the role itself or admin may"),
+        },
+        // A picture (console-api.md, Amendment 2026-12-05 (6)): a role sets
+        // only its own, by the name its token gives; the owner sets theirs on
+        // the console. `--by` is held to the caller's name before this.
+        Command::Role {
+            command: RoleCommand::Picture { by, .. },
+        } => match who {
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "set another name's picture",
+            ),
+            _ => refuse(
+                "set a picture with `yard role picture`: a role sets its own, the owner theirs on the console",
+            ),
         },
         // Not in the table (console-api.md, "Pieces of work and streams"):
         // a role or the owner opens a piece of work and places a thread; the
@@ -505,10 +547,41 @@ pub fn authorize(
             _ => refuse("read the archive: only a role, the owner or admin may"),
         },
         // A read of what a role's activation would be told.
-        Command::Activation { .. } => match who {
+        Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("print, list, start or stop activations"),
+        },
+        // A role's journal is its own (roles.md, section 10): only a role
+        // writes a line, from its activation, which the store checks; a
+        // role reads its own lines, which the store holds it to by the
+        // caller's name, and the owner and admin read any.
+        Command::Journal { command } => match (command, who) {
+            (JournalCommand::Add { .. }, _) if role => Ok(()),
+            (JournalCommand::Add { .. }, _) => {
+                refuse("write a journal line: only a role's activation does")
+            }
+            (_, Owner | Admin) => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the journal: only a role, the owner or admin may"),
+        },
+        // A role's sessions are read by the roles, the owner and admin; a
+        // reset is the session's role's or the owner's, which the store
+        // checks by `--by` (roles.md, section 10).
+        Command::Session {
+            command:
+                crate::cli::SessionCommand::List { .. } | crate::cli::SessionCommand::Show { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read a role's sessions: only a role, the owner or admin may"),
+        },
+        Command::Session {
+            command: crate::cli::SessionCommand::Reset { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("reset a role's session: only a role, the owner or admin may"),
         },
         Command::Session { .. } => match who {
             Admin => Ok(()),
@@ -650,6 +723,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Host { .. }
+            | Command::Alert { .. }
             | Command::Review { .. }
             | Command::Check { .. }
             | Command::Restart { .. }
@@ -683,6 +757,15 @@ pub fn always_applied(command: &Command) -> bool {
             }
             // New with marks: its row holds under every `enforce` value.
             | Command::Role { .. }
+            // New with the journal (roles.md, section 10): a lane or a
+            // stranger never reads a role's lines, whatever `enforce`.
+            | Command::Journal { .. }
+            // New with sessions (roles.md, section 10, R15).
+            | Command::Session {
+                command: crate::cli::SessionCommand::List { .. }
+                    | crate::cli::SessionCommand::Show { .. }
+                    | crate::cli::SessionCommand::Reset { .. }
+            }
             | Command::Activation {
                 command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
             }
@@ -981,6 +1064,20 @@ mod tests {
             "-yyyy----",
         );
         row(&["ticket", "hold", "t-1", "--clear"], &facts, "-yyyy----");
+        // move.md section 4a: every role files a capture; no lane or worker.
+        row(
+            &[
+                "ticket",
+                "capture",
+                "t-1",
+                "--title",
+                "T",
+                "--body-file",
+                "-",
+            ],
+            &facts,
+            "-yyyy----",
+        );
         row(
             &["ticket", "milestone", "t-1", "--clear"],
             &facts,
@@ -1219,6 +1316,25 @@ mod tests {
         assert!(authorize(&Actor::Owner, &set("surveyor"), &facts, &config()).is_err());
         let read = command(&["role", "mark", "--role", "surveyor"]);
         assert_eq!(authorize(&flywheel, &read, &facts, &config()), Ok(()));
+        assert!(always_applied(&set("flywheel")));
+    }
+
+    /// A role sets its own picture and no one else's; the owner and admin
+    /// set none with `yard role picture`.
+    #[test]
+    fn a_role_sets_only_its_own_picture() {
+        let facts = holding();
+        let flywheel = Actor::Identity("role:flywheel".to_string());
+        let set = |by: &str| command(&["role", "picture", "face.png", "--by", by]);
+        assert_eq!(
+            authorize(&flywheel, &set("flywheel"), &facts, &config()),
+            Ok(())
+        );
+        let refused = authorize(&flywheel, &set("surveyor"), &facts, &config()).unwrap_err();
+        assert!(refused.0.contains("another name's picture"), "{refused}");
+        for actor in [Actor::Owner, Actor::Admin] {
+            assert!(authorize(&actor, &set("surveyor"), &facts, &config()).is_err());
+        }
         assert!(always_applied(&set("flywheel")));
     }
 

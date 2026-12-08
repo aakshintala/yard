@@ -621,6 +621,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             only_marked: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
@@ -636,7 +637,14 @@ mod tests {
             .iter()
             .position(|(name, _)| name.ends_with("_reads_marks"))
             .unwrap();
-        store.migrate_with(&all[..upto]).unwrap();
+        // `new_post` writes `posts.detail`, which a later migration adds:
+        // apply that one before the writes, so reads_marks still runs after.
+        let detail = all
+            .iter()
+            .find(|(name, _)| name.ends_with("_post_detail"))
+            .unwrap();
+        let before: Vec<_> = all[..upto].iter().chain([detail]).copied().collect();
+        store.migrate_with(&before).unwrap();
         let note = |body: &str| crate::store::NewPost {
             sender: "owner".to_string(),
             addressee: Some("flywheel".to_string()),

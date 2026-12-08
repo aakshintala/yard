@@ -101,6 +101,9 @@ merge_uncounted = ["Cargo.lock"]
 lanes = 2
 # Builds and checks that may run at once, apart from lanes.
 builds = 1
+# Optional: model jobs that may run at once (a check is not one). Default: the
+# lane cap. `yard caps --host <h> --jobs <n>` sets it while yardd runs.
+# jobs = 2
 # Optional: the file holding the token this host's worker (`yard worker`,
 # configured as in worker.example.toml) registers with. Set, the host's jobs
 # run through its worker, and [service] worker_listen is required. This
@@ -172,7 +175,7 @@ check_env = []
 # its name, or a prefix of it, is in that harness's models.
 # via: "delegate" (the default) runs the job through `delegate run`;
 # "builtin" has `yard supervise` start and hold the harness itself, which
-# yard can do for "claude" only. Before you set via = "builtin", write the
+# yard can do for "claude" and "fiber" only. Before you set via = "builtin", write the
 # harnesses each lane host must not run into that host's worker.toml
 # refuse_harness (deploy/INSTALL.md): a builtin job does not pass through
 # delegate's own refusals.
@@ -187,6 +190,14 @@ via = "delegate"
 [harness.example-agent]
 program = "example-agent"
 models = ["model-a", "model-b"]
+
+# Fiber's sessions run in its hub, a daemon reached over a socket
+# ($FIBER_HOME/run/hub), so they do not get the job's environment.
+[harness.fiber]
+program = "fiber"
+models = ["fiber/"]
+via = "delegate"
+carries_env = false
 
 # The models per model job kind, as `delegate models` ids, with an optional
 # effort (low, medium, high, xhigh or max) and the model's family. A step is
@@ -310,7 +321,10 @@ worker_token_days = 30
 # [console] listen, usually behind `tailscale serve`. Set, the yard command
 # asks it with the token as a bearer instead of the socket; YARD_URL comes
 # first. https, or http to a loopback address: anything else is refused
-# before a token is sent. Only lane and worker tokens are accepted there.
+# before a token is sent. Only lane and worker tokens, and a running
+# activation's, are accepted there. A job yardd starts on its own host
+# reaches it here as YARD_URL; without url it uses http:// and [console]
+# listen, and with neither such a job does not start.
 # url = "https://box.example.ts.net"
 
 # Optional: the console, served over HTTP. Absent, yardd opens no TCP port.
@@ -321,12 +335,20 @@ worker_token_days = 30
 # rp_id = "box.example.ts.net"
 # Days a passkey sign-in lasts.
 # session_days = 7
+# The Yard app's identifiers (team id and bundle id), served in
+# /.well-known/apple-app-site-association so the app may use the passkey.
+# Default none: that path is 404.
+# app_ids = ["ABCDE12345.com.example.yard"]
 # Days with no post after which yardd closes a topic the owner started, or
 # its own alert to the owner, that holds no unanswered question.
 # idle_close_days = 14
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# The time zone, an IANA name, that the times on a card to the owner are
+# written in. yardd refuses to start on a name the system's zone database
+# lacks. Absent, the zone of the host yardd runs on.
+# time_zone = "Europe/Berlin"
 
 # Optional: the tools' repo. Each worker with a `tools` directory installs a
 # version per merge to it, and each job keeps the version it started with
@@ -381,8 +403,11 @@ worker_token_days = 30
 # lessons_matched_max_bytes = 8000
 # subject_max_bytes = 28000
 # decisions_max_bytes = 6000
+# headlines_max_bytes = 3000
+# journal_max_bytes = 4000
+# journal_session_max_bytes = 2000
 # factory_max_bytes = 4000
-# brief_max_bytes = 81920
+# brief_max_bytes = 98304
 # Every role holds every role command (docs/design/identities.md, section
 # 1). The one grant is workflows: a gh-token that may push workflow files.
 # Switchyard holds it by default; may gives it to another role and may_not
@@ -393,11 +418,17 @@ worker_token_days = 30
 # How long a wait lasts before yardd tells the role that can act
 # (docs/design/parks.md, section 1). A GitHub outage, a host that is down and
 # a red main alert after alert_after_minutes; a ticket that has waited
-# ci_minutes on one head's checks alerts switchyard, and the owner too when a
-# required job is queued. Each ends with a note when it clears.
+# ci_minutes on one head's checks alerts switchyard, and the [alerts] ci_queued
+# role too when a required job is queued. Each ends with a line when it clears.
 [waits]
 alert_after_minutes = 30
 ci_minutes = 60
+
+# How long the store keeps what it records (docs/design/settings.md). A
+# closed row of why a ticket waited (docs/design/worker.md, section 6b) or of
+# a wait condition is deleted once it is wait_days old: from 1 to 90.
+[store]
+wait_days = 90
 
 # How a job that fails on a provider's limit is seen (docs/design/models.md,
 # sections 2 to 4). A failed job whose output matches one of limit_patterns,
@@ -418,3 +449,16 @@ ci_minutes = 60
 # owner hears after absent_minutes. At least 1.
 [parks]
 absent_minutes = 30
+
+# Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
+# 15): each key names a configured role. The owner gets one when the role is
+# what it is about, cannot be reached (no connected `yard wait` and no
+# activation that can start), hands it on with `yard alert hand`, or has not
+# answered it for owner_after_minutes (at least 1).
+# [alerts]
+# host = "switchyard"
+# github_repo = "switchyard"
+# ci_queued = "switchyard"
+# token_cap = "flywheel"
+# activation_failed = "switchyard"
+# owner_after_minutes = 60

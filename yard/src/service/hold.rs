@@ -87,6 +87,7 @@ impl GitHub for HoldMerges<'_> {
                 port: "yardd",
                 wait: self.wait,
                 message: format!("merges into {repo} are held: CI on its main is red"),
+                held_by: crate::ports::HeldBy::MainRed,
             });
         }
         drop(state);
@@ -156,6 +157,22 @@ impl GitHub for HoldMerges<'_> {
         issue: IssueNumber,
     ) -> Result<crate::ports::github::IssueState, PortError> {
         self.github.issue_state(repo, issue)
+    }
+
+    fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        self.github.issue_labels(repo, issue)
+    }
+
+    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        self.github.reopen_issue(repo, issue)
+    }
+
+    fn base_runs_since(
+        &self,
+        repo: &str,
+        since: crate::types::Timestamp,
+    ) -> Result<u32, PortError> {
+        self.github.base_runs_since(repo, since)
     }
 
     fn upsert_comment(
@@ -234,6 +251,17 @@ mod tests {
         let held = hold.merge("example/widgets", pr, &head).unwrap_err();
         assert!(
             matches!(held, PortError::RateLimited { wait, .. } if wait.as_secs() == 60),
+            "{held}"
+        );
+        // The wait names its limit: the red main (worker.md 6b).
+        assert!(
+            matches!(
+                held,
+                PortError::RateLimited {
+                    held_by: crate::ports::HeldBy::MainRed,
+                    ..
+                }
+            ),
             "{held}"
         );
 

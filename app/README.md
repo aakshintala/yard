@@ -11,16 +11,32 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `Cargo.toml` | Rune pinned to one commit, with the `[patch.crates-io]` entries Rune's README lists at that commit. A bump of the pin is its own pull request |
 | `rust-toolchain.toml` | The Rust version Rune names at that commit |
 | `src/address.rs` | The address typed at the field, read down to its origin |
-| `src/client.rs` | The reads (`GET /api/nav`, `GET /api/topics/{id}`) behind the `Fetch` seam, and the real HTTP client with its 10 second limit |
+| `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
+| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`, `topics.rs`), `picture.rs`, which reads a picture's bytes and sets or clears the owner's, and `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`) |
+| `src/pictures.rs` | Pictures: kept by hash in `pictures/` beside the settings, decoded to draw, and fitted before upload as the console fits them (1024 pixels a side, 512 KB) |
+| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker, from the photo library on iPhone and the open panel on the Mac; tests answer Rune's scripted dialog |
 | `src/time.rs` | Times in the device's zone |
-| `src/ui.rs` | The screens: the address field, then Home |
+| `src/ui.rs` | The list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
+| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Settings, Your picture, and the stub that stands for a screen not built yet |
+| `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
+| `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
 | `src/main.rs` | Starts the app |
-| `src/fixtures.rs` | Tests only: the console's fixtures (`yard/console/fixtures/`) and a fake console serving them |
+| `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
+| `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
 | `screens/` | The kept drawings, one file per screen |
 | `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
 
 Calls to Apple APIs will go in `src/platform/`; everything else stays plain Rust and builds on Linux and on the Mac.
+
+## Adding a screen or a read
+
+Screens are built at once, each against fixtures (`yard/docs/design/app.md`, Tickets). Each adds one line to each shared file it touches, so two tickets do not collide:
+
+- A screen: `src/ui/<screen>.rs` holds `pub struct <Screen>` and `pub fn view(&<Screen>, &Kit, back: bool) -> El`, where `back` is true when a screen is under it. Add `<Screen>: <screen>,` to `screens!` in `src/ui.rs`. Open it with `ui::push`; its Back button calls `ui::back`. Its kept drawings go in `screens/`, and its tests in a `#[cfg(test)] mod tests` in its own file, using the helpers `src/ui_tests.rs` shares (`runtime`, `until`, `compare` and the rest). The keys its drawing shows join `KEYS` in `drawing`, one line each.
+- A screen that is not built yet: open `Screen::Stub(Stub::new("<its name>"))` in its place. It draws the name, "Not built yet" and Back, and no Back with nothing under it. Test the route, not the other screen; whichever of the two tickets merges second replaces the stub with the real screen.
+- A read: `src/client/<read>.rs` holds `pub fn get(fetch, origin, …)` and its types; add `pub mod <read>;` to `src/client.rs`.
+- Its fixture: `src/fixtures/<read>.rs` holds the fixtures from `yard/console/fixtures/` and `pub fn serve(path) -> Option<&str>`; add `<read>,` to `reads!` in `src/fixtures.rs`.
 
 ## Check
 
@@ -60,6 +76,8 @@ bash app/run-mac.sh
 ```
 
 It builds, wraps the binary in `target/Yard.app`, signs it ad hoc for this Mac only, and opens it. `PROFILE=release` builds the release app, which starts much faster.
+
+Pictures are served to a signed-in session only, and set or cleared by one. Until the app's own sign-in (ticket 3) keeps a token in the Keychain, the client sends the console session token named by `YARD_SESSION_TOKEN` as `Authorization: Bearer` on those requests (and only those) and on starting a thread; with none, pictures stay as marks and a set, a clear or a send says "sign in to Yard first".
 
 In the iPhone simulator:
 

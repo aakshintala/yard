@@ -32,7 +32,9 @@ pub(crate) fn attempt(
     clock: &dyn Clock,
     on: &mut dyn FnMut(&Event),
 ) -> Outcome {
-    let Driver::Claude = spec.driver;
+    if spec.driver == Driver::Fiber {
+        return crate::fiber::attempt(spec, handle, clock, on);
+    }
     let fresh;
     let session = match spec.resume.as_deref() {
         Some(id) => Session::Resume(id),
@@ -66,13 +68,36 @@ pub(crate) fn attempt(
         }
     };
     let pid = child.id() as libc::pid_t;
-    if let Some(mut stdin) = child.stdin.take() {
-        let prompt = spec.prompt.clone();
+    // Standard input stays open while a turn runs: it is the channel a
+    // message reaches the session by, one stream-json line each. It closes
+    // at a turn's end with nothing waiting, which ends the run.
+    let stdin = Arc::new(Mutex::new(child.stdin.take()));
+    {
+        let stdin = Arc::clone(&stdin);
+        let prompt = claude::user_line(&spec.prompt);
         // A thread, so a prompt larger than the pipe never holds the
-        // watchdog; the pipe closes when it is written.
+        // watchdog. It holds the pipe while it writes, so no message is
+        // written into the middle of the prompt.
+        let (locked, holds) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = stdin.write_all(prompt.as_bytes());
+            let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = locked.send(());
+            if let Some(pipe) = stdin.as_mut() {
+                let _ = pipe
+                    .write_all(prompt.as_bytes())
+                    .and_then(|()| pipe.flush());
+            }
         });
+        let _ = holds.recv();
+    }
+    {
+        let stdin = Arc::clone(&stdin);
+        handle.inbox.attach(Box::new(move |text| {
+            let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+            let pipe = stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
+            pipe.write_all(claude::user_line(text).as_bytes())?;
+            pipe.flush()
+        }));
     }
     let (tx, rx) = mpsc::channel();
     let stdout = child.stdout.take().expect("piped stdout");
@@ -131,6 +156,12 @@ pub(crate) fn attempt(
                 for ev in parser.line(&line) {
                     on(&ev);
                 }
+                for text in parser.take_given() {
+                    handle.inbox.given(&text);
+                }
+                if parser.take_turn_end() && !handle.inbox.turn_ended(parser.may_resume()) {
+                    stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+                }
             }
             Ok(Pipe::Stderr) => last = clock.now(),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -188,6 +219,7 @@ pub(crate) fn attempt(
     if killed.is_some() {
         signal(pid, libc::SIGKILL);
     }
+    stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
     let clean = child.wait().map(|s| s.success()).unwrap_or(false);
     let stderr = {
         let kept = kept.lock().unwrap_or_else(|e| e.into_inner());
@@ -200,7 +232,7 @@ pub(crate) fn attempt(
 
 /// Which window, if any, has run out at `now`: the deadline first, then the
 /// idle window, each at its limit exactly.
-fn expired(
+pub(crate) fn expired(
     now: Instant,
     last: Instant,
     deadline: Option<Instant>,
@@ -237,7 +269,7 @@ fn signal(pid: libc::pid_t, sig: libc::c_int) {
 }
 
 /// A random version 4 UUID, from the system's random device.
-fn random_uuid() -> String {
+pub(crate) fn random_uuid() -> String {
     let mut b = [0u8; 16];
     if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
         let _ = f.read_exact(&mut b);

@@ -54,6 +54,20 @@ pub enum Event {
     /// ticket.
     #[serde(rename = "diagnose.again")]
     DiagnoseAgain { by: String },
+    /// A role ruled on a `cause_not_found` park that more evidence is
+    /// needed (`yard ticket capture`): `capture` is the ticket filed for the
+    /// change that collects it. The ticket waits on a `sighting` hold, then
+    /// diagnoses again on the ordinary list (`docs/design/move.md`, 4a).
+    #[serde(rename = "capture.filed")]
+    CaptureFiled { capture: TicketId, by: String },
+    /// A ticket closed `quiet` was opened again by a sighting on its issue:
+    /// the close and its after-merge steps stand no more, and the ticket
+    /// diagnoses again (`docs/design/move.md`, 4a).
+    #[serde(rename = "ticket.reopened")]
+    TicketReopened { by: String },
+    /// The issue of a ticket `ticket.reopened` opened was reopened on GitHub.
+    #[serde(rename = "issue.reopened")]
+    IssueReopened { issue: IssueNumber },
     #[serde(rename = "build.done")]
     Built { job: JobId, commit: CommitSha },
     /// The local check passed on `commit`, the worktree's head when the

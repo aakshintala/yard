@@ -233,6 +233,7 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
         .map(|topic| {
             let mut value = summary(store, topic)?;
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
+            value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -831,7 +832,14 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let pickups = store.pickups_in(topic.root.id)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
-        .map(|post| post_json(post, &answers, &topic, &pickups))
+        .map(|post| {
+            let mut value = post_json(post, &answers, &topic, &pickups);
+            // A card from `yardd` stores a detail, empty when it has none:
+            // that, and not the detail, says it is a card.
+            value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
+            value["card"] = json!(post.detail.is_some());
+            value
+        })
         .collect();
     let continues = match topic.root.reply_to.map(|id| store.topic(id)) {
         Some(Ok(from)) => Some(pointer(store, from.root.id)?),
@@ -927,7 +935,6 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     let works: Vec<Value> = store
         .works()?
         .iter()
-        .filter(|work| work.current)
         .map(|work| {
             let held: Vec<&&Thread> = open.iter().filter(|thread| in_work(thread, work)).collect();
             // Waiting: it holds open threads and each waits on the owner or
@@ -955,7 +962,10 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "open": held.iter().filter(|thread| thread.counted()).count(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
-                "unread": unread,
+                // A finished piece of work is a hidden channel (Amendment 2026-12-06 (10)): its row is
+                // here, with no unread, for the box's # panel and for a slug to resolve against.
+                "unread": if work.current { unread } else { 0 },
+                "hidden": !work.current,
                 "last_at": last_at,
             })
         })
@@ -992,10 +1002,18 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                     }
                 }
             }
+            // The newest post in any Direct thread with the role, open or
+            // closed: none, and the role has no thread with the owner.
+            let last_at = all
+                .iter()
+                .filter(|thread| thread.direct_with(role))
+                .map(|thread| thread.last().at.0)
+                .max();
             // Until live sessions are recorded, nobody reads.
             Ok(json!({
                 "role": role,
                 "needs_you": owed,
+                "last_at": last_at,
                 "reading": false,
                 "unread": unread,
                 "mark": marks[*role].mark,
@@ -1003,9 +1021,15 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             }))
         })
         .collect::<Result<Vec<Value>, StoreError>>()?;
+    let pictures = store.picture_hashes()?;
     let role_marks: serde_json::Map<String, Value> = marks
         .iter()
-        .map(|(role, mark)| (role.clone(), json!({ "mark": mark.mark })))
+        .map(|(role, mark)| {
+            (
+                role.clone(),
+                json!({ "mark": mark.mark, "picture": pictures.get(role) }),
+            )
+        })
         .collect();
     let alert = open.iter().any(|thread| {
         thread.topic.root.kind == PostKind::Alert && thread.topic.root.sender == "yardd"
@@ -1029,6 +1053,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         },
         "direct": direct,
         "roles": role_marks,
+        "owner": { "picture": pictures.get(OWNER) },
         "system": { "state": state },
     }))
 }
@@ -1056,6 +1081,7 @@ mod tests {
                     max_parallel: 4,
                     max_minutes: 60,
                     max_tokens_per_day: None,
+                    improve_every_hours: 0,
                 },
             );
         }

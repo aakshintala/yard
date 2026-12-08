@@ -1,7 +1,8 @@
 //! The live runner against a fake `delegate`: a shell script each test
 //! writes and puts on the `PATH` the runner is given, so the bare name
 //! `delegate` is looked up as it is in use. `run` prints `job-<n>` and keeps
-//! its arguments, and its `YARD_TOKEN` (or `unset`) in `run-<n>.token`. `watch` prints the test's `record.json`, or exits 1 while a
+//! its arguments, and its `YARD_TOKEN` (or `unset`) in `run-<n>.token`,
+//! its `YARD_URL` in `run-<n>.url` and its `YARD_CONFIG` in `run-<n>.config`. `watch` prints the test's `record.json`, or exits 1 while a
 //! `<id>.running` file exists. Per job, a `<id>.exit1` file makes `watch` exit
 //! 1 every time, `<id>.flaky` makes it exit 1 once, and `<id>.exit2` makes it
 //! fail with exit 2. `status` prints `<id>: RUNNING` while it runs, otherwise
@@ -39,6 +40,8 @@ run|resume)
     echo "$@" > "$dir/run-$n.args"
     echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
     printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
+    printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
+    printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
     hold() {
         echo $$ > "$dir/run-started.tmp" && mv "$dir/run-started.tmp" "$dir/run-started"
         while [ ! -f "$dir/release" ] && [ -d "$dir" ]; do sleep 0.01; done
@@ -82,6 +85,7 @@ impl Setup {
         let root =
             std::env::temp_dir().join(format!("yard-live-{}-{n}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
+        crate::testing::remove_at_exit(&root);
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::create_dir_all(root.join("worktree")).unwrap();
         let delegate = root.join("bin/delegate");
@@ -147,6 +151,9 @@ impl Setup {
             credential_config: None,
             url: None,
             token: None,
+            api_url: None,
+            own_uid_sends: false,
+            send_dir: None,
         }
     }
 
@@ -4390,6 +4397,134 @@ fn a_model_job_gets_its_lane_token_in_its_environment_only() {
     );
 }
 
+/// What [`in_process_job_gets_yard_url_and_no_yard_config`] sets in the
+/// child it starts: the `YARD_CONFIG` a `yardd` would have in its own
+/// environment.
+const YARD_CONFIG_CHILD: &str = "YARD_TEST_RUNNER_YARD_CONFIG_CHILD";
+
+/// A model job and an activation started in process reach `yardd` at its
+/// network API (`YARD_URL`) and are never given a `YARD_CONFIG`, though the
+/// runner's own environment holds one: with it, the job's `yard` would reach
+/// the socket, where `yardd`'s own user is admin. The environment is
+/// process-wide and tests run in threads, so the runner runs in a process
+/// of its own: this test starts the test binary on
+/// [`in_process_jobs_under_a_yard_config`] with `YARD_CONFIG` set.
+#[test]
+fn in_process_job_gets_yard_url_and_no_yard_config() {
+    let exe = std::env::current_exe().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = format!("{module}::in_process_jobs_under_a_yard_config");
+    let out = Command::new(&exe)
+        .args(["--exact", child.as_str(), "--test-threads=1"])
+        .env(YARD_CONFIG_CHILD, "1")
+        .env("YARD_CONFIG", "/etc/yard/yard.toml")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("1 passed"), "the child ran nothing: {text}");
+}
+
+/// The child of the test above. Without [`YARD_CONFIG_CHILD`] it passes at
+/// once.
+#[test]
+fn in_process_jobs_under_a_yard_config() {
+    if std::env::var_os(YARD_CONFIG_CHILD).is_none() {
+        return;
+    }
+    assert_eq!(
+        std::env::var_os("YARD_CONFIG").as_deref(),
+        Some(std::ffi::OsStr::new("/etc/yard/yard.toml"))
+    );
+    let setup = Setup::new("in-process-url");
+    let url = "http://127.0.0.1:7878";
+    let runner = LiveJobRunner::new(LiveConfig {
+        api_url: Some(Ok(url.to_string())),
+        ..setup.config()
+    });
+    setup.record("DONE", "Built.");
+    let mut spec = setup.spec(JobKind::Build);
+    spec.token = Some(LaneToken("yard_lane_inprocess".to_string()));
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let job = runner.start("t-0-activation-1000-9", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+
+    for (n, token) in [(1, "yard_lane_inprocess"), (2, "role-token-for-9")] {
+        let read = |what: &str| fs::read_to_string(setup.bin(&format!("run-{n}.{what}"))).unwrap();
+        assert_eq!(read("token"), token);
+        assert_eq!(read("url"), url, "run {n}");
+        assert_eq!(read("config"), "unset", "run {n}");
+    }
+}
+
+/// With no address for `yardd`'s network API in the config, a job that
+/// carries a token does not start: its `yard` would otherwise reach the
+/// socket as admin. The refusal names the settings that are missing, and
+/// nothing of the job is left behind. A job with no token starts as before.
+#[test]
+fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
+    let setup = Setup::new("no-api-url");
+    let runner = LiveJobRunner::new(LiveConfig {
+        api_url: Some(Err(crate::config::NO_JOB_API_URL.to_string())),
+        ..setup.config()
+    });
+    setup.record("DONE", "Built.");
+    let mut spec = setup.spec(JobKind::Build);
+    spec.token = Some(LaneToken("yard_lane_nourl".to_string()));
+    let error = runner
+        .start("t-3-build-1-1", &spec)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("[client] url"), "{error}");
+    assert!(error.contains("[console] listen"), "{error}");
+    assert!(!setup.root.join("state/t-3-build-1-1").exists());
+    assert_eq!(setup.runs(), 0);
+
+    let activation = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let error = runner
+        .start("t-0-activation-1000-9", &activation)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("[console] listen"), "{error}");
+    assert_eq!(setup.runs(), 0);
+
+    let job = runner
+        .start("t-3-build-1-2", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(setup.runs(), 1);
+}
+
 /// A failed check's base run gets the check's lane token, and the order
 /// on disk never holds it. A check with no token has none in its base run either.
 #[test]
@@ -4498,7 +4633,7 @@ fn a_check_gets_its_lane_token_in_its_environment_only() {
     assert!(!order.contains("yard_lane_check"), "{order}");
 }
 
-/// A stand-in `claude`: writes its argv, its stdin and the job env beside
+/// A stand-in `claude`: writes its argv, its first stdin line and the job env beside
 /// itself, runs `claude.pre` when there is one, prints `claude.stdout` and `claude.stderr`, holds while `claude.hold`
 /// exists, and exits with `claude.exit` (default 0).
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
@@ -4507,7 +4642,7 @@ n=$(( $(cat "$dir/claude.count" 2>/dev/null || echo 0) + 1 ))
 echo $n > "$dir/claude.count"
 printf '%s\n' "$@" > "$dir/claude-$n.argv"
 printf '%s %s' "$DELEGATE_JOB_ID" "$DELEGATE_JOB_CHAIN" > "$dir/claude-$n.env"
-cat > "$dir/claude-$n.stdin"
+head -n 1 > "$dir/claude-$n.stdin"
 [ -f "$dir/claude.pre" ] && . "$dir/claude.pre"
 [ -f "$dir/claude.stdout" ] && cat "$dir/claude.stdout"
 [ -f "$dir/claude.stderr" ] && cat "$dir/claude.stderr" >&2
@@ -4667,6 +4802,7 @@ fn a_builtin_job_is_held_by_the_supervisor() {
             harness_version: Some("2.1.337".to_string()),
             model_reported: Some("claude-haiku-5-5".to_string()),
             retries: Some(0),
+            sends_refused: Some(0),
             ..Usage::default()
         }
     );
@@ -4860,4 +4996,202 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
             ("CARGO_BUILD_JOBS", OsString::from("2"))
         ]
     );
+}
+
+/// The stand-in's `claude.pre` for a send test: the recorded stream up to
+/// its result, then one message line read from standard input into
+/// `claude.read` and replayed as the model given it, then the result.
+fn reading_one_message(setup: &Setup) {
+    let stream = recorded("clean-end.stdout");
+    let (result, before): (Vec<&str>, Vec<&str>) = stream
+        .lines()
+        .partition(|line| line.contains("\"type\":\"result\""));
+    fs::write(setup.bin("claude.before"), before.join("\n") + "\n").unwrap();
+    fs::write(setup.bin("claude.after"), result.join("\n") + "\n").unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\n\
+         IFS= read -r m\n\
+         printf '%s\\n' \"$m\" > \"$dir/claude.read\"\n\
+         printf '%s\\n' \"$m\" | sed 's/^{/{\"isReplay\":true,/'\n\
+         cat \"$dir/claude.after\"\n\
+         exit 0\n",
+    )
+    .unwrap();
+}
+
+/// Wait until the job's supervisor has its `ctl` and the session has begun.
+fn wait_for_session(dir: &Path) {
+    let until = Instant::now() + MINUTE;
+    while !dir.join("session").exists() || !dir.join("ctl").exists() {
+        assert!(
+            Instant::now() < until,
+            "no session: {:?}",
+            fs::read_to_string(dir.join("supervise.log"))
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const DECISION: &str = "[yard] decision P-1 by surveyor, while you work:\n\
+                        - P-1 by surveyor: Use the new crate.";
+
+/// harness.md section 2: where the worker and the jobs are different users,
+/// the supervisor takes a `send` only from a uid not its own. One from its
+/// own uid is closed unanswered and counted, and the session reads nothing.
+#[test]
+fn a_send_from_the_jobs_own_uid_is_refused_and_counted() {
+    let setup = Setup::new("sendown");
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.before"), init + "\n").unwrap();
+    // Whatever reaches standard input before the stop is kept.
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\ncat > \"$dir/claude.read\" &\n",
+    )
+    .unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let dir = setup.job_dir(key);
+    wait_for_session(&dir);
+
+    let refused = runner.send(&job, DECISION);
+    assert!(refused.is_err(), "{refused:?}");
+    runner.stop(key).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
+    assert_eq!(runner.result(&job).unwrap().usage.sends_refused, Some(1));
+}
+
+/// harness.md section 2: where the worker and the jobs are one user, the
+/// supervisor is started to take a `send` from its own uid, and a decision
+/// reaches the running session before its result.
+#[test]
+fn on_a_one_user_host_a_decision_reaches_the_running_session() {
+    let setup = Setup::new("send1");
+    reading_one_message(&setup);
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.own_uid_sends = true;
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+
+    assert_eq!(runner.send(&job, DECISION).unwrap(), harness::Sent::Sent);
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(setup.bin("claude.read")).unwrap()).unwrap();
+    assert_eq!(read["message"]["content"][0]["text"], DECISION);
+    assert_eq!(runner.result(&job).unwrap().usage.sends_refused, Some(0));
+    // The run is over: a later message is not taken.
+    assert_eq!(runner.send(&job, "late").unwrap(), harness::Sent::Ended);
+}
+
+/// The stand-in's `claude.pre` for a send test that reads two messages, each
+/// into `claude.read` and replayed, before the result.
+fn reading_two_messages(setup: &Setup) {
+    reading_one_message(setup);
+    let pre = fs::read_to_string(setup.bin("claude.pre")).unwrap();
+    let again = "IFS= read -r m\n\
+                 printf '%s\\n' \"$m\" >> \"$dir/claude.read\"\n\
+                 printf '%s\\n' \"$m\" | sed 's/^{/{\"isReplay\":true,/'\n";
+    // The first message is read after the stream before the result.
+    fs::write(
+        setup.bin("claude.pre"),
+        pre.replace("> \"$dir/claude.read\"\n", ">> \"$dir/claude.read\"\n")
+            .replace(
+                "cat \"$dir/claude.after\"",
+                &format!("{again}cat \"$dir/claude.after\""),
+            ),
+    )
+    .unwrap();
+}
+
+/// harness.md section 2, "The path": the supervisor also listens on a socket
+/// in the send directory, which the worker enters when it cannot enter the
+/// job's own directory, and takes a `send` there in the order it was
+/// written.
+#[test]
+fn a_send_through_the_send_socket_reaches_the_session_in_order() {
+    let setup = Setup::new("sendsock");
+    reading_two_messages(&setup);
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.own_uid_sends = true;
+    let sends = setup.root.join("sends");
+    config.send_dir = Some(sends.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+    let socket = sends.join(key);
+    assert!(socket.exists(), "no send socket at {}", socket.display());
+    assert!(
+        !socket.starts_with(setup.job_dir(key)),
+        "the send socket is in the job's own directory"
+    );
+
+    // Both are accepted before either is answered.
+    let first = builtin::post(&socket, "first").unwrap();
+    let second = builtin::post(&socket, "second").unwrap();
+    assert_eq!(first.answer().unwrap(), harness::Sent::Sent);
+    assert_eq!(second.answer().unwrap(), harness::Sent::Sent);
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read: Vec<String> = fs::read_to_string(setup.bin("claude.read"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            v["message"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(read, ["first", "second"]);
+    assert!(!socket.exists(), "the send socket outlives the run");
+}
+
+/// `[hosts.<name>] send_mid_run` false: a local runner answers `ended` too,
+/// and nothing reaches the session.
+#[test]
+fn a_local_runner_with_send_mid_run_off_answers_ended() {
+    let setup = Setup::new("sendoff");
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.before"), init + "\n").unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\ncat > \"$dir/claude.read\" &\n",
+    )
+    .unwrap();
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.own_uid_sends = true;
+    let runner = LiveJobRunner::new(config).with_send_mid_run(false);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+
+    assert_eq!(runner.send(&job, DECISION).unwrap(), harness::Sent::Ended);
+    runner.stop(key).unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
 }

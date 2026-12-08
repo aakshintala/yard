@@ -85,6 +85,7 @@ impl Git for RemoteGit {
         ticket: TicketId,
         recorded: &Worktree,
         branch: Option<&str>,
+        from_saved: bool,
     ) -> Result<Located, PortError> {
         let repo = repo.to_string();
         let recorded = recorded.clone();
@@ -95,6 +96,7 @@ impl Git for RemoteGit {
                 repo,
                 recorded,
                 branch,
+                given_up: !from_saved,
             },
         )
     }
@@ -329,5 +331,24 @@ impl Git for RemoteGit {
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::DeleteClosed { repo })
+    }
+
+    /// The worker hands a `bundle` call to its runner, which writes the
+    /// bundle with the lane's token; it pushes nothing.
+    fn park_bundle(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: super::live::bundle::Outgoing,
+    ) -> Result<Option<super::live::bundle::Bundled>, PortError> {
+        let repo = repo.to_string();
+        self.call(
+            ticket,
+            GitCall::Bundle {
+                repo,
+                outgoing,
+                whole: true,
+            },
+        )
     }
 }

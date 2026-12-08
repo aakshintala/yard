@@ -103,5 +103,10 @@
     }
   ],
   "title": "Back up the store with VACUUM INTO every hour",
-  "tone": "normal"
+  "tone": "normal",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": [],
+  "waiting": null
 }

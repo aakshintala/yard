@@ -421,6 +421,7 @@ impl Store {
             tags: Vec::new(),
             cc: Vec::new(),
             quiet: false,
+            detail: None,
         })?;
         if let Some(tx) = tx {
             tx.commit()?;

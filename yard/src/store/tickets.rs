@@ -92,6 +92,11 @@ pub struct Ticket {
     /// 1 when filed, raised by each `yard ticket edit`. An edit names the
     /// revision it read, so two edits from one revision cannot both win.
     pub revision: i64,
+    /// The activation whose token filed it (`docs/design/roles.md`, section
+    /// 4); `None` for every other filer. One an `improve` activation filed
+    /// also carries the label `improve`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation: Option<i64>,
 }
 
 /// What a ticket moved onto yard carries beside a [`NewTicket`]'s fields.
@@ -225,7 +230,7 @@ pub struct NewTicket {
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
      rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
-     fixes_main_at, outside, host_mark, not_harness";
+     fixes_main_at, outside, host_mark, not_harness, activation";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -269,6 +274,7 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         not_harness: serde_json::from_str(&row.get::<_, String>(27)?).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(27, rusqlite::types::Type::Text, error.into())
         })?,
+        activation: row.get(28)?,
     })
 }
 
@@ -335,16 +341,19 @@ impl Store {
         moved: &Moved,
     ) -> Result<Ticket, StoreError> {
         let tx = self.join()?;
-        let id = self
-            .insert_ticket(new, filed_by.unwrap_or(UNKNOWN_FILER))?
-            .id;
+        let inserted = self.insert_ticket(new, filed_by.unwrap_or(UNKNOWN_FILER))?;
+        let id = inserted.id;
+        // The labels it was filed with (`improve`) stay beside those it moved
+        // with.
+        let mut labels = moved.labels.clone();
+        labels.extend(inserted.labels);
         self.conn.execute(
             "UPDATE tickets SET labels = ?2, milestone = ?3, branch = ?4, rounds_before = ?5,
                  diagnose_first = ?6, imported_label = ?7, outside = ?8
              WHERE id = ?1",
             params![
                 id.0,
-                labels_text(&moved.labels)?,
+                labels_text(&labels)?,
                 moved.milestone,
                 moved.branch,
                 moved.rounds_before,
@@ -416,6 +425,14 @@ impl Store {
     /// nothing.
     pub fn hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         let tx = self.transaction()?;
+        self.put_hold(id, hold)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The writes of [`Store::hold`], for a caller's transaction. A hold set
+    /// again starts over: its `set_at` is now and no runs were asked for.
+    pub(super) fn put_hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         self.open_ticket(id)?;
         let live = self
             .conn
@@ -432,14 +449,22 @@ impl Store {
                 expires_at,
             });
         }
+        self.insert_hold(id, hold)
+    }
+
+    /// The insert of [`Store::put_hold`], with no claim checked: for a caller
+    /// that knows no job runs, as a parked ticket keeps its claim and runs
+    /// none.
+    pub(super) fn insert_hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         let (kind, issue, until) = hold_row(hold);
         self.conn.execute(
             "INSERT INTO holds (ticket_id, kind, issue, until, set_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (ticket_id, kind, issue) DO UPDATE SET until = excluded.until,
-                 set_at = excluded.set_at",
+                 set_at = excluded.set_at, runs_asked_at = NULL",
             params![id.0, kind, issue, until, self.now().0],
         )?;
-        tx.commit()?;
+        // A held ticket waits on no limit (worker.md section 6b).
+        self.end_open_wait(id)?;
         Ok(())
     }
 
@@ -544,9 +569,38 @@ impl Store {
         if !ticket.internal && ticket.github_issue.is_none() {
             self.want_issue(ticket.id)?;
         }
+        let ticket = self.stamp_filing_activation(ticket)?;
         self.fire_on_new_ticket(&ticket)?;
         self.activate_on_new_ticket(&ticket)?;
         Ok(ticket)
+    }
+
+    /// A ticket an activation's token filed records the activation, and one
+    /// an `improve` activation filed carries the label `improve`, so `yard
+    /// ticket list` and the console show it came from the self-improvement
+    /// run (`docs/design/roles.md`, section 4). For the caller's
+    /// transaction.
+    fn stamp_filing_activation(&self, ticket: Ticket) -> Result<Ticket, StoreError> {
+        let Some((activation, _)) = &self.activation else {
+            return Ok(ticket);
+        };
+        let kind: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT subject_kind FROM activations WHERE id = ?1",
+                [activation],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut labels = ticket.labels.clone();
+        if kind.as_deref() == Some("improve") {
+            labels.push(crate::store::IMPROVE_LABEL.to_string());
+        }
+        self.conn.execute(
+            "UPDATE tickets SET activation = ?2, labels = ?3 WHERE id = ?1",
+            params![ticket.id.0, activation, labels_text(&labels)?],
+        )?;
+        self.ticket(ticket.id)
     }
 
     pub fn ticket(&self, id: TicketId) -> Result<Ticket, StoreError> {
@@ -1122,7 +1176,7 @@ impl Store {
     /// `milestones`, of its own milestone and that of every open ticket it
     /// blocks, through any number of edges. A ticket with no position in
     /// that set is absent, as is every ticket of a repo with no list.
-    fn effective_milestones(
+    pub fn effective_milestones(
         &self,
         milestones: &Milestones,
     ) -> Result<BTreeMap<TicketId, usize>, StoreError> {
@@ -1301,7 +1355,8 @@ impl Store {
         Ok(tickets)
     }
 
-    /// Open tickets with a `close.requested` and no `after_merge.done`,
+    /// Open tickets with a `close.requested` and no `after_merge.done`
+    /// after it (a ticket reopened after a `quiet` close has one before),
     /// blocked or not: the dispatcher launches these to run the close. A
     /// close that parked after the last request (its work could not be
     /// saved) waits for another request: an unpark ends the request.
@@ -1311,8 +1366,10 @@ impl Store {
              WHERE state = ?1
                AND EXISTS (SELECT 1 FROM events
                    WHERE ticket_id = tickets.id AND name = 'close.requested')
-               AND NOT EXISTS (SELECT 1 FROM events
-                   WHERE ticket_id = tickets.id AND name = 'after_merge.done')
+               AND NOT EXISTS (SELECT 1 FROM events d
+                   WHERE d.ticket_id = tickets.id AND d.name = 'after_merge.done'
+                     AND d.seq > (SELECT MAX(seq) FROM events
+                         WHERE ticket_id = tickets.id AND name = 'close.requested'))
                AND NOT EXISTS (SELECT 1 FROM events p
                    WHERE p.ticket_id = tickets.id AND p.name = 'parked'
                      AND p.seq > (SELECT MAX(seq) FROM events
@@ -1327,17 +1384,21 @@ impl Store {
         Ok(ids)
     }
 
-    /// Closed tickets whose work a close saved to a ref, and whose close
-    /// (`after_merge.done`) was before `before`, with the ref not deleted
-    /// since its last save: yardd deletes these. The 30 days run from the
-    /// close, not from the save, which can come days earlier.
+    /// Closed tickets whose work a close saved to a ref, and whose latest
+    /// close (`after_merge.done`) was before `before`, with the ref not
+    /// deleted since its last save: yardd deletes these. The 30 days run
+    /// from the close, not from the save, which can come days earlier, and
+    /// from the latest close: a ticket reopened and closed again has the
+    /// whole time again for the work it saved the second time.
     pub fn closed_saves_before(&self, before: Timestamp) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id FROM tickets
              WHERE tickets.state = ?1
                AND EXISTS (SELECT 1 FROM events c
                    WHERE c.ticket_id = tickets.id AND c.name = 'after_merge.done'
-                     AND c.at < ?2)
+                     AND c.at < ?2
+                     AND c.seq = (SELECT MAX(seq) FROM events
+                         WHERE ticket_id = tickets.id AND name = 'after_merge.done'))
                AND (SELECT MAX(seq) FROM events s
                     WHERE s.ticket_id = tickets.id AND s.name = 'close.saved')
                    > COALESCE((SELECT MAX(seq) FROM events d
@@ -1452,7 +1513,7 @@ impl Store {
     pub fn block(&self, ticket: TicketId, by: TicketId) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         self.ticket(ticket)?;
-        self.ticket(by)?;
+        let blocker = self.ticket(by)?;
         let cycle = ticket == by
             || tx.query_row(
                 "WITH RECURSIVE waits_on(id) AS (
@@ -1470,6 +1531,10 @@ impl Store {
             "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
             [ticket.0, by.0],
         )?;
+        // A blocked ticket waits on no limit (worker.md section 6b).
+        if blocker.state == TicketState::Open {
+            self.end_open_wait(ticket)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1527,6 +1592,7 @@ impl Store {
         // A ticket that ends parked (a settled round-limit park merges with
         // no `unparked`) has no park left to take.
         self.close_park(id, "closed: the ticket closed")?;
+        self.end_open_wait(id)?;
         let unblocked = {
             let mut statement = tx.prepare(
                 "SELECT deps.ticket_id FROM deps

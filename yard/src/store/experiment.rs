@@ -117,8 +117,65 @@ pub struct CostDay {
     /// anyone else.
     pub misses_by_role: i64,
     pub misses_by_others: i64,
+    /// Journal lines written by the activations that ended that day, and
+    /// how many of those activations wrote none (section 9, journal use).
+    pub journal_lines: i64,
+    pub journal_none: i64,
     /// The long session's recorded day, if any.
     pub session: Option<SessionDay>,
+}
+
+/// One role's ruling-quality figures for one UTC day (`yard activation cost
+/// --quality`, section 9 of `docs/design/roles.md`; D-198-4). The same
+/// figures read a long session's day and an activation day: both come from
+/// the role's posts and the tickets' records, not from the activations.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct QualityDay {
+    pub role: String,
+    /// `YYYY-MM-DD`.
+    pub day: String,
+    /// The median of `rounds`' counts; `None` when none is closed.
+    pub rounds_median: Option<f64>,
+    /// Each `answer` or `unpark` by the role that day whose span has
+    /// ended: the fix rounds from it to the ticket's next park, merge or
+    /// close, leaving out the first.
+    pub rounds: Vec<RulingRounds>,
+    /// The answers and unparks whose span is still running: left out of
+    /// the median.
+    pub rounds_open: Vec<String>,
+    /// The role's decision posts of that day that a decision post by another
+    /// role or the owner replaced within 7 days of its own post.
+    pub replaced: Vec<String>,
+    /// The role's decision posts of that day that the role itself replaced
+    /// within 7 days: corrections, not a pass mark.
+    pub corrected: Vec<String>,
+    /// Of `replaced`, those the owner replaced.
+    pub overridden: Vec<String>,
+}
+
+/// A day's replaced decision posts: by another role or the owner, by the
+/// role itself, by the owner.
+type Replaced = (Vec<String>, Vec<String>, Vec<String>);
+
+/// One answer or unpark and the review rounds that followed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RulingRounds {
+    /// The ruling's decision name, or `<ticket>@<seq>` for a bare unpark.
+    pub id: String,
+    pub rounds: i64,
+}
+
+/// The median of `counts`, the mean of the middle two when there are an
+/// even number; `None` when there are none.
+fn median(counts: &[i64]) -> Option<f64> {
+    let mut sorted = counts.to_vec();
+    sorted.sort_unstable();
+    let middle = sorted.len() / 2;
+    match sorted.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(sorted[middle] as f64),
+        _ => Some((sorted[middle - 1] + sorted[middle]) as f64 / 2.0),
+    }
 }
 
 fn row_miss(row: &Row<'_>) -> rusqlite::Result<Miss> {
@@ -174,9 +231,16 @@ impl Store {
         let tx = self.transaction()?;
         self.post(post_id)?;
         let id: i64 = self.conn.query_row(
-            "INSERT INTO misses (post_id, kind, by, why, at) VALUES (?1, ?2, ?3, ?4, ?5)
-             RETURNING id",
-            params![post_id, text(&kind)?, by, why, self.now().0],
+            "INSERT INTO misses (post_id, kind, by, why, at, activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            params![
+                post_id,
+                text(&kind)?,
+                by,
+                why,
+                self.now().0,
+                self.activation_of(by)
+            ],
             |row| row.get(0),
         )?;
         let miss = self.conn.query_row(
@@ -265,15 +329,7 @@ impl Store {
             return Err(StoreError::NegativeCount);
         }
         let tx = self.transaction()?;
-        let valid: Option<String> = self
-            .conn
-            .query_row("SELECT date(?1) WHERE date(?1) IS ?1", [&day.day], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        if valid.is_none() {
-            return Err(StoreError::BadDay(day.day.clone()));
-        }
+        self.check_day(&day.day)?;
         self.conn.execute(
             "INSERT INTO session_days (role, day, tokens_in, cache_read, cache_write, tokens_out,
                  wall_ms, turns, recorded_by, recorded_at, cost_usd)
@@ -376,6 +432,8 @@ impl Store {
                     unprompted_notes: 0,
                     misses_by_role: 0,
                     misses_by_others: 0,
+                    journal_lines: 0,
+                    journal_none: 0,
                     session: self.session_day(role, day)?,
                 });
             }
@@ -464,7 +522,222 @@ impl Store {
                 out[at].misses_by_others = row.get(3)?;
             }
         }
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+                    coalesce(SUM(j.n), 0), SUM(j.n IS NULL)
+             FROM activations a
+             LEFT JOIN (SELECT activation, count(*) AS n FROM journal GROUP BY activation) j
+               ON j.activation = a.id
+             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             GROUP BY a.role, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].journal_lines = row.get(2)?;
+                out[at].journal_none = row.get(3)?;
+            }
+        }
         Ok(out)
+    }
+
+    /// `day` if it is a real `YYYY-MM-DD`; refused otherwise.
+    pub fn check_day(&self, day: &str) -> Result<(), StoreError> {
+        let valid: Option<String> = self
+            .conn
+            .query_row("SELECT date(?1) WHERE date(?1) IS ?1", [day], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        valid
+            .map(|_| ())
+            .ok_or_else(|| StoreError::BadDay(day.to_string()))
+    }
+
+    /// The ruling-quality figures of each of `roles` on each of `days`
+    /// (D-198-4). `known` is every configured role: a replacement counts
+    /// against a role only when another of them, or the owner, wrote it.
+    pub fn quality_days(
+        &self,
+        roles: &[&str],
+        known: &[&str],
+        days: &[String],
+    ) -> Result<Vec<QualityDay>, StoreError> {
+        for day in days {
+            self.check_day(day)?;
+        }
+        let mut out = Vec::new();
+        for role in roles {
+            for day in days {
+                let (rounds, rounds_open) = self.rulings_rounds(role, day)?;
+                let counts: Vec<i64> = rounds.iter().map(|ruling| ruling.rounds).collect();
+                let (replaced, corrected, overridden) =
+                    self.replaced_decisions(role, known, day)?;
+                out.push(QualityDay {
+                    role: role.to_string(),
+                    day: day.clone(),
+                    rounds_median: median(&counts),
+                    rounds,
+                    rounds_open,
+                    replaced,
+                    corrected,
+                    overridden,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Each ruling by `role` on `day`: an `unparked` that an `answer` or an
+    /// `unpark` wrote, not one a `settle`, a `diagnose again`, an adoption
+    /// or a filed capture wrote with its own record just before it. It is
+    /// counted with the `fix.done` records from it to whichever comes first
+    /// of the ticket's next `parked`, `merge.done` and `after_merge.done`
+    /// (the close, done: a `close.requested` that fails parks instead), less
+    /// the first round, which the ruling itself starts. A ruling with no end
+    /// yet is open.
+    fn rulings_rounds(
+        &self,
+        role: &str,
+        day: &str,
+    ) -> Result<(Vec<RulingRounds>, Vec<String>), StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT ticket_id FROM events
+             WHERE name = 'unparked' AND json_extract(payload, '$.by') = ?1
+               AND date(at / 1000, 'unixepoch') = ?2
+             ORDER BY ticket_id",
+        )?;
+        let tickets: Vec<i64> = statement
+            .query_map(params![role, day], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let (mut closed, mut open) = (Vec::new(), Vec::new());
+        for ticket in tickets {
+            let events = self.events(TicketId(ticket))?;
+            for (at, ruling) in events.iter().enumerate() {
+                let ours = ruling.name == crate::dispatcher::UNPARKED
+                    && ruling.payload["by"].as_str() == Some(role)
+                    && super::commitments::format_at(ruling.at)[..10] == *day;
+                if !ours {
+                    continue;
+                }
+                let before = at.checked_sub(1).map(|at| &events[at]);
+                let named = ruling.payload["ruling"].as_str();
+                let answered = before.filter(|row| row.name == "questions.answered");
+                if named.is_none()
+                    && before.is_some_and(|row| {
+                        matches!(
+                            row.name.as_str(),
+                            "findings.settled"
+                                | "diagnose.again"
+                                | "head.adopted"
+                                | "capture.filed"
+                        )
+                    })
+                {
+                    continue;
+                }
+                let id = match (named, answered) {
+                    (Some(name), _) => name.to_string(),
+                    // `yard answer` records its decision first, and its
+                    // `unparked` carries no `ruling`: the decision is the
+                    // role's newest one before the answer's records.
+                    (None, Some(answered)) => self
+                        .answer_decision(TicketId(ticket), role, answered.seq)?
+                        .unwrap_or_else(|| format!("{}@{}", ruling.ticket, ruling.seq)),
+                    (None, None) => format!("{}@{}", ruling.ticket, ruling.seq),
+                };
+                let after = &events[at + 1..];
+                let end = after.iter().position(|event| {
+                    matches!(
+                        event.name.as_str(),
+                        "parked" | "merge.done" | "after_merge.done"
+                    )
+                });
+                match end {
+                    Some(end) => {
+                        let fixes = after[..end]
+                            .iter()
+                            .filter(|event| event.name == "fix.done")
+                            .count() as i64;
+                        closed.push(RulingRounds {
+                            id,
+                            rounds: (fixes - 1).max(0),
+                        });
+                    }
+                    None => open.push(id),
+                }
+            }
+        }
+        Ok((closed, open))
+    }
+
+    /// The decision `role` recorded for the `yard answer` whose
+    /// `questions.answered` is `seq`: the role's newest on the ticket
+    /// recorded before it.
+    fn answer_decision(
+        &self,
+        ticket: TicketId,
+        role: &str,
+        seq: i64,
+    ) -> Result<Option<String>, StoreError> {
+        let n: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MAX(n) FROM decisions
+                 WHERE ticket_id = ?1 AND COALESCE(decided_by, recorded_by) = ?2
+                   AND COALESCE(after_seq, 0) < ?3",
+                params![ticket.0, role, seq],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(n.map(|n| format!("D-{}-{n}", ticket.0)))
+    }
+
+    /// `role`'s decision posts of `day` that a later decision post replaced
+    /// within 7 days of its own post: as `P-<id>`, those
+    /// replaced by another of `known` or the owner, those the role replaced
+    /// itself, and those the owner replaced. A replacement by anyone else
+    /// (admin, `yardd`) counts in none. `decisions` rows have no replace
+    /// path, so only posts are counted (D-198-4).
+    fn replaced_decisions(
+        &self,
+        role: &str,
+        known: &[&str],
+        day: &str,
+    ) -> Result<Replaced, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT p.id, n.sender FROM posts p JOIN posts n ON n.replaces = p.id
+             WHERE p.kind = 'decision' AND n.kind = 'decision' AND p.sender = ?1
+               AND date(p.at / 1000, 'unixepoch') = ?2
+               AND n.at <= p.at + 7 * 24 * 60 * 60 * 1000
+             ORDER BY p.id, n.id",
+        )?;
+        let rows: Vec<(i64, String)> = statement
+            .query_map(params![role, day], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let (mut replaced, mut corrected, mut overridden) = (Vec::new(), Vec::new(), Vec::new());
+        let add = |list: &mut Vec<String>, id: i64| {
+            let name = format!("P-{id}");
+            if !list.contains(&name) {
+                list.push(name);
+            }
+        };
+        for (id, by) in rows {
+            if by == role {
+                add(&mut corrected, id);
+                continue;
+            }
+            let owner = by == super::posts::OWNER;
+            if owner || known.contains(&by.as_str()) {
+                add(&mut replaced, id);
+            }
+            if owner {
+                add(&mut overridden, id);
+            }
+        }
+        Ok((replaced, corrected, overridden))
     }
 }
 
@@ -589,5 +862,272 @@ mod tests {
             store.record_session_day(&day("2026-12-02", -1)),
             Err(StoreError::NegativeCount)
         ));
+    }
+
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+    /// The rounds figure: each answer or unpark by the role counts the fix
+    /// rounds to the ticket's next park, merge or close, less the first; a
+    /// span with no end is open and out of the median; another role's
+    /// unpark and another day's are not the role's.
+    #[test]
+    fn rounds_after_a_ruling_leave_out_the_first_and_end_at_a_park_merge_or_close() {
+        use crate::store::testing::ticket;
+        let (store, clock) = store();
+        let event = |id, name: &str, payload: serde_json::Value| {
+            store.append_event(id, name, &payload).unwrap();
+        };
+        let unpark = |id, by: &str, ruling: Option<&str>| {
+            let mut payload = serde_json::json!({ "by": by });
+            if let Some(ruling) = ruling {
+                payload["ruling"] = ruling.into();
+            }
+            event(id, "unparked", payload);
+        };
+        let fix = |id| event(id, "fix.done", serde_json::json!({}));
+        let (merged, parked, closed, running, pending, settled) = (
+            ticket(&store, "merged", &[]).id,
+            ticket(&store, "parked", &[]).id,
+            ticket(&store, "closed", &[]).id,
+            ticket(&store, "running", &[]).id,
+            ticket(&store, "pending", &[]).id,
+            ticket(&store, "settled", &[]).id,
+        );
+        // Three rounds, then the merge: 2 after the first. A round after
+        // the merge is past the span.
+        unpark(merged, "coordinator", Some("D-1-1"));
+        (0..3).for_each(|_| fix(merged));
+        event(merged, "merge.done", serde_json::json!({}));
+        fix(merged);
+        // One round, then a park: 0. The next unpark runs to the close.
+        unpark(parked, "coordinator", None);
+        fix(parked);
+        event(
+            parked,
+            "parked",
+            serde_json::json!({ "reason": "surveyor" }),
+        );
+        unpark(parked, "coordinator", Some("D-2-1"));
+        (0..5).for_each(|_| fix(parked));
+        event(parked, "close.requested", serde_json::json!({}));
+        event(parked, "after_merge.done", serde_json::json!({}));
+        // No round yet, then the close: 0, not -1.
+        unpark(closed, "coordinator", None);
+        event(closed, "close.requested", serde_json::json!({}));
+        event(closed, "after_merge.done", serde_json::json!({}));
+        // A close requested and not done yet, or whose save failed: open.
+        unpark(pending, "coordinator", Some("D-5-1"));
+        fix(pending);
+        event(pending, "close.requested", serde_json::json!({}));
+        // A settle and a diagnose again write an `unparked` too: not rulings.
+        event(
+            settled,
+            "findings.settled",
+            serde_json::json!({ "by": "coordinator" }),
+        );
+        unpark(settled, "coordinator", None);
+        event(
+            settled,
+            "diagnose.again",
+            serde_json::json!({ "by": "coordinator" }),
+        );
+        unpark(settled, "coordinator", None);
+        // Still running: open.
+        unpark(running, "coordinator", Some("D-4-1"));
+        (0..2).for_each(|_| fix(running));
+        // Another role's unpark is not the coordinator's.
+        unpark(running, "surveyor", None);
+        clock.advance(Duration::from_millis(DAY_MS));
+        unpark(merged, "coordinator", None);
+        event(merged, "close.requested", serde_json::json!({}));
+        event(merged, "after_merge.done", serde_json::json!({}));
+
+        let days = ["1970-01-01".to_string()];
+        let rows = store
+            .quality_days(&["coordinator"], &["coordinator", "surveyor"], &days)
+            .unwrap();
+        let day = &rows[0];
+        let counted: Vec<(&str, i64)> = day
+            .rounds
+            .iter()
+            .map(|ruling| (ruling.id.as_str(), ruling.rounds))
+            .collect();
+        let parked_unpark = store
+            .events(parked)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.name == "unparked")
+            .unwrap()
+            .seq;
+        let closed_unpark = store
+            .events(closed)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.name == "unparked")
+            .unwrap()
+            .seq;
+        assert_eq!(
+            counted,
+            [
+                ("D-1-1", 2),
+                (format!("t-2@{parked_unpark}").as_str(), 0),
+                ("D-2-1", 4),
+                (format!("t-3@{closed_unpark}").as_str(), 0),
+            ]
+        );
+        assert_eq!(day.rounds_open, ["D-4-1", "D-5-1"]);
+        assert_eq!(day.rounds_median, Some(1.0));
+        let next = store
+            .quality_days(&["coordinator"], &[], &["1970-01-02".to_string()])
+            .unwrap();
+        assert_eq!(next[0].rounds.len(), 1);
+        assert_eq!(next[0].rounds_median, Some(0.0));
+        assert!(matches!(
+            store.quality_days(&["coordinator"], &[], &["1970-1-2".to_string()]),
+            Err(StoreError::BadDay(_))
+        ));
+    }
+
+    /// The replaced figures: within 7 days of the post; by another role or the owner as replaced, by the role itself
+    /// as a correction only, by the owner also as an override, by admin not
+    /// at all.
+    #[test]
+    fn a_decision_replaced_within_7_days_counts_and_one_on_day_8_does_not() {
+        use crate::store::NewReach;
+        use crate::store::testing::ticket;
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let decide = |sender: &str, replaces: Option<i64>| {
+            let new = NewPost {
+                sender: sender.to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: PostKind::Decision,
+                ticket: Some(id),
+                reply_to: None,
+                body: format!("{sender} rules."),
+            };
+            let reach = NewReach {
+                replaces,
+                ..NewReach::default()
+            };
+            store.new_post_reaching(&new, Some(&reach)).unwrap().id
+        };
+        let [by_other, by_itself, by_owner, late, by_admin, kept] =
+            [(); 6].map(|_| decide("coordinator", None));
+        decide("surveyor", Some(by_other));
+        clock.advance(Duration::from_millis(DAY_MS));
+        decide("coordinator", Some(by_itself));
+        clock.advance(Duration::from_millis(4 * DAY_MS));
+        decide("admin", Some(by_admin));
+        // Day 7, its last hour.
+        clock.advance(Duration::from_millis(DAY_MS + 22 * 60 * 60 * 1000));
+        decide("owner", Some(by_owner));
+        // Past 7 days from the post: not counted.
+        clock.advance(Duration::from_millis(3 * 60 * 60 * 1000));
+        decide("surveyor", Some(late));
+
+        let rows = store
+            .quality_days(
+                &["coordinator", "surveyor"],
+                &["coordinator", "surveyor"],
+                &["1970-01-01".to_string()],
+            )
+            .unwrap();
+        let name = |id: i64| format!("P-{id}");
+        let coordinator = &rows[0];
+        assert_eq!(coordinator.replaced, [name(by_other), name(by_owner)]);
+        assert_eq!(coordinator.corrected, [name(by_itself)]);
+        assert_eq!(coordinator.overridden, [name(by_owner)]);
+        assert!(!coordinator.replaced.contains(&name(kept)));
+        let surveyor = &rows[1];
+        assert!(surveyor.replaced.is_empty() && surveyor.corrected.is_empty());
+    }
+
+    /// The window is 7 days from the original post, not to a midnight: a
+    /// decision posted at 23:00 and replaced 167 hours on counts; one
+    /// replaced 169 hours on does not.
+    #[test]
+    fn the_replacement_window_runs_7_days_from_the_post() {
+        use crate::store::NewReach;
+        use crate::store::testing::ticket;
+        const HOUR: u64 = 60 * 60 * 1000;
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let decide = |sender: &str, replaces: Option<i64>| {
+            let new = NewPost {
+                sender: sender.to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: PostKind::Decision,
+                ticket: Some(id),
+                reply_to: None,
+                body: format!("{sender} rules."),
+            };
+            let reach = NewReach {
+                replaces,
+                ..NewReach::default()
+            };
+            store.new_post_reaching(&new, Some(&reach)).unwrap().id
+        };
+        clock.advance(Duration::from_millis(23 * HOUR));
+        let (inside, outside) = (decide("coordinator", None), decide("coordinator", None));
+        clock.advance(Duration::from_millis(167 * HOUR));
+        decide("surveyor", Some(inside));
+        clock.advance(Duration::from_millis(2 * HOUR));
+        decide("surveyor", Some(outside));
+        let rows = store
+            .quality_days(
+                &["coordinator"],
+                &["coordinator", "surveyor"],
+                &["1970-01-01".to_string()],
+            )
+            .unwrap();
+        assert_eq!(rows[0].replaced, [format!("P-{inside}")]);
+    }
+
+    /// A real `yard answer` leaves `unparked` with no `ruling`; the report
+    /// still lists the answer's decision id, open or ended.
+    #[test]
+    fn an_answer_is_listed_by_its_decision_id() {
+        use crate::store::DecisionKind;
+        use crate::store::testing::ticket;
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let answer = |text: &str| {
+            store
+                .record_answer(
+                    id,
+                    DecisionKind::Role,
+                    "coordinator",
+                    text,
+                    |_| Ok(Vec::new()),
+                    |_| {
+                        vec![
+                            (
+                                "questions.answered".to_string(),
+                                serde_json::json!({ "by": "coordinator" }),
+                            ),
+                            (
+                                "unparked".to_string(),
+                                serde_json::json!({ "by": "coordinator" }),
+                            ),
+                        ]
+                    },
+                )
+                .unwrap()
+        };
+        let first = answer("one");
+        store
+            .append_event(id, "fix.done", &serde_json::json!({}))
+            .unwrap();
+        store
+            .append_event(id, "parked", &serde_json::json!({ "reason": "questions" }))
+            .unwrap();
+        let second = answer("two");
+        let rows = store
+            .quality_days(&["coordinator"], &[], &["1970-01-01".to_string()])
+            .unwrap();
+        let counted: Vec<&str> = rows[0].rounds.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(counted, [first.name().as_str()]);
+        assert_eq!(rows[0].rounds_open, [second.name()]);
     }
 }

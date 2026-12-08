@@ -63,6 +63,9 @@ pub struct Config {
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
+    /// How long the store keeps what it records.
+    #[serde(default)]
+    pub store: StoreSettings,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -71,6 +74,10 @@ pub struct Config {
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
     pub parks: Parks,
+    /// Which role gets each alert a role acts on, and when the owner gets
+    /// it instead (console-api.md Amendment 15).
+    #[serde(default)]
+    pub alerts: Alerts,
     /// Required, but read as absent here so the error names the key: an
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
@@ -128,6 +135,29 @@ impl Default for Waits {
             ci_minutes: default_ci_minutes(),
         }
     }
+}
+
+/// `[store]` (`docs/design/settings.md`): how long the store keeps what it
+/// records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSettings {
+    /// Days a closed row of `ticket_waits` or `condition_spans` is kept:
+    /// from 1 to 90, the longest window `GET /api/rounds` takes.
+    #[serde(default = "default_wait_days")]
+    pub wait_days: u32,
+}
+
+impl Default for StoreSettings {
+    fn default() -> StoreSettings {
+        StoreSettings {
+            wait_days: default_wait_days(),
+        }
+    }
+}
+
+fn default_wait_days() -> u32 {
+    90
 }
 
 /// `[quota]` (`docs/design/models.md`, section 2): the limit messages a
@@ -248,6 +278,71 @@ fn default_absent_minutes() -> u32 {
     30
 }
 
+/// `[alerts]` (console-api.md Amendment 15): the role each of five alerts
+/// from `yardd` goes to, and how long it may go unanswered by that role
+/// before the owner gets it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alerts {
+    /// A host is down, and its disk, memory and harness conditions.
+    #[serde(default = "default_machines_role")]
+    pub host: String,
+    /// GitHub does not answer for a repo.
+    #[serde(default = "default_machines_role")]
+    pub github_repo: String,
+    /// A required check has been queued too long.
+    #[serde(default = "default_machines_role")]
+    pub ci_queued: String,
+    /// A role reached its day's token cap.
+    #[serde(default = "default_pacing_role")]
+    pub token_cap: String,
+    /// An activation ended badly twice.
+    #[serde(default = "default_machines_role")]
+    pub activation_failed: String,
+    /// Minutes an alert may go unanswered by its role before the owner gets
+    /// it. At least 1.
+    #[serde(default = "default_owner_after_minutes")]
+    pub owner_after_minutes: u32,
+}
+
+impl Default for Alerts {
+    fn default() -> Alerts {
+        Alerts {
+            host: default_machines_role(),
+            github_repo: default_machines_role(),
+            ci_queued: default_machines_role(),
+            token_cap: default_pacing_role(),
+            activation_failed: default_machines_role(),
+            owner_after_minutes: default_owner_after_minutes(),
+        }
+    }
+}
+
+impl Alerts {
+    /// Each role key with its name, as the settings name them.
+    pub fn roles(&self) -> [(&'static str, &str); 5] {
+        [
+            ("host", &self.host),
+            ("github_repo", &self.github_repo),
+            ("ci_queued", &self.ci_queued),
+            ("token_cap", &self.token_cap),
+            ("activation_failed", &self.activation_failed),
+        ]
+    }
+}
+
+fn default_machines_role() -> String {
+    "switchyard".to_string()
+}
+
+fn default_pacing_role() -> String {
+    "flywheel".to_string()
+}
+
+fn default_owner_after_minutes() -> u32 {
+    60
+}
+
 /// `[tickets]`: who hears of a ticket whose filer is not a role.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,6 +388,17 @@ pub struct Role {
     /// Budget for the decisions, brief part 7.
     #[serde(default = "default_decisions_max_bytes")]
     pub decisions_max_bytes: usize,
+    /// Budget for the headlines of what the role's other sessions wrote
+    /// (section 10, Headlines).
+    #[serde(default = "default_headlines_max_bytes")]
+    pub headlines_max_bytes: usize,
+    /// Budget for the role's newest journal lines in a brief (section 10).
+    #[serde(default = "default_journal_max_bytes")]
+    pub journal_max_bytes: usize,
+    /// Budget for the journal lines written on the brief's own session that
+    /// the newest lines leave out (section 10).
+    #[serde(default = "default_journal_session_max_bytes")]
+    pub journal_session_max_bytes: usize,
     /// Budget for the factory's state, brief part 8.
     #[serde(default = "default_factory_max_bytes")]
     pub factory_max_bytes: usize,
@@ -343,6 +449,14 @@ pub struct Role {
     /// is detached (section 8).
     #[serde(default = "default_attach_stale_secs")]
     pub attach_stale_secs: u64,
+    /// The self-improvement run's period, in hours (section 4): a run is
+    /// due at each hour since the epoch this divides. `0` turns it off.
+    #[serde(default = "default_improve_every_hours")]
+    pub improve_every_hours: u64,
+    /// Hard cap on a self-improvement run's brief: its input budgets must
+    /// sum within it.
+    #[serde(default = "default_improve_brief_max_bytes")]
+    pub improve_brief_max_bytes: usize,
 }
 
 /// Any value: the key is there.
@@ -366,6 +480,14 @@ fn default_attach_stale_secs() -> u64 {
     crate::store::ATTACH_STALE_SECS
 }
 
+fn default_improve_every_hours() -> u64 {
+    24
+}
+
+fn default_improve_brief_max_bytes() -> usize {
+    147_456
+}
+
 impl Default for Role {
     fn default() -> Role {
         Role {
@@ -378,6 +500,9 @@ impl Default for Role {
             commitments_max_bytes: default_part_max_bytes(),
             subject_max_bytes: default_subject_max_bytes(),
             decisions_max_bytes: default_decisions_max_bytes(),
+            headlines_max_bytes: default_headlines_max_bytes(),
+            journal_max_bytes: default_journal_max_bytes(),
+            journal_session_max_bytes: default_journal_session_max_bytes(),
             factory_max_bytes: default_factory_max_bytes(),
             brief_max_bytes: default_brief_max_bytes(),
             parks: Vec::new(),
@@ -390,6 +515,8 @@ impl Default for Role {
             max_parallel: default_max_parallel(),
             activation_max_minutes: default_activation_max_minutes(),
             attach_stale_secs: default_attach_stale_secs(),
+            improve_every_hours: default_improve_every_hours(),
+            improve_brief_max_bytes: default_improve_brief_max_bytes(),
         }
     }
 }
@@ -472,7 +599,7 @@ pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
     /// Each part budget of a brief, by name, in brief order.
-    pub fn part_budgets(&self) -> [(&'static str, usize); 9] {
+    pub fn part_budgets(&self) -> [(&'static str, usize); 12] {
         [
             ("briefs/activation.md", PREAMBLE_MAX_BYTES),
             ("charter_max_bytes", self.charter_max_bytes),
@@ -481,9 +608,21 @@ impl Role {
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("headlines_max_bytes", self.headlines_max_bytes),
+            ("journal_max_bytes", self.journal_max_bytes),
+            ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
             ("the ask", ASK_MAX_BYTES),
         ]
+    }
+
+    /// Each input budget of a self-improvement run's brief, by name, in
+    /// brief order (section 4).
+    pub fn improve_budgets(&self) -> Vec<(&'static str, usize)> {
+        crate::improve::INPUTS
+            .iter()
+            .map(|input| (input.name, input.budget.unwrap_or(self.charter_max_bytes)))
+            .collect()
     }
 
     /// Why the role's budgets or charter do not hold, if they do not.
@@ -501,6 +640,9 @@ impl Role {
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("headlines_max_bytes", self.headlines_max_bytes),
+            ("journal_max_bytes", self.journal_max_bytes),
+            ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
         ];
         if let Some((key, bytes)) = variable.iter().find(|(_, bytes)| *bytes < MIN_PART_BYTES) {
@@ -522,6 +664,20 @@ impl Role {
                 "[roles.{name}]: the brief's part budgets ({listed}) sum to {sum}, \
                  more than brief_max_bytes {}",
                 self.brief_max_bytes
+            ));
+        }
+        let improve = self.improve_budgets();
+        let sum: u128 = improve.iter().map(|(_, bytes)| *bytes as u128).sum();
+        if sum > self.improve_brief_max_bytes as u128 {
+            let listed = improve
+                .iter()
+                .map(|(budget, bytes)| format!("{budget} {bytes}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "[roles.{name}]: the improve brief's input budgets ({listed}) sum to {sum}, \
+                 more than improve_brief_max_bytes {}",
+                self.improve_brief_max_bytes
             ));
         }
         for written in &self.wake_on {
@@ -571,8 +727,20 @@ fn default_factory_max_bytes() -> usize {
     4000
 }
 
+fn default_headlines_max_bytes() -> usize {
+    3000
+}
+
+fn default_journal_max_bytes() -> usize {
+    4000
+}
+
+fn default_journal_session_max_bytes() -> usize {
+    2000
+}
+
 fn default_brief_max_bytes() -> usize {
-    81920
+    98304
 }
 
 fn default_commitments_cap() -> u32 {
@@ -722,6 +890,17 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// The time zone, an IANA name such as `Europe/Berlin`, that the times
+    /// on a card from `yardd` are written in (console-api.md Amendment 14).
+    /// Absent, the time zone of the host `yardd` runs on. `yardd` refuses to
+    /// start on a name the system's zone database does not hold.
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    /// The app identifiers `GET /.well-known/apple-app-site-association`
+    /// lists under `webcredentials`, so a device lets the Yard app use the
+    /// console's passkey (app.md, Sign-in). Empty, that path is 404.
+    #[serde(default)]
+    pub app_ids: Vec<String>,
 }
 
 /// `[console] workflow_diff_max_lines` when none is given.
@@ -998,6 +1177,11 @@ pub struct Repo {
     /// ends the ticket's `sighting` hold (move.md section 3).
     #[serde(default)]
     pub sighting_logins: Vec<String>,
+    /// `quiet_close = { days, base_runs }` (move.md section 4a): a ticket
+    /// whose `sighting` hold has lasted both closes with reason `quiet`.
+    /// Absent: no quiet close.
+    #[serde(default)]
+    pub quiet_close: Option<QuietClose>,
     /// The repo's milestones in release order (order.md section 3). Within
     /// a priority level a ready ticket in an earlier one starts first; one
     /// with no milestone, or one not listed, starts after every listed one.
@@ -1034,6 +1218,19 @@ pub struct Repo {
 
 fn default_receipt_days() -> u32 {
     3
+}
+
+/// `[repos.<repo>] quiet_close` (move.md section 4a). `days` is required;
+/// `base_runs` absent is 0, days alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuietClose {
+    /// Whole days since the sighting hold was set.
+    pub days: u32,
+    /// Different commits of the base branch with a workflow run on it that
+    /// finished `success` or `failure` since the hold was set.
+    #[serde(default)]
+    pub base_runs: u32,
 }
 
 /// `[repos.<repo>.export]` (move.md section 8).
@@ -1479,6 +1676,10 @@ pub struct Host {
     pub lanes: u32,
     /// How many builds and checks may run at once, apart from lanes.
     pub builds: u32,
+    /// Optional: how many model jobs may run at once (worker.md section
+    /// 6a). Absent, the lane cap is the job cap.
+    #[serde(default)]
+    pub jobs: Option<u32>,
     /// Optional: the file holding the token this host's worker registers
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
@@ -1494,9 +1695,21 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Optional: whether a running job on this host is given messages
+    /// (`docs/design/harness.md` section 2, "The path"). False answers each
+    /// `ended`, so a decision or a note reaches the next brief instead.
+    /// Default true.
+    #[serde(default = "yes")]
+    pub send_mid_run: bool,
 }
 
 impl Host {
+    /// `host`'s `send_mid_run`; true for a host the config does not list,
+    /// such as the review worker's.
+    pub fn sends_mid_run(config: &Config, host: &str) -> bool {
+        config.hosts.get(host).is_none_or(|h| h.send_mid_run)
+    }
+
     /// The guards yardd keeps for this host when it runs in process.
     pub fn guards(&self) -> crate::gauges::Guards {
         crate::gauges::Guards {
@@ -1917,6 +2130,10 @@ pub enum ConfigError {
 /// it is held to a plain charset.
 const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
 
+/// Why a job `yardd` starts as its own child has no network API to reach.
+pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
+     on its own host reaches it at as its lane: set [client] url or [console] listen";
+
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
@@ -1934,6 +2151,29 @@ impl Config {
         self.hosts
             .get(host)
             .is_some_and(|host| host.worker_token.is_some())
+    }
+
+    /// Whether `yardd` starts some job as its own child: the service host,
+    /// or another host, has no `worker_token`.
+    pub fn runs_in_process(&self) -> bool {
+        std::iter::once(&self.service.host)
+            .chain(self.hosts.keys())
+            .any(|host| !self.remote(host))
+    }
+
+    /// The address a job `yardd` starts as its own child reaches its
+    /// network API at, as `YARD_URL`: `[client] url` when set, else
+    /// `http://` and `[console] listen`. With neither, why there is none:
+    /// such a job may not start, since its `yard` would otherwise reach the
+    /// socket as `yardd`'s own user, which is admin.
+    pub fn job_api_url(&self) -> Result<String, String> {
+        if let Some(url) = &self.client.url {
+            return Ok(url.clone());
+        }
+        match &self.console {
+            Some(console) => Ok(format!("http://{}", console.listen)),
+            None => Err(NO_JOB_API_URL.to_string()),
+        }
     }
 
     /// Why review trust (identities.md ticket 6) cannot hold under this
@@ -2029,6 +2269,7 @@ impl Config {
                 .console
                 .as_ref()
                 .and_then(|console| console.yardd_replies_to.clone()),
+            alerts: self.alerts.clone(),
             workflow_diff_max_lines: self
                 .console
                 .as_ref()
@@ -2044,6 +2285,7 @@ impl Config {
                         max_parallel: role.max_parallel,
                         max_minutes: role.activation_max_minutes,
                         max_tokens_per_day: role.max_tokens_per_day,
+                        improve_every_hours: role.improve_every_hours,
                     };
                     (name.to_string(), activating)
                 })
@@ -2262,6 +2504,12 @@ impl Config {
             .check_families()
             .map_err(serde::de::Error::custom)?;
         config.quota.check().map_err(serde::de::Error::custom)?;
+        if !(1..=90).contains(&config.store.wait_days) {
+            return Err(serde::de::Error::custom(format!(
+                "[store] wait_days is {}: it is from 1 to 90",
+                config.store.wait_days
+            )));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -2356,6 +2604,18 @@ impl Config {
                  instructions and the roles' charters",
                 config.triage()
             )));
+        }
+        for (key, role) in config.alerts.roles() {
+            if !config.role_names().contains(&role) {
+                return Err(serde::de::Error::custom(format!(
+                    "[alerts] {key} = {role:?} names no configured role"
+                )));
+            }
+        }
+        if config.alerts.owner_after_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[alerts] owner_after_minutes is 0: it is at least 1",
+            ));
         }
         if let Some(console) = &config.console {
             if let Some(role) = &console.yardd_replies_to
@@ -2668,10 +2928,12 @@ mod tests {
             Host {
                 lanes: 2,
                 builds: 1,
+                jobs: None,
                 worker_token: None,
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                send_mid_run: true,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -3037,6 +3299,7 @@ mod tests {
             only_label: None,
             team_logins: Vec::new(),
             sighting_logins: Vec::new(),
+            quiet_close: None,
             milestones: Vec::new(),
             import: Import::default(),
             export: Export::default(),
@@ -3290,6 +3553,18 @@ mod tests {
         assert_eq!(claude.program, "claude");
         assert_eq!(claude.via, Via::Delegate);
         assert!(claude.carries_env);
+        // Its sessions run in a daemon that does not get the job's
+        // environment.
+        let (name, fiber) = config.harness_for("fiber/provider/model").unwrap();
+        assert_eq!(name, "fiber");
+        assert!(!fiber.carries_env);
+        let builtin = testing::text("yard.db").replacen(
+            "models = [\"fiber/\"]\nvia = \"delegate\"",
+            "models = [\"fiber/\"]\nvia = \"builtin\"",
+            1,
+        );
+        let config = Config::parse(&builtin, Path::new("")).unwrap();
+        assert_eq!(config.harness["fiber"].via, Via::Builtin);
     }
 
     #[test]
@@ -3406,20 +3681,10 @@ mod tests {
         assert!(error.to_string().contains("unknown field"), "{error}");
     }
 
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
     #[test]
     fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
         let full = testing::text("yard.db");
-        let dir = std::env::temp_dir().join(format!("yard-charter-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = Dir(dir);
+        let dir = crate::testing::TempDir::new("charter", "cap");
         std::fs::write(dir.path().join("charter.md"), "x".repeat(101)).unwrap();
         let table =
             |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
@@ -3428,7 +3693,7 @@ mod tests {
         assert_eq!(role.charter, Some(dir.path().join("charter.md")));
         assert_eq!(
             (role.decisions_max_bytes, role.brief_max_bytes),
-            (6000, 81920)
+            (6000, 98304)
         );
         // The cap holds the rendered part: the file and its 14-byte heading.
         let error = Config::parse(&table("charter_max_bytes = 114\n"), dir.path()).unwrap_err();
@@ -3444,6 +3709,9 @@ mod tests {
             "commitments_max_bytes",
             "decisions_max_bytes",
             "factory_max_bytes",
+            "headlines_max_bytes",
+            "journal_max_bytes",
+            "journal_session_max_bytes",
             "lessons_matched_max_bytes",
             "lessons_always_max_bytes",
         ] {
@@ -3453,16 +3721,31 @@ mod tests {
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 29000\n"), dir.path()).unwrap_err();
+        let error = Config::parse(&table("subject_max_bytes = 36400\n"), dir.path()).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 29000"), "{error}");
+        assert!(error.contains("subject_max_bytes 36400"), "{error}");
+        assert!(error.contains("headlines_max_bytes 3000"), "{error}");
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
+        assert!(error.contains("journal_max_bytes 4000"), "{error}");
         assert!(
-            error.contains("sum to 82000, more than brief_max_bytes 81920"),
+            error.contains("sum to 98400, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 29000\nbrief_max_bytes = 82000\n");
+        let raised = table("subject_max_bytes = 36400\nbrief_max_bytes = 98400\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
+        // The improve brief's input budgets, the charter's among them,
+        // hold to improve_brief_max_bytes (roles.md section 4).
+        let low = table("improve_brief_max_bytes = 137999\n");
+        let error = Config::parse(&low, dir.path()).unwrap_err().to_string();
+        assert!(error.contains("owner 16000"), "{error}");
+        assert!(error.contains("charter 12000"), "{error}");
+        assert!(
+            error.contains("sum to 138000, more than improve_brief_max_bytes 137999"),
+            "{error}"
+        );
+        let exact = table("improve_brief_max_bytes = 138000\nimprove_every_hours = 0\n");
+        let parsed = Config::parse(&exact, dir.path()).unwrap();
+        assert_eq!(parsed.role("coordinator").improve_every_hours, 0);
         // Two budgets at the largest integer a config holds refuse, naming
         // the budgets and the sum, rather than overflow the sum.
         let huge = i64::MAX;
@@ -3625,6 +3908,20 @@ mod tests {
         let zero = full.replace("absent_minutes = 30", "absent_minutes = 0");
         let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
         assert!(error.contains("absent_minutes"), "{error}");
+    }
+
+    #[test]
+    fn store_wait_days_defaults_to_90_and_takes_1_to_90() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.store.wait_days, 90);
+        for (days, ok) in [(0, false), (1, true), (30, true), (90, true), (91, false)] {
+            let text = full.replace("wait_days = 90", &format!("wait_days = {days}"));
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.store.wait_days == days, "{days}"),
+                Err(error) => assert!(!ok && error.to_string().contains("wait_days"), "{days}"),
+            }
+        }
     }
 
     #[test]
@@ -3800,6 +4097,53 @@ mod tests {
     }
 
     #[test]
+    fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
+        let text = testing::text("yard.db");
+        let alerts = Config::parse(&text, Path::new(""))
+            .unwrap()
+            .park_routing()
+            .alerts;
+        assert_eq!(alerts.host, "switchyard");
+        assert_eq!(alerts.github_repo, "switchyard");
+        assert_eq!(alerts.ci_queued, "switchyard");
+        assert_eq!(alerts.token_cap, "flywheel");
+        assert_eq!(alerts.activation_failed, "switchyard");
+        assert_eq!(alerts.owner_after_minutes, 60);
+        let set = format!(
+            "{text}\n[roles.machines]\n\n[alerts]\nhost = \"machines\"\ntoken_cap = \"surveyor\"\n\
+             owner_after_minutes = 5\n"
+        );
+        let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
+        assert_eq!(
+            (
+                alerts.host.as_str(),
+                alerts.token_cap.as_str(),
+                alerts.owner_after_minutes
+            ),
+            ("machines", "surveyor", 5)
+        );
+        for key in [
+            "host",
+            "github_repo",
+            "ci_queued",
+            "token_cap",
+            "activation_failed",
+        ] {
+            let bad = format!("{text}\n[alerts]\n{key} = \"nobody\"\n");
+            let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!(
+                    "[alerts] {key} = \"nobody\" names no configured role"
+                )),
+                "{error}"
+            );
+        }
+        let zero = format!("{text}\n[alerts]\nowner_after_minutes = 0\n");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("owner_after_minutes is 0"), "{error}");
+    }
+
+    #[test]
     fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
         let text = testing::text("yard.db");
         let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
@@ -3819,6 +4163,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn the_owners_time_zone_is_a_name_or_absent() {
+        let text = testing::text("yard.db");
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        let zone = |line: &str| {
+            Config::parse(&console(line), Path::new(""))
+                .unwrap()
+                .console
+                .unwrap()
+                .time_zone
+        };
+        assert_eq!(zone(""), None);
+        assert_eq!(
+            zone("time_zone = \"Europe/Berlin\"\n").as_deref(),
+            Some("Europe/Berlin")
+        );
     }
 
     #[test]

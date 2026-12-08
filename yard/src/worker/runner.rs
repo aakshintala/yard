@@ -559,8 +559,11 @@ impl Runner {
                 None => order.clone(),
             };
             let order = self.with_host_env(&order);
+            // A runner that is not confined runs as the worker's user, so
+            // the worker's `send` comes from the jobs' own uid.
             let config = LiveConfig {
                 token,
+                own_uid_sends: !self.confined,
                 ..self.config.live()
             };
             let config = match &order.check {
@@ -941,6 +944,7 @@ impl Runner {
             )));
         }
         let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
+        git.credential_config = LiveGit::credential_config_from_env();
         git.main = base_branch.to_string();
         git.yard = Some(self.config.yard.clone());
         // The lane's token, never this host's own: a job can plant
@@ -971,11 +975,13 @@ impl Runner {
                     repo,
                     recorded,
                     branch,
+                    given_up,
                 } => json(serde_json::to_value(git.locate(
                     &repo,
                     ticket,
                     &recorded,
                     branch.as_deref(),
+                    !given_up,
                 )?)),
                 GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
                     git.worktree_on(&repo, ticket, &branch)?,
@@ -1072,9 +1078,13 @@ impl Runner {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
-                GitCall::Bundle { repo, outgoing } => {
-                    json(serde_json::to_value(git.bundle(&repo, ticket, outgoing)?))
-                }
+                GitCall::Bundle {
+                    repo,
+                    outgoing,
+                    whole,
+                } => json(serde_json::to_value(
+                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                )),
                 // Every write to the remote goes from the worker's own
                 // repository, never from here, where a lane can write.
                 GitCall::Push { .. }

@@ -23,8 +23,9 @@ pub(crate) const RIGHT: &str = "right-token-of-at-least-32-bytes";
 
 /// A test's scratch directory. It owns the in-process runner [`runner_for`]
 /// started for it: dropping it stops that runner and closes its socket, so a
-/// finished test leaves no listener behind.
-pub(crate) struct TempDir(PathBuf);
+/// finished test leaves no listener behind, then removes the directory, so
+/// it leaves nothing in the temp dir either, pass or fail.
+pub(crate) struct TempDir(crate::testing::TempDir);
 
 impl std::ops::Deref for TempDir {
     type Target = Path;
@@ -42,17 +43,15 @@ impl AsRef<Path> for TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         stop_runner(&runner_socket_for(&self.0));
+        let _ = fs::remove_dir_all(runner_socket_for(&self.0).with_extension("send"));
+        // The inner guard removes the dir as it drops, after this.
     }
 }
 
 pub(crate) fn temp_dir(name: &str) -> TempDir {
-    // A counter, so two tests that pick the same name never share a
-    // directory or the runner socket derived from it.
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("yard-worker-{}-{n}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    // The guard's counter keeps two tests that pick the same name from
+    // sharing a directory or the runner socket derived from it.
+    let dir = crate::testing::TempDir::new("worker", name);
     // A check run under `dir` must not start the machine's sccache.
     crate::ports::job_runner::live::no_rustc_wrapper(&dir);
     TempDir(dir)
@@ -80,6 +79,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         worktrees: dir.join("worker/worktrees"),
         lanes: None,
         builds: None,
+        jobs: None,
         only_marked: false,
         url: None,
         bare: Some(dir.join("worker/bare")),
@@ -384,6 +384,40 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
         error.to_string().contains("missing field `check_tmp`"),
         "{error}"
     );
+}
+
+#[test]
+fn worker_toml_needs_only_the_keys_its_doc_does_not_call_optional() {
+    // Only the required keys: every other key the doc on `WorkerConfig`
+    // names as optional takes its default.
+    let text = r#"
+yardd = "127.0.0.1:7879"
+host = "lane-host"
+token_file = "worker.token"
+yard = "/usr/local/bin/yard"
+delegate = "delegate"
+state = "worker-jobs"
+check_tmp = "tmp"
+clones = "clones"
+worktrees = "worktrees"
+"#;
+    let config = WorkerConfig::parse(text, Path::new("/etc/yard")).unwrap();
+    assert_eq!(config.url, None);
+    assert_eq!((config.lanes, config.builds), (None, None));
+    assert!(!config.only_marked);
+    assert_eq!(config.runner, PathBuf::from(RUNNER_SOCKET));
+    assert_eq!(config.lease, None);
+    assert_eq!(config.tools, None);
+    assert_eq!(config.bare, None);
+    assert!(config.disks.is_empty());
+    assert_eq!(config.min_avail_mem_pct, 10);
+    assert_eq!(config.max_mem_pressure, None);
+    assert!(config.check_env.is_empty());
+    assert!(config.refuse_harness.is_empty());
+    assert!(!config.review);
+    assert_eq!(config.socket, None);
+    assert_eq!(config.remote, None);
+    assert!(config.skills.is_empty());
 }
 
 /// A yardd listener for `dir`, serving on a fresh loopback port.
@@ -1386,7 +1420,11 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
         .unwrap();
     let run = store.start_run(ticket, "lane-host").unwrap();
     let job = store.new_job(run, ticket, JobKind::Build).unwrap();
-    let worker = worker_config(&dir, &addr, RIGHT);
+    // Through a relay, so the test can end the connection and join the
+    // worker's thread before its dir goes: a worker left serving renews its
+    // lease, and would make the dir again after the guard removed it.
+    let relay = Relay::new(&addr);
+    let worker = worker_config(&dir, &relay.addr, RIGHT);
     let job_dir = worker.state.join(&job.key);
     fs::create_dir_all(&job_dir).unwrap();
     fs::write(job_dir.join("kind"), "build").unwrap();
@@ -1431,12 +1469,38 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     assert_eq!(shared.slots("lane-host").in_use(), 0);
 
     let worker = Arc::new(Worker::new(worker).unwrap());
-    std::thread::spawn(move || worker.connect_once());
+    // Declared after `dir`, so it drops first, pass or fail: the worker's
+    // connection is cut and its thread joined before the dir is removed.
+    let _serving = Serving {
+        relay,
+        thread: Some(std::thread::spawn(move || {
+            let _ = worker.connect_once();
+        })),
+    };
     wait_until("the reserve", || shared.lock().awaiting.is_empty());
     assert_eq!(shared.slots("lane-host").in_use(), 1);
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
-    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A worker serving through a relay on a thread of its own. On drop it closes
+/// the relay, so the worker's connection ends however far it got, and joins
+/// the thread: no worker is left to write into a test dir after the dir's
+/// guard drops.
+struct Serving {
+    relay: Relay,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        // Close, not cut: a connection the relay is still making when the
+        // test panics is shut down too, rather than left to serve or wait.
+        self.relay.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// A fake `delegate`. `run` prints a job id by the prompt it is given: a
@@ -1639,6 +1703,7 @@ impl Lane {
             host: "lane-host".to_string(),
             policy: live.jobs,
             review: None,
+            send_mid_run: true,
         };
         Lane {
             worker,
@@ -2014,6 +2079,7 @@ fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     }
 }
 
@@ -2056,6 +2122,7 @@ fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let job = |key: &str| JobHandle(key.to_string());
     assert_eq!(
@@ -2082,6 +2149,7 @@ fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() 
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let started = Instant::now();
     assert_eq!(absent.wait_for(&job, Duration::from_secs(2)).unwrap(), None);
@@ -2226,6 +2294,7 @@ fn runner_with_files(
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config.live()),
         review: None,
+        send_mid_run: true,
     };
     (runner, dir)
 }
@@ -2996,6 +3065,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -3022,6 +3092,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
         review: None,
+        send_mid_run: true,
     };
 
     let error = runner
@@ -3131,6 +3202,7 @@ impl crate::service::Lanes for DroppingLanes {
             host: "lane-host".to_string(),
             policy: live.jobs,
             review: None,
+            send_mid_run: true,
         };
         let git = crate::ports::git::remote::RemoteGit {
             lane_token: no_lane_token(),
@@ -3256,6 +3328,7 @@ impl ScriptedWorker {
         let capacity = Message::Capacity {
             lanes: None,
             builds,
+            jobs: None,
             repos: Vec::new(),
             only_marked: false,
             refuse_harness: Vec::new(),
@@ -3352,6 +3425,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             host: "lane-host".to_string(),
             policy: LiveJobRunner::new(worker_config(&dir, &addr, RIGHT).live()),
             review: None,
+            send_mid_run: true,
         };
         let jobs = ConnectAtStart {
             jobs: &remote,
@@ -3377,6 +3451,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
         let gate = Gated {
             jobs: &jobs,
             slots: &slots,
+            review_slots: None,
             starts: &crate::service::gate::Starts::default(),
             apply_caps: &apply_caps,
             need: &|_| crate::service::gate::Need::default(),
@@ -3459,6 +3534,7 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let down = PortError::HostDown {
         host: "lane-host".to_string(),
@@ -3622,8 +3698,16 @@ fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capac
     worker.hup.store(true, Ordering::SeqCst);
     let thread = connect();
     let mut yardd = FakeYardd::accept(&listener);
-    // The reconnect's first frame carries the reread ceiling.
-    let first = read(&mut yardd.reader).unwrap().unwrap();
+    // The reconnect's first frame other than a heartbeat carries the reread
+    // ceiling. The first heartbeat goes out as the connection opens, so it
+    // may come before or after the capacity; a capacity sent before the
+    // `SIGHUP` is applied still carries the old ceiling and fails below.
+    let first = loop {
+        match read(&mut yardd.reader).unwrap().unwrap() {
+            Message::Heartbeat { .. } => continue,
+            other => break other,
+        }
+    };
     assert!(
         matches!(
             first,
@@ -3675,10 +3759,18 @@ fn grant_lease(config: &WorkerConfig, secs: i64) {
 /// `None` they wait unanswered, as across a partition, until a later `cut`
 /// names one. So a worker reconnects the moment the partition heals, not
 /// after however long its backoff has grown.
+/// `close` ends the relay for good: every connection through it, one still
+/// being made, and every later one is shut down.
 struct Relay {
     addr: String,
-    to: Arc<(std::sync::Mutex<Option<String>>, std::sync::Condvar)>,
+    to: Arc<(std::sync::Mutex<Route>, std::sync::Condvar)>,
     open: Arc<std::sync::Mutex<Vec<TcpStream>>>,
+}
+
+/// Where a [`Relay`] sends a new connection, and whether it is closed.
+struct Route {
+    to: Option<String>,
+    closed: bool,
 }
 
 impl Relay {
@@ -3686,7 +3778,10 @@ impl Relay {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let to = Arc::new((
-            std::sync::Mutex::new(Some(to.to_string())),
+            std::sync::Mutex::new(Route {
+                to: Some(to.to_string()),
+                closed: false,
+            }),
             std::sync::Condvar::new(),
         ));
         let open = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3696,17 +3791,27 @@ impl Relay {
                 let (target, held) = (target.clone(), held.clone());
                 std::thread::spawn(move || {
                     let (lock, changed) = &*target;
-                    let to = changed
-                        .wait_while(lock.lock().unwrap(), |to| to.is_none())
-                        .unwrap()
-                        .clone();
-                    let Some(backend) = to.and_then(|to| TcpStream::connect(to).ok()) else {
+                    // The route stays locked until the streams are held, so
+                    // a `cut` or `close` either finds them in `open` or comes
+                    // first and is seen here: none slips between the two.
+                    let route = changed
+                        .wait_while(lock.lock().unwrap(), |route| {
+                            route.to.is_none() && !route.closed
+                        })
+                        .unwrap();
+                    let backend = match &route.to {
+                        Some(to) if !route.closed => TcpStream::connect(to).ok(),
+                        _ => None,
+                    };
+                    let Some(backend) = backend else {
                         let _ = client.shutdown(std::net::Shutdown::Both);
                         return;
                     };
                     let mut held = held.lock().unwrap();
                     held.push(client.try_clone().unwrap());
                     held.push(backend.try_clone().unwrap());
+                    drop(held);
+                    drop(route);
                     for (mut from, mut into) in [
                         (client.try_clone().unwrap(), backend.try_clone().unwrap()),
                         (backend.try_clone().unwrap(), client.try_clone().unwrap()),
@@ -3724,16 +3829,70 @@ impl Relay {
 
     /// Where new connections go now.
     fn target(&self) -> Option<String> {
-        self.to.0.lock().unwrap().clone()
+        self.to.0.lock().unwrap().to.clone()
     }
 
     /// Close every connection through the relay; later ones go to `to`.
     fn cut(&self, to: Option<&str>) {
-        *self.to.0.lock().unwrap() = to.map(str::to_string);
+        let mut route = self.to.0.lock().unwrap();
+        route.to = to.map(str::to_string);
+        self.end_open(route);
+    }
+
+    /// Close every connection through the relay, and every one still
+    /// waiting for a route or made later.
+    fn close(&self) {
+        let mut route = self.to.0.lock().unwrap();
+        route.closed = true;
+        self.end_open(route);
+    }
+
+    /// Wake the connections waiting for a route and shut down the open ones,
+    /// with the route still locked so no connection is held in between.
+    fn end_open(&self, route: std::sync::MutexGuard<'_, Route>) {
         self.to.1.notify_all();
         for stream in self.open.lock().unwrap().drain(..) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        drop(route);
+    }
+}
+
+/// A closed relay shuts down a connection that was waiting for a route and
+/// one made after the close, as well as an open one: the reserve test's
+/// guard can always join its worker.
+#[test]
+fn a_closed_relay_ends_open_waiting_and_later_connections() {
+    use std::io::Read;
+    let backend = TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = Relay::new(&backend.local_addr().unwrap().to_string());
+    let mut open = TcpStream::connect(&relay.addr).unwrap();
+    let _served = backend.accept().unwrap();
+    wait_until("the open connection is held", || {
+        !relay.open.lock().unwrap().is_empty()
+    });
+    relay.cut(None);
+    let mut waiting = TcpStream::connect(&relay.addr).unwrap();
+    relay.close();
+    let mut later = TcpStream::connect(&relay.addr).unwrap();
+    for (name, stream) in [
+        ("open", &mut open),
+        ("waiting", &mut waiting),
+        ("later", &mut later),
+    ] {
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut byte = [0u8; 1];
+        let read = stream.read(&mut byte);
+        assert!(
+            matches!(read, Ok(0))
+                || read
+                    .as_ref()
+                    .is_err_and(|e| e.kind() != std::io::ErrorKind::WouldBlock
+                        && e.kind() != std::io::ErrorKind::TimedOut),
+            "{name}: {read:?}"
+        );
     }
 }
 
@@ -4538,6 +4697,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
         host: "lane-host".to_string(),
         policy: live.jobs,
         review: None,
+        send_mid_run: true,
     };
     let git = crate::ports::git::remote::RemoteGit {
         lane_token: no_lane_token(),
@@ -5001,6 +5161,470 @@ fn after_a_restart_a_host_with_a_placed_ticket_is_down_from_the_start_and_alerts
     .unwrap_err();
     let allowed = started + config.service.worker_lease_secs as i64 * 1000 + 60_000;
     assert!(refused.contains(&allowed.to_string()), "{refused}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_host_card_closes_when_a_worker_for_the_host_registers() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-card-closes");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let started = shared.workers.started();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let alert_ms = config.service.host_alert_secs as i64 * 1000;
+    alert_down(&store, &config, &shared, started + alert_ms);
+    let root = store
+        .open_card("host lane-host")
+        .unwrap()
+        .expect("an open host card");
+    let card = store.post(root).unwrap();
+    assert!(
+        card.body
+            .starts_with("Lane-host has been unreachable since "),
+        "{}",
+        card.body
+    );
+    assert!(card.body.contains("1 ticket waits on it."), "{}", card.body);
+    // Switchyard has no waiter and no activation: the owner has it at once
+    // (console-api.md Amendment 15).
+    assert!(
+        card.body
+            .contains("Switchyard would have had this and is not running."),
+        "{}",
+        card.body
+    );
+    assert!(card.body.contains("Ask switchyard: "), "{}", card.body);
+    assert!(!card.body.contains("yard host forget"), "{}", card.body);
+
+    let (_stream, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while shared.workers.get("lane-host").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker registered"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    alert_down(&store, &config, &shared, started + alert_ms + 1);
+    let topic = store.topic(root).unwrap();
+    assert!(!topic.open, "the card closed");
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        "Lane-host is reachable again"
+    );
+    assert_eq!(store.open_card("host lane-host").unwrap(), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// console-api.md Amendment 15: a `yard wait` from the host that is down
+/// does not make its role reachable, so with no activation to start the
+/// owner gets the card at once; a waiter elsewhere gets the role the alert.
+#[test]
+fn a_host_alert_goes_to_the_owner_when_the_roles_only_waiter_is_on_that_host() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-alert-away");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let alert_ms = config.service.host_alert_secs as i64 * 1000;
+    let registered = |shared: &Shared| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while shared.workers.get("lane-host").is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker registered"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let drop_worker = |shared: &Shared| {
+        let connection = shared.workers.get("lane-host").unwrap();
+        shared.workers.remove(&connection);
+        shared.workers.down_since("lane-host").unwrap()
+    };
+    let alerts_to = |to: &str| {
+        store
+            .read_posts(&crate::store::PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.sender == "yardd" && post.addressee == to)
+            .collect::<Vec<_>>()
+    };
+
+    let (_first, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    registered(&shared);
+    assert_eq!(
+        shared.workers.addr("lane-host").as_deref(),
+        Some("127.0.0.1")
+    );
+    let since = drop_worker(&shared);
+    let on_host = store
+        .waiter_opened("switchyard", Some("127.0.0.1"))
+        .unwrap();
+    alert_down(&store, &config, &shared, since + alert_ms);
+    let [card] = alerts_to("owner").try_into().unwrap();
+    assert!(
+        card.body
+            .starts_with("Lane-host has been unreachable since "),
+        "{}",
+        card.body
+    );
+    assert!(
+        card.body
+            .contains("Switchyard would have had this and is not running."),
+        "{}",
+        card.body
+    );
+    assert!(alerts_to("switchyard").is_empty());
+    store.waiter_closed(on_host).unwrap();
+
+    // Back, and down again, with switchyard waiting from elsewhere.
+    let (_second, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    registered(&shared);
+    alert_down(&store, &config, &shared, since + alert_ms + 1);
+    assert!(
+        !store.topic(card.id).unwrap().open,
+        "the owner's card closed"
+    );
+    let since = drop_worker(&shared);
+    store.waiter_opened("switchyard", Some("10.0.0.9")).unwrap();
+    alert_down(&store, &config, &shared, since + alert_ms);
+    let [alert] = alerts_to("switchyard").try_into().unwrap();
+    assert!(
+        alert
+            .body
+            .starts_with("Lane-host has been unreachable since "),
+        "{}",
+        alert.body
+    );
+    assert!(!alert.body.contains("would have had"), "{}", alert.body);
+    assert_eq!(alerts_to("owner").len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A config whose control host (`[service] host`) runs in `yardd`, with
+/// `switchyard` activating on a day's budget: an activation can start for it
+/// whichever worker host is down.
+fn config_with_switchyard_activating(dir: &Path, listen: &str) -> Config {
+    let charter = dir.join("switchyard.md");
+    fs::write(&charter, "# Switchyard\n").unwrap();
+    let text = yard_text(dir, listen).replacen(
+        "# The host, from [hosts], yardd runs conductor passes on.\nhost = \"lane-host\"",
+        "host = \"control\"",
+        1,
+    ) + &format!(
+        "\n[hosts.control]\nlanes = 1\nbuilds = 1\n\n[roles.switchyard]\ncharter = {:?}\n\
+         model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+         max_tokens_per_day = 100000000\n",
+        charter.display().to_string()
+    );
+    Config::parse(&text, dir).unwrap()
+}
+
+/// console-api.md Amendment 15: a host's alert goes to the role when the
+/// role's only waiter is on that host but an activation can start for it.
+#[test]
+fn a_host_alert_goes_to_the_role_when_its_only_waiter_is_on_that_host_and_it_can_start() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-alert-away-activation");
+    let shared = Arc::new(Shared::new(1));
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = tcp.local_addr().unwrap().to_string();
+    let config = config_with_switchyard_activating(&dir, &addr);
+    let listener = Listener {
+        config: config.clone(),
+        yard: yard_binary(),
+        shared: shared.clone(),
+        silence: crate::service::workers::SILENCE,
+    };
+    std::thread::spawn(move || listener.serve(tcp));
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(config.park_routing());
+    let alert_ms = config.service.host_alert_secs as i64 * 1000;
+
+    let (_stream, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while shared.workers.get("lane-host").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker registered"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let connection = shared.workers.get("lane-host").unwrap();
+    shared.workers.remove(&connection);
+    let since = shared.workers.down_since("lane-host").unwrap();
+    // The role's only waiter is on the host that is down.
+    store
+        .waiter_opened("switchyard", Some("127.0.0.1"))
+        .unwrap();
+    alert_down(&store, &config, &shared, since + alert_ms);
+    let to = |to: &str| {
+        store
+            .read_posts(&crate::store::PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.sender == "yardd" && post.addressee == to)
+            .collect::<Vec<_>>()
+    };
+    let [alert] = to("switchyard").try_into().unwrap();
+    assert!(!alert.body.contains("would have had"), "{}", alert.body);
+    assert!(to("owner").is_empty());
+    assert_eq!(store.activations(None, None).unwrap().len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// console-api.md Amendment 15: when the control host's worker is down,
+/// no activation can start, so the host's alert goes to the owner at once
+/// even though the role has budget left.
+#[test]
+fn a_host_alert_goes_to_the_owner_when_the_control_hosts_worker_is_down() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-alert-runner-down");
+    let shared = Shared::new(1);
+    // `lane-host` is both the host that is down and the control host.
+    let mut config = config_with_switchyard_activating(&dir, "127.0.0.1:1");
+    config.service.host = "lane-host".to_string();
+    let store = Store::open(&config.database, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(config.park_routing());
+    place_ticket_on(&store, "lane-host");
+    let started = shared.workers.started();
+    alert_down(
+        &store,
+        &config,
+        &shared,
+        started + config.service.host_alert_secs as i64 * 1000,
+    );
+    let card = store
+        .open_card("host lane-host")
+        .unwrap()
+        .map(|root| store.post(root).unwrap())
+        .expect("an open host card");
+    assert_eq!(card.addressee, "owner");
+    assert!(
+        card.body
+            .contains("Switchyard would have had this and is not running."),
+        "{}",
+        card.body
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// After `yardd` restarts, a down host's worker has not registered, so its
+/// address is not known: a waiter from any address does not count, and the
+/// owner gets the card at once.
+#[test]
+fn a_host_alert_after_a_restart_does_not_count_a_waiter_from_an_address() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-alert-restart-away");
+    let shared = Shared::new(1);
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    place_ticket_on(&store, "lane-host");
+    store.waiter_opened("switchyard", Some("10.0.0.9")).unwrap();
+    assert_eq!(shared.workers.addr("lane-host"), None);
+    let started = shared.workers.started();
+    alert_down(
+        &store,
+        &config,
+        &shared,
+        started + config.service.host_alert_secs as i64 * 1000,
+    );
+    let card = store
+        .open_card("host lane-host")
+        .unwrap()
+        .map(|root| store.post(root).unwrap())
+        .expect("an open host card");
+    assert_eq!(card.addressee, "owner");
+    assert!(
+        card.body
+            .contains("Switchyard would have had this and is not running."),
+        "{}",
+        card.body
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A wait the last `yardd` left open is not connected after a restart, not
+/// even for the grace a returned wait has.
+#[test]
+fn a_wait_left_open_by_the_last_run_does_not_count_after_a_restart() {
+    let dir = temp_dir("waiters-restart");
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    store.waiter_opened("switchyard", None).unwrap();
+    assert!(store.connected("switchyard", None).unwrap());
+    store.waiters_reset().unwrap();
+    assert!(!store.connected("switchyard", None).unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A ticket placed on `host`, so it reads as down while no worker is there.
+fn place_ticket_on(store: &Store, host: &str) {
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    store
+        .append_event(
+            ticket,
+            crate::dispatcher::PLACED,
+            &serde_json::json!({ "host": host }),
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_host_card_stands_after_a_restart_while_no_worker_has_registered() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-card-restart");
+    let shared = Shared::new(1);
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    // A card from before the restart; no ticket is placed on the host now
+    // and no worker has connected, so the host reads as not down.
+    let card = crate::store::cards::host_card(
+        "lane-host",
+        false,
+        crate::types::Timestamp(1),
+        crate::types::Timestamp(2),
+        1,
+        "switchyard",
+    )
+    .keyed("host lane-host");
+    let root = store
+        .write_card(crate::store::PostKind::Alert, "owner", None, None, &card)
+        .unwrap()
+        .id;
+    let started = shared.workers.started();
+    alert_down(&store, &config, &shared, started + 1);
+    assert!(store.topic(root).unwrap().open, "the card stands");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_host_alert_from_before_cards_had_a_detail_stands_and_closes_when_the_worker_registers() {
+    use crate::service::hosts::alert_down;
+    use crate::store::{NewPost, PostKind};
+    let dir = temp_dir("host-card-legacy");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let started = shared.workers.started();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    // The alert the build before cards wrote: no detail, no key line.
+    let old = store
+        .new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: "Host lane-host has had no worker for over 300 s (down since 1 ms since the \
+                   epoch). If it will not return, `yard host forget lane-host` parks its tickets."
+                .to_string(),
+        })
+        .unwrap();
+    assert_eq!(old.detail, None);
+    let alert_ms = config.service.host_alert_secs as i64 * 1000;
+    // Still down at the upgrade: the old alert stands and no second is written.
+    alert_down(&store, &config, &shared, started + alert_ms);
+    assert_eq!(store.open_card("host lane-host").unwrap(), None);
+    assert_eq!(
+        store
+            .open_card_or_legacy(
+                "host lane-host",
+                Some(&crate::store::cards::host_legacy_prefix("lane-host", false))
+            )
+            .unwrap(),
+        Some(old.id)
+    );
+    let alerts = store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(alerts.len(), 1, "no duplicate alert");
+
+    let (_stream, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while shared.workers.get("lane-host").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker registered"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    alert_down(&store, &config, &shared, started + alert_ms + 1);
+    let topic = store.topic(old.id).unwrap();
+    assert!(!topic.open, "the old alert closed");
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        "Lane-host is reachable again"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -6374,6 +6998,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -6416,6 +7041,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let spec = JobSpec {
         quota: Default::default(),
@@ -6511,6 +7137,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -6542,6 +7169,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
                     .with_check(&check),
             ),
             review: None,
+            send_mid_run: true,
         }
         .check_command()
         .unwrap()
@@ -6780,6 +7408,7 @@ fn the_review_router_reads_the_check_command_from_its_lane_runner() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -6812,6 +7441,7 @@ fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -6849,6 +7479,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -6877,7 +7508,38 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
     assert_eq!(lanes.started().len(), 1);
     assert_eq!(router.recorded_by(JobKind::Review), None);
 
+    // A launch whose slot the caller counted on the review worker, with trust
+    // off: refused as another route, and nothing starts. One counted on the
+    // ticket's host goes through.
+    let counted = store.new_job(run, id, JobKind::Review).unwrap();
+    let refused = router
+        .start_routed(&counted.key, &spec, Some(true))
+        .unwrap_err();
+    assert!(
+        matches!(&refused, PortError::RateLimited { message, .. }
+            if message == crate::ports::job_runner::remote::REROUTED),
+        "{refused}"
+    );
+    assert_eq!(lanes.started().len(), 1);
+    assert!(!store.review_sent(&counted.key).unwrap());
+    router
+        .start_routed(&counted.key, &spec, Some(false))
+        .unwrap();
+    assert_eq!(lanes.started().len(), 2);
+
     store.trust_reviews("admin").unwrap();
+    // With trust on, a launch counted on the ticket's host is refused too,
+    // before the worker is called.
+    let again = store.new_job(run, id, JobKind::Review).unwrap();
+    let refused = router
+        .start_routed(&again.key, &spec, Some(false))
+        .unwrap_err();
+    assert!(
+        matches!(refused, PortError::RateLimited { .. }),
+        "{refused}"
+    );
+    assert!(!store.review_sent(&again.key).unwrap());
+    assert_eq!(lanes.started().len(), 2);
     assert_eq!(
         router.recorded_by(JobKind::Review).as_deref(),
         Some(REVIEW_WORKER)
@@ -6892,7 +7554,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         matches!(&down, PortError::HostDown { host } if host == REVIEW_WORKER),
         "{down}"
     );
-    assert_eq!(lanes.started().len(), 1);
+    assert_eq!(lanes.started().len(), 2);
     // Marked as sent, its key is the review worker's: found there, not on
     // the lane runner.
     store.mark_review_sent(&after.key).unwrap();
@@ -6935,6 +7597,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
             lane_token: Arc::new(|_| Ok(Some("a-lane-token".to_string()))),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -7032,6 +7695,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7107,6 +7771,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: vec!["claude".to_string()],
@@ -7142,6 +7807,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
         review: None,
+        send_mid_run: true,
     };
     let spec = JobSpec {
         quota: Default::default(),
@@ -7186,3 +7852,80 @@ fn refuse_harness_reaches_the_runner() {
     assert_eq!(config.live().harness.refuse, ["claude"]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A stand-in supervisor on `socket`: it reads each connection's line, in the
+/// order they were accepted, records it and answers `held`.
+fn listening_for_sends(socket: &Path) -> Arc<Mutex<Vec<String>>> {
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(socket);
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&lines);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            kept.lock().unwrap().push(line.trim().to_string());
+            let _ = writeln!(&stream, "held");
+        }
+    });
+    lines
+}
+
+/// harness.md section 2, "The path": the worker writes a `send` to the job's
+/// socket in the send directory, not to a `ctl` under `state`: where the
+/// runner is another user, `state` is a directory the worker cannot enter.
+#[test]
+fn a_send_goes_to_the_send_directory_and_not_to_state() {
+    let dir = temp_dir("send-dir");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    assert!(!config.state.exists(), "state exists: {:?}", config.state);
+    let key = "t-1-build-1-1";
+    let socket = config.send_dir().join(key);
+    let lines = listening_for_sends(&socket);
+    let worker = Worker::new(config).unwrap();
+    let ticket = worker.sends.ticket(key);
+    assert_eq!(
+        worker.send_to_job(key, "hello", ticket).unwrap(),
+        harness::Sent::Held
+    );
+    assert_eq!(*lines.lock().unwrap(), ["send \"hello\""]);
+    // A job with no supervisor listening has ended.
+    let gone = worker.sends.ticket("t-1-build-1-2");
+    assert_eq!(
+        worker.send_to_job("t-1-build-1-2", "hello", gone).unwrap(),
+        harness::Sent::Ended
+    );
+    let _ = fs::remove_file(&socket);
+}
+
+/// Two messages for one job reach its supervisor in the order they arrived,
+/// though the one that arrived second is the first to run.
+#[test]
+fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
+    let dir = temp_dir("send-order");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-build-1-1";
+    let socket = config.send_dir().join(key);
+    let lines = listening_for_sends(&socket);
+    let worker = Arc::new(Worker::new(config).unwrap());
+    let first = worker.sends.ticket(key);
+    let second = worker.sends.ticket(key);
+    let late = {
+        let worker = Arc::clone(&worker);
+        std::thread::spawn(move || worker.send_to_job(key, "second", second))
+    };
+    let early = {
+        let worker = Arc::clone(&worker);
+        std::thread::spawn(move || worker.send_to_job(key, "first", first))
+    };
+    early.join().unwrap().unwrap();
+    late.join().unwrap().unwrap();
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["send \"first\"", "send \"second\""]
+    );
+    let _ = fs::remove_file(&socket);
+}
+
+mod park_bundle;

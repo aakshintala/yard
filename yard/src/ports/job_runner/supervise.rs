@@ -128,6 +128,12 @@ struct Args {
     control: Option<OsString>,
     merge_stderr: bool,
     builtin: bool,
+    /// A builtin job's `ctl` takes a `send` from the supervisor's own user
+    /// too: the worker and the jobs are one user on this host.
+    own_uid_sends: bool,
+    /// A builtin job's supervisor listens here too, for a worker that
+    /// cannot enter the job's directory.
+    send_socket: Option<PathBuf>,
     command: Vec<OsString>,
 }
 
@@ -142,6 +148,8 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         control: None,
         merge_stderr: false,
         builtin: false,
+        own_uid_sends: false,
+        send_socket: None,
         command: Vec::new(),
     };
     let mut args = args.iter();
@@ -166,6 +174,8 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             Some("--control") => parsed.control = Some(value()?),
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--builtin") => parsed.builtin = true,
+            Some("--own-uid-sends") => parsed.own_uid_sends = true,
+            Some("--send-socket") => parsed.send_socket = Some(value()?.into()),
             Some("--") => {
                 parsed.command = args.cloned().collect();
                 break;
@@ -174,7 +184,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--control <delegate>] [--merge-stderr] (-- <command...> | --builtin)".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--control <delegate>] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -220,7 +230,13 @@ pub fn main(args: &[OsString]) -> i32 {
         return 0;
     }
     let ran = match args.builtin {
-        true => super::builtin::run(&args.dir, args.lease.as_deref(), args.job_timeout),
+        true => super::builtin::run(
+            &args.dir,
+            args.lease.as_deref(),
+            args.job_timeout,
+            args.own_uid_sends,
+            args.send_socket.as_deref(),
+        ),
         false => run(&args),
     };
     let mut ended = ran.unwrap_or_else(|error| {

@@ -69,11 +69,12 @@ fn epoch_ms(at: SystemTime) -> u128 {
         .map_or(0, |since| since.as_millis())
 }
 
-/// `worker.toml`. Every key but `url`, `lanes`, `builds`, `only_marked`,
-/// `runner`, `lease`, `bare`, `disks`, `min_avail_mem_pct`,
-/// `max_mem_pressure`, `check_env` and `refuse_harness` is required and an
-/// unknown key is an error. A relative path is read against the file's
-/// directory.
+/// `worker.toml`. The keys `url`, `lanes`, `builds`, `only_marked`,
+/// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`,
+/// `max_mem_pressure`, `check_env`, `refuse_harness`, `review`, `socket`,
+/// `remote` and `[skills]` are optional, each with the default its field
+/// names; every other key is required and an unknown key is an error. A
+/// relative path is read against the file's directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {
@@ -101,6 +102,11 @@ pub struct WorkerConfig {
     pub lanes: Option<u32>,
     #[serde(default)]
     pub builds: Option<u32>,
+    /// Optional: this host's own ceiling on model jobs at once (worker.md
+    /// section 6a). Absent, `yardd` takes `lanes` as the ceiling; on the
+    /// review worker, absent is no job cap.
+    #[serde(default)]
+    pub jobs: Option<u32>,
     /// Optional: this host takes only tickets marked `host:<host>` whose
     /// text came from inside the team (identities.md section 3). Default
     /// false.
@@ -289,6 +295,14 @@ impl WorkerConfig {
         .read(&self.worktrees)
     }
 
+    /// Where each builtin job's supervisor listens for a `send`, one socket
+    /// a job: in a directory beside the runner's socket, which the worker
+    /// reaches, and not in `state`, which on a host with a confined runner only the runner's
+    /// user enters.
+    pub(crate) fn send_dir(&self) -> PathBuf {
+        self.runner.with_extension("send")
+    }
+
     /// The live job runner's config with no repo's check settings: an order
     /// brings its own.
     pub(crate) fn live(&self) -> LiveConfig {
@@ -315,9 +329,12 @@ impl WorkerConfig {
                 refuse: self.refuse_harness.clone(),
                 ..Harnesses::default()
             },
-            credential_config: None,
+            credential_config: LiveGit::credential_config_from_env(),
             url: self.url.clone(),
             token: None,
+            api_url: None,
+            own_uid_sends: false,
+            send_dir: Some(self.send_dir()),
         }
     }
 
@@ -328,6 +345,7 @@ impl WorkerConfig {
     /// environment alone.
     pub(crate) fn host_git(&self, token: Option<&str>) -> crate::ports::git::live::LiveGit {
         let mut git = crate::ports::git::live::LiveGit::new(&self.clones, &self.worktrees);
+        git.credential_config = LiveGit::credential_config_from_env();
         git.yard = Some(self.yard.clone());
         git.url = self.url.clone();
         git.token = token.map(str::to_string);
@@ -505,14 +523,79 @@ pub fn repos(clones: &Path) -> Vec<String> {
     repos
 }
 
+/// The ceilings and `only_marked` a worker's `capacity` sends.
+#[derive(Debug, Clone, Copy)]
+struct Ceiling {
+    lanes: Option<u32>,
+    builds: Option<u32>,
+    jobs: Option<u32>,
+    only_marked: bool,
+}
+
+impl Ceiling {
+    fn of(config: &WorkerConfig) -> Ceiling {
+        Ceiling {
+            lanes: config.lanes,
+            builds: config.builds,
+            jobs: config.jobs,
+            only_marked: config.only_marked,
+        }
+    }
+}
+
+/// The order messages to one job were taken in: each waits its turn to be
+/// written to the job's supervisor, so the session is given them as they
+/// came (`docs/design/harness.md` section 2).
+#[derive(Default)]
+struct SendOrder {
+    /// Per job key: tickets issued, and tickets written.
+    jobs: Mutex<std::collections::HashMap<String, (u64, u64)>>,
+    turn: std::sync::Condvar,
+}
+
+impl SendOrder {
+    fn lock(&self) -> MutexGuard<'_, std::collections::HashMap<String, (u64, u64)>> {
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next ticket for `key`; call in the order messages arrive.
+    fn ticket(&self, key: &str) -> u64 {
+        let mut jobs = self.lock();
+        let entry = jobs.entry(key.to_string()).or_default();
+        entry.0 += 1;
+        entry.0 - 1
+    }
+
+    /// Block until it is `ticket`'s turn for `key`.
+    fn wait(&self, key: &str, ticket: u64) {
+        let mut jobs = self.lock();
+        while jobs.get(key).is_some_and(|(_, served)| *served != ticket) {
+            jobs = self.turn.wait(jobs).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// `ticket` is written: the next one's turn.
+    fn done(&self, key: &str) {
+        let mut jobs = self.lock();
+        if let Some(entry) = jobs.get_mut(key) {
+            entry.1 += 1;
+            if entry.0 == entry.1 {
+                jobs.remove(key);
+            }
+        }
+        self.turn.notify_all();
+    }
+}
+
 /// One worker process: its config, token and which connection is live.
 pub struct Worker {
     config: WorkerConfig,
+    sends: SendOrder,
     /// The file the config came from, reread on `SIGHUP`; none in tests.
     path: Option<PathBuf>,
     /// The ceilings and `only_marked` that `capacity` sends: the config's,
     /// as last read.
-    ceiling: Mutex<(Option<u32>, Option<u32>, bool)>,
+    ceiling: Mutex<Ceiling>,
     /// Raised by `SIGHUP`: the worker rereads its config's ceilings and sends
     /// a fresh `capacity`, at once or as its next connection's first.
     hup: Arc<AtomicBool>,
@@ -672,9 +755,10 @@ impl Worker {
                 source,
             })?;
         Ok(Worker {
+            sends: SendOrder::default(),
             token: token.trim().to_string(),
             path: None,
-            ceiling: Mutex::new((config.lanes, config.builds, config.only_marked)),
+            ceiling: Mutex::new(Ceiling::of(&config)),
             hup: Arc::new(AtomicBool::new(false)),
             config,
             live: AtomicU64::new(0),
@@ -903,6 +987,15 @@ impl Worker {
             }
             let worker = self.clone();
             let link = link.clone();
+            // A send's answer can wait on a tool call for as long as it
+            // runs, so a restart does not wait for one: its answer is lost
+            // with the connection, and yardd counts it not delivered.
+            if let Message::Send { id, key, text } = message {
+                // The turn is taken here, in the order the messages came.
+                let ticket = self.sends.ticket(&key);
+                std::thread::spawn(move || worker.send_message(number, id, &key, &text, ticket));
+                continue;
+            }
             self.in_flight.fetch_add(1, Ordering::SeqCst);
             std::thread::spawn(move || {
                 worker.call(number, &link, message, arrived);
@@ -986,8 +1079,12 @@ impl Worker {
     /// Send this host's ceiling and the repos it has clones of. The clones
     /// are the runner's user's: the runner lists them.
     fn send_capacity(&self, link: &Link) {
-        let (lanes, builds, only_marked) =
-            *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ceiling {
+            lanes,
+            builds,
+            jobs,
+            only_marked,
+        } = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
         let repos = link
             .value(Message::Repos { id: 0 })
             .and_then(|listed| {
@@ -1001,6 +1098,7 @@ impl Worker {
         self.send(&Message::Capacity {
             lanes,
             builds,
+            jobs,
             repos,
             only_marked,
             refuse_harness: self.config.refuse_harness.clone(),
@@ -1017,8 +1115,7 @@ impl Worker {
         };
         match WorkerConfig::load(path) {
             Ok(config) => {
-                *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner) =
-                    (config.lanes, config.builds, config.only_marked);
+                *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner) = Ceiling::of(&config);
             }
             Err(error) => eprintln!("yard worker: rereading the config: {error}"),
         }
@@ -1214,6 +1311,41 @@ impl Worker {
             }
         };
         self.answer(number, message);
+    }
+
+    /// Give the running job `key` the message `text` through its
+    /// supervisor's send socket, as this worker's own user: `sent`, `held`
+    /// or `ended`. The message is written to the supervisor in the order of
+    /// its `ticket`, and the answer is waited for after the next message may
+    /// follow.
+    fn send_to_job(&self, key: &str, text: &str, ticket: u64) -> Result<harness::Sent, PortError> {
+        self.sends.wait(key, ticket);
+        let posted = crate::ports::job_runner::live::check_key(key).and_then(|()| {
+            crate::ports::job_runner::builtin::post(&self.config.send_dir().join(key), text)
+                .map_err(|error| failed(format!("send to {key}: {error}")))
+        });
+        self.sends.done(key);
+        posted?
+            .answer()
+            .map_err(|error| failed(format!("send to {key}: {error}")))
+    }
+
+    fn send_message(&self, number: u64, id: u64, key: &str, text: &str, ticket: u64) {
+        let reply = match self.send_to_job(key, text, ticket) {
+            Ok(sent) => Message::Reply {
+                id,
+                ok: serde_json::Value::from(match sent {
+                    harness::Sent::Sent => "sent",
+                    harness::Sent::Held => "held",
+                    harness::Sent::Ended => "ended",
+                }),
+            },
+            Err(error) => Message::Error {
+                id,
+                error: CallError::from_port(&error),
+            },
+        };
+        self.answer(number, reply);
     }
 
     /// A reply goes back on the connection that carried the call.
@@ -1527,6 +1659,7 @@ impl Worker {
             let call = GitCall::Bundle {
                 repo: repo.to_string(),
                 outgoing,
+                whole: false,
             };
             let message = Message::Git {
                 id: 0,
@@ -1556,6 +1689,7 @@ impl Worker {
         };
         let mut bare = LiveGit::new(self.config.bare(), self.config.bare());
         bare.main = base_branch.to_string();
+        bare.credential_config = LiveGit::credential_config_from_env();
         bare.yard = Some(self.config.yard.clone());
         bare.url = self.config.url.clone();
         bare.token = Some(self.token.clone());

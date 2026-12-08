@@ -188,14 +188,18 @@ pub trait Git {
     /// Whether `recorded`, the worktree the ticket's record names, can be
     /// used here, and if not, a worktree made for it under this host's root
     /// from what the remote holds: the ticket's remote branch (`branch`, the
-    /// one a moved ticket's work is on, else its own) or its [`wip_ref`].
-    /// Never starts from main. A worktree a call before made is found again.
+    /// one a moved ticket's work is on, else its own) or, when `from_saved`,
+    /// its [`wip_ref`]. `from_saved` is false after a move that gave the
+    /// saved work up (`--from-branch`, parks.md section 3): the worktree then
+    /// starts from the branch's head. Never starts from main. A worktree a
+    /// call before made is found again.
     fn locate(
         &self,
         repo: &str,
         ticket: TicketId,
         recorded: &Worktree,
         branch: Option<&str>,
+        from_saved: bool,
     ) -> Result<Located, PortError>;
 
     /// Whether the worktree has any change to commit: a changed, new or
@@ -422,6 +426,24 @@ pub trait Git {
         Err(PortError::Failed {
             port: "git",
             message: "this git adapter cannot push a saved head".to_string(),
+        })
+    }
+
+    /// `yard park bundle` (parks.md section 3b): the commit `outgoing` names
+    /// in the ticket's worktree on its host, written by the runner as a git
+    /// bundle holding the one ref [`live::bundle::bundle_ref`], as the
+    /// worker's push step has it written (identities.md, ticket 16). Writes
+    /// no other ref and pushes nothing. `None` only for
+    /// [`live::bundle::Outgoing::Closed`] with no worktree.
+    fn park_bundle(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _outgoing: live::bundle::Outgoing,
+    ) -> Result<Option<live::bundle::Bundled>, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("this git adapter cannot bundle {ticket}'s commit"),
         })
     }
 }

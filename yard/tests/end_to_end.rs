@@ -1836,6 +1836,7 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
             port: "github",
             wait: LIMIT_WAIT,
             message: "rate limited".to_string(),
+            held_by: yard::ports::HeldBy::Port,
         }),
         false => Ok(()),
     }
@@ -3001,6 +3002,37 @@ fn a_job_with_a_handle_and_no_recorded_tools_version_gets_it_from_its_host() {
     );
 }
 
+/// A pass that finds its job still running after a restart, started before
+/// it, ends the ticket's wait row before it waits on the job: a job that
+/// runs is no wait (worker.md section 6b).
+#[test]
+fn a_pass_that_adopts_a_running_job_ends_the_tickets_wait_row() {
+    let world = World::new();
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let (ticket, _) = running_build(&world);
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Tick).holding(true);
+    assert!(world.store.wait_set(ticket, &waiting).unwrap());
+    let open_while_it_runs = Cell::new(true);
+    let started = |_: JobKind| Ok(());
+    let wait = || {
+        open_while_it_runs.set(world.store.open_wait(ticket).unwrap().is_some());
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+
+    world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+
+    assert!(!open_while_it_runs.get(), "the row ended before the wait");
+}
+
 #[test]
 fn a_close_stops_the_tickets_running_job_and_records_it_ended_before_removing_the_worktree() {
     let world = World::new();
@@ -3113,13 +3145,18 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
     }
     assert_eq!(world.github.reruns(), [sha("c1")]);
     // One alert to the owner for the head, however often it parks there.
-    assert_eq!(
-        owner_alerts(&world),
-        [format!(
-            "{ticket} PR #1 can merge only past a red check (head {}): \
-             failed checks after a rerun: ci",
-            sha("c1").0
-        )]
+    let alerts = owner_alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(
+        alerts[0].starts_with(&format!(
+            "Add the widget ({ticket}) can merge only past a failing check\n\n\
+             Yard will not merge it."
+        )),
+        "{alerts:?}"
+    );
+    assert!(
+        alerts[0].contains("- [ci](https://github.com/example/widgets/actions/runs/1) failed"),
+        "{alerts:?}"
     );
     let reruns = world.record(ticket);
     // Main was in the branch already, so the rerun came with no merge.
@@ -3134,13 +3171,15 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
 }
 
 /// yardd's notes to the owner, oldest first.
+/// The clearing lines `yardd` closed the owner's alerts with: each closes
+/// the alert's topic (console-api.md Amendment 15).
 fn owner_notes(world: &World) -> Vec<String> {
     world
         .store
         .read_posts(&yard::store::PostFilter {
             addressee: "owner",
             after: 0,
-            kind: Some(yard::store::PostKind::Note),
+            kind: Some(yard::store::PostKind::Closed),
             open_questions: false,
         })
         .unwrap()
@@ -3221,7 +3260,10 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
     assert_eq!(world.run(ticket).outcome, pending);
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+    assert!(
+        alerts[0].contains("CI has been queued for 1 hour on Add the widget"),
+        "{alerts:?}"
+    );
     assert_eq!(owner_notes(&world), Vec::<String>::new());
 
     // The job starts: checks pass, and the condition clears with one note.
@@ -3235,7 +3277,10 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
     world.run(ticket);
     let notes = owner_notes(&world);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("queued CI job"), "{notes:?}");
+    assert!(
+        notes[0].contains("no longer waiting on the queued CI"),
+        "{notes:?}"
+    );
     world.run(ticket);
     assert_eq!(owner_notes(&world).len(), 1);
 }
@@ -3352,7 +3397,10 @@ fn a_job_first_seen_queued_an_hour_after_the_push_alerts_once_it_has_stayed_queu
     assert_eq!(world.run(ticket).outcome, pending);
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+    assert!(
+        alerts[0].contains("CI has been queued for 1 hour on Add the widget"),
+        "{alerts:?}"
+    );
 }
 
 /// A required check's queue time is the ticket's own: a ticket whose job is
@@ -3390,7 +3438,10 @@ fn a_second_tickets_queue_clock_starts_at_its_own_first_sighting() {
     world.run(b);
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 2, "{alerts:?}");
-    assert!(alerts[1].contains("61 minutes on CI"), "{alerts:?}");
+    assert!(
+        alerts[1].contains("CI has been queued for 1 hour on Add the widget"),
+        "{alerts:?}"
+    );
 }
 
 #[test]
@@ -3463,7 +3514,10 @@ fn a_step_after_a_queue_sighting_starts_the_queue_clock_again() {
     world.run(ticket);
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert!(alerts[0].contains("61 minutes on CI"), "{alerts:?}");
+    assert!(
+        alerts[0].contains("CI has been queued for 1 hour on Add the widget"),
+        "{alerts:?}"
+    );
 }
 
 /// parks.md P2: a record that is no step (a tier set) does not postpone the
@@ -3552,7 +3606,12 @@ fn a_push_releases_the_queued_hold_while_github_still_reports_the_old_head() {
     ));
     let notes = owner_notes(&world);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("queued CI job"), "{notes:?}");
+    assert!(
+        notes[0].contains("no longer waiting on the queued CI"),
+        "{notes:?}"
+    );
+    // No check was read on the new head: the note does not say CI started.
+    assert!(!notes[0].contains("started"), "{notes:?}");
     // A second stale pass writes no second note.
     world.run(ticket);
     assert_eq!(owner_notes(&world).len(), 1);
@@ -3627,7 +3686,7 @@ fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it()
     world.run(ticket);
     let notes = owner_notes(&world);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("GitHub outage"), "{notes:?}");
+    assert!(notes[0].contains("GitHub answers again for"), "{notes:?}");
 }
 
 #[test]
@@ -3671,10 +3730,10 @@ fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<Stri
 
 /// Every post `yardd` wrote to a role or the owner about a wait condition.
 fn condition_posts(world: &World) -> Vec<String> {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed, Note};
     ["switchyard", "flywheel", "owner"]
         .into_iter()
-        .flat_map(|to| [Alert, Note].map(|kind| yardd_posts(world, to, kind)))
+        .flat_map(|to| [Alert, Note, Closed].map(|kind| yardd_posts(world, to, kind)))
         .flatten()
         .filter(|body| body.starts_with("Wait "))
         .collect()
@@ -3685,7 +3744,7 @@ fn condition_posts(world: &World) -> Vec<String> {
 /// `github:<repo>` alert, and park none; the outage's end gives one note.
 #[test]
 fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed};
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -3734,7 +3793,10 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
     assert_eq!(to("flywheel", Alert), alerts);
     let owner = to("owner", Alert);
     assert_eq!(owner.len(), 1, "{owner:?}");
-    assert!(owner[0].contains(&format!("github:{REPO}")), "{owner:?}");
+    assert!(
+        owner[0].starts_with(&format!("GitHub has not answered for {REPO} for ")),
+        "{owner:?}"
+    );
     let open = world.store.open_conditions().unwrap();
     let github = open.iter().find(|open| open.name == "github").unwrap();
     assert_eq!(github.tickets.len(), 20);
@@ -3746,9 +3808,13 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
         conductor.run(*ticket).unwrap();
     }
     for role in ["switchyard", "flywheel", "owner"] {
-        let notes = to(role, Note);
+        let notes = to(role, Closed);
         assert_eq!(notes.len(), 1, "{role}: {notes:?}");
-        assert!(notes[0].contains("GitHub outage"), "{notes:?}");
+        let cleared = match role {
+            "owner" => "GitHub answers again for",
+            _ => "GitHub outage",
+        };
+        assert!(notes[0].contains(cleared), "{notes:?}");
         assert_eq!(to(role, Alert).len(), 1, "{role}");
     }
     assert!(world.store.open_conditions().unwrap().is_empty());
@@ -3759,7 +3825,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
 /// clearing note.
 #[test]
 fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
-    use yard::store::PostKind::Note;
+    use yard::store::PostKind::Closed;
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -3792,7 +3858,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
     conductor.run(tickets[0]).unwrap();
     assert!(world.store.open_conditions().unwrap().is_empty());
     for role in ["switchyard", "flywheel", "owner"] {
-        assert_eq!(yardd_posts(&world, role, Note).len(), 1, "{role}");
+        assert_eq!(yardd_posts(&world, role, Closed).len(), 1, "{role}");
     }
 }
 
@@ -3828,7 +3894,7 @@ fn an_outage_of_ten_minutes_posts_nothing() {
 /// one note.
 #[test]
 fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert() {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed};
 
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -3874,7 +3940,7 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
         )
         .unwrap();
     world.run(ticket);
-    let notes = yardd_posts(&world, "switchyard", Note);
+    let notes = yardd_posts(&world, "switchyard", Closed);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("CI wait"), "{notes:?}");
     assert!(world.store.open_conditions().unwrap().is_empty());
@@ -5662,8 +5728,10 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
 }
 
 /// The path of an empty report file: a build's report is read for the PR body.
-fn empty_report() -> String {
-    let path = std::env::temp_dir().join(format!("yard-e2e-empty-{}.log", std::process::id()));
+/// It is in the world's own dir, which goes when the world drops.
+fn empty_report(world: &World) -> String {
+    std::fs::create_dir_all(&world.passes).unwrap();
+    let path = world.passes.join("empty-report.log");
     std::fs::write(&path, "").unwrap();
     path.display().to_string()
 }
@@ -5677,7 +5745,7 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
         let state = JobState::Succeeded;
         world
             .store
-            .finish_job(job.id, state, &empty_report(), None)
+            .finish_job(job.id, state, &empty_report(world), None)
             .unwrap();
     }
     for event in [
@@ -5737,7 +5805,7 @@ fn a_pass_that_died_after_the_repair_finished_takes_its_commit_and_starts_no_sec
     let state = JobState::Succeeded;
     world
         .store
-        .finish_job(left.id, state, &empty_report(), None)
+        .finish_job(left.id, state, &empty_report(&world), None)
         .unwrap();
     world.git.set_head(sha("C"));
     world.git.leave_unchanged();
@@ -6682,7 +6750,7 @@ fn a_list_the_family_rules_leave_empty_is_a_wait_not_a_park() {
     let open = world.store.open_conditions().unwrap();
     assert_eq!(
         open[0].detail.as_deref(),
-        Some("Out: family a wrote the change.")
+        Some(format!("Out: family a wrote the change ({ticket}).").as_str())
     );
     assert!(!world.record(ticket).contains(&"parked".to_string()));
     let jobs = world.store.jobs(ticket).unwrap();
@@ -7802,6 +7870,7 @@ impl FullHost {
         let gate = yard::service::gate::Gated {
             jobs: &world.jobs,
             slots: &slots,
+            review_slots: None,
             starts: &self.starts,
             apply_caps: &|| Ok(()),
             need: &|_| yard::service::gate::Need::default(),
@@ -9078,7 +9147,7 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     for job in [asked.id, left.id] {
         world
             .store
-            .finish_job(job, state, &empty_report(), None)
+            .finish_job(job, state, &empty_report(&world), None)
             .unwrap();
     }
     world.git.set_head(sha("B"));
@@ -11810,6 +11879,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     let gate = yard::service::gate::Gated {
         jobs: &world.jobs,
         slots: &slots,
+        review_slots: None,
         starts: &starts,
         apply_caps: &|| Ok(()),
         store: &world.store,
@@ -13231,4 +13301,99 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         world.github.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
     );
+}
+
+/// Appends a `placement.moved` to the ticket's own host with `saved`, as
+/// `yard ticket mark <t> host:<name>` writes it (parks.md section 3).
+fn moved(world: &World, ticket: TicketId, saved: &str) {
+    let events = world.store.events(ticket).unwrap();
+    let placed = events.iter().find(|event| event.name == "placed").unwrap();
+    let host = placed.payload["host"].as_str().unwrap();
+    let payload =
+        serde_json::json!({ "from": "gone", "to": host, "by": "flywheel", "saved": saved });
+    world
+        .store
+        .append_event(ticket, "placement.moved", &payload)
+        .unwrap();
+}
+
+#[test]
+fn a_move_from_the_branch_relocates_without_the_saved_work() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let before = world.git.located_from_saved().len();
+    moved(&world, ticket, "branch");
+
+    assert_eq!(world.run(ticket), done());
+    let from_saved = world.git.located_from_saved().split_off(before);
+    assert!(!from_saved.is_empty());
+    assert!(from_saved.iter().all(|saved| !saved), "{from_saved:?}");
+}
+
+#[test]
+fn a_move_removes_the_worktree_this_host_holds_from_an_earlier_stay_once() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    moved(&world, ticket, "abc123");
+    world.git.locate_next(Located::Rerooted {
+        worktree: recorded,
+        commit: sha("c1"),
+    });
+    // Without the move the run removes the worktree once, when it closes.
+    let control = World::new();
+    let other = parked_at_check(&control);
+    assert_eq!(control.run(other), done());
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(world.git.removed().len(), control.git.removed().len() + 1);
+    // The new worktree is recorded: a later pass leaves it alone.
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"worktree.rerooted".to_string()),
+        "{record:?}"
+    );
+    let moved_at = record.iter().position(|name| name == "placement.moved");
+    let rerooted_at = record.iter().position(|name| name == "worktree.rerooted");
+    assert!(moved_at < rerooted_at, "{record:?}");
+}
+
+#[test]
+fn a_move_with_nothing_saved_and_nothing_pushed_starts_a_fresh_worktree() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    moved(&world, ticket, "none");
+    world.git.locate_next(Located::Missing);
+    let made = world.git.worktree_calls();
+
+    assert_eq!(world.run(ticket), done());
+    assert!(world.git.worktree_calls() > made);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"worktree.rerooted".to_string())
+    );
+
+    // A move with saved work and nothing pushed still parks.
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    moved(&world, ticket, "abc123");
+    world.git.locate_next(Located::Missing);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+}
+
+#[test]
+fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let before = world.git.located_from_saved().len();
+    moved(&world, ticket, "abc123");
+
+    assert_eq!(world.run(ticket), done());
+    let from_saved = world.git.located_from_saved().split_off(before);
+    assert!(!from_saved.is_empty());
+    assert!(from_saved.iter().all(|saved| *saved), "{from_saved:?}");
 }

@@ -2,10 +2,12 @@
 
 pub mod address;
 pub mod client;
+pub mod pictures;
+pub mod platform;
 pub mod time;
 pub mod ui;
 
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
-mod ui_tests;
+pub(crate) mod ui_tests;

@@ -1,19 +1,63 @@
-//! The app's screens: the address field at first launch, and a placeholder Home after it
-//! (D-293-1).
+//! The app's screens: the list of them, the stack of open ones, and the choice of which to draw.
+//! Each screen is a file of its own under `src/ui/`.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rune::prefs::Prefs;
-use rune::{App, AppHandle, AppSpec, Cx, El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, TextInput};
+use rune::{App, AppHandle, AppSpec, Cx, El, Tx, col, el, row};
+use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
+use rune_kit::{Kit, NavigationStack, NavigationStackState};
 
-use crate::address;
-use crate::client::{self, Fetch, Http, Nav, ReadError};
+use crate::client::{Fetch, Http, ReadError};
+
+/// The list of screens. Each line is `Variant: module`, where `src/ui/<module>.rs` holds
+/// `pub struct Variant` and `pub fn view(&Variant, &Kit, back: bool) -> El`; `back` is true when a
+/// screen is under it on the stack. A new screen adds one line here.
+macro_rules! screens {
+    ($($variant:ident: $module:ident),* $(,)?) => {
+        $(pub mod $module;)*
+
+        // The stack holds few screens; their size does not matter.
+        #[allow(clippy::large_enum_variant)]
+        pub enum Screen {
+            $($variant($module::$variant),)*
+        }
+
+        fn draw(screen: &Screen, k: &Kit, back: bool) -> El {
+            match screen {
+                $(Screen::$variant(s) => $module::view(s, k, back),)*
+            }
+        }
+    };
+}
+
+screens! {
+    Channel: channel,
+    Field: field,
+    Home: home,
+    Needs: needs,
+    Picture: picture,
+    Settings: settings,
+    Stub: stub,
+}
+
+pub mod compose;
+pub mod mark;
 
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";
 /// The settings key of the kept origin.
 const ORIGIN: &str = "origin";
+/// From this width the window is the left column, the main column and the rail (Amendment
+/// 2026-12-06 (10)); under it, one screen at a time with the bottom bar.
+pub const WIDE: f32 = 900.0;
+/// The rail's width; under [`RAIL_BESIDE`] it covers the main column.
+const RAIL: f32 = 440.0;
+const RAIL_BESIDE: f32 = 1100.0;
+/// The left column's width.
+const LEFT: f32 = 300.0;
 
 pub struct State {
     fetch: Arc<dyn Fetch>,
@@ -25,141 +69,227 @@ pub struct State {
     /// Reads whose answer has arrived, stale or not; lets a test wait for one.
     #[cfg(test)]
     pub landed: u32,
-    pub screen: Screen,
+    /// The open screens, by id, the one drawn last on top. Rune's stack holds the ids; a screen
+    /// it has popped stays here until its slide out is over.
+    nav: NavigationStackState<u64>,
+    screens: Vec<(u64, Screen)>,
+    next: u64,
+    /// The frame clock, in seconds, at the last frame.
+    clock: f64,
+    /// When Home reads again by itself.
+    due: Option<f64>,
+    /// Where pictures are kept between launches, by their hash.
+    pictures: Option<PathBuf>,
+    /// The hashes of the pictures asked for and not failed: each is asked for once.
+    asked: HashSet<String>,
+    /// Pictures whose load has ended, drawn or not; lets a test wait for one.
+    #[cfg(test)]
+    pub tried: u32,
 }
 
-// One screen is held at a time; its size does not matter.
-#[allow(clippy::large_enum_variant)]
-pub enum Screen {
-    Field(Field),
-    Home(Home),
-}
-
-pub struct Field {
-    pub edit: TextEdit,
-    /// The one line under the field.
-    pub error: Option<String>,
-    /// A typed origin is being checked.
-    pub checking: bool,
-}
-
-pub struct Home {
-    pub origin: String,
-    pub read: Read,
-}
-
-pub enum Read {
-    Loading,
-    Ready(Nav),
-    Failed,
+/// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
+/// one screen; in the app they slide.
+fn stack(root: u64) -> NavigationStackState<u64> {
+    let secs = if cfg!(test) {
+        0.0
+    } else {
+        DEFAULT_TRANSITION_SECS
+    };
+    NavigationStackState::new(root).with_transition_duration(secs)
 }
 
 impl State {
     /// The field when no origin is kept, else Home with the kept origin, unchecked.
     pub fn new(fetch: Arc<dyn Fetch>, prefs: Prefs, handle: Option<AppHandle<State>>) -> State {
         let screen = match prefs.get::<String>(ORIGIN) {
-            Some(origin) => Screen::Home(Home {
-                origin,
-                read: Read::Loading,
-            }),
-            None => Screen::Field(Field {
-                edit: TextEdit::new(""),
-                error: None,
-                checking: false,
-            }),
+            Some(origin) => Screen::Home(home::Home::loading(origin)),
+            None => Screen::Field(field::Field::new("")),
         };
+        mark::forget();
         State {
+            pictures: crate::pictures::dir(prefs.path()),
+            asked: HashSet::new(),
+            #[cfg(test)]
+            tried: 0,
             fetch,
             prefs,
             handle,
             attempt: 0,
             #[cfg(test)]
             landed: 0,
-            screen,
+            nav: stack(0),
+            screens: vec![(0, screen)],
+            next: 1,
+            clock: 0.0,
+            due: None,
         }
+    }
+
+    /// When Home reads again by itself.
+    #[cfg(test)]
+    pub fn due(&self) -> Option<f64> {
+        self.due
     }
 
     /// The origin kept from the last address that passed.
     pub fn kept(&self) -> Option<String> {
         self.prefs.get(ORIGIN)
     }
-}
 
-/// The field's submit: checks the typed address and reads the nav from it.
-pub fn submit(st: &mut State, _: &mut Tx) {
-    let Screen::Field(field) = &mut st.screen else {
-        return;
-    };
-    if field.checking {
-        return;
+    fn screen(&self, id: u64) -> &Screen {
+        &self
+            .screens
+            .iter()
+            .find(|(i, _)| *i == id)
+            .expect("every id on the stack has its screen")
+            .1
     }
-    match address::origin(&field.edit.text) {
-        Err(line) => field.error = Some(line.to_owned()),
-        Ok(origin) => {
-            field.checking = true;
-            field.error = None;
-            read_nav(st, origin, checked);
-        }
-    }
-}
 
-fn checked(st: &mut State, origin: String, answer: Result<Nav, ReadError>) {
-    let Screen::Field(field) = &mut st.screen else {
-        return;
-    };
-    field.checking = false;
-    match answer {
-        Ok(nav) => {
-            let before: Option<String> = st.prefs.get(ORIGIN);
-            if let Err(e) = st.prefs.set(ORIGIN, &origin) {
-                // Prefs holds a value that failed to save for this run: put the old one back, so
-                // the kept origin is the one that will still be there at the next launch.
-                eprintln!("yard: {e}");
-                let _ = match before {
-                    Some(old) => st.prefs.set(ORIGIN, &old),
-                    None => st.prefs.remove(ORIGIN),
-                };
-                field.error = Some("Could not save the address".into());
-                return;
-            }
-            st.screen = Screen::Home(Home {
-                origin,
-                read: Read::Ready(nav),
-            });
-        }
-        Err(ReadError::NoAnswer) => field.error = Some(format!("Could not reach Yard at {origin}")),
-        Err(ReadError::NotYard) => field.error = Some("That address did not answer as Yard".into()),
+    /// The screen drawn.
+    pub fn top(&self) -> &Screen {
+        self.screen(*self.nav.top())
+    }
+
+    pub fn top_mut(&mut self) -> &mut Screen {
+        let id = *self.nav.top();
+        &mut self
+            .screens
+            .iter_mut()
+            .find(|(i, _)| *i == id)
+            .expect("every id on the stack has its screen")
+            .1
+    }
+
+    /// How many screens are open.
+    pub fn depth(&self) -> usize {
+        self.nav.depth()
+    }
+
+    /// Every open screen, the bottom one first.
+    fn open(&self) -> impl Iterator<Item = &Screen> {
+        self.nav.entries().iter().map(|id| self.screen(*id))
+    }
+
+    /// Drops the screens Rune's stack no longer holds or draws.
+    fn prune(&mut self) {
+        let leaving = match self.nav.phase() {
+            rune_kit::shell::NavigationPhase::Popping { removed, .. } => Some(*removed),
+            _ => None,
+        };
+        let entries = self.nav.entries().to_vec();
+        self.screens
+            .retain(|(i, _)| entries.contains(i) || leaving == Some(*i));
     }
 }
 
-/// Home's read of the nav, again.
-pub fn refresh(st: &mut State) {
-    let Screen::Home(home) = &mut st.screen else {
-        return;
-    };
-    home.read = Read::Loading;
-    let origin = home.origin.clone();
-    read_nav(st, origin, |st, _, answer| {
-        if let Screen::Home(home) = &mut st.screen {
-            home.read = answer.map_or(Read::Failed, Read::Ready);
+/// Opens `screen` over the one drawn; [`back`] returns to it.
+pub fn push(st: &mut State, screen: Screen) {
+    let id = st.next;
+    st.next += 1;
+    st.screens.push((id, screen));
+    drop(st.nav.push_at(id, st.clock));
+}
+
+/// Closes the screen drawn and returns to the one that opened it. Does nothing at the bottom.
+pub fn back(st: &mut State) {
+    drop(st.nav.pop_at(st.clock));
+}
+
+/// Closes every screen and opens `screen` alone, with nothing to go back to.
+pub fn reset(st: &mut State, screen: Screen) {
+    let id = st.next;
+    st.next += 1;
+    st.screens = vec![(id, screen)];
+    st.nav = stack(id);
+}
+
+/// Whether `screen` is a thread: on a wide window it opens in the rail.
+fn thread(screen: &Screen) -> bool {
+    matches!(screen, Screen::Stub(s) if s.thread.is_some())
+}
+
+/// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
+/// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
+/// the main column and an open thread stays in the rail.
+pub fn open_place(st: &mut State, screen: Screen) {
+    if st.depth() == 1 {
+        return push(st, screen);
+    }
+    let rail = thread(st.top()).then(|| *st.nav.top());
+    drop(st.nav.pop_to_root());
+    let id = st.next;
+    st.next += 1;
+    st.screens.push((id, screen));
+    drop(st.nav.push_at(id, st.clock));
+    if let Some(rail) = rail {
+        drop(st.nav.push_at(rail, st.clock));
+    }
+    st.nav.settle();
+    st.prune();
+}
+
+/// Opens a thread: in place of one already open, else over what is drawn.
+pub fn open_thread(st: &mut State, screen: Screen) {
+    if thread(st.top()) {
+        let id = st.next;
+        st.next += 1;
+        st.screens.push((id, screen));
+        st.nav.replace(id);
+        st.prune();
+    } else {
+        push(st, screen);
+    }
+}
+
+/// Runs at the start of each frame: ends a slide that is over, and starts Home's reads when
+/// they are due or pulled for.
+fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
+    st.clock = now;
+    let mut changed = st.nav.poll(now);
+    if let Some((_, due)) = st.nav.phase().due() {
+        tx.wake_at(due);
+    }
+    let held = st.screens.len();
+    st.prune();
+    changed |= st.screens.len() != held;
+    if home::pulled(st) {
+        home::refresh(st);
+        changed = true;
+    }
+    match st.due {
+        Some(due) if now >= due => {
+            // With no Home to read for (the address screen), the deadline still moves on.
+            st.due = Some(now + home::EVERY);
+            changed |= home::tick(st);
+            changed |= channel::tick(st);
         }
-    });
+        None => st.due = Some(now + home::EVERY),
+        Some(_) => {}
+    }
+    if let Some(due) = st.due {
+        tx.wake_at(due);
+    }
+    changed
 }
 
-/// The field, holding the kept origin. The kept origin changes only when a new one passes.
-pub fn change_address(st: &mut State) {
-    st.attempt += 1;
-    let kept = st.kept().unwrap_or_default();
-    st.screen = Screen::Field(Field {
-        edit: TextEdit::new(kept),
-        error: None,
-        checking: false,
-    });
+/// A row's time, "2 Dec 12:10", in the device's zone. Under test it is UTC, so a kept drawing
+/// is the same in every zone.
+pub(crate) fn when(at: i64) -> String {
+    if cfg!(test) {
+        crate::time::format_local(rune::LocalTime::at_offset(at, 0))
+    } else {
+        crate::time::stamp(at)
+    }
 }
 
-/// Reads `GET <origin>/api/nav` off the UI thread and lands the answer with `done`, unless
-/// another read has started since.
-fn read_nav(st: &mut State, origin: String, done: fn(&mut State, String, Result<Nav, ReadError>)) {
+/// Makes a read off the UI thread with `get`, given the origin, and lands the answer with
+/// `done`, unless another read has started since.
+fn read<T: Send + 'static>(
+    st: &mut State,
+    origin: String,
+    get: impl FnOnce(&dyn Fetch, &str) -> Result<T, ReadError> + Send + 'static,
+    done: fn(&mut State, String, Result<T, ReadError>),
+) {
     st.attempt += 1;
     let attempt = st.attempt;
     let Some(handle) = st.handle.clone() else {
@@ -167,8 +297,8 @@ fn read_nav(st: &mut State, origin: String, done: fn(&mut State, String, Result<
     };
     let fetch = Arc::clone(&st.fetch);
     let work_origin = origin.clone();
-    let spawned = rune::task::spawn("read nav", move || {
-        let answer = client::nav(&*fetch, &work_origin);
+    let spawned = rune::task::spawn("read", move || {
+        let answer = get(&*fetch, &work_origin);
         handle.update(move |st, _| {
             #[cfg(test)]
             {
@@ -184,139 +314,13 @@ fn read_nav(st: &mut State, origin: String, done: fn(&mut State, String, Result<
     }
 }
 
-fn field_view(field: &Field, k: &Kit) -> El {
-    let input = TextInput::new(&field.edit)
-        .placeholder("yard.example.ts.net")
-        .label("Console address")
-        .width(None)
-        .invalid(field.error.is_some())
-        .read_only(field.checking)
-        .on_edit(|st: &mut State| match &mut st.screen {
-            Screen::Field(field) => &mut field.edit,
-            Screen::Home(_) => unreachable!("the field is drawn only on its screen"),
-        })
-        .on_submit(submit)
-        .build(k)
-        .key("address");
-    let connect = Button::new(if field.checking {
-        "Connecting"
-    } else {
-        "Connect"
-    })
-    .variant(ButtonVariant::Contrast)
-    .disabled(field.checking)
-    .on_press_tx(submit)
-    .build(k)
-    .key("connect");
-    let mut page = col()
-        .w_full()
-        .max_w(420.0)
-        .gap(12.0)
-        .child(text("Yard").font(k.ty.body_medium).color(k.c.text_base))
-        .child(
-            text("The console's address")
-                .font(k.ty.ui)
-                .color(k.c.text_muted),
-        )
-        .child(input)
-        .child(connect);
-    if let Some(error) = &field.error {
-        page = page.child(
-            text(error.clone())
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .key("field-error"),
-        );
-    }
-    col()
-        .key("field")
-        .w_full()
-        .h_full()
-        .padding(24.0)
-        .center()
-        .child(page)
-}
-
-fn home_view(home: &Home, k: &Kit) -> El {
-    let bar = row()
-        .w_full()
-        .h(48.0)
-        .px(16.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            text("Home")
-                .font(k.ty.body_medium)
-                .color(k.c.text_base)
-                .grow(1.0),
-        )
-        .child(
-            text(home.origin.clone())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .truncate()
-                .key("home-origin"),
-        );
-    let body = match &home.read {
-        Read::Loading => col().child(
-            text("Loading")
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .key("home-loading"),
-        ),
-        Read::Ready(nav) => col()
-            .gap(6.0)
-            .child(
-                text(format!("Needs you: {}", nav.needs_you))
-                    .font(k.ty.ui)
-                    .color(k.c.text_base)
-                    .key("needs-you"),
-            )
-            .child(
-                text(format!("Merged today: {}", nav.merged_today))
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted),
-            ),
-        Read::Failed => col()
-            .gap(12.0)
-            .child(
-                text(format!("Could not reach Yard at {}", home.origin))
-                    .font(k.ty.ui)
-                    .color(k.c.text_base)
-                    .key("home-error"),
-            )
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(
-                        Button::new("Try again")
-                            .on_press(refresh)
-                            .build(k)
-                            .key("try-again"),
-                    )
-                    .child(
-                        Button::new("Change address")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press(change_address)
-                            .build(k)
-                            .key("change-address"),
-                    ),
-            ),
-    };
-    col()
-        .key("home")
-        .w_full()
-        .h_full()
-        .child(bar)
-        .child(body.w_full().px(16.0).pt(8.0))
-}
-
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(cx.system_dark());
     let [top, right, bottom, left] = cx.safe_area();
-    let page = match &st.screen {
-        Screen::Field(field) => field_view(field, &k),
-        Screen::Home(home) => home_view(home, &k),
+    let width = cx.window_size().0 - left - right;
+    let inner = match st.screen(*st.nav.root()) {
+        Screen::Home(home) if width >= WIDE => wide(st, home, width, &k),
+        _ => narrow(st, &k),
     };
     let body = col()
         .key("screen")
@@ -327,8 +331,59 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         .pb(bottom)
         .pl(left)
         .fill(k.c.bg_base)
-        .child(page);
+        .child(inner);
     rune_kit::root(body, Vec::new())
+}
+
+/// One screen at a time on Rune's stack, which slides and pops by the edge swipe.
+fn narrow(st: &State, k: &Kit) -> El {
+    let below = |id: &u64| st.nav.entries().first() != Some(id) && st.nav.entries().contains(id);
+    NavigationStack::new("stack", &st.nav)
+        .page(|id| {
+            NavigationPage::new(format!("s{id}"), "", draw(st.screen(*id), k, below(id)))
+                .hide_bar(true)
+                .background(k.c.bg_base)
+        })
+        .bind(|st: &mut State| &mut st.nav)
+        .build(k)
+}
+
+/// Home's parts as the left column, the place picked in the main column, and the open thread
+/// in the rail.
+fn wide(st: &State, home: &home::Home, width: f32, k: &Kit) -> El {
+    let above: Vec<&Screen> = st.open().skip(1).collect();
+    let rail = above.last().copied().filter(|s| thread(s));
+    let at = above.iter().rposition(|s| !thread(s));
+    let place = at.map(|i| above[i]);
+    // A place opened over another, as Your picture over Settings, goes back to it.
+    let main = match (place, at) {
+        (Some(s), Some(i)) => draw(s, k, i > 0),
+        _ => needs::view_home(home, k),
+    };
+    let system = matches!(place, Some(Screen::Stub(s)) if s.name == "System");
+    let mut middle = el().key("main").grow(1.0).h_full().min_w(0.0).child(main);
+    if let (Some(t), false) = (rail, system) {
+        let drawn = el()
+            .key("rail")
+            .h_full()
+            .fill(k.c.bg_base)
+            .border(1.0, k.c.border_muted)
+            .child(draw(t, k, true));
+        if width >= RAIL_BESIDE {
+            return row()
+                .w_full()
+                .h_full()
+                .child(home::column(home, k).w(LEFT))
+                .child(middle)
+                .child(drawn.w(RAIL));
+        }
+        middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
+    }
+    row()
+        .w_full()
+        .h_full()
+        .child(home::column(home, k).w(LEFT))
+        .child(middle)
 }
 
 fn launch() -> State {
@@ -339,6 +394,7 @@ fn launch() -> State {
 pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs) -> App<State> {
     let spec = AppSpec::<State> {
         min_size: Some((320.0, 480.0)),
+        poll: Some(poll),
         ..AppSpec::new("Yard", (1100.0, 720.0), launch, view)
     };
     let app = App::new(spec);
@@ -346,5 +402,5 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs) -> App<State> {
     let ready = handle.clone();
     app.init(move || State::new(fetch, prefs, Some(handle)))
         // A kept origin goes straight to Home, which reads once the first frame is up.
-        .on_ready(move |_| ready.update(|st, _| refresh(st)))
+        .on_ready(move |_| ready.update(|st, _| home::refresh(st)))
 }

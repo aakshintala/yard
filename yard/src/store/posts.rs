@@ -100,6 +100,11 @@ pub struct Post {
     /// it makes no one owe and starts no activation.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// What `yardd` puts under "Show the detail", apart from the text it
+    /// composes: a park's `seen`, commands, log names. None on every post
+    /// but `yardd`'s, and on posts from before the column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -754,10 +759,10 @@ pub fn closed_headline(by: &str, text: Option<&str>) -> String {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet, detail";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 18;
+pub(super) const COLUMN_COUNT: usize = 19;
 
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
     let kind: PostKind = parsed(row, 4)?;
@@ -786,6 +791,7 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         headline: row.get(11)?,
         decision: super::reach::row_reach(row, 12, kind == PostKind::Decision)?,
         quiet: row.get(17)?,
+        detail: row.get(18)?,
     })
 }
 
@@ -1040,10 +1046,22 @@ impl Store {
             _ if asked.is_some() => return Err(StoreError::ReachNotDecision),
             _ => None,
         };
+        // From an activation, refused while another session recorded a
+        // decision it has not read (roles.md section 5).
+        if let Some(reach) = &reach {
+            let repo = (reach.reach == super::ReachKind::Repo)
+                .then_some(reach.repo.as_deref())
+                .flatten();
+            self.guard_decision(&new.sender, new.ticket, repo)?;
+        }
 
+        let at = match new.kind {
+            PostKind::Decision => self.decision_at()?,
+            _ => self.now(),
+        };
         let post = self.insert_post(Post {
             id: 0,
-            at: self.now(),
+            at,
             sender: new.sender.clone(),
             addressee,
             kind: new.kind,
@@ -1056,6 +1074,7 @@ impl Store {
             decision: reach,
             headline,
             quiet,
+            detail: None,
         })?;
         let post = self.file_doc_ticket(post)?;
         if let Some(root) = topic {
@@ -1241,9 +1260,14 @@ impl Store {
     }
 
     /// The role that reads the owner's reply in a thread `yardd` started:
-    /// the taker of the open park of the thread's ticket when that is a
-    /// role, else `[console] yardd_replies_to`, else `unknown_filer`.
+    /// the role that handed the card on when one did (console-api.md
+    /// Amendment 15); else the taker of the open park of the thread's
+    /// ticket when that is a role; else `[console] yardd_replies_to`, else
+    /// `unknown_filer`.
     fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
+        if let Some(role) = self.handed_by(root.id)? {
+            return Ok(role);
+        }
         if let Some(ticket) = root.ticket
             && let Some(park) = self.open_park(ticket)?
             && self.routing.roles.contains(&park.addressee)
@@ -1332,6 +1356,7 @@ impl Store {
             decision: None,
             headline: Some(fit_headline(&format!("{name} added by {by}"))),
             quiet: false,
+            detail: None,
         })?;
         Ok(())
     }
@@ -1469,10 +1494,11 @@ impl Store {
             cc: Vec::new(),
             decision: None,
             quiet: false,
+            detail: None,
         })
     }
 
-    fn is_member(&self, root: i64, name: &str) -> Result<bool, StoreError> {
+    pub(super) fn is_member(&self, root: i64, name: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM topic_members WHERE topic = ?1 AND name = ?2)",
             params![root, name],
@@ -1480,7 +1506,7 @@ impl Store {
         )?)
     }
 
-    fn add_member(&self, root: i64, name: &str, by: &str) -> Result<(), StoreError> {
+    pub(super) fn add_member(&self, root: i64, name: &str, by: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO topic_members (topic, name, since, added_by)
              VALUES (?1, ?2, ?3, ?4)",
@@ -1490,12 +1516,15 @@ impl Store {
     }
 
     /// Whether `post`, in no topic, is a root: a question, a note or a
-    /// park, or an alert to the owner written since topics had members.
+    /// park, an alert to the owner written since topics had members, or an
+    /// alert from `yardd` to a role written since Amendment 15.
     pub(super) fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.topic.is_none()
             && match post.kind {
                 kind if kind.opens_topic() => true,
-                PostKind::Alert if post.addressee == OWNER => {
+                PostKind::Alert
+                    if post.addressee == OWNER || post.sender == super::commitments::YARDD =>
+                {
                     self.is_member(post.id, &post.sender)?
                 }
                 _ => false,
@@ -1520,6 +1549,7 @@ impl Store {
             return Err(StoreError::ParkClosedByHand(root.id));
         }
         self.check_may_close(&root, by)?;
+        self.check_alert_close(&root, by)?;
         let addressee = self
             .addressee_in(&root, by, &[])
             .unwrap_or_else(|_| root.sender.clone());
@@ -1538,8 +1568,10 @@ impl Store {
             decision: None,
             headline: Some(closed_headline(by, text)),
             quiet: false,
+            detail: None,
         })?;
         self.detach_closed(root.id)?;
+        self.alert_closed(&root, by, text)?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -1869,6 +1901,8 @@ impl Store {
                         OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = 'owner'))
                    AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+                   AND NOT EXISTS (SELECT 1 FROM role_alerts a
+                                   WHERE (a.owner = r.id OR a.post = r.id) AND a.ended_at IS NULL)
                    AND (SELECT MAX(p.at) FROM posts p
                         WHERE (p.id = r.id OR p.topic = r.id)
                           AND (p.kind <> 'event' OR (EXISTS
@@ -1993,6 +2027,7 @@ impl Store {
             decision: None,
             headline: Some(line.to_string()),
             quiet: false,
+            detail: None,
         })?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -2032,6 +2067,23 @@ impl Store {
     pub fn with_activation(mut self, id: i64, role: &str) -> Store {
         self.activation = Some((id, role.to_string()));
         self
+    }
+
+    /// The store with no activation's token behind its writes.
+    #[cfg(test)]
+    pub(crate) fn without_activation(mut self) -> Store {
+        self.activation = None;
+        self
+    }
+
+    /// The activation whose token is writing as `role`, if one is: what a
+    /// write that is not a post records, so the self-improvement run sees
+    /// which activations wrote nothing (section 4).
+    pub(super) fn activation_of(&self, role: &str) -> Option<i64> {
+        self.activation
+            .as_ref()
+            .filter(|(_, name)| name == role)
+            .map(|(id, _)| *id)
     }
 
     /// The store with its caller named: set where yardd serves a call, to
@@ -2121,13 +2173,16 @@ impl Store {
                 .headline
                 .as_deref()
                 .map(|headline| self.redacted(headline)),
+            detail: post.detail.as_deref().map(|detail| self.redacted(detail)),
             ..post
         };
         let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
-                                headline, reach, repo, doc, doc_ticket, replaces, quiet, activation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                                headline, reach, repo, doc, doc_ticket, replaces, quiet, activation,
+                                detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                     ?19)
              RETURNING id",
             params![
                 post.at.0,
@@ -2150,7 +2205,8 @@ impl Store {
                 self.activation
                     .as_ref()
                     .filter(|(_, role)| *role == post.sender)
-                    .map(|(id, _)| *id)
+                    .map(|(id, _)| *id),
+                post.detail,
             ],
             |row| row.get(0),
         )?;
@@ -2166,10 +2222,13 @@ impl Store {
             }
         }
         // A root's first members are its author and addressee; an alert
-        // to the owner is a root.
+        // to the owner is a root, and so is one from `yardd` to a role
+        // (console-api.md Amendment 15).
         let root = post.topic.is_none()
             && (post.kind.opens_topic()
-                || (post.kind == PostKind::Alert && post.addressee == OWNER));
+                || (post.kind == PostKind::Alert
+                    && (post.addressee == OWNER
+                        || (post.sender == super::commitments::YARDD && post.addressee != "all"))));
         if root {
             for name in [&post.sender, &post.addressee] {
                 if name != "all" {
@@ -2214,7 +2273,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet
+                    p.quiet, p.detail
              FROM posts p
              WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
@@ -3189,6 +3248,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -3240,6 +3300,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4005,6 +4066,7 @@ mod thread_tests {
             conn: rusqlite::Connection::open_in_memory().unwrap(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4050,6 +4112,7 @@ mod thread_tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4837,8 +4900,7 @@ mod quiet_tests {
 
     #[test]
     fn a_failed_forgetting_is_an_error_not_a_budget_that_forgot() {
-        let dir = std::env::temp_dir().join(format!("yard-forget-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::TempDir::new("forget", "routing");
         let path = dir.join("yard.db");
         let _ = std::fs::remove_file(&path);
         let clock =

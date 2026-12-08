@@ -26,25 +26,25 @@ A change to what a screen shows is made in `console-api.md` and reaches both cli
 
 ## The toolkit
 
-Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. A bump of the pin is its own pull request, never mixed with a change to the app.
+Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
 
-What Rune gives: windows, drawing, layout, text entry through the system keyboard, Markdown with code highlighting, a virtualised list, a split view and sidebar, menus, dialogs, Keychain storage, incoming links, and a way to render a screen with no window and to replay input in a real one.
+What Rune gives: windows, drawing, layout, text entry through the system keyboard, Markdown with code highlighting, a virtualised list, a split view and sidebar, a stack of screens with the back swipe from the screen's edge on iPhone (`NavigationStack`, from the pin of ticket 26 on), menus, dialogs, notifications with their permission, presses and the icon's badge (`rune-notify`; on iPhone from the pin of ticket 26 on), the push address on iPhone (`App::on_remote_notification_token`, from the same pin), Keychain storage, incoming links, and a way to render a screen with no window and to replay input in a real one.
 
 What it does not, and the app builds:
 
 | Gap | Where it is built |
 |---|---|
-| The push address, notifications and the badge on iPhone | `platform`, ticket 9 |
+| The push address on the Mac | `platform`, ticket 9 |
 | Passkeys | `platform`, ticket 3 |
 | An HTTP client, and pictures loaded from the console | ticket 1, ticket 13 |
-| A back stack, sheets, swipe actions and pull to refresh on iPhone | tickets 4, 11 |
+| Sheets, swipe actions and pull to refresh on iPhone | tickets 4, 11 |
 | A conversation view that stays at the newest post | ticket 6 |
 | Dates and times in the device's zone | ticket 1 |
 | Kit components that follow the device's text size | ticket 16 |
 
-A gap Rune should own is raised with Rune as an issue; Rune takes no pull requests. An issue is public and goes out under the owner's name, so its text is shown to the owner first. The app never waits on one.
+A gap Rune should own is raised with Rune as an issue; Rune takes no pull requests. An issue is public and goes out under the owner's name, so its text is shown to the owner first. The app never waits on one. When Rune ships what an issue asked for, the app takes Rune's and removes its own: the stack of screens was the first, built in ticket 24 before Rune had one and replaced in ticket 4. Rejected: keeping the app's own stack beside Rune's, which leaves two back gestures to keep in step and a second stack no other Rune app tests.
 
-The push address is the one place the app changes Rune from outside: iOS delivers it only to the application's delegate, which is Rune's and has no method for it, so the app adds the two methods to that class once the first frame has run. It breaks if Rune renames the class or implements either method. The app checks for both at start and says so in its log and on its Notifications sheet, and the bump of a pin runs the check.
+On iPhone the app takes its push address through Rune's hook and changes nothing of Rune's. Rune has no such hook on the Mac, and the Mac delivers the address only to the application's delegate, which is Rune's: there the app adds the two methods to that class, the one place it changes Rune from outside. It breaks if Rune renames the class or implements either method. On the Mac the app checks for both at start and says so in its log and on its Notifications sheet, and the bump of a pin runs the check. Rejected: keeping the app's own methods on iPhone beside Rune's hook, which Rune's delegate now implements itself.
 
 ## Where the code lives
 
@@ -106,7 +106,7 @@ A device that holds both the installed page and the app would be sent each notif
 
 | Where | Change |
 |---|---|
-| `/auth/login` | Answers a request that asks for one with a session token; `Authorization: Bearer` is accepted wherever the session cookie is |
+| `/auth/login` | A body with `"token": true` is answered with `"token"` and `"expires_at"` (Unix ms) and no cookie: a new session of the cookie's kind, ended by `session_days`, `POST /auth/logout` sent with it, and `yard owner revoke`. `Authorization: Bearer` is accepted wherever the session cookie is: a request with it is authenticated by it alone, the cookie unread; a live session's token is not held to the `Origin` rule, and any other value is 401 even with a good cookie. A role's or a worker's token is no console session, and a console session's token is unknown to `/v1/command` |
 | `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset |
 | `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form; `environment` is `sandbox` or `production` |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
@@ -144,16 +144,17 @@ Depends on 1, 2, 8. Done when:
 
 ### 4. Home
 
-Depends on 24. Done when:
+Depends on 24 and 26. Done when:
 - [ ] Home draws the Needs you card, Roles and Channels, with the bottom bar on iPhone and the same parts as the left column on the Mac, by Amendment (5) (rendered tests at 390 points wide and at 1200). On the Mac the window is two columns with a rail for the open thread, by Amendment 2026-12-06 (10) of `console-api.md`.
-- [ ] A row opens its channel, role page or thread; iPhone has a back stack with the edge swipe; the Mac keeps the list beside the thread.
+- [ ] A row opens its channel, role page or thread; the Mac keeps the list beside the thread.
+- [ ] The stack of open screens is Rune's `NavigationStack`, which gives iPhone the back swipe from the edge; ticket 24's own stack is removed, its tests pass unchanged against Rune's, and the stub screen's Back button pops the same stack (tests: back returns to the opener, one step at a time from two deep; a replayed edge swipe pops one screen).
 - [ ] A role's mark is drawn; pull to refresh on iPhone; the lists refresh on the page's schedule.
 
 ### 5. A channel and a role's page
 
 Depends on 24. Done when:
 - [ ] One entry per thread with its reply line, the "needs you" tag and the button for threads with new replies (rendered tests). A done thread is drawn as console ticket 38 gives it.
-- [ ] The box at the foot starts a thread, with the role list as a multi-select.
+- [ ] The box at the foot starts a thread in that channel, or with that role on a role's page. It names roles with `@` and a channel with `#`, with no role control and no chips (console-api.md, Amendment 2026-12-07 (17); tests of each row of "Where a new thread goes").
 
 ### 6. A thread
 
@@ -161,6 +162,7 @@ Depends on 24. Done when:
 - [ ] Posts draw in the one layout, with Markdown, day lines, grouping and ticks; a wide table and a long code line scroll inside the post (rendered tests over the fixtures).
 - [ ] The view stays at the newest post while the owner is there, keeps its place while the owner reads back, and loads older posts on reaching the top (tests).
 - [ ] The reply box sends; it grows to eight lines; on iPhone it sits above the keyboard; a draft survives leaving the thread.
+- [ ] The header is one row with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and a role's post is drawn in full in every thread (console-api.md, Amendment 2026-12-07 (16); rendered tests).
 - [ ] On the Mac the thread opens in the rail beside the channel and keeps its place while another channel is picked; under 1100 points wide it covers the main column (rendered tests at 1200 and 1000).
 - [ ] Owner step: typing, autocorrect and dictation in the reply box on the iPhone and the Mac.
 
@@ -170,7 +172,7 @@ Depends on 24. Done when:
 - [ ] A question's card, a confirm card and a permission card draw and answer as on the page, each with its answered and expired states (rendered tests; tests of each write).
 - [ ] A card of a version the app does not draw shows its text form.
 
-The first four screens (4 to 7), the install (8), sign-in (3) and ticket 25 come first. The order after that: pictures (13) and files (21) first, then acting on a thread, System and hidden channels, the ticket screen (23), Settings (22), the Mac's own, search (20), the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
+The first four screens (4 to 7), the install (8), sign-in (3), the pin (26) and ticket 25 come first. The order after that: pictures (13) and files (21) first, then acting on a thread, System and hidden channels, the ticket screen (23), Settings (22), the Mac's own, search (20), the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
 
 ### 8. Install on the Mac and the iPhone
 
@@ -181,8 +183,8 @@ Depends on 1. Done when:
 
 ### 9. Notifications in the app
 
-Depends on 3, 8, 10. Done when:
-- [ ] The app asks permission from a press, registers its push address and sends it to the console; at start it checks that Rune's delegate can still take the two methods and says so where it cannot (tests behind `platform`).
+Depends on 3, 8, 10, 26. Done when:
+- [ ] The app asks permission from a press, registers its push address and sends it to the console. Permission, the shown notification, the press and the badge go through `rune-notify` on both platforms; the push address comes from Rune's hook on iPhone and from the two added methods on the Mac, where at start the app checks that Rune's delegate can still take them and says so where it cannot (tests behind `platform`).
 - [ ] A notification shows the role's name and one of the two fixed lines; a press opens its thread, with the app running, in the background and closed.
 - [ ] The badge follows the Needs you count, with the app open and, from the notification's own count, with it closed. The sheet lists the devices and says to remove the page's entry for this one.
 - [ ] Owner step: one notification of each kind on the iPhone and the Mac.
@@ -198,6 +200,8 @@ Depends on console ticket 36. Done when:
 
 Depends on 6. Done when:
 - [ ] Swipe left marks a thread Done and right mutes on iPhone, with the 8-second Undo; a long press, and a right click on the Mac, offer both.
+- [ ] On iPhone a post has no visible Reply control, and a long press opens Reply and Copy text. On the Mac, Reply shows on a post while the pointer is over it or it has focus, and a right click or the menu key opens Reply and Copy text. Reply quotes the post and the reply carries `reply_to` (tests on both).
+- [ ] Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu. Quote adds the text to the box as a Markdown quote after what is already there, and the reply answers the last post quoted (console-api.md, Amendment 2026-12-07 (17), "Quoting a part of a post"; tests on both).
 - [ ] More holds Rename, Move, Summarise, Mute and Done, as a sheet on iPhone and a menu on the Mac (tests of each write). A done thread is drawn in its channel and reopened by a reply, by console ticket 38.
 
 ### 12. System and hidden channels
@@ -256,10 +260,12 @@ Depends on 6. Done when:
 
 ### 21. Files on a post
 
-Depends on 13. Done when:
-- [ ] An image on a post draws within the bounds of Amendment 2026-12-06 (12) of `console-api.md`, reserves its space, and opens at full size with pinch to zoom on iPhone (rendered tests).
+Depends on 5, 6 and 13. Done when:
+- [ ] An image on a post draws within the bounds of Amendment 2026-12-06 (12) of `console-api.md`, reserves its space, and opens at full size: a screen pushed on the navigation stack, the image fitted, closed by Back and the back swipe; pinch zooms and a drag pans on iPhone, a trackpad pinch zooms on the Mac (rendered tests of opening and going back on both).
 - [ ] Another kind draws as a row; a press opens the viewer's address in the system's browser (test of the address; the opening behind `platform`).
-- [ ] The reply box and the new-thread box attach a photo, a file and a pasted image, on iPhone from the photo library and the Files picker and on the Mac by a picker, paste and a drop on the window (tests of the upload; the pickers behind `platform`).
+- [ ] The reply box and the new-thread box attach a photo, a file and a pasted image, on iPhone from the photo library and the Files picker and on the Mac by a picker, paste (image data and copied files) and a drop on the window. The iPhone's system paste control in the box takes an image too; a pasted image is named `pasted-<n>.png` (tests of the upload; the pickers behind `platform`).
+- [ ] A drop on the Mac goes to the box under the pointer; elsewhere in the window to the open thread's reply box, else the new-thread box, when one is on screen; with neither, nothing is attached and a notice reads "Open a thread or a channel to attach files." for 4 seconds (tests).
+- [ ] Attached files belong to the draft: kept on the device with its text and picks through leaving the thread and a restart, and uploaded only on Send, each chip showing progress; the post is written once every upload succeeds, and a failed upload keeps the post unsent with retry on its chip (tests, a draft restored after a day included).
 
 ### 22. Settings
 
@@ -278,7 +284,7 @@ Depends on 24. Done when:
 
 Depends on 1. Done when:
 - [ ] `ui` holds the list of screens and the choice between them in one file, and each screen in a file of its own; each read has its own file in the client and its own fixture file. A new screen adds one line to each shared file.
-- [ ] The stack of open screens is here: a screen that opens another pushes it, and back pops to the one that opened it. Every screen ticket uses it; ticket 4 adds the edge swipe on top of it (tests: back returns to the opener, one step at a time from two deep).
+- [ ] The stack of open screens is here: a screen that opens another pushes it, and back pops to the one that opened it. Every screen ticket uses it; ticket 4 replaces it with Rune's, which adds the edge swipe (tests: back returns to the opener, one step at a time from two deep).
 - [ ] A stub screen takes the name of a screen that is not built and draws that name, "Not built yet" and a Back button, with no button when nothing is under it; the README says where a new screen, read and fixture go.
 - [ ] The rendered screens of ticket 1 are unchanged.
 
@@ -291,3 +297,16 @@ Depends on 3, 4, 5, 6, 7, and console tickets 29, 30, 31, 33, 34, 35 and 38 and 
 - [ ] Every difference found for Home, a channel, a thread and cards is fixed here, in the app.
 - [ ] Owner step: Home, a channel, a thread and a card on the iPhone and the Mac, signed in. **The owner starts using the app here.**
 
+### 26. The pin moves to a Rune with a stack of screens
+
+Depends on 1. Done when:
+- [ ] The pin and the patch entries move to a commit of Rune's `dev` that has `NavigationStack` (its issue 4047), the notifications backend for iPhone (4177) and the push-address hook (4046), in a pull request that changes nothing else but what the bump breaks.
+- [ ] The app builds for each platform and its tests pass; the pull request says which rendered screens changed and why, and lists what changed in Rune between the two commits that the app uses.
+
+This bump is by hand, by the steps in Rune's README. Ticket 18's script takes over from the next one.
+
+### 27. Threads between roles
+
+Depends on 5 and 6, and on console ticket 52 for the read. Done when:
+- [ ] "Between roles" is a row at the foot of Channels and lists the threads `GET /api/topics?between=roles` gives, drawn as a channel's entries are; it shows no count and no unread mark (rendered test over the fixtures). Reaching the end of the list loads the next page with `next_before`, until it is null (test with 120 threads, each listed once).
+- [ ] A thread opens from it with every post in full, and the owner's reply moves it to the owner's own lists (test).

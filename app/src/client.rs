@@ -1,9 +1,19 @@
 //! Reads from the console (`console-api.md`), behind one seam: [`Fetch`]. The app speaks JSON to
-//! `yardd` and shares no crate with it; the types here hold the fields the app draws.
+//! `yardd` and shares no crate with it. Each read is a file of its own under `src/client/`,
+//! holding its `get` and the types of the fields the app draws.
 
+// The reads. A new read adds one line here.
+pub mod direct;
+pub mod nav;
+pub mod needs_you;
+pub mod picture;
+pub mod system;
+pub mod thread;
+pub mod topics;
+
+use std::sync::RwLock;
 use std::time::Duration;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 /// Every read gives up after this long.
@@ -20,16 +30,72 @@ pub struct Answer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoAnswer;
 
-/// The seam every read goes through. [`Http`] in the app; a fake in tests.
-pub trait Fetch: Send + Sync {
-    fn get(&self, url: &str) -> Result<Answer, NoAnswer>;
+/// An HTTP answer whose body is bytes: a picture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bytes {
+    pub status: u16,
+    pub body: Vec<u8>,
 }
 
-/// The real client: `GET` with a [`LIMIT`] on the whole request.
-pub struct Http(ureq::Agent);
+/// A write: bytes with `Post` and `Delete`, JSON with `Json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Post,
+    Delete,
+    /// `POST` with a JSON body, as the console's thread writes take it.
+    Json,
+}
+
+/// The seam every read and write goes through. [`Http`] in the app; a fake in tests.
+pub trait Fetch: Send + Sync {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer>;
+
+    /// `GET <url>` for its bytes. A console that serves none never answers: the test consoles
+    /// that only serve the JSON reads.
+    fn get_bytes(&self, _url: &str) -> Result<Bytes, NoAnswer> {
+        Err(NoAnswer)
+    }
+
+    /// Sends `body` with `method`: as `application/json` for [`Method::Json`], else as
+    /// `application/octet-stream`. Reads the JSON answer. A console that takes no writes never
+    /// answers.
+    fn send(&self, _method: Method, _url: &str, _body: &[u8]) -> Result<Answer, NoAnswer> {
+        Err(NoAnswer)
+    }
+}
+
+/// The real client: `GET` with a [`LIMIT`] on the whole request, and the console session's token
+/// for the requests that need a signed-in session.
+pub struct Http(ureq::Agent, RwLock<Option<String>>);
+
+/// Where the token comes from until the app's own sign-in keeps one in the Keychain (app.md,
+/// ticket 3, which calls [`Http::set_token`]).
+pub const TOKEN_ENV: &str = "YARD_SESSION_TOKEN";
 
 impl Http {
+    /// A client with the session token the environment names ([`TOKEN_ENV`]), if any.
     pub fn new() -> Http {
+        let http = Http::unsigned();
+        http.set_token(std::env::var(TOKEN_ENV).ok());
+        http
+    }
+
+    /// Sets the session token, or drops it with `None`. An empty one is none.
+    pub fn set_token(&self, token: Option<String>) {
+        *self.1.write().unwrap() = token.filter(|t| !t.is_empty());
+    }
+
+    /// `Authorization: Bearer <token>` for a request that needs a signed-in session: pictures
+    /// are served to one only, and written by one. With no token the request goes as it is and
+    /// the console answers 401. The JSON reads send none: an expired token would refuse them.
+    fn session<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        match &*self.1.read().unwrap() {
+            Some(token) => request.header("Authorization", format!("Bearer {token}")),
+            None => request,
+        }
+    }
+
+    fn unsigned() -> Http {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(LIMIT))
             // The origin asked is the origin read: a redirect is an answer that is not Yard.
@@ -37,7 +103,7 @@ impl Http {
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .build();
-        Http(config.into())
+        Http(config.into(), RwLock::new(None))
     }
 }
 
@@ -61,6 +127,39 @@ impl Fetch for Http {
         let body = res.body_mut().read_to_string().unwrap_or_default();
         Ok(Answer { status, body })
     }
+
+    fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
+        let mut res = self.session(self.0.get(url)).call().map_err(|_| NoAnswer)?;
+        let status = res.status().as_u16();
+        // A picture is at most 512 KB; ureq's own limit of 10 MB bounds what is read.
+        let body = res.body_mut().read_to_vec().unwrap_or_default();
+        Ok(Bytes { status, body })
+    }
+
+    fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+        const KIND: &str = "application/octet-stream";
+        let sent = match method {
+            Method::Post => self
+                .session(self.0.post(url))
+                .header("Accept", "application/json")
+                .header("Content-Type", KIND)
+                .send(body),
+            Method::Json => self
+                .session(self.0.post(url))
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .send(body),
+            Method::Delete => self
+                .session(self.0.delete(url))
+                .header("Accept", "application/json")
+                .header("Content-Type", KIND)
+                .call(),
+        };
+        let mut res = sent.map_err(|_| NoAnswer)?;
+        let status = res.status().as_u16();
+        let body = res.body_mut().read_to_string().unwrap_or_default();
+        Ok(Answer { status, body })
+    }
 }
 
 /// Why a read failed.
@@ -72,78 +171,13 @@ pub enum ReadError {
     NotYard,
 }
 
-fn read<T: DeserializeOwned>(fetch: &dyn Fetch, url: &str) -> Result<T, ReadError> {
+/// `GET <url>`, read as JSON into `T`.
+pub(crate) fn read<T: DeserializeOwned>(fetch: &dyn Fetch, url: &str) -> Result<T, ReadError> {
     let answer = fetch.get(url).map_err(|NoAnswer| ReadError::NoAnswer)?;
     if answer.status != 200 {
         return Err(ReadError::NotYard);
     }
     serde_json::from_str(&answer.body).map_err(|_| ReadError::NotYard)
-}
-
-/// `GET <origin>/api/nav`.
-pub fn nav(fetch: &dyn Fetch, origin: &str) -> Result<Nav, ReadError> {
-    read(fetch, &format!("{origin}/api/nav"))
-}
-
-/// `GET <origin>/api/topics/<id>`.
-pub fn thread(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Thread, ReadError> {
-    read(fetch, &format!("{origin}/api/topics/{id}"))
-}
-
-/// `GET /api/nav`: the left column.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Nav {
-    pub needs_you: u32,
-    pub merged_today: u32,
-    pub works: Vec<Work>,
-    pub general: Counts,
-    pub direct: Vec<Direct>,
-    pub system: System,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Work {
-    pub slug: String,
-    pub name: String,
-    pub kind: String,
-    pub open: u32,
-    pub needs_you: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Counts {
-    pub open: u32,
-    pub needs_you: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Direct {
-    pub role: String,
-    pub needs_you: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct System {
-    pub state: String,
-}
-
-/// `GET /api/topics/{id}`: one thread.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Thread {
-    pub id: u64,
-    pub title: String,
-    pub state: String,
-    pub posts: Vec<Post>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Post {
-    pub id: u64,
-    /// Milliseconds since 1970 UTC; drawn with [`crate::time::stamp`].
-    pub at: i64,
-    pub sender: String,
-    pub kind: String,
-    pub text: String,
 }
 
 #[cfg(test)]
@@ -169,6 +203,23 @@ mod tests {
         origin
     }
 
+    /// As [`serve`], and sends each request's head down the channel.
+    fn serve_heads(response: Vec<u8>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut buf = [0; 4096];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = conn.write_all(&response);
+            }
+        });
+        (origin, rx)
+    }
+
     fn json_200(body: &str) -> Vec<u8> {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -178,8 +229,40 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_read_and_written_with_the_session_token() {
+        let (origin, heads) = serve_heads(json_200("{}"));
+        let http = Http::unsigned();
+        http.set_token(Some("tok123".into()));
+        let _ = http.get_bytes(&format!("{origin}/api/pictures/owner?v=ab"));
+        let _ = http.send(Method::Post, &format!("{origin}/api/picture"), b"x");
+        let _ = http.send(Method::Delete, &format!("{origin}/api/picture"), b"");
+        for _ in 0..3 {
+            let head = heads.recv().unwrap().to_ascii_lowercase();
+            assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
+        }
+        // The JSON reads send none, and neither does a client with no token.
+        let _ = http.get(&format!("{origin}/api/nav"));
+        assert!(
+            !heads
+                .recv()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("authorization")
+        );
+        http.set_token(None);
+        let _ = http.get_bytes(&format!("{origin}/api/pictures/owner?v=ab"));
+        assert!(
+            !heads
+                .recv()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("authorization")
+        );
+    }
+
+    #[test]
     fn a_redirect_is_not_followed() {
-        let target = serve(json_200(fixtures::NAV));
+        let target = serve(json_200(fixtures::nav::NAV));
         let redirect = serve(
             format!(
                 "HTTP/1.1 302 Found\r\nLocation: {target}/api/nav\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -187,10 +270,10 @@ mod tests {
             .into_bytes(),
         );
         assert!(
-            nav(&Http::new(), &target).is_ok(),
+            nav::get(&Http::new(), &target).is_ok(),
             "the target serves the nav"
         );
-        assert_eq!(nav(&Http::new(), &redirect), Err(ReadError::NotYard));
+        assert_eq!(nav::get(&Http::new(), &redirect), Err(ReadError::NotYard));
     }
 
     #[test]
@@ -201,7 +284,10 @@ mod tests {
         let cut_short =
             b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"needs".to_vec();
         for response in [not_utf8, cut_short] {
-            assert_eq!(nav(&Http::new(), &serve(response)), Err(ReadError::NotYard));
+            assert_eq!(
+                nav::get(&Http::new(), &serve(response)),
+                Err(ReadError::NotYard)
+            );
         }
     }
 
@@ -213,48 +299,12 @@ mod tests {
             .unwrap()
             .port();
         let origin = format!("http://127.0.0.1:{port}");
-        assert_eq!(nav(&Http::new(), &origin), Err(ReadError::NoAnswer));
-    }
-
-    #[test]
-    fn nav_reads_the_fixture() {
-        let fake = Fake::console();
-        let nav = nav(&fake, ORIGIN).unwrap();
-        assert_eq!(fake.asked(), ["https://yard.example.ts.net/api/nav"]);
-        assert_eq!((nav.needs_you, nav.merged_today), (3, 31));
-        assert_eq!(nav.works[0].slug, "eval");
-        assert_eq!(
-            nav.general,
-            Counts {
-                open: 2,
-                needs_you: 1
-            }
-        );
-        assert_eq!(nav.direct[0].role, "surveyor");
-        assert_eq!(nav.system.state, "running");
-    }
-
-    #[test]
-    fn every_thread_fixture_reads() {
-        for (id, _) in fixtures::THREADS {
-            let fake = Fake::console();
-            let t = thread(&fake, ORIGIN, *id).unwrap();
-            assert_eq!(t.id, *id);
-            assert!(!t.posts.is_empty(), "thread {id} has posts");
-        }
-    }
-
-    #[test]
-    fn a_thread_reads_its_posts() {
-        let t = thread(&Fake::console(), ORIGIN, 1).unwrap();
-        assert_eq!(t.posts[0].sender, "coordinator");
-        assert_eq!(t.posts[0].at, 1_796_213_400_000);
-        assert_eq!(t.posts[0].kind, "question");
+        assert_eq!(nav::get(&Http::new(), &origin), Err(ReadError::NoAnswer));
     }
 
     #[test]
     fn no_answer() {
-        assert_eq!(nav(&Fake::silent(), ORIGIN), Err(ReadError::NoAnswer));
+        assert_eq!(nav::get(&Fake::silent(), ORIGIN), Err(ReadError::NoAnswer));
     }
 
     #[test]
@@ -263,11 +313,11 @@ mod tests {
             (404, "{}"),
             (200, "<html>hello</html>"),
             (200, "{\"ok\": true}"),
-            (500, fixtures::NAV),
+            (500, fixtures::nav::NAV),
         ] {
             let fake = Fake::answering(status, body);
             assert_eq!(
-                nav(&fake, ORIGIN),
+                nav::get(&fake, ORIGIN),
                 Err(ReadError::NotYard),
                 "{status} {body}"
             );

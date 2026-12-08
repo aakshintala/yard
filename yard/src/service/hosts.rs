@@ -6,8 +6,10 @@ use crate::conductor::ParkReason;
 use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::job_runner::Usage;
-use crate::store::{EventRow, NewPost, PostKind, REVIEW_WORKER, Store, StoreError, TicketState};
-use crate::types::TicketId;
+use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
+use crate::store::cards::{host_back, host_card, host_legacy_prefix};
+use crate::store::{EventRow, REVIEW_WORKER, Store, StoreError, TicketState};
+use crate::types::{TicketId, Timestamp};
 
 use super::{Shared, holder};
 
@@ -39,6 +41,24 @@ pub fn forgotten_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreErr
     let mut found = Vec::new();
     for ticket in store.list_tickets()? {
         if dispatcher::forgotten(&store.events(ticket.id)?) == Some(host) {
+            found.push(ticket.id);
+        }
+    }
+    Ok(found)
+}
+
+/// Every ticket, open or closed, that `yard ticket mark` moved off `host` and
+/// that is not placed on it now: its worktree there is left over and not the
+/// ticket's (parks.md section 3, "The old host"). A ticket moved back is
+/// placed on `host` again, and the conductor replaces its worktree there.
+pub fn moved_from(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
+    let mut found = Vec::new();
+    for ticket in store.list_tickets()? {
+        let events = store.events(ticket.id)?;
+        let left = events.iter().any(|event| {
+            event.name == dispatcher::PLACEMENT_MOVED && event.payload["from"] == host
+        });
+        if left && dispatcher::placed(&events) != Some(host) {
             found.push(ticket.id);
         }
     }
@@ -95,13 +115,21 @@ pub fn alerting(config: &Config, down_since: Option<i64>, now: i64) -> bool {
     down_since.is_some_and(|at| now - at >= config.service.host_alert_secs as i64 * 1000)
 }
 
+/// The key of the card that `host` is down.
+fn down_key(host: &str) -> String {
+    format!("host {host}")
+}
+
 /// Post and log one alert for each host down past `host_alert_secs`, once
-/// per time it went down.
+/// per time it went down, and close the card of each host whose worker
+/// has registered since (console-api.md Amendment 14).
 pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
+    store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
     let review = REVIEW_WORKER.to_string();
     let hosts = config.hosts.keys().chain(std::iter::once(&review));
     for host in hosts {
-        let since = match host == &review {
+        let is_review = host == &review;
+        let since = match is_review {
             true => review_down_since(store, shared),
             false => down_since(store, config, shared, host),
         };
@@ -112,6 +140,23 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
                 continue;
             }
         };
+        // The card closes when a worker is there, not when `since` is empty:
+        // after a restart a host with no worker and no ticket placed on it
+        // shows `None` too, and nothing has registered.
+        let connected = !(is_review || config.remote(host)) || shared.workers.get(host).is_some();
+        if connected {
+            let back = host_back(host, is_review);
+            let ended = store.end_alerts(&down_key(host), &back).and_then(|_| {
+                store.close_card(
+                    &down_key(host),
+                    Some(&host_legacy_prefix(host, is_review)),
+                    &back,
+                )
+            });
+            if let Err(error) = ended {
+                eprintln!("yardd: closing the alert for {host}: {error}");
+            }
+        }
         if !alerting(config, since, now) {
             continue;
         }
@@ -119,29 +164,48 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         if shared.lock().down_alerted.get(host) == Some(&since) {
             continue;
         }
-        let body = match host == &review {
-            true => format!(
-                "The review worker has not been connected for over {} s (down since {since} \
-                 ms since the epoch). Reviews and verifies wait until it connects.",
-                config.service.host_alert_secs
-            ),
-            false => format!(
-                "Host {host} has had no worker for over {} s (down since {since} ms since the \
-                 epoch). If it will not return, `yard host forget {host}` parks its tickets.",
-                config.service.host_alert_secs
-            ),
+        let waiting = match is_review {
+            true => 0,
+            false => placed_on(store, host)
+                .map(|tickets| tickets.len())
+                .unwrap_or(0),
         };
-        eprintln!("yardd: alert: {body}");
-        let posted = store.new_post(&NewPost {
-            sender: "yardd".to_string(),
-            addressee: Some("owner".to_string()),
-            kind: PostKind::Alert,
-            ticket: None,
-            reply_to: None,
-            body,
-        });
+        let forgetter = config.alerts.host.clone();
+        let card = host_card(
+            host,
+            is_review,
+            Timestamp(since),
+            Timestamp(now),
+            waiting,
+            &forgetter,
+        );
+        eprintln!("yardd: alert: {}", card.first);
+        // An alert or a card already open for this host, from before a
+        // restart, stands.
+        let posted = match store
+            .open_card_or_legacy(&down_key(host), Some(&host_legacy_prefix(host, is_review)))
+        {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => store
+                .raise_alert(Raise {
+                    kind: AlertKind::Host,
+                    key: down_key(host),
+                    card,
+                    ticket: None,
+                    subject: None,
+                    // After a restart, before the worker has registered, the
+                    // host's address is not known: no waiter from an address
+                    // counts.
+                    away: shared
+                        .workers
+                        .addr(host)
+                        .or_else(|| Some(ANY_REMOTE.to_string())),
+                })
+                .map(|_| ()),
+            Err(error) => Err(error),
+        };
         match posted {
-            Ok(_) => {
+            Ok(()) => {
                 shared.lock().down_alerted.insert(host.clone(), since);
             }
             Err(error) => eprintln!("yardd: posting the alert for {host}: {error}"),
