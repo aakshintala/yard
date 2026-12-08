@@ -1099,6 +1099,9 @@ impl Runner {
                 } => json(serde_json::to_value(
                     git.bundle_with(&repo, ticket, outgoing, whole)?,
                 )),
+                GitCall::ClosedWorkflows { repo } => {
+                    json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))
+                }
                 // Every write to the remote goes from the worker's own
                 // repository, never from here, where a lane can write.
                 GitCall::Push { .. }

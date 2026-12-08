@@ -250,6 +250,10 @@ pub enum GitCall {
     DeleteClosed {
         repo: String,
     },
+    /// What a close would save, and its workflow files (parks.md 3b).
+    ClosedWorkflows {
+        repo: String,
+    },
     /// Between the worker and its runner alone: write the commit a push or a
     /// save sends as a bundle, for the worker to push from its own
     /// repository (identities.md, ticket 16). The runner answers
@@ -301,6 +305,7 @@ impl GitCall {
             | GitCall::State { .. }
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
+            | GitCall::ClosedWorkflows { .. }
             | GitCall::Bundle { .. } => None,
         }
     }
@@ -329,9 +334,10 @@ impl GitCall {
             GitCall::RemoveWorktree { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
+                | GitCall::ClosedWorkflows { .. }
                 | GitCall::DeleteClosed { .. }
                 | GitCall::Bundle {
-                    outgoing: Outgoing::Closed,
+                    outgoing: Outgoing::Closed | Outgoing::Commit(_),
                     ..
                 }
         )

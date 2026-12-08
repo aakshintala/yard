@@ -4,6 +4,8 @@
 use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
+use super::Device;
+
 pub struct Stub {
     /// The name of the screen it stands for.
     pub name: String,
@@ -29,7 +31,7 @@ impl Stub {
 }
 
 /// `back` is false at the bottom of the stack, where there is nothing to go back to.
-pub fn view(stub: &Stub, k: &Kit, back: bool) -> El {
+pub fn view(stub: &Stub, k: &Kit, back: bool, _device: &Device) -> El {
     let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(

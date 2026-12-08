@@ -2052,11 +2052,20 @@ mod tests {
         let closing = ticket(&store, "Close it", &[]).id;
         let payload =
             json!({"step": "after_merge", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store
+            .append_event(
+                closing,
+                crate::store::CLOSE_HELD,
+                &json!({"commit": "abc123", "reference": "r", "paths": []}),
+            )
+            .unwrap();
         store.append_event(closing, "parked", &payload).unwrap();
         let got = store.park_commit(closing, "admin", true).unwrap();
         assert_eq!(got.taker, "owner");
-        assert_eq!(got.outgoing, Outgoing::Closed);
-        assert_eq!(got.held, None);
+        // The commit the close recorded, not a new snapshot.
+        let held = crate::types::CommitSha("abc123".to_string());
+        assert_eq!(got.outgoing, Outgoing::Commit(held.clone()));
+        assert_eq!(got.held, Some(held));
         assert_eq!(got.reference, format!("refs/yard/closed/{closing}"));
         assert!(store.park_commit(closing, "flywheel", false).is_err());
     }
