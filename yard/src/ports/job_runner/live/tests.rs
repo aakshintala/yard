@@ -3942,15 +3942,33 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
     let mut config = setup.config();
     config.job_timeout = Some(Duration::from_secs(10));
     let runner = LiveJobRunner::new(config);
-    let key = "t-3-build-1-1";
-    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-
     // Nobody waits: the supervisor stops the held harness at the limit. The
-    // test waits for the end itself, not for the harness to start: the limit
-    // counts from before the harness runs, so on a loaded host it can pass
-    // before the stub writes its stdin. A harness that never held would end
-    // some other way than `timeout`.
-    wait_for_file(&setup.job_dir(key).join("exit"));
+    // limit counts from before the harness runs, so on a loaded host it can
+    // pass before the stub writes its stdin, and that job proves nothing
+    // about stopping a running harness. Such a job is tried again under a
+    // new key, up to a few times; the checks below run only on a job whose
+    // harness started.
+    let started = || {
+        fs::read_dir(setup.bin("")).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".stdin")
+        })
+    };
+    let mut tried = None;
+    for attempt in 1..=4 {
+        let key = format!("t-3-build-{attempt}-1");
+        let job = runner.start(&key, &setup.spec(JobKind::Build)).unwrap();
+        wait_for_file(&setup.job_dir(&key).join("exit"));
+        if started() {
+            tried = Some((key, job));
+            break;
+        }
+    }
+    let (key, job) = tried.expect("the harness never started before the limit in 4 tries");
+    let key = key.as_str();
     assert!(setup.job_dir(key).join("timeout").exists());
     assert_eq!(
         fs::read_to_string(setup.job_dir(key).join("exit")).unwrap(),
