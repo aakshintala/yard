@@ -4697,6 +4697,7 @@ impl Setup {
             idle_secs: 30,
             tool_idle_secs: 30,
             refuse: refuse.iter().map(ToString::to_string).collect(),
+            session_log: Default::default(),
         };
         config
     }
@@ -4799,8 +4800,31 @@ fn a_builtin_job_is_held_by_the_supervisor() {
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["kind"].to_string())
         .collect();
-    assert_eq!(kinds, ["\"usage\"", "\"usage\"", "\"end\""]);
-    assert!(!events.contains("hello-yard"), "{events}");
+    assert_eq!(
+        kinds,
+        [
+            "\"told\"",
+            "\"usage\"",
+            "\"tool\"",
+            "\"said\"",
+            "\"usage\"",
+            "\"end\""
+        ]
+    );
+    let lines: Vec<serde_json::Value> = events
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        lines[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("STATUS: NEEDS_CONTEXT.")
+    );
+    assert_eq!(lines[2]["name"], "Bash");
+    assert_eq!(lines[2]["result"], "hello-yard");
+    assert_eq!(lines[3]["text"], "hello-yard\n\nSTATUS: DONE");
+    assert_eq!(lines[5]["status"], "DONE");
 
     let result = runner.result(&job).unwrap();
     assert_eq!(result.tokens, Some(100));
@@ -4869,9 +4893,90 @@ fn a_harness_error_is_kept_to_stderr() {
             seen.push(path.file_name().unwrap().to_string_lossy().into_owned());
         }
     }
-    assert_eq!(seen, ["stderr"]);
+    // The session log's `end` holds it too, with its secrets removed.
+    seen.sort();
+    assert_eq!(seen, ["events.jsonl", "stderr"]);
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let end: serde_json::Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
+    assert_eq!(end["kind"], "end");
+    assert!(end["text"].as_str().unwrap().contains(error), "{end}");
     let result = runner.result(&job).unwrap();
     assert!(!format!("{result:?}").contains(error));
+}
+
+/// The supervisor removes secrets before it writes an event: the lane's
+/// token and a GitHub token placed in a tool's input, a tool's result and
+/// the model's text are in no file of the job dir, each left a marker and is
+/// counted, and the home directory is `~` and counted as nothing.
+#[test]
+fn a_builtin_jobs_events_are_written_with_secrets_removed() {
+    let setup = Setup::new("removed");
+    let lane = format!("lane-{}", "q7".repeat(16));
+    let github = format!("ghp_{}", "Zx9Yw8".repeat(7));
+    let home = std::env::var("HOME").unwrap();
+    let line = |value: serde_json::Value| value.to_string() + "\n";
+    let mut stream = String::new();
+    stream += &line(serde_json::json!({"type": "system", "subtype": "init",
+        "session_id": "s-1", "model": "m", "claude_code_version": "1"}));
+    stream += &line(
+        serde_json::json!({"type": "assistant", "message": {"id": "m1",
+        "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command":
+            format!("curl -H 'Authorization: Bearer {lane}' {home}/a {home}/b")}}]}}),
+    );
+    stream += &line(serde_json::json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "is_error": false,
+         "content": format!("{home}/c\n{github}\n{home}/d {home}/e")}]}}));
+    stream += &line(
+        serde_json::json!({"type": "assistant", "message": {"id": "m2",
+        "content": [{"type": "text", "text": format!("pushed with {github} as corp-4242")}]}}),
+    );
+    stream += &line(serde_json::json!({"type": "result", "subtype": "success",
+        "is_error": false, "result": "done\n\nSTATUS: DONE", "session_id": "s-1",
+        "usage": {"input_tokens": 1, "output_tokens": 1}}));
+    fs::write(setup.bin("claude.stdout"), stream).unwrap();
+    let mut config = setup.harnessed(Via::Builtin, &[]);
+    config.harness.session_log.remove = vec![r"corp-\d+".to_string()];
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let mut spec = setup.spec(JobKind::Build);
+    spec.token = Some(LaneToken(lane.clone()));
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let dir = setup.job_dir(key);
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        assert!(!text.contains(&lane), "{}", path.display());
+        assert!(!text.contains(&github[..20]), "{}", path.display());
+    }
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = events
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let tool = lines.iter().find(|l| l["kind"] == "tool").unwrap();
+    assert_eq!(tool["removed"], 2, "{tool}");
+    assert!(
+        tool["text"]
+            .as_str()
+            .unwrap()
+            .contains("Bearer [removed:secret]"),
+        "{tool}"
+    );
+    assert!(tool["text"].as_str().unwrap().contains("~/a ~/b"), "{tool}");
+    assert_eq!(tool["result"], "~/c\n[removed:github]\n~/d ~/e");
+    let said = lines.iter().find(|l| l["kind"] == "said").unwrap();
+    assert_eq!(
+        said["text"],
+        "pushed with [removed:github] as [removed:pattern]"
+    );
+    assert_eq!(said["removed"], 2);
+    assert!(!events.contains(&home), "{events}");
 }
 
 /// An entry's effort reaches the harness: the model alone is `--model`'s
