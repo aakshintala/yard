@@ -573,12 +573,13 @@ fn probe(leave: &str) -> Vec<u8> {
 <script>
 const r = {{ ran: true, listed: typeof listedLoaded !== "undefined" }};
 try {{ r.cookie = document.cookie; }} catch (e) {{ r.cookie = "refused " + e.name; }}
-Promise.all([
+// The unlisted host first: a file's blocked loads are reported once a minute,
+// so the console address its reads try must not be the one that is reported.
+fetch("http://far.example/fetch").then(() => "reached", () => "refused").then(far => Promise.all([
   fetch("/api/topics").then(x => x.text()).then(t => "read " + t.length, () => "refused"),
   fetch("/api/topics", {{ method: "POST", headers: {{ "content-type": "application/json" }},
     body: JSON.stringify({{ text: "from a file", to: "surveyor" }}) }}).then(x => "wrote " + x.status, () => "refused"),
-  fetch("http://far.example/fetch").then(() => "reached", () => "refused"),
-]).then(([read, write, far]) => {{
+]).then(([read, write]) => [read, write, far])).then(([read, write, far]) => {{
   Object.assign(r, {{ read, write, far }});
   try {{ r.open = window.open("http://far.example/open") ? "opened" : "refused"; }} catch (e) {{ r.open = "refused"; }}
   const s = document.createElement("script");
