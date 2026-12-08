@@ -243,6 +243,34 @@ fn a_post_takes_up_to_ten_files_and_a_bad_list_refuses_the_whole_post() {
 }
 
 #[test]
+fn an_image_signature_with_no_image_header_is_a_sealed_download() {
+    let (world, phone) = enrolled_with("files-octet", false);
+    let s = &phone.session;
+    let junk = uploaded(&world, s, "a.png", b"\x89PNG\r\n\x1a\nnot a png");
+    thread(&world, s, &[junk]);
+    for framed in [false, true] {
+        let (head, body) = fetch(&world, Some(s), junk, framed);
+        assert_eq!(status(&head), "200", "{head}");
+        assert_eq!(
+            header(&head, "content-type"),
+            Some("application/octet-stream")
+        );
+        assert!(
+            header(&head, "content-disposition")
+                .unwrap()
+                .starts_with("attachment; filename=\"a.png\""),
+            "{head}"
+        );
+        assert_eq!(
+            header(&head, "content-security-policy"),
+            Some("default-src 'none'; sandbox")
+        );
+        assert_eq!(header(&head, "x-content-type-options"), Some("nosniff"));
+        assert_eq!(body, b"\x89PNG\r\n\x1a\nnot a png");
+    }
+}
+
+#[test]
 fn each_kind_is_served_with_its_headers_and_a_text_kind_only_framed() {
     let (world, phone) = enrolled_with("files-get", false);
     let s = &phone.session;

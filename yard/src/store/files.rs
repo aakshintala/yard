@@ -57,6 +57,10 @@ pub enum FileKind {
     Csv,
     Json,
     Text,
+    /// Bytes with an image signature but no valid image header (D-318-3):
+    /// stored, and served only as a download. Never listed in
+    /// `[console] file_kinds`, so it is always taken.
+    Other,
 }
 
 impl FileKind {
@@ -88,11 +92,15 @@ impl FileKind {
             FileKind::Csv => "csv",
             FileKind::Json => "json",
             FileKind::Text => "text",
+            FileKind::Other => "other",
         }
     }
 
     pub fn from_word(word: &str) -> Option<FileKind> {
-        FileKind::ALL.into_iter().find(|kind| kind.word() == word)
+        FileKind::ALL
+            .into_iter()
+            .chain([FileKind::Other])
+            .find(|kind| kind.word() == word)
     }
 
     /// The media type it is served with (Amendment D-318-1, part 3).
@@ -103,6 +111,7 @@ impl FileKind {
             FileKind::Webp => "image/webp",
             FileKind::Gif => "image/gif",
             FileKind::Pdf => "application/pdf",
+            FileKind::Other => "application/octet-stream",
             FileKind::Html => "text/html",
             FileKind::Svg => "image/svg+xml",
             FileKind::Markdown | FileKind::Csv | FileKind::Json | FileKind::Text => {
@@ -121,7 +130,7 @@ impl FileKind {
 
     /// A text kind: served only in the viewer's frame.
     pub fn is_text(self) -> bool {
-        !self.is_image() && self != FileKind::Pdf
+        !self.is_image() && !matches!(self, FileKind::Pdf | FileKind::Other)
     }
 }
 
@@ -181,10 +190,17 @@ pub struct FileRow {
     pub at: i64,
 }
 
+/// One unused hash in `files/` and its size in bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PurgeHash {
+    pub hash: String,
+    pub bytes: u64,
+}
+
 /// What `yard file purge` found, and whether it deleted it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Purge {
-    pub hashes: Vec<String>,
+    pub hashes: Vec<PurgeHash>,
     pub bytes: u64,
     pub deleted: bool,
 }
@@ -224,13 +240,14 @@ pub fn clean_name(name: &str) -> String {
 }
 
 /// An image or PDF by its leading bytes. An image counts only when its
-/// header also gives a size in pixels, so a signature followed by anything
-/// else is not an image and is never served as one.
+/// header also gives a size in pixels; an image signature with no such
+/// header is [`FileKind::Other`], a download (D-318-3). A GIF signature that
+/// is plain text without its trailer stays text.
 fn sniff(bytes: &[u8]) -> Option<FileKind> {
     let kind = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         // The first chunk is IHDR, 13 bytes long.
         if bytes.get(8..12) != Some(&[0, 0, 0, 13]) {
-            return None;
+            return Some(FileKind::Other);
         }
         FileKind::Png
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -240,7 +257,10 @@ fn sniff(bytes: &[u8]) -> Option<FileKind> {
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         // A GIF's header is ASCII: its trailer byte tells it from text.
         if bytes.last() != Some(&0x3b) {
-            return None;
+            return match std::str::from_utf8(bytes) {
+                Ok(text) if !text.contains('\0') => None,
+                _ => Some(FileKind::Other),
+            };
         }
         FileKind::Gif
     } else if bytes.starts_with(b"%PDF-") {
@@ -250,7 +270,7 @@ fn sniff(bytes: &[u8]) -> Option<FileKind> {
     };
     match image_size(kind, bytes) {
         Some((width, height)) if width > 0 && height > 0 => Some(kind),
-        _ => None,
+        _ => Some(FileKind::Other),
     }
 }
 
@@ -269,7 +289,8 @@ fn text_kind(name: &str) -> FileKind {
 }
 
 /// The kind of `bytes` named `name`, or the refusal coded `kind`: an image
-/// or PDF by its leading bytes under any name; else UTF-8 text with no NUL,
+/// or PDF by its leading bytes under any name (an image signature with no
+/// valid header is `other`, always taken); else UTF-8 text with no NUL,
 /// its kind from the end of the name.
 pub fn kind_of(
     name: &str,
@@ -291,7 +312,7 @@ pub fn kind_of(
             text_kind(name)
         }
     };
-    match kinds.contains(&kind) {
+    match kind == FileKind::Other || kinds.contains(&kind) {
         true => Ok(kind),
         false => Err(refused(
             "kind",
@@ -819,6 +840,8 @@ impl Store {
     pub fn purge_files(&self, yes: bool) -> Result<Purge, StoreError> {
         self.joined(|| {
             let unused = self.unused_hashes()?;
+            #[cfg(test)]
+            tests::after_scan();
             let dir = self.files_dir()?;
             if yes {
                 for hash in unused.keys() {
@@ -827,7 +850,10 @@ impl Store {
             }
             Ok(Purge {
                 bytes: unused.values().sum(),
-                hashes: unused.into_keys().collect(),
+                hashes: unused
+                    .into_iter()
+                    .map(|(hash, bytes)| PurgeHash { hash, bytes })
+                    .collect(),
                 deleted: yes,
             })
         })
@@ -919,32 +945,36 @@ impl Store {
         bytes: &[u8],
         limits: &FileLimits,
     ) -> Result<u64, StoreError> {
-        let (_, size, path) = self.upload(id, by)?;
-        if bytes.len() > CHUNK_MAX_BYTES {
-            return Err(refused(
-                "size",
-                format!("a chunk is at most {CHUNK_MAX_BYTES} bytes"),
-            ));
-        }
-        let held = std::fs::metadata(&path)
-            .map_err(|error| io(&path, error))?
-            .len();
-        if offset != held {
-            return Err(refused(
-                "files",
-                format!("upload {id} holds {held} bytes; a chunk at {offset} is out of order"),
-            ));
-        }
-        if held + bytes.len() as u64 > size {
-            return Err(too_large(held + bytes.len() as u64, size));
-        }
-        self.check_room(limits, 0, None)?;
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .map_err(|error| io(&path, error))?;
-        file.write_all(bytes).map_err(|error| io(&path, error))?;
-        Ok(held + bytes.len() as u64)
+        // Lookup, length check, room check and append are one step: two
+        // chunks at the same offset cannot both see the same length.
+        self.joined(|| {
+            let (_, size, path) = self.upload(id, by)?;
+            if bytes.len() > CHUNK_MAX_BYTES {
+                return Err(refused(
+                    "size",
+                    format!("a chunk is at most {CHUNK_MAX_BYTES} bytes"),
+                ));
+            }
+            let held = std::fs::metadata(&path)
+                .map_err(|error| io(&path, error))?
+                .len();
+            if offset != held {
+                return Err(refused(
+                    "files",
+                    format!("upload {id} holds {held} bytes; a chunk at {offset} is out of order"),
+                ));
+            }
+            if held + bytes.len() as u64 > size {
+                return Err(too_large(held + bytes.len() as u64, size));
+            }
+            self.check_room(limits, 0, None)?;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .map_err(|error| io(&path, error))?;
+            file.write_all(bytes).map_err(|error| io(&path, error))?;
+            Ok(held + bytes.len() as u64)
+        })
     }
 
     /// End upload `id`, as `by`, whose bytes hash to `hash`: check it as

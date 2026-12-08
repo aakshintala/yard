@@ -17,10 +17,29 @@ use serde_json::{Value, json};
 
 use super::{CliError, Command, FileCommand, Output, escape, named};
 use crate::config::Config;
-use crate::store::{CHUNK_MAX_BYTES, FileRow, Store};
+use crate::store::{CHUNK_MAX_BYTES, FileRow, Purge, Store};
 
 fn base64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
+}
+
+/// What `yard file purge` prints: each unused hash with its size, then a
+/// summary line.
+fn purge_text(purge: &Purge) -> String {
+    let mut lines: Vec<String> = purge
+        .hashes
+        .iter()
+        .map(|unused| format!("{} {} bytes", unused.hash, unused.bytes))
+        .collect();
+    lines.push(match (purge.deleted, purge.hashes.len()) {
+        (_, 0) => "no stored bytes are unused".to_string(),
+        (true, n) => format!("deleted {n} unused, {} bytes", purge.bytes),
+        (false, n) => format!(
+            "{n} unused, {} bytes: run again with --yes to delete them",
+            purge.bytes
+        ),
+    });
+    lines.join("\n")
 }
 
 /// Run a `yard file` command against the store.
@@ -54,16 +73,8 @@ pub(super) fn file_command(
         }
         FileCommand::Purge { yes } => {
             let purge = store.purge_files(*yes)?;
-            let mut lines: Vec<String> = purge.hashes.clone();
-            lines.push(match (purge.deleted, purge.hashes.len()) {
-                (_, 0) => "no stored bytes are unused".to_string(),
-                (true, n) => format!("deleted {n} unused, {} bytes", purge.bytes),
-                (false, n) => format!(
-                    "{n} unused, {} bytes: run again with --yes to delete them",
-                    purge.bytes
-                ),
-            });
-            Output::new(purge, lines.join("\n"))
+            let text = purge_text(&purge);
+            Output::new(purge, text)
         }
         FileCommand::Begin { name, size, by } => {
             let id = store.begin_upload(name, *size, named(by)?, &config.file_limits())?;
@@ -274,5 +285,35 @@ fn add_files(value: &mut Value, files: &BTreeMap<i64, Vec<FileRow>>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::PurgeHash;
+
+    #[test]
+    fn purge_lists_each_hash_with_its_own_size() {
+        let purge = Purge {
+            hashes: vec![
+                PurgeHash {
+                    hash: "aa".into(),
+                    bytes: 3,
+                },
+                PurgeHash {
+                    hash: "bb".into(),
+                    bytes: 40,
+                },
+            ],
+            bytes: 43,
+            deleted: false,
+        };
+        assert_eq!(
+            purge_text(&purge),
+            "aa 3 bytes\nbb 40 bytes\n2 unused, 43 bytes: run again with --yes to delete them"
+        );
+        let json = serde_json::to_value(&purge).unwrap();
+        assert_eq!(json["hashes"][1], json!({ "hash": "bb", "bytes": 40 }));
     }
 }

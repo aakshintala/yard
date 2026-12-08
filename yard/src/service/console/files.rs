@@ -150,7 +150,7 @@ impl Console {
         let mut answer = Answer::new(200, row.kind.mime(), bytes);
         answer.cache = Some("private, immutable");
         let how = match row.kind {
-            FileKind::Pdf => "attachment",
+            FileKind::Pdf | FileKind::Other => "attachment",
             _ => "inline",
         };
         answer.disposition = Some(disposition(how, &row.name));

@@ -8,6 +8,19 @@ use crate::store::picture_samples;
 use crate::store::{NewPost, PostKind};
 use crate::types::Timestamp;
 
+thread_local! {
+    /// Run by the purge on this thread between its scan and its deletes.
+    static AFTER_SCAN: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn after_scan() {
+    AFTER_SCAN.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook();
+        }
+    });
+}
+
 struct World {
     dir: PathBuf,
     store: Store,
@@ -91,10 +104,26 @@ fn an_image_or_pdf_is_told_by_its_bytes_and_text_by_its_name() {
     }
     // A signature with no image behind it is not an image, and nothing
     // else is made of bytes that are not text.
-    assert_eq!(code(add("a.png", b"\x89PNG\r\n\x1a\nnot a png")), "kind");
-    assert_eq!(code(add("a.jpg", &[0xff, 0xd8, 0xff, 0x00, 0x01])), "kind");
-    assert_eq!(code(add("a.webp", b"RIFF\0\0\0\0WEBPnot a webp")), "kind");
-    assert_eq!(code(add("a.png", &picture_samples::png(0, 5))), "kind");
+    // It is kept as a download, `other`, never as an image (D-318-3).
+    for (name, bytes) in [
+        ("a.png", b"\x89PNG\r\n\x1a\nnot a png".to_vec()),
+        ("a.jpg", vec![0xff, 0xd8, 0xff, 0x00, 0x01]),
+        ("a.webp", b"RIFF\0\0\0\0WEBPnot a webp".to_vec()),
+        ("a.png", picture_samples::png(0, 5)),
+    ] {
+        let row = add(name, &bytes).unwrap();
+        assert_eq!((row.kind, row.width), (FileKind::Other, None), "{name}");
+    }
+    // `other` is taken even when `file_kinds` lists only one kind.
+    let only_png = FileLimits {
+        kinds: [FileKind::Png].into_iter().collect(),
+        ..limits()
+    };
+    let junk = world
+        .store
+        .add_file("a.png", b"\x89PNG\r\n\x1a\njunk", "surveyor", &only_png)
+        .unwrap();
+    assert_eq!(junk.kind, FileKind::Other);
     // A GIF's header is ASCII, so ASCII text under it reads as text.
     assert_eq!(
         add("a.md", b"GIF89a hello").unwrap().kind,
@@ -248,7 +277,13 @@ fn an_upload_left_an_hour_is_dropped_and_purge_leaves_a_waiting_one() {
         "files"
     );
     let listed = store.purge_files(false).unwrap();
-    assert_eq!(listed.hashes, vec![old.hash.clone()]);
+    assert_eq!(
+        listed.hashes,
+        vec![PurgeHash {
+            hash: old.hash.clone(),
+            bytes: old.size
+        }]
+    );
     let dir = store.files_dir().unwrap();
     assert!(
         dir.join(&old.hash).is_file(),
@@ -279,7 +314,10 @@ fn removing_keeps_the_bytes_and_only_the_owner_or_the_sender_may() {
     // A removed row does not keep its bytes from a purge.
     assert_eq!(
         store.purge_files(false).unwrap().hashes,
-        vec![file.hash.clone()]
+        vec![PurgeHash {
+            hash: file.hash.clone(),
+            bytes: file.size
+        }]
     );
     let other = store
         .add_file("b.md", b"# b", "flywheel", &limits())
@@ -567,6 +605,43 @@ fn concurrent_begins_cannot_both_take_the_room_one_of_them_needs() {
 }
 
 #[test]
+fn concurrent_chunks_at_one_offset_append_once() {
+    let world = world("chunk-race");
+    let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
+    for round in 0..10 {
+        let id = world
+            .store
+            .begin_upload("a.txt", 10, "r", &limits())
+            .unwrap();
+        let barrier = std::sync::Barrier::new(6);
+        let taken: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let store = handle(&db, &clock);
+                        barrier.wait();
+                        store.upload_chunk(id, "r", 0, b"0123456789", &limits())
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|job| job.join().unwrap()).collect()
+        });
+        assert_eq!(
+            taken.iter().filter(|taken| taken.is_ok()).count(),
+            1,
+            "round {round}"
+        );
+        let path = world
+            .store
+            .files_dir()
+            .unwrap()
+            .join(UPLOADS)
+            .join(id.to_string());
+        assert_eq!(std::fs::read(path).unwrap(), b"0123456789", "round {round}");
+    }
+}
+
+#[test]
 fn a_purge_never_deletes_the_bytes_of_an_upload_that_reuses_them() {
     let world = world("purge-race");
     let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
@@ -593,18 +668,27 @@ fn a_purge_never_deletes_the_bytes_of_an_upload_that_reuses_them() {
         .unwrap();
     assert_eq!(row.hash, reused_hash);
     store.remove_file(row.id, "owner").unwrap();
-    let barrier = std::sync::Barrier::new(2);
+    let (scanned_tx, scanned) = std::sync::mpsc::channel::<()>();
+    let (added_tx, added_rx) = std::sync::mpsc::channel::<()>();
     let added = std::thread::scope(|scope| {
         let purge = scope.spawn(|| {
             let store = handle(&db, &clock);
-            barrier.wait();
+            // At the boundary between the scan and the deletes, say so and
+            // give the upload the chance to finish: if the purge holds no
+            // lock it does, and the bytes it reuses are then deleted.
+            AFTER_SCAN.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    scanned_tx.send(()).unwrap();
+                    let _ = added_rx.recv_timeout(Duration::from_millis(300));
+                }));
+            });
             store.purge_files(true).unwrap();
         });
         let store = handle(&db, &clock);
-        barrier.wait();
-        // Let the purge pick its hashes; it then has thousands to delete.
-        std::thread::sleep(Duration::from_millis(15));
+        scanned.recv().unwrap();
         let added = store.add_file("again.txt", reused.as_bytes(), "r", &limits());
+        // The purge may be done and its hook gone by now.
+        let _ = added_tx.send(());
         purge.join().unwrap();
         added.unwrap()
     });

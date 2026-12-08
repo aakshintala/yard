@@ -94,8 +94,8 @@ pub use experiment::{
 };
 pub use files::{
     BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,
-    FILES_PER_POST, FileKind, FileLimits, FilePart, FileRow, Purge, UPLOAD_WAIT_MS, clean_name,
-    files_report, kind_of, sync_files,
+    FILES_PER_POST, FileKind, FileLimits, FilePart, FileRow, Purge, PurgeHash, UPLOAD_WAIT_MS,
+    clean_name, files_report, kind_of, sync_files,
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
