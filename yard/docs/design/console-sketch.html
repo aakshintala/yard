@@ -230,6 +230,13 @@ dialog textarea{display:block;width:100%;min-height:80px}
 .choice{display:flex;align-items:center;gap:12px;min-height:44px;border-top:1px solid var(--rule);cursor:pointer}
 .choice input{width:18px;height:18px;accent-color:var(--owner)}
 
+/* An open thread, from 900px: one column at most 1,000px wide, centred in the pane, 28px from its sides when narrower
+   (console-api.md Amendment 18). The header, the posts and the box share its edges; event lines start at the posts' text. */
+@media (min-width:900px){
+  .thread:not(#th-new):not(#th-newwork):not(#th-none){--col-pad:max(28px,calc((100% - 1000px) / 2))}
+  .thread:not(#th-new):not(#th-newwork):not(#th-none)>:is(header,.posts,.composer){padding-left:var(--col-pad);padding-right:var(--col-pad)}
+  .thread:not(#th-new):not(#th-newwork):not(#th-none) .posts>*{max-width:none}
+}
 @media (max-width:1100px){
   .app{grid-template-columns:190px 300px minmax(0,1fr)}
 }

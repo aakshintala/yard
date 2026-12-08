@@ -803,7 +803,15 @@ window.addEventListener("resize", () => { syncLock(); fitBox(); });
 /* The reply box grows with its text from two lines to eight, then scrolls, in a thread, a new thread and Direct
    (Amendment 2026-12-05 (2)): app.css holds the two bounds as its min and max height. The posts above stay scrolled to
    where they were as it grows. Called whenever the box's text changes or the box is drawn. */
+/* A classic scrollbar takes its width from the posts' content box, not from the header's or the box's. The column's right
+   padding gives that width back, so the posts end where the header does (Amendment 2026-12-07 (18)); overlay scrollbars
+   measure 0. app.css reads it as --sb. */
+function syncScrollbar() {
+  if (!canMeasure()) return;
+  for (const p of document.querySelectorAll("#thread > .posts")) p.style.setProperty("--sb", `${p.offsetWidth - p.clientWidth}px`);
+}
 function fitBox() {
+  syncScrollbar();
   const ta = $("#thread #reply-text");
   if (!ta || !canMeasure() || !ta.getClientRects().length) return;
   const posts = standPosts(), box = posts ? scrollBox(posts) : null, top = box ? box.scrollTop : 0;
@@ -916,7 +924,8 @@ const GROUP_MS = 5 * 60 * 1000;
 /* Whether p continues the run of the post before it: one writer, within five minutes, nothing between. */
 const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender === p.sender && p.at - prev.at >= 0 && p.at - prev.at <= GROUP_MS;
 /* Every post, the owner's and a role's alike: the writer's mark, the name ("You" for the owner), the time, the tick on the
-   owner's own, then the text at full width, and a question's card under it. A post that continues its writer's run
+   owner's own, then the text at full width, and a question's card under it, as wide as the
+   thread's column from 900px. A post that continues its writer's run
    shows its time but not the mark and name again. A role's post is drawn whole, with "Show more" past 2,000 bytes, the
    owner a member of the thread or not; only a card from yardd keeps its detail behind "Show the detail" (Amendment
    2026-12-07 (16)). A post takes focus, so a keyboard reaches its menu at every width. */
@@ -939,7 +948,7 @@ function postHtml(p, ctx, prev) {
   else text = longText(p.text, ctx.ids);
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
   return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for ${isRoot(p, ctx.thread) ? "" : "Reply and "}Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
-    ${who}${quote}${text}${card}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
+    ${who}${quote}${text}${card ? `</div>${card}<div class="after">` : ""}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
 }
 /* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
 function askButton(p) {
