@@ -2,17 +2,33 @@
   "commitments": [
     {
       "fired_at": null,
+      "fires": 0,
       "id": "C-1",
+      "repeat": false,
       "state": "open",
       "text": "start t-56",
+      "tokens": 0,
       "trigger": "ticket:t-38:merged"
     },
     {
       "fired_at": 1796220600000,
+      "fires": 1,
       "id": "C-2",
+      "repeat": false,
       "state": "fired",
       "text": "ask surveyor whether the plan covers the git watcher",
+      "tokens": 0,
       "trigger": "ticket:t-58:parked"
+    },
+    {
+      "fired_at": 1796220600000,
+      "fires": 1,
+      "id": "C-5",
+      "repeat": true,
+      "state": "open",
+      "text": "read the questions and rule",
+      "tokens": 0,
+      "trigger": "ticket:*:parked:questions"
     }
   ],
   "doing": "holding t-56 until t-38 lands",

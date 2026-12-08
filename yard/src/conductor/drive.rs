@@ -12,8 +12,9 @@ use super::evidence;
 use super::measure::measure;
 use super::pipeline::Pipeline;
 use super::position::{
-    CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REVIEWS, Repaired,
-    Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
+    CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
+    REVIEWS, Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen,
+    stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
@@ -30,8 +31,9 @@ use crate::ports::job_runner::{
     JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
 use crate::store::{
-    Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind,
-    Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
+    Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReceiptKey,
+    ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
+    command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -65,6 +67,12 @@ pub struct Config {
     /// The repo's measure of a merge resolution: past it the reviews run
     /// again in full.
     pub merge: MergeMeasure,
+    /// The limit messages a failed job is matched against, and how long a
+    /// provider that refused one stays out.
+    pub quota: crate::config::Quota,
+    /// How many days a passed check's receipt answers a check of the same
+    /// tree on this host; 0 uses none (pipeline.md section 5).
+    pub receipt_days: u32,
 }
 
 pub struct Conductor<'a> {
@@ -107,6 +115,11 @@ pub enum ConductorError {
     },
     #[error("the pass panicked: {0}")]
     Panicked(String),
+    #[error("the output of a failed job at {path} cannot be read: {source}")]
+    JobOutput {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("the report at {path} cannot be read: {source}")]
     Report {
         path: String,
@@ -450,6 +463,12 @@ impl Conductor<'_> {
                             on: Wait::HostDown(host),
                         }
                     }
+                    Err(Halt::Error(ConductorError::Port(PortError::NoTools { host }))) => {
+                        Outcome::Wait {
+                            step,
+                            on: Wait::NoTools(host),
+                        }
+                    }
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
@@ -478,7 +497,7 @@ impl Conductor<'_> {
         report: &ParkReport,
         facts: &Facts,
         pr: Option<&PrRead>,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, crate::store::cards::Card)> {
         if report.reason != ParkReason::CiFailed {
             return None;
         }
@@ -507,12 +526,33 @@ impl Conductor<'_> {
         if (fresh || stale) && !report.seen.contains(RERUN_REFUSED) {
             return None;
         }
-        let key = format!("head {}", head.0);
-        let body = format!(
-            "{} PR #{} can merge only past a red check ({key}): {}",
-            ticket.id, number.0, report.seen
+        let key = crate::store::cards::red_check_key(ticket.id, &head.0);
+        let checks: Vec<crate::store::cards::FailedCheck> = red
+            .iter()
+            .map(|check| crate::store::cards::FailedCheck {
+                name: check.name.clone(),
+                url: check.run.map(|run| {
+                    format!(
+                        "https://github.com/{}/actions/runs/{}",
+                        ticket.repo, run.run
+                    )
+                }),
+            })
+            .collect();
+        let url = format!("https://github.com/{}/pull/{}", ticket.repo, number.0);
+        let role = self
+            .store
+            .park_taker("ci_failed", ticket.id)
+            .unwrap_or_else(|_| "flywheel".to_string());
+        let card = crate::store::cards::red_check_card(
+            &ticket.title,
+            ticket.id,
+            (number.0, &url),
+            &checks,
+            &role,
+            &format!("head {}\n{}", head.0, report.seen),
         );
-        Some((key, body))
+        Some((key, card))
     }
 
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
@@ -544,6 +584,7 @@ impl Conductor<'_> {
             self.store
                 .condition_hold(&format!("main:{repo}"), ticket.id)?;
         }
+        self.track_quota(ticket.id, outcome)?;
         match outcome {
             Outcome::Wait {
                 on: Wait::RateLimited(_),
@@ -557,7 +598,7 @@ impl Conductor<'_> {
             }
             // A pass that did not reach GitHub says nothing of an outage.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_),
+                on: Wait::HostDown(_) | Wait::NoTools(_) | Wait::PassRunning | Wait::Held(_),
                 ..
             } => {}
             // A pass that waited on an outage and gets past it saw GitHub
@@ -583,6 +624,7 @@ impl Conductor<'_> {
             Outcome::Wait {
                 on: Wait::RateLimited(_)
                     | Wait::HostDown(_)
+                    | Wait::NoTools(_)
                     | Wait::PassRunning
                     | Wait::PrNotRead
                     | Wait::Pr(_),
@@ -691,10 +733,44 @@ impl Conductor<'_> {
                     ticket.id,
                     minutes(since)
                 );
-                self.store.condition_alert(&queued, 0, Some(&detail))?;
+                self.store
+                    .condition_alert_since(&queued, 0, Some(&detail), Some(since))?;
             }
             _ => {
                 self.store.condition_release(&queued, ticket.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep `quota:<step>` (`docs/design/models.md`, section 4): a pass that
+    /// found no entry of a step's list may run on quota holds it, naming the
+    /// providers out; a pass that ends any other way, past the point where
+    /// it would have started a job, lets go of every `quota:` it held. The
+    /// last to let go closes it, with the clearing note when it alerted.
+    fn track_quota(&self, ticket: TicketId, outcome: &Outcome) -> Result<(), ConductorError> {
+        let waiting = match outcome {
+            Outcome::Wait {
+                on: Wait::Quota(kind, out),
+                ..
+            } => {
+                let name = format!("quota:{kind}");
+                // The condition names every holder's reasons, not the last
+                // writer's: this pass's replace its own and no one else's.
+                self.store
+                    .quota_keep(&name, &[(ticket, out.clone())], |_| true)?;
+                Some(name)
+            }
+            // A pass that never reached a job says nothing of quota.
+            Outcome::Wait {
+                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_) | Wait::RateLimited(_),
+                ..
+            } => return Ok(()),
+            _ => None,
+        };
+        for name in self.store.conditions_held(ticket)? {
+            if name.starts_with("quota:") && Some(&name) != waiting.as_ref() {
+                self.store.condition_release(&name, ticket)?;
             }
         }
         Ok(())
@@ -968,8 +1044,14 @@ impl Conductor<'_> {
                     return Ok(None);
                 }
             }
-            if let Some((key, body)) = &alert {
-                self.store.alert_owner_once(Some(ticket.id), key, body)?;
+            if let Some((key, card)) = &alert {
+                self.store.card_once(
+                    PostKind::Alert,
+                    crate::store::OWNER,
+                    Some(ticket.id),
+                    key,
+                    card.clone(),
+                )?;
             }
             self.spec_gap_alert(ticket, report)?;
             Ok(Some((name, payload)))
@@ -1034,7 +1116,11 @@ impl Conductor<'_> {
     /// request is taken even while it has open blockers.
     fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
         let Config { holder, lease, .. } = &self.config;
-        if !self.store.renew_claim(ticket, holder, *lease)? {
+        let renewed = match closing {
+            true => self.store.renew_claim(ticket, holder, *lease)?,
+            false => self.store.renew_claim_for_work(ticket, holder, *lease)?,
+        };
+        if !renewed {
             match closing {
                 true => self.store.claim_for_close(ticket, holder, *lease)?,
                 false => self.store.claim(ticket, holder, *lease)?,
@@ -1043,8 +1129,57 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// The actor a `kind` job's record carries: the review worker's, for a
+    /// job that was sent to it. A job that ran where it ran before trust,
+    /// and so is not the review worker's, carries none and does not count.
+    fn recorded_by(&self, job: JobId, kind: JobKind) -> Result<Option<String>, StoreError> {
+        match self.jobs.recorded_by(kind) {
+            Some(by) if self.store.job_review_sent(job)? => Ok(Some(by)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The ticket's record as the conductor reads it: with review trust on,
+    /// without the review and verify records the review worker did not
+    /// write, so the head they judged is reviewed again (identities.md
+    /// ticket 6).
+    /// A diagnose brief after a capture or a reopen: what the earlier
+    /// diagnoses ruled out, and each capture ticket with its PR, whose
+    /// output the job reads (`docs/design/move.md`, section 4a).
+    fn with_earlier(&self, brief: String, facts: &Facts) -> Result<String, ConductorError> {
+        if facts.captures.is_empty() && !facts.reopened {
+            return Ok(brief);
+        }
+        let mut section = String::from("\n\n## Earlier diagnoses\n\n");
+        section.push_str(
+            "Earlier diagnoses of this ticket found no cause. Do not check again what they \
+             ruled out unless the new evidence points there.\n",
+        );
+        if facts.ruled_out.is_empty() {
+            section.push_str("\nRuled out: nothing recorded.\n");
+        } else {
+            section.push_str("\nRuled out:\n");
+            for cause in &facts.ruled_out {
+                section.push_str(&format!("- {cause}\n"));
+            }
+        }
+        if !facts.captures.is_empty() {
+            section.push_str(
+                "\nThese tickets added code to capture more evidence when the failure is \
+                 next seen. Read what they capture, and read that output in the new sighting \
+                 on the issue and in its CI logs:\n",
+            );
+            for capture in &facts.captures {
+                let pr = Facts::fold(&self.events(*capture)?).pr;
+                let pr = pr.map_or_else(|| "no PR yet".to_string(), |pr| format!("PR #{pr}"));
+                section.push_str(&format!("- {capture} ({pr})\n"));
+            }
+        }
+        Ok(format!("{brief}{section}"))
+    }
+
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
-        let rows = self.store.events(ticket)?;
+        let rows = crate::store::counting(self.store.events(ticket)?, self.store.review_trusted()?);
         let read = |row| {
             Event::from_row(&row).map_err(|source| ConductorError::BadEvent {
                 seq: row.seq,
@@ -1158,6 +1293,31 @@ impl Conductor<'_> {
     ) -> Result<(), ConductorError> {
         let resolved = self.merge_resolved(worktree, commit)?;
         self.append_merge_resolved(ticket, event, resolved, None)
+    }
+
+    /// Merge main into the worktree before a check runs again: a clean
+    /// merge is recorded as [`Event::MainMergedBeforeRerun`], and a conflict
+    /// goes to the merge repair, the merge left in progress for its job.
+    /// `false` when the branch already holds main's head.
+    fn merge_main_before_rerun(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<bool, ConductorError> {
+        match self.git.merge_main(worktree)? {
+            MergeMain::Merged(commit) => {
+                let event = Event::MainMergedBeforeRerun {
+                    commit: commit.clone(),
+                };
+                self.append_merge(ticket, worktree, event, &commit)?;
+                Ok(true)
+            }
+            MergeMain::Conflict { main, paths } => {
+                self.start_merge_repair(ticket, main, paths)?;
+                Ok(true)
+            }
+            MergeMain::UpToDate => Ok(false),
+        }
     }
 
     /// Record that merging `main` conflicted in `files`, with the ticket's
@@ -1297,6 +1457,9 @@ impl Conductor<'_> {
         // since this pass started, and a step may launch more than one job.
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
+                quota: Default::default(),
+                not_harness: Vec::new(),
+                head: None,
                 token: None,
                 ticket: ticket.id,
                 ticket_kind: ticket.kind,
@@ -1308,8 +1471,9 @@ impl Conductor<'_> {
                 authors: authors.clone(),
                 builder: None,
                 // A diagnosis a role ran again walks the `deep` list
-                // (review-rounds.md, section 2b; D-155-1).
-                tier: match (kind, facts.diagnosed_again) {
+                // (review-rounds.md, section 2b; D-155-1); one after a
+                // capture or a reopen walks the ordinary one (move.md, 4a).
+                tier: match (kind, facts.diagnose_deep) {
                     (JobKind::Diagnose, true) => Tier::Deep,
                     _ => self.tier(ticket.id, step)?,
                 },
@@ -1419,6 +1583,7 @@ impl Conductor<'_> {
             }
             Step::Diagnose => {
                 let worktree = need(&facts.worktree, "a worktree")?;
+                let brief = self.with_earlier(brief, facts)?;
                 let (job, result) = job(JobKind::Diagnose, worktree, brief, Vec::new())?;
                 let JobOutput::Diagnosis(verdict) = result.output else {
                     return Err(unusable(step, JobKind::Diagnose, result));
@@ -1512,26 +1677,45 @@ impl Conductor<'_> {
                         );
                         return Err(Halt::Wait(step, Wait::MainRed(what)));
                     }
-                    match self.git.merge_main(worktree)? {
-                        MergeMain::Merged(merged) => {
-                            let event = Event::MainMergedBeforeRerun {
-                                commit: merged.clone(),
-                            };
-                            self.append_merge(ticket.id, worktree, event, &merged)?;
-                            return Ok(());
-                        }
-                        MergeMain::Conflict { main, paths } => {
-                            self.start_merge_repair(ticket.id, main, paths)?;
-                            return Ok(());
-                        }
-                        MergeMain::UpToDate => {}
+                    if self.merge_main_before_rerun(ticket.id, worktree)? {
+                        return Ok(());
                     }
                 }
-                if self.worktree_moved(ticket.id, worktree, commit)? {
+                // A merge of main a pass made and died before recording is
+                // recorded as such, so it keeps its repair grant.
+                if self.unrecorded_head(ticket.id, worktree, commit)? {
                     return Ok(());
                 }
                 let commit = commit.clone();
+                // A check job a dead pass left running is reattached to, not
+                // answered by a receipt: it may be running yet. Its command
+                // and `check_env` are the ones it started under, which this
+                // pass cannot read back, so its pass is never receipted. A
+                // worktree with uncommitted changes is not the tree the
+                // receipt names: it is checked as it is, and receipts nothing.
+                let receipt = match self.store.unfinished_job(ticket.id, JobKind::Check)? {
+                    Some(_) => None,
+                    None => self.receipt_key(ticket, worktree, &commit)?,
+                };
+                let receipt = match receipt {
+                    Some(_) if self.git.changed(worktree)? => None,
+                    receipt => receipt,
+                };
+                if let Some(key) = &receipt
+                    && let Some(job) = self.store.receipt(key, self.receipt_window())?
+                {
+                    let receipt = Some(job);
+                    let event = Event::Checked {
+                        job,
+                        commit,
+                        receipt,
+                    };
+                    return Ok(self.append(ticket.id, &event)?);
+                }
                 let spec = JobSpec {
+                    quota: Default::default(),
+                    not_harness: Vec::new(),
+                    head: None,
                     token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
@@ -1558,7 +1742,18 @@ impl Conductor<'_> {
                 if state == JobState::Failed {
                     return self.check_ended(ticket, facts, job, commit, result);
                 }
-                Event::Checked { job, commit }
+                // A check that changes a file, as one that rewrites a lock
+                // file, leaves no receipt: what it passed is not the tree.
+                if let Some(key) = receipt
+                    && !self.git.changed(worktree)?
+                {
+                    self.store.write_receipt(&key, job)?;
+                }
+                Event::Checked {
+                    job,
+                    commit,
+                    receipt: None,
+                }
             }
             Step::Push => {
                 let worktree = need(&facts.worktree, "a worktree")?;
@@ -1596,7 +1791,7 @@ impl Conductor<'_> {
                 {
                     let edits = super::WorkflowEdits {
                         paths,
-                        permissions: Vec::new(),
+                        ..Default::default()
                     };
                     let branch = pr_branch(ticket, worktree);
                     self.store
@@ -1707,21 +1902,8 @@ impl Conductor<'_> {
                         return Err(Halt::Wait(step, Wait::MainRed(red.what())));
                     }
                 }
-                match self.git.merge_main(worktree)? {
-                    MergeMain::Merged(commit) => {
-                        let event = Event::MainMergedBeforeRerun {
-                            commit: commit.clone(),
-                        };
-                        self.append_merge(ticket.id, worktree, event, &commit)?;
-                        return Ok(());
-                    }
-                    // A conflict goes to the merge repair, as at the CI wait:
-                    // the merge stays in progress for its job.
-                    MergeMain::Conflict { main, paths } => {
-                        self.start_merge_repair(ticket.id, main, paths)?;
-                        return Ok(());
-                    }
-                    MergeMain::UpToDate => {}
+                if self.merge_main_before_rerun(ticket.id, worktree)? {
+                    return Ok(());
                 }
                 // Main is in the branch: a check no rerun can help parks now.
                 if let Some(PrRead::Ready(snapshot)) = pr
@@ -1823,8 +2005,32 @@ impl Conductor<'_> {
                         self.start_merge_repair(ticket.id, main, paths)?;
                         return Ok(());
                     }
+                    // The ruling's merge of main found main already in the
+                    // branch: nothing to merge or repair there. A check that
+                    // failed on this head goes to its repair, with the ruling
+                    // in its brief; any other head, one the check passed on
+                    // included, runs the check first, and a failure then goes
+                    // to the repair. The ruling never parks again here
+                    // (D-239-2, D-239-4, D-244-1).
+                    MergeMain::UpToDate if facts.merge_owed => {
+                        if let Some(failure) = &facts.owed_failure {
+                            let authors = authors.clone();
+                            return self
+                                .repair(ticket, run, facts, worktree, failure, brief, authors);
+                        }
+                        return self.step(Step::Check, ticket, run, facts, pr);
+                    }
                     MergeMain::UpToDate if behind => {
                         return self.step(Step::Merge, ticket, run, facts, pr);
+                    }
+                    // The ruling's check passed on this head: its answer is
+                    // given, and GitHub's conflict read is waited on, not
+                    // parked on a second time (D-244-1).
+                    MergeMain::UpToDate if facts.ruled_check.as_ref() == Some(recorded) => {
+                        return Err(Halt::Wait(
+                            next_step(Shape::from(ticket), facts),
+                            Wait::StaleConflict,
+                        ));
                     }
                     MergeMain::UpToDate => {
                         // GitHub's view of main is ahead of the fetch, or its
@@ -1874,6 +2080,9 @@ impl Conductor<'_> {
                             sections.push(resolution_section(ticket, resolved, &resolution));
                         }
                         let spec = JobSpec {
+                            quota: Default::default(),
+                            not_harness: Vec::new(),
+                            head: None,
                             token: None,
                             ticket: ticket.id,
                             ticket_kind: ticket.kind,
@@ -1914,6 +2123,10 @@ impl Conductor<'_> {
                     }
                     .to_record()
                 };
+                let by = self.recorded_by(job, job_kind)?;
+                let event = |review, findings: &[FindingId]| {
+                    event(review, findings).map(|record| recorded_by(record, by.as_deref()))
+                };
                 let held = self.held(ticket.id);
                 self.store
                     .record_review(held, kind, &commit, job, &findings, event)?;
@@ -1936,6 +2149,8 @@ impl Conductor<'_> {
                     }
                     _ => brief,
                 };
+                // A ruling on a `surveyor` park: the fix acts on it.
+                let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
@@ -2104,6 +2319,10 @@ impl Conductor<'_> {
                     causes: &causes,
                     elsewhere: &elsewhere,
                 };
+                let by = self.recorded_by(job, JobKind::Verify)?;
+                let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
+                    event(open, surveyor, causes).map(|record| recorded_by(record, by.as_deref()))
+                };
                 self.store
                     .record_verify(self.held(ticket.id), verdict, event)?;
                 return Ok(());
@@ -2222,13 +2441,41 @@ impl Conductor<'_> {
     fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, ConductorError> {
         // The ticket read at the pass's start may be an edit behind.
         let ticket = &self.store.ticket(ticket.id)?;
-        let jobs = self.store.jobs(ticket.id)?;
-        let reports = jobs
-            .iter()
-            .filter(|job| matches!(job.kind, JobKind::Build | JobKind::Fix))
-            .filter(|job| job.state == Some(JobState::Succeeded))
-            .filter_map(|job| job.log.as_deref());
-        let (changed, check) = latest_blocks(reports)?;
+        // The newest author handoff's four fields. A ticket whose jobs
+        // ended before handoffs has none: its jobs' text blocks instead.
+        let newest = self.store.newest_author_handoff(ticket.id)?;
+        let (changed, check, left_out, weakened) = match &newest {
+            Some(handoff) => {
+                let lines = |field| {
+                    let text: &str = handoff.text(field);
+                    let lines: Vec<String> = text
+                        .lines()
+                        .filter(|line| !line.trim().is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    (!lines.is_empty()).then_some(lines)
+                };
+                let weakened = lines("weakened").filter(|lines| {
+                    !(lines.len() == 1 && lines[0].trim().eq_ignore_ascii_case("none"))
+                });
+                (
+                    lines("changed"),
+                    lines("check"),
+                    lines("left_out"),
+                    weakened,
+                )
+            }
+            None => {
+                let jobs = self.store.jobs(ticket.id)?;
+                let reports = jobs
+                    .iter()
+                    .filter(|job| matches!(job.kind, JobKind::Build | JobKind::Fix))
+                    .filter(|job| job.state == Some(JobState::Succeeded))
+                    .filter_map(|job| job.log.as_deref());
+                let (changed, check) = latest_blocks(reports)?;
+                (changed, check, None, None)
+            }
+        };
         let decisions = self.store.decisions(ticket.id)?;
         let decisions = decisions
             .iter()
@@ -2241,16 +2488,27 @@ impl Conductor<'_> {
                 format!("- {} ({by}): {}", decision.name(), decision.text)
             })
             .collect();
-        let link = ticket
-            .github_issue
-            .filter(|_| !ticket.internal)
-            .map(|issue| format!("Closes #{issue}"));
+        // A capture ticket's PR names its parent's issue and closes nothing:
+        // the parent waits on the next sighting (move.md, section 4a).
+        let link = match ticket.github_issue.filter(|_| !ticket.internal) {
+            Some(issue) => Some(format!("Closes #{issue}")),
+            None => match self.store.capture_parent(ticket.id)? {
+                Some(parent) => self
+                    .store
+                    .ticket(parent)?
+                    .github_issue
+                    .map(|issue| format!("Refs #{issue}")),
+                None => None,
+            },
+        };
         let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
         Ok(describe::render(&describe::Parts {
             link,
             ticket_body: &ticket.body,
             changed,
             check,
+            left_out,
+            weakened,
             decisions,
             evidence,
             note,
@@ -2295,6 +2553,34 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// [`Git::locate`] for the ticket: from its saved work unless its newest
+    /// move gave that up ([`crate::dispatcher::saved_given_up`]).
+    ///
+    /// After a move, before the new host has made its worktree: one this
+    /// host holds from an earlier stay is removed first, so it is not taken
+    /// for the ticket's current one. A ticket that moved with `saved: "none"`
+    /// has no work to restore, and when nothing is pushed either it gets a
+    /// fresh worktree from the branch's initial base, not a park.
+    fn locate(&self, ticket: &Ticket, recorded: &Worktree) -> Result<Located, ConductorError> {
+        let events = self.store.events(ticket.id)?;
+        let moved = crate::dispatcher::unrooted_move(&events);
+        if moved.is_some() {
+            self.git.remove_worktree(&ticket.repo, ticket.id)?;
+        }
+        let from_saved = !crate::dispatcher::saved_given_up(&events);
+        let branch = ticket.branch.as_deref();
+        let located = self
+            .git
+            .locate(&ticket.repo, ticket.id, recorded, branch, from_saved)?;
+        let nothing_saved = moved.is_some_and(|event| event.payload["saved"] == "none");
+        if located == Located::Missing && nothing_saved && ticket.branch.is_none() {
+            let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
+            let commit = self.git.current_head(&worktree)?;
+            return Ok(Located::Rerooted { worktree, commit });
+        }
+        Ok(located)
+    }
+
     /// Once a pass, before the first step that uses the worktree: when the
     /// recorded one is not on its host under the roots, as after the ticket
     /// moved hosts or the roots changed, the runner makes one from the
@@ -2315,8 +2601,7 @@ impl Conductor<'_> {
         if *located || facts.worktree_removed || matches!(step, Step::Claim | Step::AfterMerge) {
             return Ok(false);
         }
-        let branch = ticket.branch.as_deref();
-        match self.git.locate(&ticket.repo, ticket.id, recorded, branch)? {
+        match self.locate(ticket, recorded)? {
             Located::Here => {
                 *located = true;
                 Ok(false)
@@ -2367,9 +2652,12 @@ impl Conductor<'_> {
         ) else {
             return Ok(false);
         };
+        // A ticket just moved here has its worktree made by the step.
+        if crate::dispatcher::unrooted_move(&self.store.events(ticket.id)?).is_some() {
+            return Ok(false);
+        }
         // A worktree not where the record has it is re-rooted by the step.
-        let branch = ticket.branch.as_deref();
-        if self.git.locate(&ticket.repo, ticket.id, worktree, branch)? != Located::Here {
+        if self.locate(ticket, worktree)? != Located::Here {
             return Ok(false);
         }
         let ticket = ticket.id;
@@ -2390,7 +2678,8 @@ impl Conductor<'_> {
     }
 
     /// Whether the worktree's head is a commit other than `head`, the one the
-    /// record gives, made while CI was failing or waiting. A merge of main
+    /// record gives, made while CI was failing or waiting, or before the
+    /// local check. A merge of main
     /// onto `head` is the merge a pass made and died before recording: it is
     /// recorded as
     /// [`Event::MainMergedBeforeRerun`]. Any other commit, a merge of another
@@ -2454,12 +2743,46 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// What a receipt for the check of `commit` on this host is keyed by:
+    /// `None` when receipts are off for the repo or the runner cannot say
+    /// what its check runs.
+    fn receipt_key(
+        &self,
+        ticket: &Ticket,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<ReceiptKey>, ConductorError> {
+        let command = match self.config.receipt_days {
+            0 => None,
+            _ => self.jobs.check_command(),
+        };
+        let Some(command) = command else {
+            return Ok(None);
+        };
+        Ok(Some(ReceiptKey {
+            repo: ticket.repo.clone(),
+            tree: self.git.tree(worktree, commit)?,
+            command_hash: command_hash(&command),
+            // debt: no host reports a tools version yet (worker.md section
+            // 9, W8). Every receipt holds the empty one until a worker does;
+            // record the version here when it is reported.
+            tools: String::new(),
+            host: self.config.host.clone(),
+        }))
+    }
+
+    /// How old a receipt may be and still answer a check.
+    fn receipt_window(&self) -> Duration {
+        Duration::from_secs(u64::from(self.config.receipt_days) * 24 * 60 * 60)
+    }
+
     /// The local check on `commit` ended with no pass. Only a check whose
     /// command ran and failed goes on to [`Conductor::check_failed`]. A lost
-    /// check is recorded as `check.lost` and runs again, up to
-    /// [`LOST_CHECKS`] times on the head; a timeout, or a check that never
-    /// ran, parks at once: no model can repair either, nor a failure whose
-    /// exit is unknown.
+    /// check (exit 75, a signal, no exit) is recorded as `check.lost` and
+    /// runs again with no repair, up to [`LOST_CHECKS`] times on the head;
+    /// the next loss parks `environment`, as the host is at fault. A
+    /// timeout, or a check that never ran, parks at once: no model can
+    /// repair either, nor a failure whose exit is unknown.
     fn check_ended(
         &self,
         ticket: &Ticket,
@@ -2473,6 +2796,7 @@ impl Conductor<'_> {
             _ => "",
         };
         let short = &commit.0[..commit.0.len().min(7)];
+        let mut reason = ParkReason::JobFailed;
         let seen = match CheckEnd::of(exit) {
             CheckEnd::Passed | CheckEnd::Failed => {
                 return self.check_failed(ticket, facts, job, commit, result);
@@ -2480,10 +2804,21 @@ impl Conductor<'_> {
             CheckEnd::Lost if facts.lost.iter().filter(|c| **c == commit).count() < LOST_CHECKS => {
                 return Ok(self.append(ticket.id, &Event::CheckLost { job, commit })?);
             }
-            CheckEnd::Lost => format!(
-                "the local check on {short} was lost {} times: its supervisor ended with no exit",
-                LOST_CHECKS + 1
-            ),
+            CheckEnd::Lost => {
+                // Every lost check is on the record, the one that parks too.
+                let event = Event::CheckLost {
+                    job,
+                    commit: commit.clone(),
+                };
+                self.append(ticket.id, &event)?;
+                reason = ParkReason::Environment;
+                format!(
+                    "the local check on {short} was lost {} times in a row, the last as \
+                     `{exit}`: the host stopped it, or its wait for a build slot ran out \
+                     (exit 75); no repair job started",
+                    LOST_CHECKS + 1
+                )
+            }
             CheckEnd::TimedOut => format!(
                 "the local check on {short} timed out after check_timeout_secs; no repair job started"
             ),
@@ -2496,17 +2831,19 @@ impl Conductor<'_> {
         };
         Err(Halt::Park(ParkReport {
             step: Step::Check,
-            reason: ParkReason::JobFailed,
+            reason,
             seen,
             logs: vec![result.log],
         }))
     }
 
-    /// The local check on `commit` failed. When the lane can repair it (a
-    /// failed test the base does not share, or no test named), the head was
-    /// made by a build or fix job, and that round has not used its repair,
-    /// record `check.failed`: the next position sends the job back. Otherwise
-    /// as [`Conductor::host_failure`].
+    /// The local check on `commit` failed. A branch that lacks main's head
+    /// is stale: whatever failed, main is merged in and the check runs again
+    /// before any repair or base verdict (D-241-1). When the lane can repair
+    /// it (a failed test the base does not share, or no test named), the head
+    /// was made by a build or fix job, and that round has not used its
+    /// repair, record `check.failed`: the next position sends the job back.
+    /// Otherwise as [`Conductor::host_failure`].
     fn check_failed(
         &self,
         ticket: &Ticket,
@@ -2515,15 +2852,37 @@ impl Conductor<'_> {
         commit: CommitSha,
         result: JobResult,
     ) -> Result<(), Halt> {
-        // A merge a fix job finished that fails the check is the repair
-        // failing, whatever the failed tests do on the base: it gets no second
-        // repair and no host ticket.
-        if let Some(repair) = &facts.repaired_merge {
+        let worktree = need(&facts.worktree, "a worktree")?;
+        if self.merge_main_before_rerun(ticket.id, worktree)? {
+            return Ok(());
+        }
+        // A merge of main (clean or repaired) that fails the check sends the
+        // lane's last build or fix back once, whatever the failed tests do on the
+        // base: the merge's own grant (D-241-1). With that spent it is the
+        // repair failing: no second repair and no host ticket.
+        if facts.merge_grant && facts.head_job.is_some() && !facts.repaired {
+            let tests = match &result.output {
+                JobOutput::Check { failed, .. } => failed.clone(),
+                _ => Vec::new(),
+            };
+            let log = result.log;
+            let event = Event::CheckFailed {
+                job,
+                commit,
+                tests,
+                log,
+            };
+            return Ok(self.append(ticket.id, &event)?);
+        }
+        // A check a ruling asked for (`answering`) is the one failure that
+        // goes to the repair, on a repaired merge or a rerun too (D-239-2).
+        let ruled = facts.answering.is_some();
+        if let Some(repair) = facts.repaired_merge.as_ref().filter(|_| !ruled) {
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::MergeConflict,
                 seen: format!(
-                    "merging main {} conflicts in {}, and the repaired merge fails the local check",
+                    "merging main {} conflicts in {}, and {REPAIRED_MERGE_FAILED}",
                     repair.main,
                     repair.files.join(", ")
                 ),
@@ -2531,13 +2890,18 @@ impl Conductor<'_> {
             }));
         }
         // The rerun after an unpark of a repair that changed nothing parks
-        // when it fails: no second repair, and no host ticket.
-        if facts.rerun_unchanged {
+        // when it fails: no second repair, and no host ticket. The park
+        // names the failure it reran, so a ruling can start the repair.
+        if facts.rerun_unchanged && !ruled {
+            let earlier = facts
+                .rerun_failure
+                .iter()
+                .map(|failure| failure.log.clone());
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
                 seen: format!("the {} job failed", JobKind::Check),
-                logs: vec![result.log],
+                logs: std::iter::once(result.log).chain(earlier).collect(),
             }));
         }
         let tests = match &result.output {
@@ -2570,7 +2934,7 @@ impl Conductor<'_> {
             return Ok(self.append(ticket.id, &event)?);
         }
         match tests {
-            Some(tests) if facts.head_job.is_some() && !facts.repaired => {
+            Some(tests) if ruled || (facts.head_job.is_some() && !facts.repaired) => {
                 let log = result.log;
                 let event = Event::CheckFailed {
                     job,
@@ -2602,17 +2966,28 @@ impl Conductor<'_> {
         brief: String,
         authors: Vec<String>,
     ) -> Result<(), Halt> {
-        let kind = *need(&facts.head_job, "a build or fix that made the head")?;
+        // A head no build or fix made (a merge) goes back to a fix job, when
+        // a ruling asked for the repair.
+        let kind = match (facts.head_job, &facts.answering) {
+            (Some(kind), _) => kind,
+            (None, Some(_)) => JobKind::Fix,
+            (None, None) => *need(&facts.head_job, "a build or fix that made the head")?,
+        };
         // A repair job of an earlier pass: still running, or finished with its
         // event not yet recorded. Either way it is this failure's one repair,
         // and the head may already be its commit. Only a fresh repair needs the
-        // head to be the one the record gives.
-        let recovered = self
-            .store
-            .jobs(ticket.id)?
+        // head to be the one the record gives. The failure's check is the
+        // newest check job: one a park named by its log has no id of its own.
+        let jobs = self.store.jobs(ticket.id)?;
+        let checked = jobs
+            .iter()
+            .filter(|job| job.kind == JobKind::Check)
+            .map(|job| job.id);
+        let after = checked.fold(failure.job, JobId::max);
+        let recovered = jobs
             .into_iter()
             .rev()
-            .find(|job| job.kind == kind && job.id > failure.job);
+            .find(|job| job.kind == kind && job.id > after);
         let running = recovered.as_ref().is_some_and(|job| job.state.is_none());
         let recovered = recovered.filter(|job| job.state == Some(JobState::Succeeded));
         if !running
@@ -2646,7 +3021,11 @@ impl Conductor<'_> {
             Some(red) => format!("{brief}{}", main_red_note(&ticket.repo, red)),
             None => brief,
         };
+        let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let spec = JobSpec {
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
             token: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
@@ -2774,7 +3153,11 @@ impl Conductor<'_> {
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
             None => {
+                let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
+                    quota: Default::default(),
+                    not_harness: Vec::new(),
+                    head: None,
                     token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
@@ -2889,6 +3272,43 @@ impl Conductor<'_> {
             ),
             logs: vec![log],
         }))
+    }
+
+    /// `brief` with, for a repair a ruling started (`facts.answering`), the
+    /// park that ruling released, by its `seq`, and the ruling's text.
+    fn with_answered_park(
+        &self,
+        ticket: TicketId,
+        facts: &Facts,
+        brief: String,
+    ) -> Result<String, StoreError> {
+        let Some(ruling) = &facts.answering else {
+            return Ok(brief);
+        };
+        let rows = self.store.events(ticket)?;
+        let unparked = rows
+            .iter()
+            .rposition(|row| row.name == "unparked" && row.payload["ruling"] == **ruling);
+        let park = unparked.and_then(|at| rows[..at].iter().rev().find(|row| row.name == "parked"));
+        let Some(park) = park else {
+            return Ok(brief);
+        };
+        let field = |name: &str| park.payload[name].as_str().unwrap_or_default().to_string();
+        let text = self
+            .store
+            .decisions(ticket)?
+            .into_iter()
+            .find(|decision| &decision.name() == ruling)
+            .map_or_else(String::new, |decision| decision.text);
+        Ok(format!(
+            "{brief}\n\n## The park this job answers\n\nPark {seq}: the ticket parked `{reason}` at \
+             the {step} step: {seen}\n\nIt was released with ruling {ruling}: {text}\n\nThis job \
+             answers that park: act on the ruling.\n",
+            seq = park.seq,
+            reason = field("reason"),
+            step = field("step"),
+            seen = field("seen"),
+        ))
     }
 
     /// Put the worktree back at `head`, but only once what the job left in it
@@ -3034,7 +3454,11 @@ impl Conductor<'_> {
                 )
             })
             .collect();
-        let then = [row(&Event::Checked { job, commit })?];
+        let then = [row(&Event::Checked {
+            job,
+            commit,
+            receipt: None,
+        })?];
         self.store
             .file_once(self.held(ticket.id), "host.filed", &file, &then)?;
         Ok(())
@@ -3343,7 +3767,7 @@ impl Conductor<'_> {
         let retried = facts
             .retried
             .into_iter()
-            .filter(|(k, c, _)| *k == kind && *c == facts.head)
+            .filter(|(k, c, rule)| *k == kind && *c == facts.head && rule != QUOTA)
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();
         let no_block = match retried.iter().any(|rule| rule == NO_BLOCK) {
@@ -3379,6 +3803,10 @@ impl Conductor<'_> {
                      its last {NO_BLOCK_SEEN} bytes:\n\n{tail}"
                 )
             }
+            (_, None, Some(rule)) if rule == NO_RESULT => format!(
+                "the {kind} job ended its turn twice with no result recorded: \
+                 retried once ({NO_RESULT})"
+            ),
             (_, None, Some(rule)) => format!(
                 "the {kind} job failed, retried once after its first run never reached a \
                  model ({rule})"
@@ -3424,14 +3852,29 @@ impl Conductor<'_> {
     /// the start, so an edit lands wholly before the brief or wholly after the
     /// start. Returns `None`, with nothing appended, when the job's inputs
     /// were written for another revision by a pass that died before the
-    /// supervisor took them: the caller discards the job and reserves another.
+    /// supervisor took them, for an entry the ticket's `not-harness:`
+    /// marks pass over now, or when those marks changed since the pick: the
+    /// caller discards the job and reserves another.
     fn pick(
         &self,
         step: Step,
         job: &crate::store::Job,
         spec: &JobSpec,
     ) -> Result<Option<JobSpec>, Halt> {
-        let model = match self.jobs.pick(spec) {
+        // The ticket's `not-harness:` marks as they stand now (move.md
+        // section 9): every job kind, reviews and verifies included.
+        let ticket = self.store.ticket(spec.ticket)?;
+        let spec = &JobSpec {
+            not_harness: ticket.not_harness.clone(),
+            ..spec.clone()
+        };
+        let picked = self.jobs.pick(spec);
+        self.track_harness(&ticket, spec.kind, spec.tier, picked.as_ref())?;
+        // Every entry of the list the ticket's marks pass over now, past the
+        // one chosen too: the entry an earlier pass left a job's inputs
+        // written for may sit after the one this pick takes.
+        let mut barred: Vec<String> = Vec::new();
+        let model = match picked {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
@@ -3441,23 +3884,57 @@ impl Conductor<'_> {
                 let log = format!("{}{why}", crate::store::NOT_STARTED);
                 self.store
                     .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
-                return Err(Halt::Wait(step, Wait::NoModel(why)));
+                // An entry quota keeps out, or a review's family rule does,
+                // makes it a wait on quota (`docs/design/models.md`, section
+                // 4): a review with no family left waits as one with no
+                // provider left, and its alert names the families.
+                let reviews = matches!(
+                    spec.kind,
+                    JobKind::Review | JobKind::Behaviour | JobKind::Verify
+                );
+                let mut out: Vec<String> = Vec::new();
+                for (_, why) in &skipped {
+                    let family = reviews
+                        && spec.authors.iter().any(|family| {
+                            *why == crate::ports::job_runner::live::family_why(family)
+                        });
+                    if (family || spec.quota.gives(why)) && !out.contains(why) {
+                        out.push(why.clone());
+                    }
+                }
+                let wait = match out.is_empty() {
+                    true => Wait::NoModel(why),
+                    false => Wait::Quota(spec.kind, out),
+                };
+                return Err(Halt::Wait(step, wait));
             }
             Some(crate::ports::job_runner::Pick {
                 chosen: Some(model),
                 skipped,
                 list,
+                marked,
+                ..
             }) => {
                 self.store.set_job_model(job.id, &model, spec.tier)?;
+                barred = marked;
                 Some((model, skipped, list))
             }
             None => None,
         };
+        // A job that an earlier pass started on an entry in `barred`, and
+        // left with its inputs written, is discarded as it is for another
+        // revision, since the supervisor would take those inputs as they are.
         let started = self
             .store
             .append_held_at_start(self.held(spec.ticket), |ticket, rows| {
                 let started = self.rebrief(spec, ticket)?;
-                if started_at(rows, job.id).is_some_and(|had| had != started.revision) {
+                // The marks are read again here, in the transaction: a mark
+                // set since the pick above leaves the job unstarted, and the
+                // next pick reads it.
+                if started_at(rows, job.id).is_some_and(|had| had != started.revision)
+                    || ticket.not_harness != spec.not_harness
+                    || picked_model(rows, job.id).is_some_and(|was| barred.contains(&was))
+                {
                     return Ok((None, None));
                 }
                 let event = match model {
@@ -3484,6 +3961,40 @@ impl Conductor<'_> {
                 Ok((Some(started), Some(row)))
             })?;
         Ok(started)
+    }
+
+    /// Keep `host:<name>:harness` (D-164-1): a ticket marked `host:<name>`
+    /// whose `kind` job finds no harness entry that host can run holds it,
+    /// naming the step; a pick that finds one, or a ticket with no host
+    /// mark, lets go of any it held. Nothing parks and no lane is held: the
+    /// pass waits as for any job with no usable entry.
+    fn track_harness(
+        &self,
+        ticket: &Ticket,
+        kind: JobKind,
+        tier: Tier,
+        picked: Option<&crate::ports::job_runner::Pick>,
+    ) -> Result<(), StoreError> {
+        let gap = picked.is_some_and(|pick| pick.harness_gap);
+        let holds = match (&ticket.host_mark, gap) {
+            (Some(host), true) => Some(crate::store::harness_condition(host)),
+            _ => None,
+        };
+        for held in self.store.conditions_held(ticket.id)? {
+            if held.ends_with(":harness") && Some(&held) != holds.as_ref() {
+                self.store.condition_release(&held, ticket.id)?;
+            }
+        }
+        if let Some(name) = holds {
+            self.store.harness_hold(
+                &name,
+                ticket.id,
+                &kind.to_string(),
+                tier,
+                &ticket.not_harness,
+            )?;
+        }
+        Ok(())
     }
 
     /// The `{{docs}}` section of a `kind` job on `ticket`: the files the
@@ -3546,6 +4057,30 @@ impl Conductor<'_> {
         Ok(started)
     }
 
+    /// Record the tools version `job` runs with, unless it is recorded or
+    /// the job is unpinned. A job found again after `yardd` stopped between
+    /// its start and this record has its version read from its host.
+    fn record_tools(&self, job: JobId, handle: &JobHandle) -> Result<(), StoreError> {
+        if self.store.job_tools(job)?.is_some() {
+            return Ok(());
+        }
+        if let Some(tools) = self.jobs.tools(handle) {
+            self.store
+                .set_job_tools(job, &tools.version, &tools.unpinned)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `spec`'s brief (`briefs/build.md`) ends through `yard job
+    /// end`: a build, not a check repair or a merge, on a runner whose jobs
+    /// can run the tool.
+    fn ends_through_tool(&self, spec: &JobSpec) -> bool {
+        spec.kind == JobKind::Build
+            && spec.repair.is_none()
+            && spec.conflict.is_none()
+            && self.jobs.ends_through_tool()
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -3562,12 +4097,46 @@ impl Conductor<'_> {
         }
         if kind != JobKind::Check {
             filled.docs = self.docs(spec.ticket, kind)?;
+            filled.quota = self.store.quota_view()?;
+            (filled.quota.tried, filled.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
+        }
+        // The head the job judges: a review runner fetches it by itself.
+        filled.head = on.cloned();
+        // The turn after one that recorded no result: a fresh job given
+        // the brief, what the first left uncommitted, and the way to end.
+        if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
+            let worktree = Facts::fold(&self.events(spec.ticket)?).worktree;
+            let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
+            let left = match left {
+                Some(left) if left.is_empty() => "Nothing.".to_string(),
+                Some(left) => format!("```\n{left}\n```"),
+                None => "Run `git status` and `git diff HEAD` to see it.".to_string(),
+            };
+            filled.brief.push_str(&format!(
+                "\n\n## The last turn recorded no result\n\nThe last job on this ticket \
+                 ended its turn without `yard job end`. What it left uncommitted:\n\n\
+                 {left}\n\nCarry on from there, and end with `yard job end done`, \
+                 `question` or `blocked` and its form.\n"
+            ));
         }
         let spec = &filled;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
                 let (job, left_behind) =
                     self.store.reserve_job(self.held(spec.ticket), run, kind)?;
+                // A job left behind from before trust ran where a lane could
+                // shape its result, which would not count: it is stopped where
+                // it runs and another is sent to the review worker.
+                if left_behind
+                    && self.jobs.recorded_by(kind).is_some()
+                    && !self.store.job_review_sent(job.id)?
+                {
+                    self.jobs.stop(&job.key)?;
+                    let log =
+                        "discarded: it started before review trust, so its result would not count";
+                    self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                    continue;
+                }
                 match on {
                     Some(commit) if left_behind && job.commit.as_ref() != Some(commit) => {
                         self.jobs.stop(&job.key)?;
@@ -3584,7 +4153,11 @@ impl Conductor<'_> {
                 }
             };
             if let Some(handle) = job.handle.clone() {
-                break (job, JobHandle(handle));
+                // A pass that died after the handle was recorded and before
+                // the tools were: its job still runs with some.
+                let handle = JobHandle(handle);
+                self.record_tools(job.id, &handle)?;
+                break (job, handle);
             }
             let started = match left_behind {
                 true => self.jobs.find(&job.key)?,
@@ -3596,28 +4169,52 @@ impl Conductor<'_> {
                     let Some(started) = self.pick(step, &job, spec)? else {
                         // Its inputs, written before the pass died, hold
                         // an older brief than the one the start would
-                        // record: no supervisor ever took them, so the
+                        // record, or an entry the marks bar: no supervisor
+                        // ever took them, so the
                         // job is stopped and another is started in its
                         // place.
                         self.jobs.stop(&job.key)?;
-                        let log =
-                            "discarded: its inputs were written for another revision of the ticket";
+                        let log = "discarded: its inputs were written for another revision of the ticket, \
+                             or for an entry its not-harness marks pass over";
                         self.store.finish_job(job.id, JobState::Failed, log, None)?;
                         continue;
                     };
-                    self.start_or_resume(&started, &job)?
+                    // The runner marks a job it sends to the review worker, as
+                    // the launch goes out, and clears it if none does.
+                    self.start_or_resume(step, &started, &job)?
                 }
             };
             self.store.set_job_handle(job.id, &handle.0)?;
+            self.record_tools(job.id, &handle)?;
             break (job, handle);
         };
+        let key = job.key.clone();
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
         let state = loop {
             let (holder, lease) = (&self.config.holder, self.config.lease);
             match self.jobs.wait_for(&handle, lease / 2)? {
                 Some(state) => break state,
-                None if self.store.renew_claim(spec.ticket, holder, lease)? => {}
+                // The host marks are read at every renewal, so a mark set,
+                // changed or cleared while the job runs ends the pass at the
+                // next one (identities.md section 3). A close job renews as
+                // `hold_claim` does, past them.
+                None if match step == Step::AfterMerge {
+                    true => self.store.renew_claim(spec.ticket, holder, lease)?,
+                    false => match self.store.renew_claim_for_work(spec.ticket, holder, lease) {
+                        Ok(renewed) => renewed,
+                        // The rule now bars this work on this host: the
+                        // job stops with the pass, and is not left running
+                        // for a later pass to adopt.
+                        Err(StoreError::Refused { ticket, reason }) => {
+                            self.jobs.stop(&key)?;
+                            let log = format!("stopped: {reason}");
+                            self.store.finish_job(job, JobState::Failed, &log, None)?;
+                            return Err(StoreError::Refused { ticket, reason }.into());
+                        }
+                        Err(other) => return Err(other.into()),
+                    },
+                } => {}
                 None => Err(StoreError::ClaimLost {
                     ticket: spec.ticket,
                     holder: holder.clone(),
@@ -3625,6 +4222,19 @@ impl Conductor<'_> {
             }
         };
         let result = self.jobs.result(&handle)?;
+        // A build or fix that recorded its result with `yard job end` ends
+        // by that result, not by the runner's reading of its text.
+        let (state, result, handoff_park) = self.by_handoff(step, spec, job, state, result)?;
+        // A build whose turn the harness ended well, with no result recorded
+        // through the tool, whatever its text says: it did not finish.
+        let no_result = self.ends_through_tool(spec)
+            && state == JobState::Succeeded
+            && handoff_park.is_none()
+            && self.store.handoff(job)?.is_none();
+        let state = match no_result {
+            true => JobState::Failed,
+            false => state,
+        };
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
@@ -3636,6 +4246,7 @@ impl Conductor<'_> {
         // now.
         let commits_after = state == JobState::Succeeded
             && stopped.is_none()
+            && handoff_park.is_none()
             && !matches!(result.output, JobOutput::Blocked(_))
             && spec.conflict.is_none()
             && matches!(kind, JobKind::Build | JobKind::Fix);
@@ -3652,6 +4263,12 @@ impl Conductor<'_> {
                 seen: format!("the {kind} job was stopped by {by}"),
                 logs: vec![result.log],
             }));
+        }
+        if let Some(report) = handoff_park {
+            let spent = (result.tokens, result.usage);
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            return Err(Halt::Park(report));
         }
         // A job that says the host, a tool or a guard stopped it parks for
         // switchyard: no retry, no fix round and no check.
@@ -3688,9 +4305,12 @@ impl Conductor<'_> {
                 logs: vec![result.log],
             }));
         }
+        if state == JobState::Succeeded && matches!(kind, JobKind::Build | JobKind::Fix) {
+            self.handoff_from_text(spec, job, &result.log)?;
+        }
         let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
-            true => self.retried(spec, job, state, &result)?,
+            true => self.retried(spec, job, state, &result, no_result)?,
             false => None,
         };
         match &retried {
@@ -3702,17 +4322,245 @@ impl Conductor<'_> {
             }
             None => {
                 let (state, log, tokens, usage) = ended;
-                self.store
-                    .end_job_with_next_write(spec.ticket, job, state, log, (tokens, *usage));
+                self.store.end_job_with_next_write(
+                    spec.ticket,
+                    job,
+                    state,
+                    log,
+                    (tokens, usage.clone()),
+                );
             }
         }
         Ok((job, state, result, retried.is_some()))
     }
 
+    /// What the retries before this job give it, when it is one: the job
+    /// the pass started last of `kind` that ended with a `job.retried` has a
+    /// retry in this job, and so has the one before it, while each did. The
+    /// entries of those retried under rule `quota` are `tried`, which no
+    /// retry of the chain takes again (`docs/design/models.md`, section 3), so
+    /// the retries end after the list's length. The entry of the last, when
+    /// its rule is any other, is `same`: that retry starts on it again. A job
+    /// that ended with no retry breaks the chain, so the next one of the pass
+    /// starts over, and the next pass begins with none. Read from the
+    /// record, so a pass that died and came back keeps it.
+    fn retry_chain(
+        &self,
+        ticket: TicketId,
+        run: RunId,
+        kind: JobKind,
+    ) -> Result<(std::collections::BTreeSet<String>, Option<String>), Halt> {
+        let retried: std::collections::BTreeMap<JobId, String> = self
+            .events(ticket)?
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::JobRetried { job, rule, .. } => Some((job, rule)),
+                _ => None,
+            })
+            .collect();
+        Ok(retry_chain_of(
+            self.store.jobs(ticket)?,
+            &retried,
+            run,
+            kind,
+        ))
+    }
+
+    /// Whether the failed `job` hit its provider's limit: its output matches
+    /// one of `[quota] limit_patterns` or its provider's. When it did, the
+    /// provider is marked `depleted` until the reset the message gives, or
+    /// `[quota] backoff_minutes` from now when it gives none or one already
+    /// past (`docs/design/models.md`, section 2). A job that ran on no
+    /// model hit no limit.
+    fn hit_limit(&self, spec: &JobSpec, job: JobId, result: &JobResult) -> Result<bool, Halt> {
+        let row = self.store.jobs(spec.ticket)?;
+        let Some(provider) = row
+            .into_iter()
+            .find(|row| row.id == job)
+            .and_then(|row| row.provider)
+        else {
+            return Ok(false);
+        };
+        let quota = &self.config.quota;
+        // The job's text, and the harness's own error output: a builtin
+        // harness writes its limit message to the second alone. A file never
+        // written is no output; one that cannot be read is an error, not a
+        // job that hit no limit.
+        let mut reset = None;
+        for path in std::iter::once(&result.log).chain(&result.errors) {
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    let path = path.clone();
+                    return Err(ConductorError::JobOutput { path, source }.into());
+                }
+            };
+            reset = quota.limit(&provider, &String::from_utf8_lossy(&bytes));
+            if reset.is_some() {
+                break;
+            }
+        }
+        let Some(reset) = reset else {
+            return Ok(false);
+        };
+        let now = self.store.now();
+        let backoff = Duration::from_secs(u64::from(quota.backoff_minutes) * 60);
+        let until = match reset.map(Timestamp) {
+            Some(reset) if reset > now => reset,
+            _ => now.plus(backoff),
+        };
+        self.store.quota_depleted(&provider, until)?;
+        Ok(true)
+    }
+
+    /// How a build or fix ends by the result it recorded with `yard job end`
+    /// (`docs/design/pipeline.md`, section 3): `done` leaves the runner's
+    /// state, which a timeout or a harness failure makes a failure; `blocked`
+    /// with kind `environment` or `denied` is today's blocked job, and
+    /// `main_red` is a check repair's red main; `question` parks for the
+    /// answer, and any other `blocked` parks as a failed job. A job with
+    /// no recorded result ends as the runner read it.
+    fn by_handoff(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        state: JobState,
+        mut result: JobResult,
+    ) -> Result<(JobState, JobResult, Option<ParkReport>), Halt> {
+        let kind = spec.kind;
+        if !matches!(kind, JobKind::Build | JobKind::Fix) {
+            return Ok((state, result, None));
+        }
+        let Some(handoff) = self.store.handoff(job)? else {
+            return Ok((state, result, None));
+        };
+        let park = |reason, seen: String, result: JobResult| {
+            let report = ParkReport {
+                step,
+                reason,
+                seen,
+                logs: vec![result.log.clone()],
+            };
+            Ok((state, result, Some(report)))
+        };
+        match handoff.outcome.as_str() {
+            // The runner's state stands: a job that recorded `done` and then
+            // ran past its timeout, or whose harness failed, fails as any
+            // job does.
+            "done" => Ok((state, result, None)),
+            "question" => {
+                let seen = format!(
+                    "the {kind} job asks ({}): {} It checked: {}",
+                    handoff.text("kind"),
+                    handoff.text("question"),
+                    handoff.text("checked"),
+                );
+                park(ParkReason::Questions, seen, result)
+            }
+            "blocked" => {
+                let blocked = &handoff.form["blocked"];
+                let field = |name: &str| blocked[name].as_str().map(str::to_string);
+                let details = field("details").unwrap_or_default();
+                let blocked_kind = field("kind").unwrap_or_default();
+                let as_blocked = |kind| {
+                    JobOutput::Blocked(Blocked {
+                        kind,
+                        text: details.clone(),
+                        command: field("command"),
+                        cwd: field("cwd"),
+                        refused: field("refused"),
+                        reading: None,
+                    })
+                };
+                result.output = match blocked_kind.as_str() {
+                    "environment" => as_blocked(BlockedKind::Environment),
+                    "denied" => as_blocked(BlockedKind::Denied),
+                    "main_red" if spec.repair.is_some() => JobOutput::MainRed {
+                        what: details.clone(),
+                    },
+                    _ => {
+                        let seen =
+                            format!("the {kind} job ended blocked ({blocked_kind}): {details}");
+                        return park(ParkReason::JobFailed, seen, result);
+                    }
+                };
+                Ok((JobState::Failed, result, None))
+            }
+            _ => Ok((state, result, None)),
+        }
+    }
+
+    /// For a build or fix that succeeded with no `yard job end`: its
+    /// `CHANGED:` and `CHECK:` blocks as a handoff row of its own, so the
+    /// PR's description reads handoffs only. A block the text leaves out
+    /// keeps the newest author handoff's. No row when the text has neither
+    /// block, or cannot be read. Goes when every author ends through the
+    /// tool (`docs/design/pipeline.md`, P3).
+    fn handoff_from_text(&self, spec: &JobSpec, job: JobId, log: &str) -> Result<(), Halt> {
+        if self.store.handoff(job)?.is_some() {
+            return Ok(());
+        }
+        let Ok(bytes) = std::fs::read(log) else {
+            return Ok(());
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let blocks = [
+            ("changed", describe::block(&text, "CHANGED")),
+            ("check", describe::block(&text, "CHECK")),
+        ];
+        if blocks.iter().all(|(_, block)| block.is_none()) {
+            return Ok(());
+        }
+        let newest = self.store.newest_author_handoff(spec.ticket)?;
+        let mut form = serde_json::Map::new();
+        for field in ["changed", "check", "left_out", "weakened"] {
+            if let Some(value) = newest.as_ref().and_then(|newest| newest.form.get(field)) {
+                form.insert(field.to_string(), value.clone());
+            }
+        }
+        // A ticket built before handoffs has none to keep a block from: the
+        // blocks its earlier jobs gave stand, as the description read them.
+        if newest.is_none() {
+            let earlier: Vec<String> = self
+                .store
+                .jobs(spec.ticket)?
+                .into_iter()
+                .filter(|earlier| earlier.id != job)
+                .filter(|earlier| matches!(earlier.kind, JobKind::Build | JobKind::Fix))
+                .filter(|earlier| earlier.state == Some(JobState::Succeeded))
+                .filter_map(|earlier| earlier.log)
+                .collect();
+            let (changed, check) =
+                latest_blocks(earlier.iter().map(String::as_str)).unwrap_or((None, None));
+            for (field, block) in [("changed", changed), ("check", check)] {
+                if let Some(lines) = block {
+                    form.insert(field.to_string(), lines.join("\n").into());
+                }
+            }
+        }
+        for (field, block) in blocks {
+            if let Some(lines) = block {
+                form.insert(field.to_string(), lines.join("\n").into());
+            }
+        }
+        let node = match (spec.repair.is_some(), spec.kind) {
+            (true, _) => "repair",
+            (false, JobKind::Fix) => "fix",
+            (false, _) => "build",
+        };
+        let form = serde_json::Value::Object(form);
+        self.store
+            .insert_handoff(job, spec.ticket, node, "done", &form)?;
+        Ok(())
+    }
+
     /// The `job.retried` event for a job that ended in `state` with `result`:
     /// `None` unless it failed without reaching a model, or failed only in
-    /// delivering its block ([`JobOutput::NoBlock`], rule `no_block`), and its
-    /// kind has had no retry under that rule on this head. Each rule counts
+    /// delivering its block ([`JobOutput::NoBlock`], rule `no_block`), or
+    /// ended its turn with no result recorded (`no_result`), and its kind has
+    /// had no retry under that rule on this head. Each rule counts
     /// its own retry.
     fn retried(
         &self,
@@ -3720,21 +4568,34 @@ impl Conductor<'_> {
         job: JobId,
         state: JobState,
         result: &JobResult,
+        no_result: bool,
     ) -> Result<Option<Event>, Halt> {
         if state != JobState::Failed {
             return Ok(None);
         }
+        let facts = Facts::fold(&self.events(spec.ticket)?);
+        if self.hit_limit(spec, job, result)? {
+            return Ok(Some(Event::JobRetried {
+                job,
+                kind: spec.kind,
+                rule: QUOTA.to_string(),
+                commit: facts.head,
+            }));
+        }
         let rule = match &result.output {
             JobOutput::NoBlock { .. } => NO_BLOCK,
+            // A build whose turn ended well with no result recorded gets one
+            // more turn (`docs/design/pipeline.md`). A harness failure or a
+            // timeout is no ended turn: it follows the rules below.
+            _ if no_result => NO_RESULT,
             _ => {
                 let text = std::fs::read_to_string(&result.log).unwrap_or_default();
-                let Some(rule) = never_reached_model(state, &text) else {
-                    return Ok(None);
-                };
-                rule
+                match never_reached_model(state, &text) {
+                    Some(rule) => rule,
+                    None => return Ok(None),
+                }
             }
         };
-        let facts = Facts::fold(&self.events(spec.ticket)?);
         let kind = spec.kind;
         if facts
             .retried
@@ -3756,7 +4617,7 @@ impl Conductor<'_> {
     /// that cannot start falls back to a fresh start: still the one retry.
     /// The gate mints each start's lane token once the start is let through,
     /// so a start it queues or refuses leaves no token behind.
-    fn start_or_resume(&self, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
+    fn start_or_resume(&self, step: Step, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
         let from = self
             .store
             .jobs(spec.ticket)?
@@ -3779,11 +4640,37 @@ impl Conductor<'_> {
         if let Some(from) = resumable.filter(|from| self.jobs.can_resume(from)) {
             match self.jobs.resume(&job.key, &from, spec, NO_BLOCK_ASK) {
                 Ok(handle) => return Ok(handle),
+                // A resume runs with the tools its session started with: when
+                // they are gone and could not be installed again, a fresh
+                // start would change them under the session's history.
+                Err(error) if tools_lost(&error) => return Err(tools_halt(step, error)),
                 Err(PortError::Failed { .. } | PortError::NotImplemented { .. }) => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(self.jobs.start(&job.key, spec)?)
+        // A start whose version is gone for good fails the job the same way:
+        // `job_failed`, naming it, never an anonymous `pass_failed`.
+        match self.jobs.start(&job.key, spec) {
+            Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
+            started => Ok(started?),
+        }
+    }
+
+    /// Whether the newest job of `spec`'s kind ended with a `job.retried`
+    /// under `rule`.
+    fn last_retried_for(&self, spec: &JobSpec, rule: &str) -> Result<bool, Halt> {
+        let last = self
+            .store
+            .jobs(spec.ticket)?
+            .into_iter()
+            .rev()
+            .find(|job| job.kind == spec.kind);
+        let Some(last) = last else {
+            return Ok(false);
+        };
+        Ok(self.events(spec.ticket)?.iter().any(|event| {
+            matches!(event, Event::JobRetried { job, rule: r, .. } if *job == last.id && r == rule)
+        }))
     }
 
     /// Whether `job` ended with a `job.retried` under rule `no_block`.
@@ -3821,6 +4708,33 @@ impl Conductor<'_> {
                 handle: job.handle,
             }))
     }
+}
+
+/// [`Conductor::retry_chain`] over `jobs`, oldest first, and the rule each
+/// job that ended with a `job.retried` was retried under.
+fn retry_chain_of(
+    jobs: Vec<crate::store::Job>,
+    retried: &std::collections::BTreeMap<JobId, String>,
+    run: RunId,
+    kind: JobKind,
+) -> (std::collections::BTreeSet<String>, Option<String>) {
+    let mut tried = std::collections::BTreeSet::new();
+    let mut same = None;
+    let mut chain = jobs
+        .into_iter()
+        .rev()
+        .filter(|job| job.run == run && job.kind == kind)
+        .peekable();
+    let mut last = true;
+    while let Some(job) = chain.next_if(|job| retried.contains_key(&job.id)) {
+        match retried[&job.id].as_str() {
+            QUOTA => tried.extend(job.model),
+            _ if last => same = job.model,
+            _ => {}
+        }
+        last = false;
+    }
+    (tried, same)
 }
 
 /// Main of a repo while it is red (`docs/design/order.md`, section 4): its
@@ -3876,6 +4790,14 @@ const QUEUED_SEEN: &str = "ci.queued_seen";
 const QUEUED_GONE: &str = "ci.queued_gone";
 
 const NO_BLOCK: &str = "no_block";
+/// The retry rule for a build that ended its turn with no `yard job end`.
+const NO_RESULT: &str = "no_result";
+
+/// The `job.retried` rule of a job started again on the next entry of its
+/// list after it failed on its provider's limit (`docs/design/models.md`,
+/// section 3). It is counted apart from the one retry of the other rules,
+/// and bounded by the list: each such failure marks a provider out.
+const QUOTA: &str = "quota";
 
 /// What a `no_block` retry that resumes the job's session asks of it.
 const NO_BLOCK_ASK: &str = "Your last message did not end with the one block the brief asks \
@@ -4014,6 +4936,20 @@ fn started_at(rows: &[crate::store::EventRow], job: JobId) -> Option<i64> {
             Event::JobStarted { job: id, revision } if id == job => Some(revision),
             _ => None,
         })
+}
+
+/// The model the latest start of `job` in `rows` picked, `None` when it picked
+/// none or no start is recorded.
+fn picked_model(rows: &[crate::store::EventRow], job: JobId) -> Option<String> {
+    rows.iter()
+        .rev()
+        .filter_map(|row| Event::from_row(row).ok())
+        .find_map(|event| match event {
+            Event::JobModelPicked { job: id, model, .. } if id == job => Some(Some(model)),
+            Event::JobStarted { job: id, .. } if id == job => Some(None),
+            _ => None,
+        })
+        .flatten()
 }
 
 /// The ticket's text a brief begins with: its title, then its body.
@@ -4220,6 +5156,18 @@ fn latest_blocks<'a>(
         check = describe::block(&report, "CHECK").or(check);
     }
     Ok((changed, check))
+}
+
+/// `record` with `by`, the actor of the review or verify it records, in its
+/// payload: the review worker's identity once trust is on, and nothing before.
+fn recorded_by(
+    (name, mut payload): (String, serde_json::Value),
+    by: Option<&str>,
+) -> (String, serde_json::Value) {
+    if let (Some(by), serde_json::Value::Object(fields)) = (by, &mut payload) {
+        fields.insert("by".to_string(), serde_json::json!(by));
+    }
+    (name, payload)
 }
 
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last
@@ -4592,6 +5540,27 @@ fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
     Ok(text)
 }
 
+/// Whether `error` is a launch refused because the tools version its job
+/// must run with is gone and could not be installed again.
+fn tools_lost(error: &PortError) -> bool {
+    matches!(error, PortError::Failed { message, .. }
+        if message.contains(crate::worker::TOOLS_GONE_AGAIN))
+}
+
+/// The park for [`tools_lost`]: `job_failed`, with the version named in what
+/// was seen.
+fn tools_halt(step: Step, error: PortError) -> Halt {
+    Halt::Park(ParkReport {
+        step,
+        reason: ParkReason::JobFailed,
+        seen: match error {
+            PortError::Failed { message, .. } => message,
+            other => other.to_string(),
+        },
+        logs: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4768,6 +5737,70 @@ mod tests {
 
     /// A process spawned while a pass holds its lock has a copy of the lock
     /// file until its exec closes it. The pass ending still frees the lock.
+    /// F-1239, F-1240: the retries a job inherits are those of the chain of
+    /// jobs before it that each ended with a retry; a job that ended
+    /// otherwise starts the chain over.
+    #[test]
+    fn a_retry_chain_ends_at_the_job_that_ended_with_no_retry() {
+        let job = |id: i64, run: i64, kind: JobKind, model: &str| crate::store::Job {
+            id: JobId(id),
+            run: RunId(run),
+            kind,
+            key: format!("k{id}"),
+            handle: None,
+            state: None,
+            log: None,
+            tokens: None,
+            usage: Default::default(),
+            model: Some(model.to_string()),
+            family: None,
+            provider: None,
+            tier: None,
+            commit: None,
+            started_at: Timestamp(0),
+            ended_at: None,
+        };
+        let retried = |rules: &[(i64, &str)]| -> std::collections::BTreeMap<JobId, String> {
+            rules
+                .iter()
+                .map(|(id, rule)| (JobId(*id), rule.to_string()))
+                .collect()
+        };
+        let fix = JobKind::Fix;
+        let jobs = vec![
+            job(1, 1, fix, "a"),
+            job(2, 1, fix, "b"),
+            job(3, 1, fix, "c"),
+            job(4, 1, JobKind::Verify, "v"),
+        ];
+        // `a` hit a limit, but the newest fix, `c`, ended with no retry: the
+        // next fix is a new job and inherits nothing.
+        let none = retry_chain_of(jobs.clone(), &retried(&[(1, QUOTA)]), RunId(1), fix);
+        assert_eq!(none, (Default::default(), None));
+        // `b` hit a limit after `a` did: `c` is the retry of both.
+        let both = retry_chain_of(
+            jobs.clone(),
+            &retried(&[(1, QUOTA), (2, QUOTA), (3, QUOTA)]),
+            RunId(1),
+            fix,
+        );
+        assert_eq!(both.0.into_iter().collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(both.1, None);
+        // A refusal after a limit: the retry stays on the refused entry and
+        // still leaves the one that hit its limit tried.
+        let refused = retry_chain_of(
+            jobs.clone(),
+            &retried(&[(2, QUOTA), (3, "hub_rejected_prompt")]),
+            RunId(1),
+            fix,
+        );
+        assert_eq!(refused.0.into_iter().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(refused.1.as_deref(), Some("c"));
+        // Another run's jobs are no part of it.
+        let later = retry_chain_of(jobs, &retried(&[(2, QUOTA)]), RunId(2), fix);
+        assert_eq!(later, (Default::default(), None));
+    }
+
     #[test]
     fn a_failed_job_never_reached_a_model_when_its_first_line_is_a_hub_refusal() {
         let refused = "\n  hub rejected prompt: too long\nmore";
@@ -4852,5 +5885,90 @@ mod tests {
         let text = amendments(&store, id).unwrap();
         assert_eq!(text.matches("crate.").count(), 1, "{text}");
         assert!(text.contains("Use the new crate."), "{text}");
+    }
+
+    /// harness.md section 2: on a host with `send_mid_run` false a decision
+    /// is answered `ended` without reaching the worker, and the next brief's
+    /// Amendments carry it. With it true the same send reaches the worker.
+    #[test]
+    fn with_send_mid_run_off_a_decision_is_answered_ended_and_is_in_the_next_brief() {
+        use crate::ports::job_runner::live::LiveJobRunner;
+        use crate::ports::job_runner::remote::{
+            Connection, RemoteJobRunner, Workers, no_lane_token,
+        };
+        use crate::ports::job_runner::{JobHandle, JobRunner};
+        use crate::store::testing::{store, ticket};
+        use crate::store::{NewPost, PostKind};
+        use crate::worker::protocol::Message;
+        use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+        use std::io::{BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{Arc, Mutex};
+
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .new_post(&NewPost {
+                sender: "surveyor".to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: PostKind::Decision,
+                ticket: Some(id),
+                reply_to: None,
+                body: "Use the new crate.".to_string(),
+            })
+            .unwrap();
+        let line = amendments(&store, id).unwrap();
+
+        // A worker that answers every send `sent` and keeps its text.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+        let receiving = connection.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(client);
+            while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+                receiving.receive(message);
+            }
+        });
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let kept = seen.clone();
+        let mut replies = server.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(server);
+            while let Ok(Some(Message::Send { id, text, .. })) = crate::worker::read(&mut reader) {
+                kept.lock().unwrap().push(text);
+                let ok = serde_json::json!("sent");
+                replies
+                    .write_all(Message::Reply { id, ok }.line().as_bytes())
+                    .unwrap();
+            }
+        });
+        let workers = Arc::new(Workers::default());
+        assert!(workers.insert(connection));
+        let dir = temp_dir("send-mid-run");
+        let runner = |send_mid_run| RemoteJobRunner {
+            workers: workers.clone(),
+            host: "lane-host".to_string(),
+            lane_token: no_lane_token(),
+            policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+            review: None,
+            send_mid_run,
+        };
+        let job = JobHandle(format!("t-{}-build-1000-1", id.0));
+
+        assert_eq!(
+            runner(false).send(&job, &line).unwrap(),
+            harness::Sent::Ended
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(
+            amendments(&store, id)
+                .unwrap()
+                .contains("Use the new crate.")
+        );
+
+        assert_eq!(runner(true).send(&job, &line).unwrap(), harness::Sent::Sent);
+        assert_eq!(*seen.lock().unwrap(), [line]);
     }
 }

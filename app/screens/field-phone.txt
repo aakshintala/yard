@@ -1,0 +1,6 @@
+field "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+- "Yard" 24 358 342 21 bg=#e0e0e0 ink=#202020
+- "The console's address" 24 391 342 20 bg=#e0e0e0 ink=#606060
+address "" 24 423 342 28 bg=#e0e0e0 ink=#808080
+connect "" 24 463 342 24 bg=#202020 ink=#e0e0e0 label="Connect"
+- "Connect" 169 465 53 20 bg=#e0e0e0 ink=#202020

@@ -30,10 +30,14 @@ fn yardd_started_ends_a_job_its_runner_never_started_as_not_started() {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
     let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
-    let text = include_str!("../yard.example.toml").replace(
-        "briefs = \"briefs\"",
-        &format!("briefs = {:?}", briefs.display().to_string()),
-    );
+    // A single-host config: the example is the box's, with a worker.
+    let text = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+        .replace(
+            "briefs = \"briefs\"",
+            &format!("briefs = {:?}", briefs.display().to_string()),
+        );
     std::fs::write(dir.join("yard.toml"), &text).unwrap();
     let config = yard::config::Config::parse(&text, &dir).unwrap();
     assert!(!config.remote(&config.service.host));
@@ -76,5 +80,39 @@ fn yardd_started_ends_a_job_its_runner_never_started_as_not_started() {
     };
     assert_eq!(ended.state, Some(JobState::Failed));
     assert!(ended.never_started(), "{:?}", ended.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn yardd_refuses_to_start_on_a_time_zone_the_system_lacks() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-zone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    let text = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+        .replace(
+            "briefs = \"briefs\"",
+            &format!("briefs = {:?}", briefs.display().to_string()),
+        );
+    let text =
+        format!("{text}\n[console]\nlisten = \"127.0.0.1:0\"\ntime_zone = \"Nowhere/Land\"\n");
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    yard::config::Config::parse(&text, &dir).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("time_zone") && stderr.contains("Nowhere/Land"),
+        "{stderr}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

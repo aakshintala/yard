@@ -41,6 +41,7 @@ use crate::config::Config;
 use crate::gauges::Limit;
 use crate::ports::clock::Clock;
 use crate::ports::github::{BaseCi, main_counted};
+use crate::ports::job_runner::JobKind;
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
     BrakeSpend, Caps, EventRow, RepoSpends, Store, StoreError, Ticket, TicketKind, TicketState,
@@ -65,6 +66,10 @@ pub const UNPARKED: &str = "unparked";
 /// Appended by the Claim step under the claim, before the worktree is made:
 /// `{host}`, the host the ticket runs on from then on.
 pub const PLACED: &str = "placed";
+/// Appended by `yard ticket mark <id> host:<name>` on a placed ticket:
+/// `{from, to, by, saved}`, the host it runs on from then on (parks.md
+/// section 3, "Moving a placed ticket").
+pub const PLACEMENT_MOVED: &str = "placement.moved";
 /// The spend brake stops a ticket past this many times the median.
 pub const SPEND_FACTOR: i64 = 3;
 /// The brake needs this many merged tickets before a median means anything.
@@ -76,6 +81,10 @@ pub const MAX_ERRORS: u32 = 3;
 /// How long the ref a close saved unmerged work to is kept: 30 days.
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// How long a closed row of `condition_spans` is kept: the 90 days of
+/// `[store] wait_days` (settings.md), which is not yet a setting.
+pub const WAIT_KEPT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+
 pub struct Dispatcher {
     config: Config,
     store: Store,
@@ -85,6 +94,10 @@ pub struct Dispatcher {
     passes: Vec<JoinHandle<()>>,
     /// When the last backup was made, on the clock's monotonic reading.
     last_backup: Option<Duration>,
+    /// When the closed wait spans were last deleted, on the same clock.
+    last_span_delete: Option<Duration>,
+    /// When each repo's issues were last polled, on the same clock.
+    last_poll: HashMap<String, Duration>,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
@@ -117,6 +130,8 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             last_backup: None,
+            last_span_delete: None,
+            last_poll: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
         })
     }
@@ -158,21 +173,37 @@ impl Dispatcher {
         if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
             eprintln!("yardd: closing idle topics: {error}");
         }
+        if let Err(error) = self.store.close_token_caps() {
+            eprintln!("yardd: closing token-cap cards of past days: {error}");
+        }
         self.activate();
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
         }
+        if let Err(error) = self.end_harness_waits() {
+            eprintln!("yardd: reading the harness waits: {error}");
+        }
         self.read_main();
+        self.sync_issues();
         self.read_hosts();
+        // A harness wait on a host whose worker is not connected cannot be
+        // told from a gap: that host's own wait alerts (D-164-2).
+        let unread = |name: &str| {
+            crate::store::harness_host(name).is_some_and(|host| {
+                !connected(&self.config, &self.shared, host)
+                    || self.shared.lock().awaiting.contains(host)
+            })
+        };
         if let Err(error) = self
             .store
-            .alert_due_conditions(self.config.waits.alert_after_minutes)
+            .alert_due_conditions_except(self.config.waits.alert_after_minutes, &unread)
         {
             eprintln!("yardd: alerting wait conditions: {error}");
         }
         let down_now = crate::ports::job_runner::remote::now_ms();
         crate::service::hosts::alert_down(&self.store, &self.config, &self.shared, down_now);
         self.delete_old_saves(now);
+        self.delete_old_spans(now);
         self.stop_again();
         self.read_local_gauges();
         let launched = self.launch();
@@ -199,6 +230,21 @@ impl Dispatcher {
             });
         if let Err(error) = result {
             eprintln!("yardd: activations: {error}");
+        }
+    }
+
+    /// Once a day, delete the closed rows of `condition_spans` older than
+    /// [`WAIT_KEPT`] and move the report's cut forward (D-158-1).
+    fn delete_old_spans(&mut self, now: Timestamp) {
+        let day = Duration::from_secs(24 * 60 * 60);
+        let since = self.clock.monotonic();
+        if self.last_span_delete.is_some_and(|last| since < last + day) {
+            return;
+        }
+        let before = Timestamp(now.0.saturating_sub(WAIT_KEPT.as_millis() as i64));
+        match self.store.prune_condition_spans(before) {
+            Ok(_) => self.last_span_delete = Some(since),
+            Err(error) => eprintln!("yardd: deleting old wait spans: {error}"),
         }
     }
 
@@ -230,6 +276,31 @@ impl Dispatcher {
                 });
             if let Err(error) = deleted {
                 eprintln!("yardd: deleting {ticket}'s saved work: {error}");
+            }
+        }
+    }
+
+    /// Sync each repo's issues and tickets, polling the issues every
+    /// `[github] issue_poll_secs` (`docs/design/move.md`, section 5). A
+    /// poll that fails is tried again when the next one is due. While
+    /// launching is paused nothing is polled, so no ticket is made from an
+    /// issue before the switch's import maps it (INSTALL.md, "The switch");
+    /// the first poll after a resume reads what changed since the last.
+    fn sync_issues(&mut self) {
+        let every = Duration::from_secs(self.config.github.issue_poll_secs);
+        let now = self.clock.monotonic();
+        let paused = self.shared.lock().paused;
+        for repo in self.config.repos.keys() {
+            let poll = !paused
+                && self
+                    .last_poll
+                    .get(repo)
+                    .is_none_or(|last| now >= *last + every);
+            if poll {
+                self.last_poll.insert(repo.clone(), now);
+            }
+            if let Err(error) = self.lanes.sync_issues(repo, poll) {
+                eprintln!("yardd: syncing the issues of {repo}: {error}");
             }
         }
     }
@@ -415,8 +486,9 @@ impl Dispatcher {
     /// marked as main's fix is not held by its red (unless an earlier-marked
     /// fix still holds its merge, which is a wait on main), nor one that admission
     /// now refuses for another reason (an open blocker, a manual hold; a
-    /// requested close runs past both): release each such holder of every
-    /// open condition, so a stop or a close by hand, which no pass follows,
+    /// requested close runs past both), nor one no longer marked for the
+    /// host of a `host:<name>:harness` wait: release each such holder of
+    /// every open condition, so a stop or a close by hand, which no pass follows,
     /// still lets a condition close (parks.md section 1: the last waiter to
     /// go closes it).
     fn release_idle_holders(&self) -> Result<(), StoreError> {
@@ -425,7 +497,12 @@ impl Dispatcher {
             for id in open.tickets {
                 let ticket = self.store.ticket(id)?;
                 let main = open.name.starts_with("main:");
+                // A harness wait is the marked host's: a ticket no longer
+                // marked for it waits on it no more (D-164-1).
+                let unmarked = crate::store::harness_host(&open.name)
+                    .is_some_and(|host| ticket.host_mark.as_deref() != Some(host));
                 let idle = ticket.state == TicketState::Closed
+                    || unmarked
                     || stopped(&self.store.events(id)?).is_some()
                     || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)
                     || (main
@@ -433,6 +510,45 @@ impl Dispatcher {
                         && (self.store.is_held(id)? || !self.store.open_blockers(id)?.is_empty()));
                 if idle {
                     self.store.condition_release(&open.name, id)?;
+                    // A ticket let go of a harness wait needs a lane again,
+                    // as one whose gap ended does (`end_harness_waits`).
+                    if unmarked && ticket.state != TicketState::Closed {
+                        self.shared.lock().harness_resumed.insert(id);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// End each `host:<name>:harness` holder whose gap has gone (D-164-1): the
+    /// host reads the holder's step again, as a pick does, under the ticket's
+    /// marks as they stand, and a holder with a harness entry to run lets go
+    /// on this tick, whatever keeps its pass from starting (a pause, a
+    /// backoff, a full host). A host that is not connected, or whose reading
+    /// fails, leaves its holders as they are, but for one whose ticket lost a
+    /// `not-harness` mark it waited under (D-164-2). A holder that let go needs a
+    /// lane again: its admission checks the cap as a start does.
+    fn end_harness_waits(&self) -> Result<(), StoreError> {
+        for open in self.store.open_conditions()? {
+            let Some(host) = crate::store::harness_host(&open.name) else {
+                continue;
+            };
+            let known = connected(&self.config, &self.shared, host)
+                && !self.shared.lock().awaiting.contains(host);
+            if !known {
+                // The host's worker cannot read an entry, but a mark taken
+                // off is in yardd's own state: that wait ends now (D-164-2).
+                for id in self.store.harness_unmarked(&open.name)? {
+                    self.store.condition_release(&open.name, id)?;
+                    self.shared.lock().harness_resumed.insert(id);
+                }
+                continue;
+            }
+            for (id, kind, tier) in self.store.harness_holders(&open.name)? {
+                if self.lanes.harness_gap(id, host, kind, tier) == Some(false) {
+                    self.store.condition_release(&open.name, id)?;
+                    self.shared.lock().harness_resumed.insert(id);
                 }
             }
         }
@@ -484,6 +600,50 @@ impl Dispatcher {
                 eprintln!("yardd: the {name} condition: {error}");
             }
         }
+    }
+
+    /// Keep each `quota:<step>` condition (`docs/design/models.md`, section
+    /// 4) from this tick's launch: its holders are the ready tickets it kept
+    /// from launching, `skipped`, and those in flight, or at work now, that a
+    /// pass left waiting on it. What it names is every holder's providers,
+    /// not the last to write. Opened by the first ticket skipped; closed,
+    /// with the clearing note when it alerted, on the tick where none is.
+    fn keep_quota(
+        &self,
+        skipped: &BTreeMap<String, Vec<(TicketId, Vec<String>)>>,
+        in_flight: &BTreeSet<TicketId>,
+    ) -> Result<(), StoreError> {
+        let open = self.store.open_conditions()?;
+        let mut names: BTreeSet<String> = open
+            .iter()
+            .filter(|open| open.name.starts_with("quota:"))
+            .map(|open| open.name.clone())
+            .collect();
+        names.extend(skipped.keys().map(|kind| format!("quota:{kind}")));
+        for name in names {
+            let kind = name.trim_start_matches("quota:");
+            let ready = skipped.get(kind).map_or(&[][..], Vec::as_slice);
+            // One transaction reads the holders it keeps: a pass that holds
+            // the condition between the snapshot above and this write is
+            // neither dropped nor closed over, and keeps its own reasons.
+            self.store.quota_keep(&name, ready, |id| {
+                in_flight.contains(&id) || self.at_work(id)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether `id` has a pass running now or holds a claim on a host: it
+    /// was not in this tick's snapshot of the held tickets, but it is no
+    /// ticket that went away, so a condition it holds keeps it. A read that
+    /// fails says yes.
+    fn at_work(&self, id: TicketId) -> bool {
+        self.shared.lock().running.contains(&id)
+            || self.config.hosts.keys().any(|host| {
+                self.store
+                    .held_by(&holder(host))
+                    .map_or(true, |held| held.contains(&id))
+            })
     }
 
     /// Read the disks and memory of each host that runs in this process,
@@ -604,6 +764,7 @@ impl Dispatcher {
         for host in self.config.hosts.keys() {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
+        apply_review_job_cap(&self.shared);
         let state = self.shared.lock().clone();
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
@@ -612,14 +773,23 @@ impl Dispatcher {
         // entry is kept, because a quick pass can end before the second
         // entry is judged, and `admit` would then let it in again.
         let mut candidates: Vec<(TicketId, Option<String>)> = Vec::new();
+        // The held tickets that wait for a lane (unparked, or let go of a
+        // harness wait) and the ready ones, in the order lanes go to them.
+        let mut waiting: Vec<(TicketId, Option<String>)> = Vec::new();
         for host in self.config.hosts.keys() {
             for id in self.store.held_by(&holder(host))? {
-                candidates.push((id, Some(host.clone())));
+                match standing(&self.store, id)? == Standing::Taking
+                    && !state.harness_resumed.contains(&id)
+                {
+                    true => candidates.push((id, Some(host.clone()))),
+                    false => waiting.push((id, Some(host.clone()))),
+                }
             }
         }
         // In start order (`docs/design/order.md`, section 3).
-        let ready = self.store.ready_ordered()?;
-        candidates.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
+        let ready = self.store.ready_ordered(&self.config.milestones())?;
+        waiting.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
+        candidates.extend(self.lane_order(waiting)?);
         let closing = self.store.close_requested()?;
         candidates.extend(closing.iter().map(|id| (*id, None)));
         let mut medians = Medians::new();
@@ -647,67 +817,142 @@ impl Dispatcher {
             }
         }
         let now = self.clock.monotonic();
+        let quota = self.store.quota_view()?;
+        let mut out_of_quota_skipped: BTreeMap<String, Vec<(TicketId, Vec<String>)>> =
+            BTreeMap::new();
+        let in_flight: BTreeSet<TicketId> = candidates
+            .iter()
+            .filter(|(_, host)| host.is_some())
+            .map(|(id, _)| *id)
+            .collect();
         let mut seen = BTreeSet::new();
-        for (id, mut host) in candidates {
-            if !seen.insert(id) {
-                continue;
-            }
-            let ticket = self.store.ticket(id)?;
-            if ticket.state == TicketState::Closed || !self.config.repos.contains_key(&ticket.repo)
-            {
-                continue;
-            }
-            let is_ready = ready.iter().any(|(ready, _)| ready.id == id);
-            let pinned = match host {
-                Some(_) => None,
-                None => pinned(&self.store.events(id)?, &self.config),
-            };
-            match pinned {
-                // Its host left the config: it waits, as on a host that is
-                // down, and is never run here instead.
-                Some(on) if !self.config.hosts.contains_key(&on) => {
-                    unplaced.insert(id, (ticket.repo.clone(), not_in_hosts(id, &on)));
+        let mut starting = Vec::new();
+        // A store error ends the scan, not the start of the tickets already
+        // let in: each holds a running mark that only its pass clears.
+        let scanned = (|| -> Result<(), StoreError> {
+            for (id, mut host) in candidates {
+                if !seen.insert(id) {
                     continue;
                 }
-                // A close of a placed ticket runs where it is placed, whether
-                // or not any host could place it anew.
-                Some(_) if closing.contains(&id) => {}
-                // A ready ticket that is already placed runs where it is
-                // placed; one no connected host lists is unplaced all the
-                // same.
-                _ if is_ready => {
-                    match place_ready(&self.store, &self.config, &self.shared, &ticket)? {
-                        Ok(chosen) if pinned.is_none() => host = Some(chosen),
-                        Ok(_) => {}
-                        Err(why) => {
-                            unplaced.insert(id, (ticket.repo.clone(), why));
-                            continue;
+                let ticket = self.store.ticket(id)?;
+                if ticket.state == TicketState::Closed
+                    || !self.config.repos.contains_key(&ticket.repo)
+                {
+                    continue;
+                }
+                let is_ready = ready.iter().any(|(ready, _)| ready.id == id);
+                let pinned = match host {
+                    Some(_) => None,
+                    None => pinned(&self.store.events(id)?, &self.config),
+                };
+                match pinned {
+                    // Its host left the config: it waits, as on a host that is
+                    // down, and is never run here instead.
+                    Some(on) if !self.config.hosts.contains_key(&on) => {
+                        unplaced.insert(id, (ticket.repo.clone(), not_in_hosts(id, &on)));
+                        continue;
+                    }
+                    // A close of a placed ticket runs where it is placed, whether
+                    // or not any host could place it anew.
+                    Some(_) if closing.contains(&id) => {}
+                    // A ready ticket that is already placed runs where it is
+                    // placed; one no connected host lists is unplaced all the
+                    // same.
+                    _ if is_ready => {
+                        match place_ready(&self.store, &self.config, &self.shared, &ticket)? {
+                            Ok(chosen) if pinned.is_none() => host = Some(chosen),
+                            Ok(_) => {}
+                            Err(why) => {
+                                unplaced.insert(id, (ticket.repo.clone(), why));
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                // A marked ticket that holds a claim is no ready ticket, so
+                // placement says nothing of it: its host is down, or the mark
+                // now bars the host it is held on.
+                if !is_ready
+                    && !closing.contains(&id)
+                    && let Some(marked) = &ticket.host_mark
+                {
+                    let on = host.as_deref().unwrap_or(&self.config.service.host);
+                    let down = on == marked
+                        && (!connected(&self.config, &self.shared, on)
+                            || state.awaiting.contains(on));
+                    let why = match mark_bars(&self.config, &self.shared, &ticket, on, false) {
+                        Some(bar) => Some(bar),
+                        None if down => Some("down".to_string()),
+                        None => None,
+                    };
+                    if let Some(why) = why {
+                        let why = format!("held for host {marked}: {why}");
+                        unplaced.insert(id, (ticket.repo.clone(), why));
+                    }
+                }
+                // In backoff or paused, nothing starts; the unplaced list above
+                // stays current.
+                if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
+                    continue;
+                }
+                // A ready ticket none of whose next steps' lists has quota to run
+                // is not launched: no pass, no lane (`docs/design/models.md`,
+                // section 4).
+                if is_ready && !closing.contains(&id) {
+                    let events = self.store.events(id)?;
+                    let on = host.as_deref().unwrap_or(&self.config.service.host);
+                    if let Some((kind, out)) = self.out_of_quota(&quota, &ticket, &events, on) {
+                        out_of_quota_skipped
+                            .entry(kind.to_string())
+                            .or_default()
+                            .push((id, out));
+                        continue;
+                    }
+                }
+                let admitted = admit(
+                    &self.store,
+                    &self.config,
+                    &*self.lanes,
+                    &self.shared,
+                    id,
+                    host.as_deref(),
+                    &mut medians,
+                )?;
+                if let Err(why) = admitted {
+                    // A ready ticket, or one held and waiting after an unpark,
+                    // marked for a host that cannot take it now (its lanes are
+                    // full) says so, as one placed nowhere does.
+                    let waiting = is_ready || standing(&self.store, id)? == Standing::Waiting;
+                    if let (true, Some(marked)) = (waiting, &ticket.host_mark) {
+                        let why = format!("held for host {marked}: {why}");
+                        unplaced.insert(id, (ticket.repo.clone(), why));
+                    }
+                    continue;
+                }
+                // Admitted: its pass starts below even when the release that
+                // follows fails, or its running mark would never be cleared.
+                starting.push(id);
+                // A ready ticket skipped on an earlier tick held `quota:<step>`
+                // for want of a launch: it launches now, so it holds nothing,
+                // before its pass can hold the condition again for its own wait.
+                if !in_flight.contains(&id) {
+                    for name in self.store.conditions_held(id)? {
+                        if name.starts_with("quota:") {
+                            self.store.condition_release(&name, id)?;
                         }
                     }
                 }
-                _ => {}
             }
-            // In backoff or paused, nothing starts; the unplaced list above
-            // stays current.
-            if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
-                continue;
-            }
-            let admitted = admit(
-                &self.store,
-                &self.config,
-                &*self.lanes,
-                &self.shared,
-                id,
-                host.as_deref(),
-                &mut medians,
-            )?;
-            if admitted.is_err() {
-                continue;
-            }
+            Ok(())
+        })();
+        for id in starting {
             if self.start(id) {
                 launched.push(id);
             }
         }
+        scanned?;
+        self.keep_quota(&out_of_quota_skipped, &in_flight)?;
         let mut state = self.shared.lock();
         for (id, (repo, why)) in &unplaced {
             if state.unplaced_logged.insert(*id) {
@@ -716,6 +961,40 @@ impl Dispatcher {
         }
         state.unplaced = unplaced;
         Ok(launched)
+    }
+
+    /// `waiting`, the tickets that need a lane to start, in the order lanes
+    /// go to them (worker.md section 6a): by effective priority, a red
+    /// main's fix first within it; then a ticket already placed, and not
+    /// parked, ahead of one not yet placed, whether its claim is live or
+    /// lapsed, the one that has waited longest first (since its last
+    /// unpark, else its placement); then the unplaced in `waiting`'s own
+    /// order, which is order.md section 3's.
+    fn lane_order(
+        &self,
+        waiting: Vec<(TicketId, Option<String>)>,
+    ) -> Result<Vec<(TicketId, Option<String>)>, StoreError> {
+        let effective = self.store.effective_priorities()?;
+        let mut keyed = Vec::new();
+        for (at, (id, host)) in waiting.into_iter().enumerate() {
+            let events = self.store.events(id)?;
+            let resumed = match pinned(&events, &self.config) {
+                Some(_) if stopped(&events).is_none() => Some(waited_since(&events)),
+                _ => None,
+            };
+            let level = effective.get(&id).copied();
+            let key = (
+                level.map(|level| level.level),
+                level.is_none_or(|level| level.fixes_main_at.is_none()),
+                level.and_then(|level| level.fixes_main_at),
+                resumed.is_none(),
+                resumed,
+                at,
+            );
+            keyed.push((key, (id, host)));
+        }
+        keyed.sort_by_key(|(key, _)| *key);
+        Ok(keyed.into_iter().map(|(_, entry)| entry).collect())
     }
 
     /// Start a pass over a ticket `admit` let in, on its own thread. When
@@ -734,6 +1013,7 @@ impl Dispatcher {
         match spawned {
             Ok(pass) => {
                 self.passes.push(pass);
+                self.shared.lock().harness_resumed.remove(&id);
                 true
             }
             Err(error) => {
@@ -861,9 +1141,67 @@ pub fn caps(
     Ok(caps)
 }
 
-/// Set `host`'s build slots to its [`caps`] now. The read and the set run
-/// under one lock, so a tick, a pass and a worker's new ceiling cannot
-/// leave the older read as the cap.
+/// A host's job caps (worker.md section 6a). `None` is no cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobCaps {
+    /// The cap a role asked for: the one set with `yard caps`, else
+    /// `[hosts.<name>] jobs`, else the host's lane cap in effect.
+    pub asked: Option<u32>,
+    /// The host's own ceiling: its worker's `capacity.jobs`, else its
+    /// `capacity.lanes` (for a host in this process, `[hosts.<name>] jobs`,
+    /// else its `lanes`). A connected worker that has sent no `capacity`
+    /// has a ceiling of zero, as for lanes.
+    pub ceiling: Option<u32>,
+    /// The cap in effect: the lower of the two.
+    pub cap: Option<u32>,
+}
+
+/// The job caps of `host`, whose lane cap in effect is `lanes`. The review
+/// worker has no lanes and no config entry: its cap is its own
+/// `capacity.jobs`, and with none it has no job cap.
+pub fn job_caps(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    lanes: u32,
+) -> Result<JobCaps, StoreError> {
+    let heard = shared
+        .workers
+        .get(host)
+        .map(|connection| connection.capacity());
+    let Some(configured) = config.hosts.get(host) else {
+        // Connected and silent so far: its cap is not known, and holds at
+        // zero until its `capacity` says (as apply_review_job_cap).
+        let ceiling = match heard {
+            Some(None) => Some(0),
+            Some(Some(capacity)) => capacity.jobs,
+            None => None,
+        };
+        return Ok(JobCaps {
+            asked: None,
+            ceiling,
+            cap: ceiling,
+        });
+    };
+    let in_process = configured.jobs.unwrap_or(configured.lanes);
+    let ceiling = match (config.remote(host), heard) {
+        (true, Some(Some(capacity))) => capacity.jobs.or(capacity.lanes),
+        (true, Some(None)) => Some(0),
+        _ => Some(in_process),
+    };
+    let asked = store.job_cap(host)?.or(configured.jobs).unwrap_or(lanes);
+    let cap = ceiling.map_or(asked, |ceiling| asked.min(ceiling));
+    Ok(JobCaps {
+        asked: Some(asked),
+        ceiling,
+        cap: Some(cap),
+    })
+}
+
+/// Set `host`'s build slots to its [`caps`] and its job slots to its
+/// [`job_caps`] now. The read and the set run under one lock, so a tick, a
+/// pass and a worker's new ceiling cannot leave the older read as the cap.
 pub fn apply_caps(
     store: &Store,
     config: &Config,
@@ -872,8 +1210,32 @@ pub fn apply_caps(
 ) -> Result<Caps, StoreError> {
     let _one_at_a_time = shared.caps_guard();
     let caps = caps(store, config, shared, host)?;
-    shared.slots(host).set_cap(caps.builds);
+    let jobs = job_caps(store, config, shared, host, caps.lanes)?;
+    let slots = shared.slots(host);
+    slots.set_cap(caps.builds);
+    slots.set_job_caps(jobs.cap, jobs.ceiling);
     Ok(caps)
+}
+
+/// Set the review worker's job slots to its `capacity.jobs`: no cap when it
+/// gave none, or is not connected. A worker connected that has sent no
+/// `capacity` yet has a cap of zero, as a lane host has no lanes then: its
+/// job cap is not known, and the jobs it holds from before a restart count
+/// against it, so none is admitted until the ceiling is (worker.md section
+/// 6a).
+pub fn apply_review_job_cap(shared: &Shared) {
+    let host = crate::store::REVIEW_WORKER;
+    // The read and the set run under one lock, as in `apply_caps`, so an
+    // older reading cannot overwrite a newer applied cap.
+    let _one_at_a_time = shared.caps_guard();
+    let cap = match shared.workers.get(host) {
+        None => None,
+        Some(connection) => match connection.capacity() {
+            Some(capacity) => capacity.jobs,
+            None => Some(0),
+        },
+    };
+    shared.slots(host).set_job_caps(cap, cap);
 }
 
 /// Whether `host` can take calls now: a host with no `worker_token` runs in
@@ -894,6 +1256,66 @@ pub fn serves(config: &Config, shared: &Shared, host: &str, repo: &str) -> bool 
             .and_then(|c| c.capacity())
             .is_some_and(|capacity| capacity.repos.iter().any(|r| r == repo)),
     }
+}
+
+/// Whether `host` takes only tickets marked for it: its worker's
+/// `only_marked`. A host that runs in this process never does; a worker not
+/// connected, or connected with no `capacity` heard yet, is taken to.
+pub fn only_marked(config: &Config, shared: &Shared, host: &str) -> bool {
+    config.remote(host)
+        && shared
+            .workers
+            .get(host)
+            .and_then(|connection| connection.capacity())
+            .is_none_or(|capacity| capacity.only_marked)
+}
+
+/// Why `ticket` may not be claimed on `host` under the host marks
+/// (identities.md section 3), or `None` when it may: a ticket marked for a
+/// host runs on no other, and a host that takes only marked tickets takes
+/// only those marked for it whose text came from inside the team. A ticket
+/// already admitted on the host (`draining`) is not turned off by the host
+/// turning `only_marked` (D-162-2).
+pub fn mark_bars(
+    config: &Config,
+    shared: &Shared,
+    ticket: &Ticket,
+    host: &str,
+    draining: bool,
+) -> Option<String> {
+    crate::store::mark_bar(ticket, host, only_marked(config, shared, host), draining)
+}
+
+/// The hosts that take only marked tickets ([`only_marked`]), for a store
+/// that claims for them ([`Store::with_only_marked`]).
+pub fn only_marked_hosts(config: &Config, shared: &Shared) -> BTreeSet<String> {
+    config
+        .hosts
+        .keys()
+        .filter(|host| only_marked(config, shared, host))
+        .cloned()
+        .collect()
+}
+
+/// Why a ticket marked for `marked` is not placed there, as `yard status`
+/// and `yard ticket show` print it: "held for host <name>: <reason>".
+fn held_for(
+    config: &Config,
+    shared: &Shared,
+    awaiting: &BTreeSet<String>,
+    ticket: &Ticket,
+    marked: &str,
+) -> String {
+    let why = if !config.hosts.contains_key(marked) {
+        "it is not in [hosts]".to_string()
+    } else if !connected(config, shared, marked) || awaiting.contains(marked) {
+        "down".to_string()
+    } else if !serves(config, shared, marked, &ticket.repo) {
+        format!("it does not list {}", ticket.repo)
+    } else {
+        mark_bars(config, shared, ticket, marked, false).unwrap_or_else(|| "no lane".to_string())
+    };
+    format!("held for host {marked}: {why}")
 }
 
 /// The host a ticket is pinned to: the one its `placed` names, else
@@ -947,7 +1369,14 @@ pub fn in_flight(
         // Only a ticket that takes a lane counts against the cap and shares
         // its repo with a sweep: a parked ticket gave its lane up, and an
         // unparked one has not taken one again.
-        if !shared.lock().running.contains(&other) && standing(store, other)? != Standing::Taking {
+        // A ticket let go of a harness wait has not started: it takes no
+        // lane until `admit` lets it in, so two such tickets do not each
+        // count the other against a one-lane host.
+        let started = shared.lock().running.contains(&other);
+        if !started
+            && (shared.lock().harness_resumed.contains(&other)
+                || standing(store, other)? != Standing::Taking)
+        {
             continue;
         }
         in_flight.push((host, store.ticket(other)?));
@@ -958,8 +1387,9 @@ pub fn in_flight(
 /// The host a ready `ticket` goes to: of the connected hosts that serve its
 /// repo, the one with the most free lanes, ties in config order. A host with
 /// none free where the ticket, the fix for a red main, may start over the cap
-/// ([`may_pass_cap`]) ranks above one where it may not. `Err` says why none
-/// does.
+/// ([`may_pass_cap`]) ranks above one where it may not. A host the host
+/// marks bar ([`mark_bars`]) is never chosen. `Err` says why none does: for
+/// a marked ticket, why its host does not take it.
 pub fn place_ready(
     store: &Store,
     config: &Config,
@@ -973,6 +1403,7 @@ pub fn place_ready(
     // this ticket, which the condition counts.
     let placed_on = pinned(&store.events(ticket.id)?, config);
     let mut best: Option<(i64, String)> = None;
+    let mut barred = false;
     // The best of the hosts past a guard, which are offered no ticket.
     let mut guarded: Option<(i64, String, Limit, String)> = None;
     // A connected worker that has sent no reading of its host yet.
@@ -982,6 +1413,10 @@ pub fn place_ready(
             || awaiting.contains(host)
             || !serves(config, shared, host, repo)
         {
+            continue;
+        }
+        if mark_bars(config, shared, ticket, host, false).is_some() {
+            barred = true;
             continue;
         }
         if shared.slots(host).unread() {
@@ -1036,10 +1471,18 @@ pub fn place_ready(
             )));
         }
     }
-    Ok(best.map(|(_, host)| host).ok_or_else(|| match unread {
-        Some(host) => format!("{host} has sent no reading of its disks and memory yet"),
-        None => format!("no connected host lists {repo}"),
-    }))
+    Ok(best
+        .map(|(_, host)| host)
+        .ok_or_else(|| match &ticket.host_mark {
+            Some(marked) => held_for(config, shared, &awaiting, ticket, marked),
+            None if barred => {
+                format!("every connected host that lists {repo} takes only tickets marked for it")
+            }
+            None => match unread {
+                Some(host) => format!("{host} has sent no reading of its disks and memory yet"),
+                None => format!("no connected host lists {repo}"),
+            },
+        }))
 }
 
 /// How many of `in_flight` on `host` are of `repo`.
@@ -1117,14 +1560,25 @@ pub fn admit(
     if let Some(refused) = refused(&shared.lock(), config, shared, judged, id) {
         return Ok(Err(refused));
     }
+    // The close in force: a request no park has followed. A close that
+    // parked and was unparked is over, so the ticket is ordinary work again.
+    let closing = store.close_requested()?.contains(&id);
+    // The host marks bind every pass that does the ticket's work, the
+    // dispatcher's, an explicit `yard run` and an asked host's alike
+    // (identities.md section 3). A close starts no work. A ticket `yard host
+    // forget` took from its host is judged where it would run now: marked
+    // for the host it was taken from, it runs on no other.
+    // A ticket this host already holds drains across the host turning
+    // `only_marked`, unless a mark changed since its claim (D-162-2).
+    let draining = store.held_by(&holder(&host))?.contains(&id) && store.drains(id)?;
+    if !closing && let Some(bar) = mark_bars(config, shared, &ticket, &host, draining) {
+        return Ok(Err(bar));
+    }
     if let Some(stop) = stopped(&events) {
         return Ok(Err(format!(
             "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
-    // The close in force: a request no park has followed. A close that
-    // parked and was unparked is over, so the ticket is ordinary work again.
-    let closing = store.close_requested()?.contains(&id);
     // A hold keeps ordinary work off the ticket; closing it on request goes on.
     if store.is_held(id)? && !closing {
         return Ok(Err(format!(
@@ -1147,7 +1601,9 @@ pub fn admit(
     let in_flight = in_flight(store, config, shared, Some(id))?;
     // A ticket this host does not hold, or one unparked and waiting, takes a
     // lane and its repo's share with a sweep when its pass starts.
-    let starting = !held.contains(&id) || standing(store, id)? == Standing::Waiting;
+    let starting = !held.contains(&id)
+        || standing(store, id)? == Standing::Waiting
+        || shared.lock().harness_resumed.contains(&id);
     if starting {
         let lanes = caps(store, config, shared, &host)?.lanes;
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
@@ -1334,8 +1790,10 @@ enum Standing {
     /// and takes no lane.
     Parked,
     /// An unpark followed its last park or spend stop and no run has
-    /// started since, whatever else was recorded after the unpark: it needs
-    /// a lane, and takes none until its pass starts.
+    /// started since, whatever else was recorded after the unpark, or it
+    /// holds a `quota:<step>` condition its last pass left it waiting on, or
+    /// waits on a `host:<name>:harness` condition: it needs a lane, and takes
+    /// none until its pass starts.
     Waiting,
 }
 
@@ -1352,8 +1810,26 @@ fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
                 .iter()
                 .find(|event| event.name == UNPARKED)
         });
+    // A ticket that waits on a host's harness holds no lane (D-164-1): its
+    // claim stays, and its pass takes a lane again when it starts.
+    let harness = store
+        .conditions_held(id)?
+        .iter()
+        .any(|name| crate::store::harness_host(name).is_some());
     match unpark {
+        _ if harness => Ok(Standing::Waiting),
         Some(unpark) if !store.ran_after(id, unpark.seq)? => Ok(Standing::Waiting),
+        // A pass that waited on `quota:<step>` gave its lane up with it: the
+        // ticket takes one again through admission when its pass starts
+        // (`docs/design/models.md`, section 4). Holding the condition ends
+        // when a pass goes past the wait.
+        _ if store
+            .conditions_held(id)?
+            .iter()
+            .any(|name| name.starts_with("quota:")) =>
+        {
+            Ok(Standing::Waiting)
+        }
         _ => Ok(Standing::Taking),
     }
 }
@@ -1418,8 +1894,8 @@ fn said(panic: &(dyn Any + Send)) -> &str {
     }
 }
 
-/// The host the ticket's latest `placed` names, if any and if `yard host
-/// forget` has not taken the ticket from it since.
+/// The host the ticket's latest `placed` or `placement.moved` names, if
+/// any and if `yard host forget` has not taken the ticket from it since.
 pub fn placed(events: &[EventRow]) -> Option<&str> {
     match forgotten(events) {
         Some(_) => None,
@@ -1441,9 +1917,59 @@ pub fn forgotten(events: &[EventRow]) -> Option<&str> {
 /// The reason `yard host forget` parks a ticket with.
 pub const HOST_LOST: &str = "host_lost";
 
+/// Whether the ticket's newest `placement.moved` gave its saved work up
+/// (`--from-branch`, `saved: "branch"`) and no `wip.saved` has come since:
+/// the new host then starts from the branch's head, not the wip ref
+/// (parks.md section 3). A later move with no save between records `branch`
+/// again, so the boundary holds across moves.
+pub fn saved_given_up(events: &[EventRow]) -> bool {
+    let Some(at) = events
+        .iter()
+        .rposition(|event| event.name == PLACEMENT_MOVED)
+    else {
+        return false;
+    };
+    events[at].payload["saved"] == "branch"
+        && !events[at..]
+            .iter()
+            .any(|event| event.name == crate::store::WIP_SAVED)
+}
+
+/// The ticket's newest `placement.moved`, when no `worktree.rerooted` has
+/// followed it: the new host has not yet made its worktree for the ticket,
+/// so one it holds is left from an earlier stay and is not current
+/// (parks.md section 3, "The old host").
+pub fn unrooted_move(events: &[EventRow]) -> Option<&EventRow> {
+    let at = events
+        .iter()
+        .rposition(|event| event.name == PLACEMENT_MOVED)?;
+    (!events[at..]
+        .iter()
+        .any(|event| event.name == "worktree.rerooted"))
+    .then(|| &events[at])
+}
+
 fn last_placed(events: &[EventRow]) -> Option<(usize, &str)> {
-    let at = events.iter().rposition(|event| event.name == PLACED)?;
-    events[at].payload["host"].as_str().map(|host| (at, host))
+    let at = events
+        .iter()
+        .rposition(|event| event.name == PLACED || event.name == PLACEMENT_MOVED)?;
+    let field = match events[at].name.as_str() {
+        PLACED => "host",
+        _ => "to",
+    };
+    events[at].payload[field].as_str().map(|host| (at, host))
+}
+
+/// Since when a placed ticket has waited to resume: its last unpark, else
+/// its last placement (worker.md section 6a). A ticket with neither, placed
+/// before placement was recorded, has waited since its first claim's
+/// worktree.
+fn waited_since(events: &[EventRow]) -> Timestamp {
+    let named = |name: &str| events.iter().rev().find(|event| event.name == name);
+    named(UNPARKED)
+        .or_else(|| named(PLACED))
+        .or_else(|| events.iter().find(|event| event.name == "claim.done"))
+        .map_or(Timestamp(0), |event| event.at)
 }
 
 /// The name of the last stop in `events` when no release follows it: any
@@ -1512,6 +2038,29 @@ pub fn pass(
         | Err(_) => Some(wait),
         Ok(_) => None,
     };
+    // The pass is over: a ticket whose job asked for a job slot in it and
+    // found none keeps its place for the retry; any other (it parked, was
+    // held, lost its lane or closed) waits for none (worker.md section 6a).
+    // Another pass at work is the one that ends it, not this.
+    let other_pass = matches!(
+        &result,
+        Ok(Report {
+            outcome: Outcome::Wait {
+                on: Wait::PassRunning,
+                ..
+            },
+            ..
+        })
+    );
+    let on = shared.lock().on_host.get(&id).cloned();
+    for host in on
+        .iter()
+        .map(String::as_str)
+        .chain([crate::store::REVIEW_WORKER])
+        .filter(|_| !other_pass)
+    {
+        shared.slots(host).end_pass(id);
+    }
     let now = clock.monotonic();
     let mut state = shared.lock();
     if let Some(notice) = no_model_notice(&mut state.no_model, id, &result) {
@@ -1567,6 +2116,78 @@ pub fn pass(
         }
     }
     result
+}
+
+impl Dispatcher {
+    /// Whether a ready ticket's first job has no entry that may run on
+    /// quota's account, with why each provider is out: the first job its
+    /// record puts next (its questions, its diagnosis or its build), at the
+    /// ticket's tier. An entry the ticket's `not-harness` marks pass over, or
+    /// that `host` refuses the harness of, may not run whatever its provider
+    /// reads, as the pick the job makes rules it out. A job after the first
+    /// is not judged here: a ticket that can ask its questions asks them, and
+    /// its build waits on its own pass. `None` when the first job has an
+    /// entry that may run, or has none for a reason that is not quota's.
+    fn out_of_quota(
+        &self,
+        quota: &crate::ports::job_runner::QuotaView,
+        ticket: &Ticket,
+        events: &[EventRow],
+        host: &str,
+    ) -> Option<(JobKind, Vec<String>)> {
+        if quota.out.is_empty() {
+            return None;
+        }
+        let events: Vec<Event> = events
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect();
+        let facts = Facts::fold(&events);
+        let step = match place(Shape::from(ticket), &facts, None).position {
+            Position::Run(step) | Position::Wait { step, .. } => step,
+            _ => return None,
+        };
+        let kind = match step {
+            Step::Claim | Step::Questions => JobKind::Questions,
+            Step::Diagnose => JobKind::Diagnose,
+            Step::Build => JobKind::Build,
+            _ => return None,
+        };
+        let tier = facts.tier(ticket.tier);
+        let list = self.config.models.of(kind)?.get(tier);
+        // By the list and the marks alone: the entries left and the reasons
+        // quota gives for the rest.
+        let mut out: Vec<String> = Vec::new();
+        let mut free = false;
+        for entry in list {
+            let marked = entry
+                .harness
+                .as_ref()
+                .is_some_and(|harness| ticket.not_harness.contains(harness));
+            match (marked, quota.out.get(&entry.provider())) {
+                (true, _) => {}
+                (false, Some(why)) if !out.contains(why) => out.push(why.clone()),
+                (false, Some(_)) => {}
+                (false, None) => free = true,
+            }
+        }
+        if !free {
+            return (!out.is_empty()).then_some((kind, out));
+        }
+        // An entry is left by the marks: the host's refusals and the job's
+        // own pick decide whether one may run.
+        let pick = self.lanes.pick(ticket.id, host, kind, tier, quota)?;
+        if pick.chosen.is_some() {
+            return None;
+        }
+        let mut out: Vec<String> = Vec::new();
+        for (_, why) in &pick.skipped {
+            if quota.gives(why) && !out.contains(why) {
+                out.push(why.clone());
+            }
+        }
+        (!out.is_empty()).then_some((kind, out))
+    }
 }
 
 /// What to tell the operator when a pass ended in [`Wait::NoModel`]: the
@@ -1729,8 +2350,15 @@ pub fn park_stopped(store: &Store, id: TicketId, by: &str, seen: String) -> Resu
 pub type Medians = HashMap<String, RepoSpends>;
 
 /// The spend brake: stop the ticket when its cost passes [`SPEND_FACTOR`]
-/// times the upper median cost of its repo's merged tickets, by appending
-/// [`SPEND_STOPPED`]. Cost is each model job's recorded cost, and a started
+/// times the upper median cost of its repo's merged tickets whose latest
+/// build job ran on the model of the ticket's latest build job, by appending
+/// [`SPEND_STOPPED`]. Entries with the same model name are one group across
+/// providers and at any effort (`<model>:<effort>` is recorded). With fewer than [`MIN_MERGED`] such tickets, the median of all
+/// the repo's merged tickets is used (DECISION-t243-1). The ticket's cost
+/// still sums every job across entries, so one that spent on a cheap model
+/// and then fell back to a dearer one is compared with the dearer model's
+/// median while carrying the cheap spend too: that errs toward braking and is
+/// accepted (D-243-1). Cost is each model job's recorded cost, and a started
 /// job with none at the median of its step and tier, else of its step, else
 /// $0 ([`BrakeSpend`]), on both sides. Checked at launch and before each job
 /// starts. Wall time is not spend and is not braked on. Once a role unparks
@@ -1748,8 +2376,21 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         medians.insert(repo.clone(), store.repo_spends(&repo)?);
     }
     let spends = &medians[&repo];
-    let Some(median) = median(&spends.merged) else {
-        return Ok(false);
+    let recorded = store.build_model(ticket)?;
+    let model = recorded.as_deref().map(model_name);
+    let same_model: Vec<BrakeSpend> = spends
+        .merged
+        .iter()
+        .filter(|merged| model.is_some() && merged.build_model.as_deref().map(model_name) == model)
+        .map(|merged| merged.spend)
+        .collect();
+    let all: Vec<BrakeSpend> = spends.merged.iter().map(|merged| merged.spend).collect();
+    let (median_of, sample, median) = match median(&same_model) {
+        Some(median) => ("model", same_model.len(), median),
+        None => match median(&all) {
+            Some(median) => ("all", all.len(), median),
+            None => return Ok(false),
+        },
     };
     let spend = store.brake_spend(ticket, &spends.medians)?;
     // A cost of zero is a cost, so a median of $0 stops a ticket that spent
@@ -1763,12 +2404,22 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         "median_tokens": median.tokens,
         "cost_usd": spend.cost_usd,
         "median_cost_usd": median.cost_usd,
+        "median_of": median_of,
+        "median_model": if median_of == "model" { model } else { None },
+        "median_sample": sample,
         "estimated_share": spend.runner_estimated_usd / spend.cost_usd,
         "estimated_jobs": spend.estimated_jobs,
         "jobs_at_zero": spend.zero_jobs,
     });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
+}
+
+/// The model name of a recorded model, `<model>:<effort>` or the model alone:
+/// the brake groups entries by name, whatever their effort (D-243-1). A name
+/// that itself holds a colon is cut at its last one.
+fn model_name(recorded: &str) -> &str {
+    recorded.rsplit_once(':').map_or(recorded, |(name, _)| name)
 }
 
 /// A sweep keeps its repo to itself: it does not start beside another lane
@@ -1799,12 +2450,12 @@ fn median(spends: &[BrakeSpend]) -> Option<BrakeSpend> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Mutex;
 
     use super::*;
     use crate::ports::PortError;
     use crate::store::testing::{new_ticket, ticket};
+    use crate::testing::TempDir;
 
     /// Every pass ends in an error before reaching the conductor.
     struct Failing;
@@ -1847,18 +2498,19 @@ mod tests {
         }
     }
 
-    fn config(name: &str) -> Config {
-        let dir = std::env::temp_dir().join(format!("yard-disp-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A config whose files live in a dir of the test's own, and the guard
+    /// that removes that dir when the test ends, pass or fail: hold it for
+    /// as long as the config is in use.
+    fn config(name: &str) -> (Config, TempDir) {
+        let dir = TempDir::new("disp", name);
         let mut config =
-            Config::parse(&crate::config::testing::text("yard.db"), Path::new(&dir)).unwrap();
+            Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
         // No repo names its checks: any failed check on main makes it red.
         for repo in config.repos.values_mut() {
             repo.required_checks.clear();
             repo.main_checks.clear();
         }
-        config
+        (config, dir)
     }
 
     /// With a cap of one, ticket A finishing and ticket B starting never
@@ -1866,7 +2518,7 @@ mod tests {
     /// together.
     #[test]
     fn lanes_in_use_never_counts_a_finished_ticket_and_the_one_that_replaced_it() {
-        let config = config("lanes-handover");
+        let (config, _dir) = config("lanes-handover");
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -1914,7 +2566,7 @@ mod tests {
 
     #[test]
     fn a_ticket_counts_as_running_until_its_pass_failed_park_is_written() {
-        let config = config("running");
+        let (config, _dir) = config("running");
         let shared = Arc::new(Shared::new(1));
         let watching = Arc::new(Watching {
             shared: shared.clone(),
@@ -1942,7 +2594,7 @@ mod tests {
 
     #[test]
     fn a_pass_failed_park_gets_the_hints_its_text_matches() {
-        let mut config = config("pass-failed-hint");
+        let (mut config, _dir) = config("pass-failed-hint");
         config
             .repos
             .get_mut("example/widgets")
@@ -1978,7 +2630,7 @@ mod tests {
 
     #[test]
     fn a_park_that_fails_keeps_the_count_so_the_next_error_parks_again() {
-        let config = config("park-fails");
+        let (config, _dir) = config("park-fails");
         let shared = Shared::new(1);
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
@@ -2047,7 +2699,7 @@ mod tests {
             },
         ];
         for (n, lost) in lost.into_iter().enumerate() {
-            let config = config(&format!("claim-lost-{n}"));
+            let (config, _dir) = config(&format!("claim-lost-{n}"));
             let shared = Shared::new(1);
             let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(
                 Timestamp(1_000_000),
@@ -2070,7 +2722,7 @@ mod tests {
 
     #[test]
     fn pass_running_errors_neither_count_nor_park() {
-        let config = config("pass-running");
+        let (config, _dir) = config("pass-running");
         let shared = Shared::new(1);
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
@@ -2097,7 +2749,7 @@ mod tests {
 
     #[test]
     fn admission_refuses_a_ticket_whose_pass_is_running() {
-        let config = config("admit-running");
+        let (config, _dir) = config("admit-running");
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -2153,7 +2805,7 @@ mod tests {
 
     #[test]
     fn a_rate_limited_ticket_waits_as_long_as_github_asked() {
-        let config = config("rate-limited");
+        let (config, _dir) = config("rate-limited");
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let id = ticket(
@@ -2175,6 +2827,490 @@ mod tests {
         fake.advance(asked - wait);
         assert_eq!(dispatcher.tick().unwrap(), [id]);
         dispatcher.settle();
+    }
+
+    /// `config` with one build entry, on provider `p-build`, at every tier,
+    /// and `lanes` lanes on its host.
+    fn one_build_entry(mut config: Config, lanes: u32) -> Config {
+        let entry = crate::config::Model {
+            model: "builder".to_string(),
+            effort: None,
+            family: "family-a".to_string(),
+            provider: Some("p-build".to_string()),
+            quota_key: None,
+            display: None,
+            harness: None,
+        };
+        config.models.build = crate::config::Step(crate::config::Tiers {
+            small: vec![entry.clone()],
+            normal: vec![entry.clone()],
+            deep: vec![entry],
+        });
+        let host = config.service.host.clone();
+        config.hosts.get_mut(&host).unwrap().lanes = lanes;
+        config
+    }
+
+    /// `id`'s record as it stands once its questions are done: its next job
+    /// is its build.
+    fn at_build(store: &Store, id: TicketId) {
+        let claimed = json!({
+            "holder": "earlier",
+            "worktree": {"path": "worktrees/earlier", "branch": "yard/earlier"},
+        });
+        store.append_event(id, "claim.done", &claimed).unwrap();
+        let asked = json!({"job": 9, "questions": []});
+        store.append_event(id, "questions.done", &asked).unwrap();
+    }
+
+    /// The `quota:` alerts and clearing notes `yardd` has posted.
+    fn quota_posts(store: &Store) -> Vec<crate::store::Post> {
+        let posts = store.posts_since(Timestamp(0)).unwrap();
+        posts
+            .into_iter()
+            .filter(|post| post.body.starts_with("Wait quota:"))
+            .collect()
+    }
+
+    /// models.md M2: twenty ready tickets and no build entry with quota give
+    /// one alert to flywheel, and no pass runs.
+    #[test]
+    fn twenty_ready_tickets_and_no_passing_build_entry_give_one_alert_and_no_pass() {
+        let (config, _dir) = config("quota-twenty");
+        let config = one_build_entry(config, 20);
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ids: Vec<TicketId> = (0..20)
+            .map(|n| ticket(&store, &format!("t{n}"), &[]).id)
+            .collect();
+        for id in &ids {
+            at_build(&store, *id);
+        }
+        store
+            .quota_depleted("p-build", Timestamp(1_000 + 3 * 60 * 60_000))
+            .unwrap();
+        let shared = Arc::new(Shared::new(20));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].name, "quota:build");
+        assert_eq!(open[0].role, "flywheel");
+        assert_eq!(open[0].tickets, ids);
+        for minutes in [10, 20, 30, 40] {
+            fake.step(Timestamp(1_000 + minutes * 60_000));
+            assert_eq!(dispatcher.tick().unwrap(), []);
+        }
+
+        let posts = quota_posts(&store);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].addressee, "flywheel");
+        assert_eq!(posts[0].kind, crate::store::PostKind::Alert);
+        let body = &posts[0].body;
+        assert!(body.contains("20 tickets wait"), "{body}");
+        assert!(body.contains("p-build depleted until"), "{body}");
+        for id in &ids {
+            assert!(
+                store
+                    .events(*id)
+                    .unwrap()
+                    .iter()
+                    .all(|e| e.name != "parked")
+            );
+            assert!(store.jobs(*id).unwrap().is_empty());
+        }
+    }
+
+    /// F-1241, F-1242: an entry the ticket's `not-harness` mark passes over
+    /// does not count as one that may run: with it and a depleted entry
+    /// the list has none, and twenty ready tickets so marked wait under one
+    /// condition with no pass run.
+    #[test]
+    fn a_marked_off_entry_with_a_depleted_one_leaves_no_entry_and_no_pass_runs() {
+        let (mut config, _dir) = config("quota-marked");
+        let entry = |model: &str, provider: &str, harness: Option<&str>| crate::config::Model {
+            model: model.to_string(),
+            effort: None,
+            family: "family-a".to_string(),
+            provider: Some(provider.to_string()),
+            quota_key: None,
+            display: None,
+            harness: harness.map(str::to_string),
+        };
+        let list = vec![
+            entry("marked", "p-free", Some("claude")),
+            entry("depleted", "p-out", None),
+        ];
+        config.models.build = crate::config::Step(crate::config::Tiers {
+            small: list.clone(),
+            normal: list.clone(),
+            deep: list,
+        });
+        let host = config.service.host.clone();
+        config.hosts.get_mut(&host).unwrap().lanes = 20;
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ids: Vec<TicketId> = (0..20)
+            .map(|n| ticket(&store, &format!("t{n}"), &[]).id)
+            .collect();
+        for id in &ids {
+            at_build(&store, *id);
+            store
+                .set_not_harness(*id, "claude", false, "surveyor")
+                .unwrap();
+        }
+        store
+            .quota_depleted("p-out", Timestamp(1_000 + 3 * 60 * 60_000))
+            .unwrap();
+        let shared = Arc::new(Shared::new(20));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].name, "quota:build");
+        assert_eq!(open[0].tickets, ids);
+        assert!(
+            open[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("p-out depleted")
+        );
+        for id in &ids {
+            assert!(store.jobs(*id).unwrap().is_empty());
+        }
+        // With the mark gone from one ticket its free entry runs, so the
+        // ticket is no longer kept from launching.
+        store
+            .set_not_harness(ids[0], "claude", true, "surveyor")
+            .unwrap();
+        let launched = dispatcher.tick().unwrap();
+        dispatcher.settle();
+        assert_eq!(launched, [ids[0]]);
+    }
+
+    /// Lanes whose host refuses the harness of the entry on `p-free` and so
+    /// picks none: what the pick says of each entry is `skipped`.
+    struct HostRefuses;
+
+    impl Lanes for HostRefuses {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            panic!("no pass may run")
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+
+        fn pick(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: crate::ports::job_runner::JobKind,
+            _: crate::types::Tier,
+            quota: &crate::ports::job_runner::QuotaView,
+        ) -> Option<crate::ports::job_runner::Pick> {
+            let out = quota.out["p-out"].clone();
+            Some(crate::ports::job_runner::Pick {
+                chosen: None,
+                skipped: vec![
+                    (
+                        "free".to_string(),
+                        "this host refuses harness claude".to_string(),
+                    ),
+                    ("out".to_string(), out),
+                ],
+                list: Vec::new(),
+                marked: Vec::new(),
+                harness_gap: false,
+            })
+        }
+    }
+
+    /// F-1241: the host's own refusals count too: an entry on a provider
+    /// with room that the ticket's host refuses the harness of leaves the
+    /// ticket with no entry, and it waits on quota with no pass run.
+    #[test]
+    fn an_entry_the_host_refuses_does_not_count_as_one_that_may_run() {
+        let (mut config, _dir) = config("quota-host-refuses");
+        let entry = |model: &str, provider: &str| crate::config::Model {
+            model: model.to_string(),
+            effort: None,
+            family: "family-a".to_string(),
+            provider: Some(provider.to_string()),
+            quota_key: None,
+            display: None,
+            harness: None,
+        };
+        let list = vec![entry("free", "p-free"), entry("out", "p-out")];
+        config.models.build = crate::config::Step(crate::config::Tiers {
+            small: list.clone(),
+            normal: list.clone(),
+            deep: list,
+        });
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "refused", &[]).id;
+        at_build(&store, id);
+        store
+            .quota_depleted("p-out", Timestamp(1_000 + 3 * 60 * 60_000))
+            .unwrap();
+        let shared = Arc::new(Shared::new(4));
+        let mut dispatcher = Dispatcher::new(config, clock, Arc::new(HostRefuses), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open[0].name, "quota:build");
+        assert_eq!(open[0].tickets, [id]);
+    }
+
+    /// F-1211: the condition names the providers of every holder: ready
+    /// tickets kept from launching, written by the dispatcher, do not
+    /// replace the reasons a pass left for a ticket in flight.
+    #[test]
+    fn keeping_quota_names_the_reasons_of_in_flight_and_ready_holders_together() {
+        let (config, _dir) = config("quota-reasons");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let flying = ticket(&store, "flies", &[]).id;
+        let ready = ticket(&store, "ready", &[]).id;
+        let later = Timestamp(10_000_000);
+        store.quota_depleted("p-x", later).unwrap();
+        store.quota_depleted("p-y", later).unwrap();
+        let out = store.quota_view().unwrap().out;
+        store
+            .quota_keep("quota:build", &[(flying, vec![out["p-x"].clone()])], |_| {
+                true
+            })
+            .unwrap();
+        let dispatcher =
+            Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(4))).unwrap();
+        let skipped =
+            BTreeMap::from([("build".to_string(), vec![(ready, vec![out["p-y"].clone()])])]);
+
+        dispatcher
+            .keep_quota(&skipped, &BTreeSet::from([flying]))
+            .unwrap();
+
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open[0].tickets, [flying, ready]);
+        let detail = open[0].detail.as_deref().unwrap();
+        assert!(detail.contains("p-x depleted"), "{detail}");
+        assert!(detail.contains("p-y depleted"), "{detail}");
+    }
+
+    /// models.md M2: with one entry, twenty tickets out of quota give one
+    /// alert and no park, and run again once the backoff has passed; the
+    /// condition closes with a note.
+    #[test]
+    fn with_one_entry_twenty_tickets_wait_without_parking_and_run_after_the_backoff() {
+        let (config, _dir) = config("quota-backoff");
+        let config = one_build_entry(config, 20);
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ids: Vec<TicketId> = (0..20)
+            .map(|n| ticket(&store, &format!("t{n}"), &[]).id)
+            .collect();
+        for id in &ids {
+            at_build(&store, *id);
+        }
+        let backoff = u64::from(config.quota.backoff_minutes) * 60;
+        let reset = Timestamp(1_000).plus(Duration::from_secs(backoff + 15 * 60));
+        store.quota_depleted("p-build", reset).unwrap();
+        let shared = Arc::new(Shared::new(20));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        fake.advance(Duration::from_secs(backoff));
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        assert_eq!(quota_posts(&store).len(), 1);
+        for id in &ids {
+            assert!(
+                store
+                    .events(*id)
+                    .unwrap()
+                    .iter()
+                    .all(|e| e.name != "parked")
+            );
+        }
+
+        fake.step(reset);
+        let launched = dispatcher.tick().unwrap();
+        dispatcher.settle();
+        assert_eq!(launched, ids);
+        assert!(store.open_conditions().unwrap().is_empty());
+        let posts = quota_posts(&store);
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert_eq!(posts[1].kind, crate::store::PostKind::Note);
+        assert_eq!(posts[1].reply_to, Some(posts[0].id));
+    }
+
+    /// models.md section 4 (F-1207): a ticket whose pass left it waiting on
+    /// `quota:<step>` takes no lane while it waits, so on a one-lane host
+    /// another ticket whose models have quota runs; when the quota is back
+    /// it takes a lane through admission again.
+    #[test]
+    fn a_ticket_waiting_on_quota_holds_no_lane_against_the_cap() {
+        let (config, _dir) = config("quota-lane");
+        let config = one_build_entry(config, 1);
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let waiting = ticket(&store, "waits", &[]).id;
+        let other = ticket(&store, "runs", &[]).id;
+        at_build(&store, waiting);
+        let me = holder(&config.service.host);
+        store
+            .claim(waiting, &me, Duration::from_secs(3600))
+            .unwrap();
+        store.condition_hold("quota:review", waiting).unwrap();
+        let shared = Arc::new(Shared::new(1));
+        // The pass that left it waiting has backed off, as a wait does.
+        let later = clock.monotonic() + Duration::from_secs(600);
+        shared.lock().not_before.insert(waiting, later);
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        let held = store.held_by(&me).unwrap();
+        assert_eq!(held, [waiting]);
+        assert!(!takes_lane(&store, waiting).unwrap());
+        let launched = dispatcher.tick().unwrap();
+        dispatcher.settle();
+
+        assert_eq!(launched, [other]);
+    }
+
+    /// models.md section 4 (F-1214): the check on a ready ticket is for its
+    /// first job. With the build's provider out and the questions' not, the
+    /// ticket runs its questions, and no `quota:build` opens.
+    #[test]
+    fn a_ready_ticket_whose_questions_have_quota_runs_though_its_build_has_none() {
+        let (config, _dir) = config("quota-first");
+        let config = one_build_entry(config, 4);
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        store
+            .quota_depleted("p-build", Timestamp(1_000 + 3 * 60 * 60_000))
+            .unwrap();
+        let shared = Arc::new(Shared::new(4));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// models.md section 4 (F-1216): the dispatcher keeps a holder whose
+    /// pass is at work though this tick's snapshot of the held tickets did
+    /// not have it, and drops one with no pass and no claim.
+    #[test]
+    fn keeping_quota_does_not_drop_a_holder_a_pass_added_after_the_snapshot() {
+        let (config, _dir) = config("quota-keep");
+        let config = one_build_entry(config, 4);
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let running = ticket(&store, "running", &[]).id;
+        let gone = ticket(&store, "gone", &[]).id;
+        store.condition_hold("quota:build", running).unwrap();
+        store.condition_hold("quota:build", gone).unwrap();
+        let shared = Arc::new(Shared::new(4));
+        shared.lock().running.insert(running);
+        let dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared).unwrap();
+
+        dispatcher
+            .keep_quota(&BTreeMap::new(), &BTreeSet::new())
+            .unwrap();
+
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].tickets, [running]);
+    }
+
+    /// Every pass is noted, then ends in an error before the conductor.
+    struct Noting(Mutex<Vec<TicketId>>);
+
+    impl Lanes for Noting {
+        fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            self.0.lock().unwrap().push(id);
+            Err(ConductorError::Port(PortError::Failed {
+                port: "git",
+                message: "cannot lock ref".to_string(),
+            }))
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// A store error on a later candidate ends the scan, not the start of the
+    /// tickets already admitted: each holds a running mark only its pass
+    /// clears, so one left unstarted would hold its lane until a restart.
+    #[test]
+    fn a_store_error_midway_through_admission_still_starts_the_tickets_let_in() {
+        let (config, _dir) = config("admit-then-error");
+        let config = one_build_entry(config, 4);
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        // The second held `quota:<step>` while it was skipped: its release
+        // fails, as a busy database does.
+        store.condition_hold("quota:review", second).unwrap();
+        rusqlite::Connection::open(&config.database)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_release BEFORE DELETE ON condition_holders
+                 BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
+            )
+            .unwrap();
+        let lanes = Arc::new(Noting(Mutex::new(Vec::new())));
+        let shared = Arc::new(Shared::new(4));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+
+        assert!(dispatcher.tick().is_err());
+        dispatcher.settle();
+
+        let mut passes = lanes.0.lock().unwrap().clone();
+        passes.sort();
+        assert_eq!(passes, [first, second]);
+        assert!(shared.lock().running.is_empty());
     }
 
     /// Every pass ends in a `NoModel` wait for the same reason.
@@ -2209,7 +3345,7 @@ mod tests {
     /// notes the reason it told the operator, and retries after the wait.
     #[test]
     fn a_pass_that_waits_on_no_model_is_told_to_the_operator_and_retried_later() {
-        let config = config("no-model-pass");
+        let (config, _dir) = config("no-model-pass");
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -2274,7 +3410,7 @@ mod tests {
     /// on once the blocker closes; a close request runs past its blocker.
     #[test]
     fn a_held_unparked_ticket_waits_on_its_open_blocker() {
-        let config = config("held-blocked");
+        let (config, _dir) = config("held-blocked");
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -2337,7 +3473,7 @@ mod tests {
     /// neither.
     #[test]
     fn an_unparked_failed_close_is_ordinary_work_to_admission() {
-        let config = config("failed-close-unparked");
+        let (config, _dir) = config("failed-close-unparked");
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&config.database, clock).unwrap();
@@ -2448,7 +3584,7 @@ mod tests {
     /// while closing: two errors, so no park, and the close can run again.
     #[test]
     fn a_lost_claim_between_errors_does_not_count_toward_a_park_across_a_restart() {
-        let config = config("claim-lost-restart");
+        let (config, _dir) = config("claim-lost-restart");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -2548,7 +3684,7 @@ mod tests {
 
     #[test]
     fn errors_before_a_restart_count_toward_the_pass_failed_park() {
-        let config = config("restart");
+        let (config, _dir) = config("restart");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -2573,7 +3709,7 @@ mod tests {
 
     #[test]
     fn an_unpark_starts_the_count_again_after_a_restart() {
-        let config = config("unpark");
+        let (config, _dir) = config("unpark");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -2604,7 +3740,7 @@ mod tests {
 
     #[test]
     fn an_unpark_starts_the_count_again_without_a_restart() {
-        let config = config("unpark-memory");
+        let (config, _dir) = config("unpark-memory");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -2634,7 +3770,7 @@ mod tests {
 
     #[test]
     fn runs_and_an_unpark_in_one_millisecond_are_ordered_by_the_record() {
-        let config = config("unpark-same-ms");
+        let (config, _dir) = config("unpark-same-ms");
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
             1_000_000,
         )));
@@ -2703,6 +3839,60 @@ mod tests {
         }
     }
 
+    /// Records each repo's `sync_issues` call and whether it polled.
+    struct Syncing {
+        calls: Mutex<Vec<bool>>,
+    }
+
+    impl Lanes for Syncing {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!("no ticket to launch")
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn sync_issues(&self, _: &str, poll: bool) -> Result<(), ConductorError> {
+            self.calls.lock().unwrap().push(poll);
+            Ok(())
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// The switch pauses launching and restarts `yardd` with the fence off
+    /// before its import (INSTALL.md, "The switch"): a tick while paused
+    /// must not poll, or the poll makes the tickets the import then skips.
+    #[test]
+    fn no_issue_is_polled_while_launching_is_paused() {
+        let (config, _dir) = config("paused-poll");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let lanes = Arc::new(Syncing {
+            calls: Mutex::new(Vec::new()),
+        });
+        let shared = Arc::new(Shared::new(1));
+        shared.lock().paused = true;
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+        dispatcher.tick().unwrap();
+        fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
+        dispatcher.tick().unwrap();
+        assert_eq!(*lanes.calls.lock().unwrap(), [false, false]);
+        // A resume lets the first tick poll, as the first tick of a start does.
+        shared.lock().paused = false;
+        dispatcher.tick().unwrap();
+        assert_eq!(lanes.calls.lock().unwrap().last(), Some(&true));
+    }
+
     /// A dispatcher over `config` whose main reads as `main` says, and the
     /// state it marks red.
     fn on_main(
@@ -2724,7 +3914,7 @@ mod tests {
 
     #[test]
     fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
-        let config = config("red-main");
+        let (config, _dir) = config("red-main");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -2761,7 +3951,7 @@ mod tests {
     fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it() {
         use crate::store::{PostFilter, PostKind};
 
-        let config = config("red-main-wait");
+        let (config, _dir) = config("red-main-wait");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -2939,7 +4129,8 @@ mod tests {
     /// its run.
     #[test]
     fn a_failed_check_outside_main_checks_is_not_red_and_alerts_once_a_day() {
-        let config = with_main_checks(config("main-outside"), &["test"]);
+        let (config, _dir) = config("main-outside");
+        let config = with_main_checks(config, &["test"]);
         let (red, alerts) = main_failing(&config, vec!["nightly", "nightly"]);
         assert_eq!(red, [false, false, false]);
         assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
@@ -2953,7 +4144,8 @@ mod tests {
     /// red, and one outside the list beside it still alerts.
     #[test]
     fn a_failed_check_inside_main_checks_is_red() {
-        let config = with_main_checks(config("main-inside"), &["test"]);
+        let (config, _dir) = config("main-inside");
+        let config = with_main_checks(config, &["test"]);
         let (red, alerts) = main_failing(&config, vec!["test", "nightly"]);
         assert_eq!(red, [true, true, true]);
         assert_eq!(alerts.len(), 2, "{alerts:?}");
@@ -2994,7 +4186,8 @@ mod tests {
     /// is red already (a check that is running is not, #164).
     #[test]
     fn an_outside_failure_on_a_main_whose_checks_still_run_alerts() {
-        let config = with_main_checks(config("main-pending-outside"), &["test"]);
+        let (config, _dir) = config("main-pending-outside");
+        let config = with_main_checks(config, &["test"]);
         let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["nightly"])]);
         assert_eq!(red, [false, false, false]);
         assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
@@ -3003,7 +4196,8 @@ mod tests {
 
     #[test]
     fn a_counted_failure_on_a_main_whose_checks_still_run_is_red() {
-        let config = with_main_checks(config("main-pending-inside"), &["test"]);
+        let (config, _dir) = config("main-pending-inside");
+        let config = with_main_checks(config, &["test"]);
         let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["test", "nightly"])]);
         assert_eq!(red, [true, true, true]);
         assert_eq!(alerts.len(), 2, "{alerts:?}");
@@ -3015,7 +4209,8 @@ mod tests {
     /// what it had.
     #[test]
     fn a_red_main_whose_only_failure_is_now_outside_is_released_while_checks_run() {
-        let config = with_main_checks(config("main-pending-release"), &["test"]);
+        let (config, _dir) = config("main-pending-release");
+        let config = with_main_checks(config, &["test"]);
         let (red, _) = main_over(
             &config,
             vec![
@@ -3030,7 +4225,7 @@ mod tests {
     /// With neither list set a pending main keeps what it had, as before.
     #[test]
     fn with_no_repo_settings_a_pending_main_keeps_what_it_had() {
-        let config = config("main-pending-unset");
+        let (config, _dir) = config("main-pending-unset");
         let (red, alerts) = main_over(
             &config,
             vec![
@@ -3046,7 +4241,7 @@ mod tests {
     /// `main_checks` falls back to `required_checks`.
     #[test]
     fn main_checks_default_to_the_required_checks() {
-        let mut config = config("main-required");
+        let (mut config, _dir) = config("main-required");
         for repo in config.repos.values_mut() {
             repo.required_checks = vec!["test".to_string()];
         }
@@ -3060,7 +4255,7 @@ mod tests {
     /// and none alerts as outside the list.
     #[test]
     fn with_no_repo_settings_a_failed_check_on_main_is_red() {
-        let config = config("main-unset");
+        let (config, _dir) = config("main-unset");
         let (red, alerts) = main_failing(&config, vec!["nightly"]);
         assert_eq!(red, [true, true, true]);
         assert_eq!(alerts, Vec::<String>::new());
@@ -3071,7 +4266,7 @@ mod tests {
     /// condition; one stopped by hand, with no pass to follow, lets go.
     #[test]
     fn a_red_main_counts_only_the_tickets_it_holds() {
-        let config = config("red-main-holders");
+        let (config, _dir) = config("red-main-holders");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3114,11 +4309,369 @@ mod tests {
         assert!(store.open_conditions().unwrap().is_empty());
     }
 
+    /// D-164-1: a `host:<name>:harness` wait ends on the tick where its
+    /// holder is no longer marked for that host, with no pass to follow.
+    #[test]
+    fn a_harness_wait_ends_on_the_tick_its_ticket_loses_the_host_mark() {
+        let (config, _dir) = config("harness-unmarked");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let mut new = crate::store::testing::new_ticket("marked", &[]);
+        new.repo = repo.clone();
+        let id = store.new_ticket(&new).unwrap().id;
+        let host = config.hosts.keys().next().unwrap().clone();
+        store.set_host_mark(id, Some(&host), "surveyor").unwrap();
+        let main = Arc::new(Main {
+            ci: Mutex::new(BaseCi::Green),
+            down: Mutex::new(false),
+        });
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        shared.lock().paused = true;
+        let name = crate::store::harness_condition(&host);
+        store
+            .harness_hold(&name, id, "build", crate::types::Tier::Normal, &[])
+            .unwrap();
+        dispatcher.tick().unwrap();
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].tickets, [id]);
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// Lanes that read each harness gap as the test says, and launch nothing.
+    struct Gap(Mutex<Option<bool>>);
+
+    impl Lanes for Gap {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!("no ticket to launch")
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn harness_gap(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: crate::ports::job_runner::JobKind,
+            _: crate::types::Tier,
+        ) -> Option<bool> {
+            *self.0.lock().unwrap()
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// A ticket marked for the first host, holding its harness wait at a
+    /// build, and a dispatcher over `lanes` that is paused: no pass follows.
+    fn harness_waiter(
+        name: &str,
+        lanes: Arc<Gap>,
+    ) -> (
+        Dispatcher,
+        Arc<Shared>,
+        Store,
+        Arc<crate::ports::clock::fake::FakeClock>,
+        TicketId,
+        String,
+        TempDir,
+    ) {
+        let (config, dir) = config(name);
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let mut new = crate::store::testing::new_ticket("marked", &[]);
+        new.repo = repo;
+        let id = store.new_ticket(&new).unwrap().id;
+        let host = config.hosts.keys().next().unwrap().clone();
+        store.set_host_mark(id, Some(&host), "surveyor").unwrap();
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher = Dispatcher::new(config, clock, lanes, shared.clone()).unwrap();
+        shared.lock().paused = true;
+        let name = crate::store::harness_condition(&host);
+        store
+            .harness_hold(&name, id, "build", crate::types::Tier::Normal, &[])
+            .unwrap();
+        (dispatcher, shared, store, fake, id, name, dir)
+    }
+
+    /// D-164-1: a harness wait ends on the tick where the host reads a
+    /// harness entry to run, though a pause keeps every pass from starting,
+    /// and no alert follows for a wait already over. A reading that fails
+    /// leaves the wait as it is.
+    #[test]
+    fn a_harness_wait_ends_on_the_tick_its_gap_goes_though_no_pass_starts() {
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let (mut dispatcher, shared, store, fake, id, _, _dir) =
+            harness_waiter("harness-gap", lanes.clone());
+        dispatcher.tick().unwrap();
+        assert_eq!(store.open_conditions().unwrap().len(), 1);
+        *lanes.0.lock().unwrap() = Some(true);
+        dispatcher.tick().unwrap();
+        assert_eq!(store.open_conditions().unwrap().len(), 1);
+        // The wait is past its alert time and the entry appears: the tick
+        // closes the wait before it alerts.
+        fake.advance(Duration::from_secs(3600 * 24));
+        *lanes.0.lock().unwrap() = Some(false);
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+        let alerts = store
+            .read_posts(&crate::store::PostFilter {
+                addressee: "switchyard",
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap();
+        assert!(
+            alerts
+                .iter()
+                .all(|post| !post.body.contains("can run no harness")),
+            "{alerts:?}"
+        );
+        // It is to be admitted against the lane cap again as it starts.
+        assert!(shared.lock().harness_resumed.contains(&id));
+    }
+
+    /// A ticket marked for the first host, which is a remote host with no
+    /// worker connected, holding its harness wait at a build under the mark
+    /// `not-harness:claude`, on a paused dispatcher.
+    fn disconnected_waiter(
+        name: &str,
+    ) -> (
+        Dispatcher,
+        Arc<Shared>,
+        Store,
+        Arc<crate::ports::clock::fake::FakeClock>,
+        TicketId,
+        String,
+        TempDir,
+    ) {
+        let (mut config, dir) = config(name);
+        let repo = config.repos.keys().next().unwrap().clone();
+        let host = config.hosts.keys().next().unwrap().clone();
+        config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let mut new = crate::store::testing::new_ticket("marked", &[]);
+        new.repo = repo;
+        let id = store.new_ticket(&new).unwrap().id;
+        store.set_host_mark(id, Some(&host), "surveyor").unwrap();
+        store
+            .set_not_harness(id, "claude", false, "surveyor")
+            .unwrap();
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher = Dispatcher::new(config, clock, lanes, shared.clone()).unwrap();
+        shared.lock().paused = true;
+        let name = crate::store::harness_condition(&host);
+        store
+            .harness_hold(
+                &name,
+                id,
+                "build",
+                crate::types::Tier::Normal,
+                &["claude".to_string()],
+            )
+            .unwrap();
+        (dispatcher, shared, store, fake, id, name, dir)
+    }
+
+    fn harness_alerts(store: &Store) -> usize {
+        store
+            .read_posts(&crate::store::PostFilter {
+                addressee: "switchyard",
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap()
+            .iter()
+            .filter(|post| post.body.contains("can run no harness"))
+            .count()
+    }
+
+    /// D-164-2: with the host's worker not connected, clearing the
+    /// `not-harness` mark ends the wait on the next tick, and no harness
+    /// alert goes out while the entries cannot be read.
+    #[test]
+    fn a_harness_wait_ends_when_the_not_harness_mark_clears_with_the_worker_gone() {
+        let (mut dispatcher, shared, store, fake, id, name, _dir) =
+            disconnected_waiter("harness-gone");
+        fake.advance(Duration::from_secs(3600 * 24));
+        dispatcher.tick().unwrap();
+        assert!(
+            store
+                .open_conditions()
+                .unwrap()
+                .iter()
+                .any(|open| open.name == name),
+            "the mark is still on: the wait stays"
+        );
+        assert_eq!(harness_alerts(&store), 0);
+        store
+            .set_not_harness(id, "claude", true, "surveyor")
+            .unwrap();
+        dispatcher.tick().unwrap();
+        assert!(
+            store
+                .open_conditions()
+                .unwrap()
+                .iter()
+                .all(|open| open.name != name)
+        );
+        assert!(shared.lock().harness_resumed.contains(&id));
+        assert_eq!(harness_alerts(&store), 0);
+    }
+
+    /// D-164-2: with the worker not connected, removing the host mark ends
+    /// the wait on the next tick too.
+    #[test]
+    fn a_harness_wait_ends_when_the_host_mark_goes_with_the_worker_gone() {
+        let (mut dispatcher, _, store, _, id, name, _dir) =
+            disconnected_waiter("harness-gone-host");
+        dispatcher.tick().unwrap();
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        dispatcher.tick().unwrap();
+        assert!(
+            store
+                .open_conditions()
+                .unwrap()
+                .iter()
+                .all(|open| open.name != name)
+        );
+    }
+
+    /// D-164-1: a ticket that waits on a harness holds no lane, so with a
+    /// cap of one another ticket may start; it takes one again once the wait
+    /// ends.
+    #[test]
+    fn a_ticket_that_waits_for_a_harness_takes_no_lane() {
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let (_, _, store, _, id, name, _dir) = harness_waiter("harness-lane", lanes);
+        let running = BTreeSet::new();
+        let used = lanes_in_use(&store, &[id], &running, None).unwrap();
+        assert!(used.taking.is_empty(), "{used:?}");
+        assert!(!takes_lane(&store, id).unwrap());
+        store.condition_release(&name, id).unwrap();
+        let used = lanes_in_use(&store, &[id], &running, None).unwrap();
+        assert_eq!(used.taking, [id]);
+    }
+
+    /// Every lane of `host` but `free` held by a filler ticket.
+    fn fill_lanes(store: &Store, config: &Config, shared: &Shared, host: &str, free: u32) {
+        let lanes = caps(store, config, shared, host).unwrap().lanes;
+        for n in 0..lanes.saturating_sub(free) {
+            let filler = ticket(store, &format!("filler {n}"), &[]).id;
+            store
+                .claim(filler, &holder(host), Duration::from_secs(3600))
+                .unwrap();
+        }
+    }
+
+    /// D-164-1: two tickets let go of the same host's harness wait together
+    /// do not count each other against the lane: with one lane free, the
+    /// first is admitted, the second waits for the lane the first took.
+    #[test]
+    fn two_tickets_let_go_of_a_harness_wait_together_do_not_block_each_other() {
+        let lanes = Arc::new(Gap(Mutex::new(Some(false))));
+        let (mut dispatcher, shared, store, _, first, name, _dir) =
+            harness_waiter("harness-resumed-pair", lanes);
+        let host = crate::store::harness_host(&name).unwrap().to_string();
+        let config = dispatcher.config.clone();
+        let mut new = crate::store::testing::new_ticket("second", &[]);
+        new.repo = store.ticket(first).unwrap().repo;
+        let second = store.new_ticket(&new).unwrap().id;
+        store
+            .set_host_mark(second, Some(&host), "surveyor")
+            .unwrap();
+        store
+            .harness_hold(&name, second, "build", crate::types::Tier::Normal, &[])
+            .unwrap();
+        for id in [first, second] {
+            store
+                .claim(id, &holder(&host), Duration::from_secs(3600))
+                .unwrap();
+        }
+        fill_lanes(&store, &config, &shared, &host, 1);
+        // The gap is gone for both on this tick.
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+        shared.lock().paused = false;
+        let admit = |id| {
+            admit(
+                &store,
+                &config,
+                &Failing,
+                &shared,
+                id,
+                Some(&host),
+                &mut Default::default(),
+            )
+            .unwrap()
+        };
+        let admitted = admit(first);
+        assert!(admitted.is_ok(), "{admitted:?}");
+        let refused = admit(second);
+        assert!(
+            refused.as_ref().is_err_and(|why| why.contains("lanes")),
+            "{refused:?}"
+        );
+    }
+
+    /// D-164-1: a ticket whose host mark is removed while it waits on the
+    /// host's harness needs a free lane to start, as one whose gap ended
+    /// does, though another ticket took the lane it left.
+    #[test]
+    fn a_ticket_that_loses_its_host_mark_needs_a_lane_to_start() {
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let (mut dispatcher, shared, store, _, id, name, _dir) =
+            harness_waiter("harness-unmarked-lane", lanes);
+        let host = crate::store::harness_host(&name).unwrap().to_string();
+        let config = dispatcher.config.clone();
+        store
+            .claim(id, &holder(&host), Duration::from_secs(3600))
+            .unwrap();
+        fill_lanes(&store, &config, &shared, &host, 0);
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+        shared.lock().paused = false;
+        let refused = admit(
+            &store,
+            &config,
+            &Failing,
+            &shared,
+            id,
+            Some(&host),
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert!(
+            refused.as_ref().is_err_and(|why| why.contains("lanes")),
+            "{refused:?}"
+        );
+    }
+
     /// parks.md section 1: a brief names a red main's failed checks as its
     /// alert does, whether or not a ticket waits on it and a condition is open.
     #[test]
     fn a_red_main_with_no_waiting_ticket_still_names_its_failed_checks_in_a_brief() {
-        let config = config("red-main-no-waiter");
+        let (config, _dir) = config("red-main-no-waiter");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3151,7 +4704,7 @@ mod tests {
     fn the_red_main_alert_waits_for_a_read_of_its_failed_checks() {
         use crate::store::{PostFilter, PostKind};
 
-        let config = config("red-main-read-fails");
+        let (config, _dir) = config("red-main-read-fails");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3202,7 +4755,7 @@ mod tests {
     fn a_ticket_that_gains_a_blocker_or_a_hold_lets_go_of_the_red_main() {
         use crate::store::Hold;
 
-        let config = config("red-main-blocked-holder");
+        let (config, _dir) = config("red-main-blocked-holder");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3250,7 +4803,7 @@ mod tests {
     fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
         use crate::store::{PostFilter, PostKind};
 
-        let config = config("stopped-ci-holder");
+        let (config, _dir) = config("stopped-ci-holder");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3289,7 +4842,7 @@ mod tests {
 
     #[test]
     fn a_pending_main_keeps_the_state_it_had_and_records_nothing() {
-        let config = config("pending-main");
+        let (config, _dir) = config("pending-main");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3330,7 +4883,7 @@ mod tests {
 
     #[test]
     fn a_failed_red_main_close_is_retried_with_the_count_of_held_merges() {
-        let config = config("red-main-retry");
+        let (config, _dir) = config("red-main-retry");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3389,7 +4942,7 @@ mod tests {
 
     #[test]
     fn the_green_report_counts_each_ticket_that_waited_on_main_not_only_held_merges() {
-        let config = config("red-main-waiters");
+        let (config, _dir) = config("red-main-waiters");
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
@@ -3457,7 +5010,7 @@ mod tests {
 
     #[test]
     fn a_pass_that_panics_stops_counting_its_ticket_as_running() {
-        let config = config("pass-panics");
+        let (config, _dir) = config("pass-panics");
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let id = ticket(
@@ -3481,7 +5034,7 @@ mod tests {
 
     #[test]
     fn a_pass_that_panics_every_time_parks_after_three() {
-        let config = config("panics-park");
+        let (config, _dir) = config("panics-park");
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -3501,6 +5054,88 @@ mod tests {
         let seen = park.payload["seen"].as_str().unwrap();
         assert!(seen.contains("a pass that panics"), "seen: {seen}");
         assert!(!shared.lock().running.contains(&id));
+    }
+
+    /// Every pass ends in a park; main is green.
+    struct Parking;
+
+    impl Lanes for Parking {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Ok(Report {
+                outcome: Outcome::Park(ParkReport {
+                    step: Step::Build,
+                    reason: ParkReason::JobFailed,
+                    seen: String::new(),
+                    logs: Vec::new(),
+                }),
+                alerts: Vec::new(),
+            })
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// A ticket whose job was refused a job slot waits for one until its next
+    /// pass ends without asking again: a pass that parks it ends the wait, so
+    /// it keeps no slot from a ticket that will ask (D-340-2).
+    #[test]
+    fn a_pass_that_parks_ends_its_tickets_wait_for_a_job_slot() {
+        use crate::service::gate::{JobAsk, Rank};
+        let (config, _dir) = config("park-ends-job-wait");
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Shared::new(1);
+        shared.lock().on_host.insert(id, "lane-host".to_string());
+        let slots = shared.slots("lane-host");
+        slots.set_job_caps(Some(1), Some(1));
+        slots.reserve_job(
+            "x",
+            None,
+            JobAsk {
+                ticket: None,
+                repo: "example/other".to_string(),
+                fix: false,
+            },
+        );
+        let ask = JobAsk {
+            ticket: Some(id),
+            repo: "example/widgets".to_string(),
+            fix: false,
+        };
+        let rank = Rank {
+            level: crate::types::Priority::Normal,
+            not_fix: true,
+            fixes_main_at: None,
+            urgent_at: None,
+            unclaimed: false,
+            claimed_at: None,
+            ticket: id,
+        };
+        // The job was refused in a pass that ends as a wait: the place is kept.
+        assert!(
+            slots
+                .take_job("k", &ask, rank, &Default::default())
+                .is_err()
+        );
+        slots.end_pass(id);
+        assert_eq!(slots.job_waiting(), vec![id]);
+        // The next pass parks the ticket without asking.
+        shared.lock().running.insert(id);
+        pass(&Parking, &shared, &clock, &config, id).unwrap();
+        assert!(slots.job_waiting().is_empty());
     }
 
     /// A clock that, once armed, blocks each read until the test lets it
@@ -3526,7 +5161,7 @@ mod tests {
     /// registered since yardd started.
     #[test]
     fn a_forgotten_ticket_is_admitted_with_its_service_host_worker_gone() {
-        let mut config = config("forgotten-admit");
+        let (mut config, _dir) = config("forgotten-admit");
         let host = config.service.host.clone();
         config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
         let clock: Arc<dyn Clock> =
@@ -3564,7 +5199,7 @@ mod tests {
 
     #[test]
     fn admit_leaves_the_state_lock_free_while_it_waits_on_the_store() {
-        let config = config("admit-lock");
+        let (config, _dir) = config("admit-lock");
         let (entered, stalled) = std::sync::mpsc::channel();
         let (go, wait) = std::sync::mpsc::channel();
         let stalling = Arc::new(Stalling {
@@ -3613,7 +5248,7 @@ mod tests {
 
     #[test]
     fn a_held_ticket_is_not_admitted_unless_it_is_being_closed() {
-        let config = config("admit-held");
+        let (config, _dir) = config("admit-held");
         let clock: Arc<dyn Clock> = Arc::new(Watching {
             shared: Arc::new(Shared::new(1)),
             ticket: TicketId(1),
@@ -3648,7 +5283,7 @@ mod tests {
     /// Order O6: a red main holds merges only; admission starts the ticket.
     #[test]
     fn a_red_main_refuses_no_start() {
-        let config = config("admit-red");
+        let (config, _dir) = config("admit-red");
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&config.database, clock).unwrap();
@@ -3708,7 +5343,7 @@ mod tests {
 
     #[test]
     fn a_tick_that_panics_does_not_end_the_dispatcher() {
-        let mut config = config("tick-panics");
+        let (mut config, _dir) = config("tick-panics");
         config.service.tick_secs = 0;
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));

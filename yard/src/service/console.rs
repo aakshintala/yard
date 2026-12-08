@@ -15,7 +15,8 @@
 //! `localhost` on its port, or the host of `[console] origin`; anything else
 //! gets 421, so a page that rebinds its DNS name to this address reads
 //! nothing. Any other method also needs `Origin` to be one of those, over
-//! `http` or, for the configured origin, as given; else 403. A client has
+//! `http` or, for the configured origin, as given; else 403, unless the
+//! request carries its session as `Authorization: Bearer`. A client has
 //! [`Console::timeout`] to send its whole request, then as long again to
 //! read the whole answer, however it spaces its bytes.
 
@@ -60,9 +61,26 @@ const APP_CSS: &str = include_str!("../../console/app.css");
 const RECORDED_ANSWERS_DAYS: i64 = 30;
 const RECORDED_ANSWERS_MAX: i64 = 200;
 
+/// A running job that started longer ago than this counts as `stuck` on
+/// `GET /api/system`.
+const STUCK_MS: i64 = 60 * 60 * 1000;
+
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
 pub const COMMAND: &str = "/v1/command";
+
+/// The file a device reads to let the Yard app use the console's passkey.
+const APP_SITE_ASSOCIATION: &str = "/.well-known/apple-app-site-association";
+
+/// The owner's picture: `POST` sets it from the body's bytes, `DELETE`
+/// clears it (console-api.md, Amendment 2026-12-05 (6)).
+const PICTURE: &str = "/api/picture";
+/// The most of a picture write's body that is taken: twice the limit. A
+/// body over it is refused with the picture's size refusal (400 `size`)
+/// from its declared length, unread, not as a request too large.
+const PICTURE_READ_MAX: usize = 2 * crate::store::PICTURE_MAX_BYTES;
+/// A name's picture, read by a signed-in session.
+const PICTURES: &str = "/api/pictures/";
 
 /// A write route only the tests have: it answers with the passkey's label.
 #[cfg(test)]
@@ -71,6 +89,8 @@ const TEST_WRITE: &str = "/api/test/write";
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
+/// The Markdown parser, vendored: `check.sh` pins its SHA-256.
+const MARKDOWN_JS: &str = include_str!("../../console/vendor/markdown-it.min.js");
 /// The typeface, served from here so the page loads nothing from another origin.
 const FONT_REGULAR: &[u8] =
     include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
@@ -102,6 +122,10 @@ struct Answer {
     cookie: Option<String>,
     /// A page or script the browser must revalidate (`Cache-Control: no-cache`).
     revalidate: bool,
+    /// A `Cache-Control` value in place of the default.
+    cache: Option<&'static str>,
+    /// `Content-Disposition: inline`.
+    inline: bool,
 }
 
 /// A request read whole, as the routes see it.
@@ -117,8 +141,12 @@ struct Request<'a> {
     /// The `X-Yard-Challenge` header: the one-use challenge of a write made
     /// with `[console] signed_writes` off.
     challenge: Option<&'a str>,
-    /// The value of the session cookie.
+    /// The session's value: the `Authorization: Bearer` token when the
+    /// request carries one, else the session cookie's.
     session: Option<&'a str>,
+    /// Whether the session came as a bearer token. Its request was not
+    /// held to the `Origin` rule, and no answer to it sets a cookie.
+    bearer: bool,
     body: &'a [u8],
 }
 
@@ -131,6 +159,8 @@ impl Answer {
             allow: None,
             cookie: None,
             revalidate: false,
+            cache: None,
+            inline: false,
         }
     }
 
@@ -200,6 +230,14 @@ enum Incoming {
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
     Refuse(u16, bool),
+    /// A picture write over its body cap: the size refusal, for the
+    /// declared length in bytes, with that much of the body still unread;
+    /// the flag is as for `Refuse`.
+    PictureTooLarge {
+        length: usize,
+        rest: usize,
+        head_only: bool,
+    },
     /// The client sent nothing in time, or went away: close unanswered.
     Drop,
 }
@@ -287,6 +325,21 @@ impl Console {
                 let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
                 return;
             }
+            Incoming::PictureTooLarge {
+                length,
+                rest,
+                head_only,
+            } => {
+                let reason = crate::store::picture_too_large(length);
+                let answer = writes::Refusal::coded(400, "size", &reason).answer();
+                let mut out = Timed::new(stream, self.timeout);
+                let _ = write(&mut out, &answer, head_only, true);
+                // The body is neither kept nor measured, but its bytes are
+                // read away until the deadline: closing on unread bytes
+                // resets the connection and the client never sees the answer.
+                let _ = std::io::copy(&mut (&mut request).take(rest as u64), &mut std::io::sink());
+                return;
+            }
             Incoming::Drop => return,
         };
         // Read the whole body, also when no endpoint takes it, so closing
@@ -332,9 +385,24 @@ impl Console {
             return;
         }
         let api = path.starts_with("/api/") || path.starts_with("/auth/");
+        // A request with a bearer token is that token's alone: the cookie
+        // is not read, and a token that is no live session is 401 whatever
+        // cookie came with it. A live one is not held to the `Origin` rule,
+        // which guards a browser's cookie: a page on another site cannot
+        // add this header without a preflight, which yardd never grants.
+        let bearer = bearer(authorization.as_deref());
         let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
-        } else if method != "GET"
+        } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
+        {
+            // A write to a path with no route is 404 before any session,
+            // bearer or challenge check: refused as wanting a sign-in or a
+            // challenge, it reads as a broken sign-in.
+            writes::Refusal::new(404, "not_found").answer()
+        } else if let Some(Err(refusal)) = bearer.map(|token| self.live(token)) {
+            refusal.answer()
+        } else if bearer.is_none()
+            && method != "GET"
             && method != "HEAD"
             && !origin.is_some_and(|origin| names.origins.contains(&origin))
         {
@@ -347,7 +415,8 @@ impl Console {
                 content_type: content_type.as_deref(),
                 assertion: assertion.as_deref(),
                 challenge: challenge.as_deref(),
-                session: session.as_deref(),
+                session: bearer.or(session.as_deref()),
+                bearer: bearer.is_some(),
                 body: &body,
             })
         };
@@ -366,8 +435,8 @@ impl Console {
         } = *request;
         let api = path.starts_with("/api/");
         let read = method == "GET" || method == "HEAD";
-        // Every write passes here before anything else about it is looked
-        // at, but its tier: its target, its route, its content type.
+        // Every write passes here before anything else about it is
+        // looked at, but its tier: its target, its route, its content type.
         let by = match api && !read {
             true => match self.admit(request) {
                 Ok(by) => Some(by),
@@ -406,6 +475,16 @@ impl Console {
                 }
             };
         }
+        if path == PICTURE {
+            return match (&by, method) {
+                (Some(by), "POST" | "DELETE") => self.picture_write(by, method, content_type, body),
+                _ => {
+                    let mut answer = Answer::error(405, true);
+                    answer.allow = Some("POST, DELETE");
+                    answer
+                }
+            };
+        }
         // `GET /api/topics` reads; `POST` to the same path starts a thread.
         if let Some(write) = writes::Target::of(path)
             && !(read && write == writes::Target::Open)
@@ -430,9 +509,16 @@ impl Console {
             "/" => Answer::asset("text/html; charset=utf-8", INDEX),
             "/app.js" => Answer::asset("text/javascript; charset=utf-8", APP_JS),
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
+            APP_SITE_ASSOCIATION => self.app_site_association(),
+            "/marks.json" => {
+                Answer::asset("application/json; charset=utf-8", crate::store::MARKS_JSON)
+            }
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
+            "/vendor/markdown-it.min.js" => {
+                Answer::asset("text/javascript; charset=utf-8", MARKDOWN_JS)
+            }
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
                 Answer::asset("font/woff2", FONT_REGULAR)
             }
@@ -496,6 +582,17 @@ impl Console {
                         }
                         Err(_) => Answer::error(404, true),
                     }
+                } else if let Some(name) = path
+                    .strip_prefix("/api/roles/")
+                    .and_then(|rest| rest.strip_suffix("/activations"))
+                {
+                    let names = self.config.role_names();
+                    match rounds::days(query_of(target)) {
+                        Some(days) => self.read("/api/roles/{name}/activations", |store| {
+                            roles::activations(store, &names, name, days)
+                        }),
+                        None => Answer::error(400, true),
+                    }
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
                     let names = self.config.role_names();
                     self.read("/api/roles/{name}", |store| roles::one(store, &names, name))
@@ -511,6 +608,8 @@ impl Console {
                         }),
                         Err(_) => Answer::error(400, true),
                     }
+                } else if let Some(name) = path.strip_prefix(PICTURES) {
+                    self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let roles = self.config.role_names();
                     match id.parse::<i64>() {
@@ -523,6 +622,17 @@ impl Console {
                     Answer::error(404, api)
                 }
             }
+        }
+    }
+
+    /// `GET /.well-known/apple-app-site-association`: the app identifiers
+    /// of `[console] app_ids` under `webcredentials`; 404 while it is unset.
+    fn app_site_association(&self) -> Answer {
+        match self.config.console.as_ref().map(|c| &c.app_ids) {
+            Some(apps) if !apps.is_empty() => {
+                Answer::json(200, &json!({ "webcredentials": { "apps": apps } }))
+            }
+            _ => Answer::error(404, false),
         }
     }
 
@@ -557,11 +667,7 @@ impl Console {
             answer.allow = Some("POST");
             return answer;
         }
-        let bearer = authorization
-            .and_then(|value| value.split_once(' '))
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, token)| token.trim())
-            .filter(|token| !token.is_empty());
+        let bearer = bearer(authorization).filter(|token| !token.is_empty());
         let Some(bearer) = bearer else {
             return error(401, "unauthorized");
         };
@@ -644,6 +750,88 @@ impl Console {
         match done {
             Ok(value) => Answer::json(200, &value),
             Err(refusal) => refusal.answer(),
+        }
+    }
+
+    /// `POST /api/picture` with the picture's bytes, or `DELETE`: the
+    /// owner's own picture, set or cleared. The body is the file as it is,
+    /// sent as `application/octet-stream`; its type is read from its bytes.
+    fn picture_write(
+        &self,
+        by: &passkey::Admitted,
+        method: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Answer {
+        let bytes = content_type
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/octet-stream"));
+        if method == "POST" && !bytes {
+            return writes::Refusal::new(
+                415,
+                "send the picture's bytes as Content-Type: application/octet-stream",
+            )
+            .answer();
+        }
+        let done = Store::open_configured(&self.config, self.clock.clone())
+            .map_err(writes::Refusal::from)
+            .and_then(|store| {
+                by.run(&store, || {
+                    let owner = topics::OWNER;
+                    let value = match method {
+                        "POST" => {
+                            let set = store.set_picture(owner, body, owner)?;
+                            json!({ "ok": true, "text": "Your picture is set", "picture": set.hash })
+                        }
+                        _ => {
+                            let text = match store.clear_picture(owner, owner)? {
+                                true => "Your picture is cleared",
+                                false => "You had no picture",
+                            };
+                            json!({ "ok": true, "text": text, "picture": null })
+                        }
+                    };
+                    Ok((value, None))
+                })
+            });
+        match done {
+            Ok(value) => Answer::json(200, &value),
+            Err(refusal) => refusal.answer(),
+        }
+    }
+
+    /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
+    /// to a signed-in session only; 404 without one. Cached a year when
+    /// `v` is its hash, so a new picture is a new address.
+    fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
+        let found = Store::open_configured(&self.config, self.clock.clone()).and_then(|store| {
+            let hash = request
+                .session
+                .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
+            match hash {
+                Some(hash) if store.session(&hash)?.is_some() => store.picture(name).map(Ok),
+                _ => Ok(Err(())),
+            }
+        });
+        match found {
+            Ok(Ok(Some(picture))) => {
+                let current = query_of(request.target)
+                    .split('&')
+                    .any(|pair| pair.strip_prefix("v=") == Some(picture.hash.as_str()));
+                let mut answer = Answer::new(200, picture.kind.mime(), picture.bytes);
+                answer.inline = true;
+                answer.cache = Some(match current {
+                    true => "private, max-age=31536000, immutable",
+                    false => "no-store",
+                });
+                answer
+            }
+            Ok(Ok(None)) => Answer::error(404, true),
+            Ok(Err(())) => passkey::sign_in("sign in with your passkey").answer(),
+            Err(error) => {
+                eprintln!("yardd: console /api/pictures/{{name}}: {error}");
+                Answer::error(500, true)
+            }
         }
     }
 
@@ -774,24 +962,42 @@ impl Console {
                 })
             })
             .collect();
-        let trouble: Vec<Value> = store
+        let mut trouble: Vec<Value> = store
             .unstarted()?
             .into_iter()
             .map(|unstarted| {
                 json!({
+                    "kind": "unstarted",
                     "role": unstarted.role,
                     "count": unstarted.count,
                     "since": unstarted.since.0,
+                    "topic": null,
                 })
             })
             .collect();
+        // A thread the owner started for triage, still unplaced and untagged
+        // an hour on: one entry per thread, derived, so it opens nothing and
+        // leaves once the thread is placed or a role is tagged (D-125-1).
+        trouble.extend(store.untriaged()?.into_iter().map(|untriaged| {
+            json!({
+                "kind": "untriaged",
+                "role": self.config.triage(),
+                "count": 1,
+                "since": untriaged.since.0,
+                "topic": untriaged.topic,
+            })
+        }));
         Ok(json!({
             "hosts": hosts,
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
                 "reason": state.pause_reason,
+                "since": state.paused_since.map(|at| at.0),
             },
+            "merging": tickets::merging(&store)?,
+            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - STUCK_MS))?,
+            "waiting": tickets::waiting(&store)?,
             "mains": mains,
             "conditions": conditions,
             "quota": [],
@@ -806,6 +1012,59 @@ impl Console {
             "trouble": trouble,
         }))
     }
+}
+
+/// The token of an `Authorization: Bearer` header, blank when it names
+/// none; `None` for no header or another scheme.
+fn bearer(authorization: Option<&str>) -> Option<&str> {
+    let value = authorization?;
+    let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then_some(token.trim())
+}
+
+/// Whether [`Console::route`] answers anything at `/api/` path `path`, by
+/// its shape alone: a write, or a read a write to which is 405.
+fn routed(path: &str) -> bool {
+    const READS: [&str; 9] = [
+        "/api/system",
+        "/api/status",
+        "/api/activity",
+        "/api/tickets",
+        "/api/roles",
+        "/api/rounds",
+        "/api/needs-you",
+        "/api/topics",
+        "/api/nav",
+    ];
+    #[cfg(test)]
+    if path == TEST_WRITE {
+        return true;
+    }
+    writes::Target::of(path).is_some()
+        || path == PICTURE
+        || READS.contains(&path)
+        || path
+            .strip_prefix("/api/actions/")
+            .is_some_and(|action| actions::ACTIONS.contains(&action))
+        || path
+            .strip_prefix("/api/tickets/")
+            .is_some_and(|id| id.parse::<TicketId>().is_ok())
+        || path
+            .strip_prefix("/api/topics/")
+            .is_some_and(|id| id.parse::<i64>().is_ok())
+        || path.strip_prefix("/api/roles/").is_some_and(|rest| {
+            let name = rest.strip_suffix("/activations").unwrap_or(rest);
+            one_segment(name)
+        })
+        || path.strip_prefix("/api/direct/").is_some_and(one_segment)
+        || path.strip_prefix(PICTURES).is_some_and(one_segment)
+}
+
+/// Whether `name` is one non-empty path segment.
+fn one_segment(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/')
 }
 
 /// The query string of a request target: what follows `?`, before `#`.
@@ -996,11 +1255,22 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         }
     }
     // A command carries a ticket body, as large as the socket takes.
-    let max = match target.split(['?', '#']).next() == Some(COMMAND) {
-        true => super::server::MAX_REQUEST as usize,
-        false => MAX_BODY,
+    // A picture write is taken to `PICTURE_READ_MAX`; over that it gets the
+    // size refusal a picture over 512 KB gets, the rest of the body unread.
+    let route = target.split(['?', '#']).next();
+    let max = match route {
+        Some(COMMAND) => super::server::MAX_REQUEST as usize,
+        Some(PICTURE) => PICTURE_READ_MAX,
+        _ => MAX_BODY,
     };
     if body > max {
+        if route == Some(PICTURE) {
+            return Incoming::PictureTooLarge {
+                length: body,
+                rest: body.saturating_sub(already),
+                head_only: head.starts_with(b"HEAD "),
+            };
+        }
         return refuse(413, &head);
     }
     let mut start = head[end + 4..].to_vec();
@@ -1045,13 +1315,18 @@ fn write(
         answer.content_type,
         answer.body.len(),
     );
-    if api {
+    if let Some(cache) = answer.cache {
+        out += &format!("Cache-Control: {cache}\r\n");
+    } else if api {
         out += "Cache-Control: no-store\r\n";
     } else if answer.revalidate {
         out += "Cache-Control: no-cache\r\n";
     }
     if let Some(allow) = answer.allow {
         out += &format!("Allow: {allow}\r\n");
+    }
+    if answer.inline {
+        out += "Content-Disposition: inline\r\n";
     }
     if let Some(cookie) = &answer.cookie {
         out += &format!("Set-Cookie: {cookie}\r\n");

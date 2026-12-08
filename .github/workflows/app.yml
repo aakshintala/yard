@@ -1,0 +1,63 @@
+name: app
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Builds the app (app/, its own workspace) and runs its tests with no window.
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The PR's merge commit and its first parent, the base it merges into.
+          fetch-depth: 2
+      # A PR that changes nothing under app/ ends here: the job still runs and reports, so the
+      # required check is never missing. The app's tests also read yard/console/fixtures/, and
+      # this file decides the job, so a change to either runs it too.
+      - id: scope
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          skip=false
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) \
+            && ! printf '%s\n' "$files" | grep -qE '^(app/|yard/console/fixtures/|\.github/workflows/app\.yml$)'; then
+            skip=true
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          printf 'changed:\n%s\nskip: %s\n' "$files" "$skip"
+      # The libraries Rune loads at run time on Linux (its README, "Linux system packages").
+      - if: steps.scope.outputs.skip != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
+      # Installs the toolchain pinned in app/rust-toolchain.toml.
+      - if: steps.scope.outputs.skip != 'true'
+        run: rustup toolchain install && cargo --version
+      - if: steps.scope.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app
+      - if: steps.scope.outputs.skip != 'true'
+        run: cargo fmt --check
+      # Timed, with the size of the build directory after: on a cache miss these are the cold numbers.
+      - if: steps.scope.outputs.skip != 'true'
+        run: |
+          start=$(date +%s)
+          cargo build --locked --all-targets
+          echo "build: $(( $(date +%s) - start )) s; target: $(du -sh target | cut -f1)"
+      - if: steps.scope.outputs.skip != 'true'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - if: steps.scope.outputs.skip != 'true'
+        run: cargo test --locked

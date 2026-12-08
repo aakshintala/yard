@@ -6,8 +6,12 @@
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
+use super::activations::WakeOn;
 use super::posts::check_sender;
-use super::{EventRow, Post, PostKind, Store, StoreError, TicketState, parsed, text};
+use super::{
+    EventRow, Post, PostKind, Store, StoreError, Subject, SubjectKind, Ticket, TicketState, Wake,
+    parsed, text,
+};
 use crate::conductor::ParkReason;
 use crate::types::{TicketId, Timestamp};
 
@@ -24,8 +28,18 @@ pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      post:<kind>:<ticket>, topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ>, \
      in:<n>m, in:<n>h, in:<n>d";
 
+/// The trigger forms a repeating commitment may name (section 2a), as the
+/// refusal of any other lists them.
+pub const REPEAT_FORMS: &str = "ticket:*:new, ticket:*:closed, ticket:*:merged, \
+     ticket:*:parked, ticket:*:parked:<reason>, post:<kind> (not post:due), every:<n>h, \
+     every:<n>d";
+
+/// The most repeating commitments a role may hold (section 2a).
+pub const REPEAT_MAX: usize = 10;
+
 const MINUTE_MS: i64 = 60_000;
-const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
+const DAY_MS: i64 = 24 * HOUR_MS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -139,6 +153,66 @@ impl Trigger {
     }
 }
 
+/// What a repeating commitment waits for: a `wake_on` form with `*` for the
+/// ticket or `post:<kind>`, or `every:`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Repeating {
+    Wake(WakeOn),
+    /// Every this many ms from add time.
+    Every(i64),
+}
+
+impl Repeating {
+    /// Parse a repeating trigger. Refused, naming the limit: `post:due`,
+    /// `every:` under one hour, and any form that could match only once.
+    fn parse(written: &str) -> Result<Repeating, StoreError> {
+        let forms = || {
+            StoreError::Repeat(format!(
+                "\"{written}\" is not a repeating trigger; the forms are: {REPEAT_FORMS}"
+            ))
+        };
+        if let Some(span) = written.strip_prefix("every:") {
+            let unit = match span.chars().last() {
+                Some('m') => MINUTE_MS,
+                Some('h') => HOUR_MS,
+                Some('d') => DAY_MS,
+                _ => return Err(forms()),
+            };
+            let digits = &span[..span.len() - 1];
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(forms());
+            }
+            let every = digits
+                .parse::<i64>()
+                .ok()
+                .and_then(|n| n.checked_mul(unit))
+                .filter(|every| *every < MAX_AT)
+                .ok_or_else(forms)?;
+            if unit == MINUTE_MS || every < HOUR_MS {
+                return Err(StoreError::Repeat(format!(
+                    "\"{written}\" is under the limit: every: is at least 1 hour, \
+                     written every:<n>h or every:<n>d"
+                )));
+            }
+            return Ok(Repeating::Every(every));
+        }
+        match WakeOn::parse(written) {
+            Ok(wake @ (WakeOn::NewTicket | WakeOn::AnyTicket(_))) => Ok(Repeating::Wake(wake)),
+            Ok(WakeOn::Trigger(Trigger::Post(PostKind::Due, None))) => Err(due_refused()),
+            Ok(wake @ WakeOn::Trigger(Trigger::Post(_, None))) => Ok(Repeating::Wake(wake)),
+            _ => Err(forms()),
+        }
+    }
+}
+
+/// `post:due` names a post no commitment matches.
+fn due_refused() -> StoreError {
+    StoreError::Repeat(
+        "post:due is refused: a due post matches no commitment, so a fire cannot fire another"
+            .to_string(),
+    )
+}
+
 /// `in:<n>m`, `in:<n>h` or `in:<n>d` as `at:` from `now`, rounded up to the
 /// minute so the stored trigger and `fire_at` agree. Any other trigger is
 /// returned as written.
@@ -174,7 +248,7 @@ fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreError> {
 const MAX_AT: i64 = 253_402_300_800_000;
 
 /// `YYYY-MM-DDTHH:MMZ`, UTC, to ms. None when malformed or not a real date.
-fn parse_at(text: &str) -> Option<Timestamp> {
+pub fn parse_at(text: &str) -> Option<Timestamp> {
     let b = text.as_bytes();
     let shape = b.len() == 17
         && b[4] == b'-'
@@ -224,6 +298,70 @@ pub fn format_at(at: Timestamp) -> String {
         minutes / 60,
         minutes % 60
     )
+}
+
+/// A GitHub timestamp (`YYYY-MM-DDTHH:MM:SSZ`) `seconds` earlier, in the
+/// same form; `None` for text that is not one.
+pub fn stamp_before(text: &str, seconds: i64) -> Option<String> {
+    let b = text.as_bytes();
+    let shape = b.len() == 20
+        && [
+            (4, b'-'),
+            (7, b'-'),
+            (10, b'T'),
+            (13, b':'),
+            (16, b':'),
+            (19, b'Z'),
+        ]
+        .iter()
+        .all(|(at, byte)| b[*at] == *byte);
+    let field = |from: usize, to: usize| -> Option<i64> {
+        let digits = &text[from..to];
+        digits
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| digits.parse().ok())
+            .flatten()
+    };
+    if !shape {
+        return None;
+    }
+    let days = days_from_civil(field(0, 4)?, field(5, 7)?, field(8, 10)?);
+    let second_of_day = field(11, 13)? * 3_600 + field(14, 16)? * 60 + field(17, 19)?;
+    let at = days * 86_400 + second_of_day - seconds;
+    let (year, month, day) = civil_from_days(at.div_euclid(86_400));
+    let of_day = at.rem_euclid(86_400);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        of_day / 3_600,
+        of_day / 60 % 60,
+        of_day % 60
+    ))
+}
+
+/// A GitHub timestamp (`YYYY-MM-DDTHH:MM:SSZ`) as a time, or `None` for text
+/// that is not one.
+pub fn parse_stamp(text: &str) -> Option<Timestamp> {
+    let minute = text.get(..16)?;
+    let (seconds, tail) = (text.get(17..19)?, text.get(19..)?);
+    if tail != "Z" || text.as_bytes().get(16) != Some(&b':') {
+        return None;
+    }
+    let seconds: i64 = seconds
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| seconds.parse().ok())
+        .flatten()
+        .filter(|seconds| *seconds < 60)?;
+    let at = parse_at(&format!("{minute}Z"))?;
+    Some(Timestamp(at.0 + seconds * 1_000))
+}
+
+/// `at` as GitHub's `YYYY-MM-DDTHH:MM:SSZ`, UTC, milliseconds dropped.
+pub fn format_stamp(at: Timestamp) -> String {
+    let seconds = at.0.rem_euclid(DAY_MS) / 1_000 % 60;
+    let minute = format_at(at);
+    format!("{}:{seconds:02}Z", minute.trim_end_matches('Z'))
 }
 
 /// `at` as `YYYYMMDDTHHMMSSZ`, UTC: a timestamp for a file name, which
@@ -303,6 +441,10 @@ pub struct Commitment {
     pub closed_at: Option<Timestamp>,
     pub closed_by: Option<String>,
     pub closed_text: Option<String>,
+    /// Added with `--repeat`: it fires on every match and stays open.
+    pub repeat: bool,
+    /// How many times it has fired.
+    pub fires: i64,
 }
 
 impl Commitment {
@@ -313,7 +455,7 @@ impl Commitment {
 }
 
 const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
-     activation, fired_at, fired_post, closed_at, closed_by, closed_text";
+     activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires";
 
 fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
@@ -335,6 +477,8 @@ fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
         closed_at: time(12)?,
         closed_by: row.get(13)?,
         closed_text: row.get(14)?,
+        repeat: row.get(15)?,
+        fires: row.get(16)?,
     })
 }
 
@@ -381,7 +525,17 @@ impl Store {
         check_sender(role)?;
         let now = self.now();
         let mut written = resolve_in(trigger, now)?;
-        let mut trigger = Trigger::parse(&written)?;
+        let mut trigger = match Trigger::parse(&written) {
+            // A due post matches no commitment: this one would never fire.
+            Ok(Trigger::Post(PostKind::Due, _)) => return Err(due_refused()),
+            Ok(trigger) => trigger,
+            Err(_) if Repeating::parse(&written).is_ok() => {
+                return Err(StoreError::Repeat(format!(
+                    "\"{written}\" matches more than once: add it with --repeat"
+                )));
+            }
+            Err(error) => return Err(error),
+        };
         check_text(text)?;
         let tx = self.transaction()?;
         if let Some(id) = trigger.ticket() {
@@ -418,7 +572,93 @@ impl Store {
             Trigger::At(at) => Some(at.0),
             _ => None,
         };
-        let open: i64 = tx.query_row(
+        self.check_cap(role, cap)?;
+        let id: i64 = tx.query_row(
+            "INSERT INTO commitments
+             (role, trigger, ticket, fire_at, text, state, created_at, created_by, activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8) RETURNING id",
+            params![
+                role,
+                written,
+                trigger.ticket().map(|ticket| ticket.0),
+                fire_at,
+                text,
+                text_of(CommitmentState::Open)?,
+                now.0,
+                self.activation_of(role)
+            ],
+            |row| row.get(0),
+        )?;
+        let commitment = self.commitment(id)?;
+        tx.commit()?;
+        Ok(commitment)
+    }
+
+    /// Add a repeating commitment for `role` (section 2a): it fires on every
+    /// match of `trigger` and stays open until the role drops it. Refused,
+    /// writing nothing, as [`Store::add_commitment`] refuses, and also, each
+    /// error naming the limit: for a role with no `max_tokens_per_day`
+    /// (`budget`), a trigger that is not a repeating form or is `post:due`,
+    /// `every:` under one hour, and past [`REPEAT_MAX`] for the role.
+    pub fn add_repeating_commitment(
+        &self,
+        role: &str,
+        trigger: &str,
+        text: &str,
+        cap: u32,
+        budget: Option<u64>,
+    ) -> Result<Commitment, StoreError> {
+        check_sender(role)?;
+        if budget.is_none() {
+            return Err(StoreError::Repeat(format!(
+                "{role} has no max_tokens_per_day: a role holds a repeating commitment only \
+                 under that daily budget, which the owner sets in [roles.{role}]"
+            )));
+        }
+        let fire_at = match Repeating::parse(trigger)? {
+            Repeating::Every(every) => Some(self.now().0 + every),
+            Repeating::Wake(_) => None,
+        };
+        check_text(text)?;
+        let tx = self.transaction()?;
+        let held: Vec<String> = self
+            .commitments(Some(role), &[CommitmentState::Open])?
+            .iter()
+            .filter(|commitment| commitment.repeat)
+            .map(Commitment::name)
+            .collect();
+        if held.len() >= REPEAT_MAX {
+            return Err(StoreError::Repeat(format!(
+                "{role} holds {} repeating commitments, the most a role may hold ({REPEAT_MAX}): \
+                 {}; drop one first",
+                held.len(),
+                held.join(", ")
+            )));
+        }
+        self.check_cap(role, cap)?;
+        let id: i64 = tx.query_row(
+            "INSERT INTO commitments
+             (role, trigger, fire_at, text, state, created_at, created_by, repeat, activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1, 1, ?7) RETURNING id",
+            params![
+                role,
+                trigger,
+                fire_at,
+                text,
+                text_of(CommitmentState::Open)?,
+                self.now().0,
+                self.activation_of(role)
+            ],
+            |row| row.get(0),
+        )?;
+        let commitment = self.commitment(id)?;
+        tx.commit()?;
+        Ok(commitment)
+    }
+
+    /// Refused when `role` already has `cap` open commitments.
+    fn check_cap(&self, role: &str, cap: u32) -> Result<(), StoreError> {
+        let open: i64 = self.conn.query_row(
             "SELECT count(*) FROM commitments WHERE role = ?1 AND state = ?2",
             params![role, text_of(CommitmentState::Open)?],
             |row| row.get(0),
@@ -429,24 +669,29 @@ impl Store {
                 cap,
             });
         }
-        let id: i64 = tx.query_row(
-            "INSERT INTO commitments
-             (role, trigger, ticket, fire_at, text, state, created_at, created_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1) RETURNING id",
+        Ok(())
+    }
+
+    /// The tokens of the activations a commitment's fires started, by its
+    /// id or by a fire's `due` post, which opens with the commitment's name:
+    /// the sum of their `tokens_in`, `cache_read`, `cache_write` and `tokens_out`.
+    pub fn commitment_tokens(&self, commitment: &Commitment) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
+                                 + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0)), 0)
+             FROM activations
+             WHERE role = ?1 AND subject_kind = 'due'
+               AND (subject_id = ?2
+                    OR (subject_id LIKE 'F-%'
+                        AND (SELECT body FROM posts WHERE id = CAST(substr(subject_id, 3) AS INTEGER))
+                            LIKE ?3))",
             params![
-                role,
-                written,
-                trigger.ticket().map(|ticket| ticket.0),
-                fire_at,
-                text,
-                text_of(CommitmentState::Open)?,
-                now.0
+                commitment.role,
+                commitment.id.to_string(),
+                format!("{}: %", commitment.name())
             ],
             |row| row.get(0),
-        )?;
-        let commitment = self.commitment(id)?;
-        tx.commit()?;
-        Ok(commitment)
+        )?)
     }
 
     /// One commitment by id.
@@ -530,10 +775,26 @@ impl Store {
                 state: text_of(commitment.state)?,
             });
         }
+        // It stays open until the role drops it (section 2a).
+        if commitment.repeat && state == CommitmentState::Done {
+            return Err(StoreError::Repeat(format!(
+                "{} repeats, so it is never done: end it with \
+                 `yard commitment drop {} --why <reason>`",
+                commitment.name(),
+                commitment.name()
+            )));
+        }
         tx.execute(
-            "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = role, closed_text = ?4
+            "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = role, closed_text = ?4,
+                 closed_activation = ?5
              WHERE id = ?1",
-            params![id, text_of(state)?, self.now().0, text],
+            params![
+                id,
+                text_of(state)?,
+                self.now().0,
+                text,
+                self.activation_of(&commitment.role)
+            ],
         )?;
         let commitment = self.commitment(id)?;
         tx.commit()?;
@@ -552,7 +813,38 @@ impl Store {
                 self.fire(&commitment, &format!("event: {}", event.name), None)?;
             }
         }
+        for commitment in self.open_repeating("ticket:*:%")? {
+            if let Ok(Repeating::Wake(wake)) = Repeating::parse(&commitment.trigger)
+                && wake.matches(&commitment.role, Some(event), None)
+            {
+                let matched = format!("event: {} on {}", event.name, event.ticket);
+                self.fire(&commitment, &matched, Some(event.ticket))?;
+            }
+        }
         self.activate_on_event(event)
+    }
+
+    /// Fire every repeating `ticket:*:new` commitment on a new ticket. For
+    /// the caller's transaction.
+    pub(super) fn fire_on_new_ticket(&self, ticket: &Ticket) -> Result<(), StoreError> {
+        for commitment in self.open_repeating("ticket:*:new")? {
+            let matched = format!("new ticket: {}", ticket.id);
+            self.fire(&commitment, &matched, Some(ticket.id))?;
+        }
+        Ok(())
+    }
+
+    /// The open repeating commitments whose trigger is `LIKE` `pattern`.
+    fn open_repeating(&self, pattern: &str) -> Result<Vec<Commitment>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM commitments
+             WHERE repeat = 1 AND state = ?1 AND trigger LIKE ?2 ORDER BY id"
+        ))?;
+        let rows = statement.query_map(
+            params![text_of(CommitmentState::Open)?, pattern],
+            row_commitment,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Fire every open commitment whose post or topic trigger `post`
@@ -643,11 +935,13 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Post the `due` post to the commitment's role, mark it fired, and fire
-    /// the `post:due` commitments that post matches. The body is
-    /// `C-<id>: <text>`, then the trigger, then `matched`. None, writing
-    /// nothing, when the commitment is no longer open: a firing it set off
-    /// fired it first.
+    /// Post the `due` post to the commitment's role, count the fire, and
+    /// mark a one-shot commitment fired; a repeating one stays open, and an
+    /// `every:` one moves `fire_at` to its next time after now. The `due`
+    /// post is matched against no commitment, so a fire cannot fire another
+    /// (section 2a). The body is `C-<id>: <text>`, then the trigger, then
+    /// `matched`. None, writing nothing, when the commitment is no longer
+    /// open.
     fn fire(
         &self,
         commitment: &Commitment,
@@ -684,18 +978,38 @@ impl Store {
                 age_words(at.0 - commitment.created_at.0)
             ))),
             quiet: false,
+            detail: None,
         })?;
+        let state = match commitment.repeat {
+            true => CommitmentState::Open,
+            false => CommitmentState::Fired,
+        };
+        let next = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
+            (true, Ok(Repeating::Every(every))) => commitment.fire_at.map(|due| {
+                // The next time on the add time's grid after now: a tick
+                // that comes late, after a restart, fires once.
+                due.0 + every * ((at.0 - due.0).max(0) / every + 1)
+            }),
+            _ => commitment.fire_at.map(|due| due.0),
+        };
         self.conn.execute(
-            "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4 WHERE id = ?1",
-            params![
-                commitment.id,
-                text_of(CommitmentState::Fired)?,
-                at.0,
-                post.id
-            ],
+            "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4,
+                 fires = fires + 1, fire_at = ?5
+             WHERE id = ?1",
+            params![commitment.id, text_of(state)?, at.0, post.id, next],
         )?;
-        self.activate_on_fire(&commitment.role, commitment.id, post.ticket)?;
-        self.fire_on_post(&post)?;
+        // A match of a repeating trigger is its own subject: the activation
+        // keeps that match and its ticket, and a second match does not fold
+        // into the first. An `every:` fire has no match, so its fires fold.
+        let subject = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
+            (true, Ok(Repeating::Wake(_))) => Subject {
+                kind: SubjectKind::Due,
+                id: Some(post.id),
+                wake: Some(Wake::Fire),
+            },
+            _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
+        };
+        self.activate_on_fire(&commitment.role, subject, post.ticket)?;
         Ok(Some(post))
     }
 }
@@ -1424,42 +1738,233 @@ mod tests {
     }
 
     #[test]
-    fn a_due_post_fires_post_due_commitments_each_once() {
+    fn post_due_is_refused_and_a_due_post_fires_no_commitment() {
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
+        for refused in [
+            store.add_commitment("surveyor", "post:due", "a", CAP),
+            store.add_commitment("surveyor", &format!("post:due:{id}"), "a", CAP),
+            store.add_repeating_commitment("surveyor", "post:due", "a", CAP, BUDGET),
+        ] {
+            let error = refused.unwrap_err();
+            assert!(error.to_string().contains("post:due is refused"), "{error}");
+        }
+        // One written before the refusal stays open through a fire.
+        store
+            .conn
+            .execute(
+                "INSERT INTO commitments (role, trigger, text, state, created_at, created_by)
+                 VALUES ('surveyor', 'post:due', 'old', 'open', 0, 'surveyor')",
+                [],
+            )
+            .unwrap();
         let merged = store
             .add_commitment("surveyor", &format!("ticket:{id}:merged"), "m", CAP)
-            .unwrap();
-        // Both wait on a due post to surveyor; the first's own due post
-        // matches the second, which the outer firing already loaded.
-        let first = store
-            .add_commitment("surveyor", "post:due", "a", CAP)
-            .unwrap();
-        let second = store
-            .add_commitment("surveyor", &format!("post:due:{id}"), "b", CAP)
-            .unwrap();
-        let other = store
-            .add_commitment("flywheel", "post:due", "c", CAP)
             .unwrap();
         store
             .append_event(id, "merge.done", &json!({"pr": 1, "commit": "c"}))
             .unwrap();
+        let [post] = due(&store, "surveyor").try_into().unwrap();
+        assert!(post.body.starts_with(&merged.name()));
+        let old = store.commitments(Some("surveyor"), &[CommitmentState::Open]);
+        assert_eq!(old.unwrap().len(), 1);
+    }
+
+    const BUDGET: Option<u64> = Some(1_000_000);
+
+    fn repeat(store: &Store, role: &str, trigger: &str) -> Result<Commitment, StoreError> {
+        store.add_repeating_commitment(role, trigger, "look", CAP, BUDGET)
+    }
+
+    #[test]
+    fn a_repeating_trigger_is_a_star_ticket_a_post_kind_or_every_hour_or_more() {
+        let (store, _) = store();
+        for trigger in [
+            "ticket:*:new",
+            "ticket:*:closed",
+            "ticket:*:merged",
+            "ticket:*:parked",
+            "ticket:*:parked:questions",
+            "post:note",
+            "every:1h",
+            "every:2d",
+        ] {
+            let added = repeat(&store, "surveyor", trigger).unwrap();
+            assert!(added.repeat, "{trigger}");
+            assert_eq!((added.ticket, added.fires), (None, 0), "{trigger}");
+        }
+        let id = ticket(&store, "one", &[]).id;
+        for (trigger, says) in [
+            (format!("ticket:{id}:merged"), REPEAT_FORMS),
+            (format!("post:note:{id}"), REPEAT_FORMS),
+            ("topic:1:closed".to_string(), REPEAT_FORMS),
+            ("at:2099-01-01T00:00Z".to_string(), REPEAT_FORMS),
+            ("in:2h".to_string(), REPEAT_FORMS),
+            ("every:".to_string(), REPEAT_FORMS),
+            ("every:h".to_string(), REPEAT_FORMS),
+            ("every:1s".to_string(), REPEAT_FORMS),
+            ("every:59m".to_string(), "at least 1 hour"),
+            ("every:120m".to_string(), "at least 1 hour"),
+            ("every:0h".to_string(), "at least 1 hour"),
+            ("every:0d".to_string(), "at least 1 hour"),
+        ] {
+            let error = repeat(&store, "flywheel", &trigger).unwrap_err();
+            assert!(error.to_string().contains(says), "{trigger}: {error}");
+        }
+        // Without --repeat a repeating form is refused, and says so.
+        for trigger in ["every:1h", "ticket:*:new", "ticket:*:parked"] {
+            let error = store
+                .add_commitment("flywheel", trigger, "x", CAP)
+                .unwrap_err();
+            assert!(error.to_string().contains("--repeat"), "{trigger}: {error}");
+        }
+        assert_eq!(count(&store), 8);
+    }
+
+    #[test]
+    fn a_role_with_no_budget_is_refused_naming_the_limit() {
+        let (store, _) = store();
+        let error = store
+            .add_repeating_commitment("surveyor", "every:1h", "x", CAP, None)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("no max_tokens_per_day"),
+            "{error}"
+        );
+        assert_eq!(count(&store), 0);
+    }
+
+    #[test]
+    fn the_eleventh_repeating_commitment_is_refused_naming_the_ten() {
+        let (store, _) = store();
+        for _ in 0..REPEAT_MAX {
+            repeat(&store, "surveyor", "post:note").unwrap();
+        }
+        // One-shot ones and another role's do not count toward the ten.
+        store
+            .add_commitment("surveyor", "post:alert", "x", CAP)
+            .unwrap();
+        repeat(&store, "flywheel", "post:note").unwrap();
+        let error = repeat(&store, "surveyor", "post:note").unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("the most a role may hold (10)"), "{text}");
+        assert!(
+            text.contains("C-1, C-2") && text.contains("C-10;"),
+            "{text}"
+        );
+        assert!(!text.contains("C-11"), "{text}");
+        // Dropping one makes room.
+        store
+            .close_commitment(3, CommitmentState::Dropped, Some("noise"))
+            .unwrap();
+        repeat(&store, "surveyor", "post:note").unwrap();
+    }
+
+    #[test]
+    fn a_repeating_commitment_fires_on_every_match_and_stays_open_until_dropped() {
+        let (store, _) = store();
+        let parks = repeat(&store, "surveyor", "ticket:*:parked:ci_failed").unwrap();
+        let news = repeat(&store, "surveyor", "ticket:*:new").unwrap();
+        let notes = repeat(&store, "surveyor", "post:note").unwrap();
+        let one = ticket(&store, "one", &[]).id;
+        let two = ticket(&store, "two", &[]).id;
+        store
+            .append_event(one, "parked", &parked("ci_failed"))
+            .unwrap();
+        store
+            .append_event(two, "parked", &parked("job_failed"))
+            .unwrap();
+        store
+            .append_event(two, "parked", &parked("ci_failed"))
+            .unwrap();
+        note(&store, "owner", "surveyor", Some(one));
+        note(&store, "owner", "all", None);
+        // Its own post to all matches too.
+        note(&store, "surveyor", "all", None);
 
         let posts = due(&store, "surveyor");
-        assert_eq!(posts.len(), 3, "{posts:#?}");
-        assert!(posts[0].body.starts_with(&merged.name()));
-        assert!(posts[1].body.starts_with(&first.name()));
-        assert!(posts[1].body.ends_with(&format!("post: {}", posts[0].id)));
-        assert!(posts[2].body.starts_with(&second.name()));
+        let bodies: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
+        assert_eq!(posts.len(), 7, "{bodies:#?}");
         assert_eq!(
-            store.commitment(other.id).unwrap().state,
-            CommitmentState::Open
+            posts[0].body,
+            format!(
+                "C-{}: look\ntrigger: ticket:*:new\nnew ticket: {one}",
+                news.id
+            )
         );
-        for c in [&merged, &first, &second] {
-            assert_eq!(
-                store.commitment(c.id).unwrap().state,
-                CommitmentState::Fired
-            );
+        assert_eq!(posts[2].ticket, Some(one));
+        assert!(posts[2].body.ends_with(&format!("event: parked on {one}")));
+        assert_eq!(posts[3].ticket, Some(two));
+        for (c, fires) in [(&parks, 2), (&news, 2), (&notes, 3)] {
+            let now = store.commitment(c.id).unwrap();
+            assert_eq!((now.state, now.fires), (CommitmentState::Open, fires));
         }
+        assert_eq!(
+            store.commitment(notes.id).unwrap().fired_post,
+            Some(posts[6].id)
+        );
+
+        // Done is refused and says to drop it; drop ends it.
+        let error = store
+            .close_commitment(parks.id, CommitmentState::Done, None)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("yard commitment drop C-{} --why", parks.id)),
+            "{error}"
+        );
+        store
+            .close_commitment(parks.id, CommitmentState::Dropped, Some("enough"))
+            .unwrap();
+        store
+            .append_event(one, "parked", &parked("ci_failed"))
+            .unwrap();
+        assert_eq!(due(&store, "surveyor").len(), 7);
+    }
+
+    #[test]
+    fn every_fires_on_each_period_from_add_time_and_once_after_a_gap() {
+        let (store, clock) = store();
+        let hourly = repeat(&store, "surveyor", "every:1h").unwrap();
+        assert_eq!(hourly.fire_at, Some(Timestamp(1_000 + 3_600_000)));
+        for hour in 1..=3 {
+            clock.advance(Duration::from_secs(3_599));
+            assert!(store.fire_due().unwrap().is_empty(), "hour {hour}");
+            clock.advance(Duration::from_secs(1));
+            assert_eq!(store.fire_due().unwrap().len(), 1, "hour {hour}");
+            assert!(store.fire_due().unwrap().is_empty(), "hour {hour}");
+        }
+        // Five periods pass unseen: one fire, and the next on the grid.
+        clock.advance(Duration::from_secs(5 * 3_600 + 60));
+        assert_eq!(store.fire_due().unwrap().len(), 1);
+        assert!(store.fire_due().unwrap().is_empty());
+        let now = store.commitment(hourly.id).unwrap();
+        assert_eq!(now.fires, 4);
+        assert_eq!(now.state, CommitmentState::Open);
+        assert_eq!(now.fire_at, Some(Timestamp(1_000 + 9 * 3_600_000)));
+    }
+
+    #[test]
+    fn commitment_tokens_sum_the_activations_its_fires_started() {
+        let (store, _) = store();
+        let added = repeat(&store, "surveyor", "post:note").unwrap();
+        let insert = |role: &str, subject: &str, usage: [Option<i64>; 4]| {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason,
+                         queued_at, tokens_in, cache_read, cache_write, tokens_out)
+                     VALUES (?1, 'due', ?2, 'ended', 'settled', 0, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![role, subject, usage[0], usage[1], usage[2], usage[3]],
+                )
+                .unwrap();
+        };
+        let id = added.id.to_string();
+        insert("surveyor", &id, [Some(1), Some(10), Some(100), Some(1000)]);
+        insert("surveyor", &id, [Some(2), None, None, None]);
+        insert("surveyor", "P-1", [Some(5), None, None, None]);
+        insert("flywheel", &id, [Some(7), None, None, None]);
+        assert_eq!(store.commitment_tokens(&added).unwrap(), 1113);
     }
 }

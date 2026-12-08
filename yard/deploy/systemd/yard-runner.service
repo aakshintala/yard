@@ -12,6 +12,9 @@ User=yard-lane
 # The socket is 0660, owner yard-lane, group yard-worker: the worker reaches
 # it and nobody else does.
 Group=yard-worker
+# A lane's job reaches yardd's socket (0660, group yard-clients) with its own
+# lane token; the runner has none.
+SupplementaryGroups=yard-clients
 # Every job is the runner's child, so it lands in this slice.
 Slice=yard-lanes.slice
 Environment=YARD_WORKER_CONFIG=/etc/yard/worker.toml
@@ -24,6 +27,10 @@ Environment=PATH=/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 # other when either stops.
 RuntimeDirectory=yard-runner
 RuntimeDirectoryMode=0750
+# systemd's default soft limit of 1024 open files is too low for a repo's
+# check: yard's own store and worker tests fail with "Too many open files"
+# (INSTALL.md section 9). Every job and check inherits this.
+LimitNOFILE=65536:524288
 # --confined: the runner refuses to start while it can read the worker's
 # token file or write the worker's lease.
 ExecStart=/usr/local/bin/yard runner --confined

@@ -1,0 +1,829 @@
+//! Handoffs (`docs/design/pipeline.md`, sections 2 and 3): the form a job
+//! submits with `yard job end`, checked against its node's form and stored,
+//! one per job. The shipped forms are built in here.
+
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use super::{Store, StoreError};
+use crate::ports::job_runner::JobKind;
+use crate::types::{JobId, TicketId, Timestamp};
+
+/// The largest form `yard job end` takes, in bytes.
+pub const MAX_FORM_BYTES: usize = 16 * 1024;
+
+/// The event `yard job end` appends once a form is recorded.
+pub const JOB_ENDED: &str = "job.ended";
+
+/// Who reads a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    /// The PR's description.
+    Pr,
+    Reviewer,
+    /// A fresh author session.
+    Author,
+    /// The role a park goes to.
+    Role,
+}
+
+/// What a field's value must be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Text,
+    /// One of the words given.
+    Word(&'static [&'static str]),
+    /// Any JSON; each string and object key in it is leak-scanned.
+    Json,
+    /// `{"kind": ..., "details": ...}`, with `command`, `cwd` and `refused`
+    /// for a `denied`.
+    Blocked,
+}
+
+/// Whether a field must be given with a `done` (or a reviewer's) outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    No,
+    /// Given, though it may be empty.
+    Present,
+    /// Given and not blank.
+    Filled,
+}
+
+/// One field of a form.
+#[derive(Debug, Clone, Copy)]
+pub struct Field {
+    pub name: &'static str,
+    shape: Shape,
+    need: Need,
+    max_lines: Option<usize>,
+    pub readers: &'static [Reader],
+}
+
+const fn text(
+    name: &'static str,
+    need: Need,
+    max_lines: Option<usize>,
+    readers: &'static [Reader],
+) -> Field {
+    Field {
+        name,
+        shape: Shape::Text,
+        need,
+        max_lines,
+        readers,
+    }
+}
+
+const fn json_field(name: &'static str, need: Need, readers: &'static [Reader]) -> Field {
+    Field {
+        name,
+        shape: Shape::Json,
+        need,
+        max_lines: None,
+        readers,
+    }
+}
+
+use Reader::{Author, Pr, Reviewer, Role};
+
+/// The kinds a `question` routes by (P3 routes them).
+pub const QUESTION_KINDS: &[&str] = &["design", "process", "tools"];
+/// The kinds a `blocked` gives.
+pub const BLOCKED_KINDS: &[&str] = &["denied", "environment", "main_red", "other"];
+
+/// The fields of the branch every `build`, `fix` and `repair` form gives:
+/// the PR's description is built from the newest of them.
+const BRANCH: [Field; 4] = [
+    text("changed", Need::Filled, Some(5), &[Pr, Reviewer, Role]),
+    text("check", Need::Filled, Some(5), &[Pr, Reviewer]),
+    text("left_out", Need::Present, None, &[Pr, Reviewer]),
+    text("weakened", Need::Filled, None, &[Pr, Reviewer]),
+];
+const APPROACH: Field = text("approach", Need::No, Some(20), &[Author]);
+const REJECTED: Field = text("rejected", Need::No, None, &[Author]);
+const TRAPS: Field = text("traps", Need::No, None, &[Author]);
+const STATE: Field = text("state", Need::No, None, &[Author]);
+/// The fields an author form carries with a `question` or `blocked` outcome.
+const ENDS: [Field; 4] = [
+    text("question", Need::No, None, &[Role]),
+    Field {
+        name: "kind",
+        shape: Shape::Word(QUESTION_KINDS),
+        need: Need::No,
+        max_lines: None,
+        readers: &[Role],
+    },
+    text("checked", Need::No, None, &[Role]),
+    Field {
+        name: "blocked",
+        shape: Shape::Blocked,
+        need: Need::No,
+        max_lines: None,
+        readers: &[Role],
+    },
+];
+
+/// A node's form: the outcomes it may end with and its fields.
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub name: &'static str,
+    pub outcomes: &'static [&'static str],
+    pub fields: Vec<Field>,
+}
+
+const AUTHOR: &[&str] = &["done", "question", "blocked"];
+const REVIEWER: &[&str] = &["approved", "findings"];
+
+/// The shipped form of `node` (section 3's table), or `None` for a node
+/// with none.
+pub fn form(node: &str) -> Option<Form> {
+    let author = |name, own: &[Field]| Form {
+        name,
+        outcomes: AUTHOR,
+        fields: own.iter().chain(&ENDS).copied().collect(),
+    };
+    let [changed, check, left_out, weakened] = BRANCH;
+    let findings = json_field("findings", Need::Present, &[Reviewer, Role]);
+    Some(match node {
+        "build" => author(
+            "build",
+            &[
+                changed, check, left_out, weakened, APPROACH, REJECTED, TRAPS, STATE,
+            ],
+        ),
+        "fix" => author(
+            "fix",
+            &[
+                changed,
+                check,
+                left_out,
+                weakened,
+                APPROACH,
+                REJECTED,
+                TRAPS,
+                STATE,
+                json_field("claims", Need::No, &[Reviewer]),
+                json_field("evidence", Need::No, &[Reviewer]),
+            ],
+        ),
+        "repair" => author(
+            "repair",
+            &[changed, check, left_out, weakened, TRAPS, STATE],
+        ),
+        "diagnose" => author(
+            "diagnose",
+            &[
+                text("symptoms", Need::Filled, None, &[Author, Reviewer, Role]),
+                text("cause", Need::Filled, None, &[Author, Reviewer, Role]),
+                text("verdict", Need::Filled, None, &[Author, Reviewer, Role]),
+                text("reproduce", Need::Filled, None, &[Author, Reviewer, Role]),
+                REJECTED,
+                TRAPS,
+                STATE,
+            ],
+        ),
+        "questions" => author(
+            "questions",
+            &[
+                json_field("questions", Need::Present, &[Role]),
+                text("description", Need::No, None, &[Role]),
+                TRAPS,
+                STATE,
+            ],
+        ),
+        "review" => Form {
+            name: "review",
+            outcomes: REVIEWER,
+            fields: vec![findings],
+        },
+        "verify" => Form {
+            name: "verify",
+            outcomes: REVIEWER,
+            fields: vec![findings],
+        },
+        _ => return None,
+    })
+}
+
+/// The node a job of `kind` ran, for the form it ends with. A check and an
+/// activation run no node with a form.
+pub fn node_of(kind: JobKind) -> Option<&'static str> {
+    match kind {
+        JobKind::Build => Some("build"),
+        JobKind::Fix => Some("fix"),
+        JobKind::Diagnose => Some("diagnose"),
+        JobKind::Questions => Some("questions"),
+        JobKind::Review | JobKind::Behaviour => Some("review"),
+        JobKind::Verify => Some("verify"),
+        JobKind::Check | JobKind::Activation | JobKind::Summarise => None,
+    }
+}
+
+/// Whether `field` must be given with `outcome`. A `question` needs the
+/// question, its kind and what was read first; a `blocked` needs what
+/// blocked it; any other outcome needs the form's own fields.
+fn needed(field: &Field, outcome: &str) -> Need {
+    match (outcome, field.name) {
+        ("question", "question" | "checked") => Need::Filled,
+        ("question", "kind") => Need::Present,
+        ("blocked", "blocked") => Need::Present,
+        ("question" | "blocked", _) => Need::No,
+        _ => field.need,
+    }
+}
+
+/// `form` checked against `node`'s form for `outcome`: the form as stored,
+/// or one line per fault, each naming its field.
+pub fn validate(node: &str, outcome: &str, form_text: &str) -> Result<Value, Vec<String>> {
+    let Some(shape) = form(node) else {
+        return Err(vec![format!("the {node} node has no form")]);
+    };
+    if form_text.len() > MAX_FORM_BYTES {
+        return Err(vec![format!(
+            "the form is {} bytes, at most {MAX_FORM_BYTES}",
+            form_text.len()
+        )]);
+    }
+    let mut faults = Vec::new();
+    if !shape.outcomes.contains(&outcome) {
+        faults.push(format!(
+            "outcome `{outcome}`: the {} form ends with {}",
+            shape.name,
+            shape.outcomes.join(", ")
+        ));
+    }
+    let given: Map<String, Value> = match serde_json::from_str(form_text) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) => return Err(vec!["the form is not a JSON object".to_string()]),
+        Err(error) => return Err(vec![format!("the form is not JSON: {error}")]),
+    };
+    for name in given.keys() {
+        if !shape.fields.iter().any(|field| field.name == name) {
+            faults.push(format!("`{name}`: not a field of the {} form", shape.name));
+        }
+    }
+    for field in &shape.fields {
+        let name = field.name;
+        let Some(value) = given.get(name) else {
+            if needed(field, outcome) != Need::No {
+                faults.push(format!("`{name}`: required with outcome {outcome}"));
+            }
+            continue;
+        };
+        match field.shape {
+            Shape::Text => {
+                let Some(text) = value.as_str() else {
+                    faults.push(format!("`{name}`: must be a string"));
+                    continue;
+                };
+                if needed(field, outcome) == Need::Filled && text.trim().is_empty() {
+                    faults.push(format!("`{name}`: empty"));
+                }
+                let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+                if let Some(max) = field.max_lines
+                    && lines > max
+                {
+                    faults.push(format!("`{name}`: {lines} lines, at most {max}"));
+                }
+            }
+            Shape::Word(words) => match value.as_str() {
+                Some(word) if words.contains(&word) => {}
+                _ => faults.push(format!("`{name}`: must be one of {}", words.join(", "))),
+            },
+            Shape::Json => {}
+            Shape::Blocked => faults.extend(blocked_faults(value)),
+        }
+    }
+    match faults.is_empty() {
+        true => Ok(Value::Object(given)),
+        false => Err(faults),
+    }
+}
+
+/// What is wrong with a `blocked` field.
+fn blocked_faults(value: &Value) -> Vec<String> {
+    let Some(map) = value.as_object() else {
+        return vec!["`blocked`: must be an object with `kind` and `details`".to_string()];
+    };
+    let mut faults = Vec::new();
+    match map.get("kind").and_then(Value::as_str) {
+        Some(kind) if BLOCKED_KINDS.contains(&kind) => {}
+        _ => faults.push(format!(
+            "`blocked.kind`: must be one of {}",
+            BLOCKED_KINDS.join(", ")
+        )),
+    }
+    match map.get("details").and_then(Value::as_str) {
+        Some(details) if !details.trim().is_empty() => {}
+        _ => faults.push("`blocked.details`: required, a string".to_string()),
+    }
+    if map.get("kind").and_then(Value::as_str) == Some("denied") {
+        for key in ["command", "cwd", "refused"] {
+            match map.get(key).and_then(Value::as_str) {
+                Some(text) if !text.trim().is_empty() => {}
+                _ => faults.push(format!(
+                    "`blocked.{key}`: required with kind denied, a string"
+                )),
+            }
+        }
+    }
+    for key in map.keys() {
+        if !["kind", "details", "command", "cwd", "refused"].contains(&key.as_str()) {
+            faults.push(format!("`blocked.{key}`: not a field of `blocked`"));
+        } else if !map[key].is_string() {
+            faults.push(format!("`blocked.{key}`: must be a string"));
+        }
+    }
+    faults
+}
+
+/// A stored handoff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Handoff {
+    pub id: i64,
+    pub job: JobId,
+    pub ticket: TicketId,
+    pub node: String,
+    pub outcome: String,
+    pub form: Value,
+    pub at: Timestamp,
+}
+
+impl Handoff {
+    /// A text field of the form; empty when it is absent or not text.
+    pub fn text(&self, field: &str) -> &str {
+        self.form
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+}
+
+/// The nodes whose handoffs describe the branch: the PR's description reads
+/// the newest of them.
+pub const AUTHOR_NODES: &[&str] = &["build", "fix", "repair"];
+
+const HANDOFF_COLUMNS: &str = "id, job, ticket, node, outcome, form, at";
+
+fn handoff_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Handoff> {
+    Ok(Handoff {
+        id: row.get(0)?,
+        job: JobId(row.get(1)?),
+        ticket: TicketId(row.get(2)?),
+        node: row.get(3)?,
+        outcome: row.get(4)?,
+        form: {
+            let form: String = row.get(5)?;
+            serde_json::from_str(&form).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    5,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?
+        },
+        at: Timestamp(row.get(6)?),
+    })
+}
+
+impl Store {
+    /// `yard job end`: the job started under `key` ends with `outcome` and
+    /// `form`, checked against its node's form. `token_job` is the job the
+    /// caller's token names. Refused, with one line per fault, for a token
+    /// that names no job or another one, a job that is not `lane`'s, one
+    /// that has ended, one that already recorded a handoff, and a form that
+    /// does not pass. On
+    /// success the form, every string leak-scanned, is stored in `handoffs`
+    /// and `job.ended` is appended, in one transaction.
+    pub fn end_job_with_form(
+        &self,
+        lane: TicketId,
+        token_job: Option<&str>,
+        key: &str,
+        outcome: &str,
+        form_text: &str,
+    ) -> Result<Handoff, StoreError> {
+        let refuse = |reason: String| StoreError::Refused {
+            ticket: lane,
+            reason,
+        };
+        match token_job {
+            Some(own) if own == key => {}
+            Some(own) => {
+                return Err(refuse(format!(
+                    "this token is job {own}'s, not job {key}'s: a job ends only itself"
+                )));
+            }
+            None => {
+                return Err(refuse(
+                    "this token names no job: only the job's own token ends it".to_string(),
+                ));
+            }
+        }
+        let tx = self.transaction()?;
+        let found: Option<(i64, TicketId, String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT jobs.id, runs.ticket_id, jobs.kind, jobs.state
+                 FROM jobs JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = ?1",
+                [key],
+                |row| Ok((row.get(0)?, TicketId(row.get(1)?), row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((job, ticket, kind, state)) = found else {
+            return Err(refuse(format!("no job is named {key}")));
+        };
+        if ticket != lane {
+            return Err(refuse(format!(
+                "job {key} is {ticket}'s, not this lane's ({lane})"
+            )));
+        }
+        if self.handoff(JobId(job))?.is_some() {
+            return Err(refuse(format!(
+                "job {key} already recorded its result: `yard job end` runs once"
+            )));
+        }
+        if state.is_some() {
+            return Err(refuse(format!("job {key} has ended")));
+        }
+        let kind: JobKind = serde_json::from_value(Value::String(kind))?;
+        let Some(node) = node_of(kind) else {
+            return Err(refuse(format!("a {kind} job does not end with a form")));
+        };
+        let form =
+            validate(node, outcome, form_text).map_err(|faults| refuse(faults.join("\n")))?;
+        let handoff = self.insert_handoff(JobId(job), ticket, node, outcome, &form)?;
+        self.append_event(
+            ticket,
+            JOB_ENDED,
+            &json!({"job": job, "outcome": outcome, "handoff": handoff.id}),
+        )?;
+        tx.commit()?;
+        Ok(handoff)
+    }
+
+    /// Store a handoff with no check of its form, every string in it
+    /// leak-scanned: what `yard job end` stores once its form passes, and
+    /// the conductor's own row for a job that gave its result as text.
+    pub fn insert_handoff(
+        &self,
+        job: JobId,
+        ticket: TicketId,
+        node: &str,
+        outcome: &str,
+        form: &Value,
+    ) -> Result<Handoff, StoreError> {
+        let form = &self.scanned(form.clone());
+        let at = self.now();
+        let id = self.conn.query_row(
+            "INSERT INTO handoffs (job, ticket, node, outcome, form, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            params![job.0, ticket.0, node, outcome, form.to_string(), at.0],
+            |row| row.get(0),
+        )?;
+        Ok(Handoff {
+            id,
+            job,
+            ticket,
+            node: node.to_string(),
+            outcome: outcome.to_string(),
+            form: form.clone(),
+            at,
+        })
+    }
+
+    /// The handoff `job` recorded, when it recorded one.
+    pub fn handoff(&self, job: JobId) -> Result<Option<Handoff>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {HANDOFF_COLUMNS} FROM handoffs WHERE job = ?1"),
+                [job.0],
+                handoff_from,
+            )
+            .optional()?)
+    }
+
+    /// The ticket's newest handoff from a `build`, `fix` or `repair` node
+    /// that ended `done`: the one the PR's description is built from.
+    pub fn newest_author_handoff(&self, ticket: TicketId) -> Result<Option<Handoff>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {HANDOFF_COLUMNS} FROM handoffs
+                     WHERE ticket = ?1 AND outcome = 'done'
+                       AND node IN ('build', 'fix', 'repair')
+                     ORDER BY id DESC LIMIT 1"
+                ),
+                [ticket.0],
+                handoff_from,
+            )
+            .optional()?)
+    }
+
+    /// `value` with every string in it as the leak scan leaves it.
+    fn scanned(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.redacted(&text)),
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(|item| self.scanned(item)).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, item)| (self.redacted(&key), self.scanned(item)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::github::redact::Known;
+    use crate::store::testing::{store, ticket};
+
+    const GOOD: &str = r#"{
+        "changed": "- A full widget refuses a fourth item.",
+        "check": "- `cargo test widget_full`: 1 test passes",
+        "left_out": "",
+        "weakened": "none",
+        "state": "done"
+    }"#;
+
+    /// A build job of a fresh ticket, still running: its ticket and key.
+    fn running(store: &Store, title: &str) -> (TicketId, JobId, String) {
+        let id = ticket(store, title, &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        (id, job.id, job.key)
+    }
+
+    fn refusal(result: Result<Handoff, StoreError>) -> String {
+        match result {
+            Err(StoreError::Refused { reason, .. }) => reason,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_valid_form_is_stored_and_job_ended_appended() {
+        let (store, _) = store();
+        let (ticket, job, key) = running(&store, "work");
+
+        let handoff = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
+            .unwrap();
+
+        assert_eq!(handoff.node, "build");
+        assert_eq!(handoff.outcome, "done");
+        assert_eq!(store.handoff(job).unwrap(), Some(handoff.clone()));
+        assert_eq!(
+            store.newest_author_handoff(ticket).unwrap(),
+            Some(handoff.clone())
+        );
+        let events = store.events(ticket).unwrap();
+        let ended = events.iter().find(|row| row.name == JOB_ENDED).unwrap();
+        assert_eq!(
+            ended.payload,
+            json!({"job": job.0, "outcome": "done", "handoff": handoff.id})
+        );
+    }
+
+    #[test]
+    fn a_second_call_is_refused() {
+        let (store, _) = store();
+        let (ticket, _, key) = running(&store, "work");
+        store
+            .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
+            .unwrap();
+
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", GOOD));
+
+        assert!(reason.contains("already recorded"), "{reason}");
+        let ended = store.events(ticket).unwrap();
+        assert_eq!(ended.iter().filter(|row| row.name == JOB_ENDED).count(), 1);
+    }
+
+    #[test]
+    fn another_lanes_job_and_an_ended_job_are_refused() {
+        let (store, _) = store();
+        let (mine, job, key) = running(&store, "mine");
+        let (other, _, _) = running(&store, "other");
+
+        let reason = refusal(store.end_job_with_form(other, Some(&key), &key, "done", GOOD));
+        assert!(reason.contains("not this lane's"), "{reason}");
+
+        store
+            .finish_job(job, crate::ports::job_runner::JobState::Failed, "log", None)
+            .unwrap();
+        let reason = refusal(store.end_job_with_form(mine, Some(&key), &key, "done", GOOD));
+        assert!(reason.contains("has ended"), "{reason}");
+        assert_eq!(store.handoff(job).unwrap(), None);
+    }
+
+    #[test]
+    fn each_refusal_names_its_field() {
+        let cases = [
+            (
+                "done",
+                r#"{"check": "x", "left_out": "", "weakened": "none"}"#,
+                "`changed`: required with outcome done",
+            ),
+            (
+                "done",
+                r#"{"changed": "1\n2\n3\n4\n5\n6\n7", "check": "x", "left_out": "", "weakened": "none"}"#,
+                "`changed`: 7 lines, at most 5",
+            ),
+            (
+                "done",
+                r#"{"changed": "x", "check": ["x"], "left_out": "", "weakened": "none"}"#,
+                "`check`: must be a string",
+            ),
+            (
+                "done",
+                r#"{"changed": "x", "check": "x", "left_out": "", "weakened": " "}"#,
+                "`weakened`: empty",
+            ),
+            (
+                "done",
+                r#"{"changed": "x", "check": "x", "weakened": "none"}"#,
+                "`left_out`: required with outcome done",
+            ),
+            (
+                "done",
+                r#"{"changed": "x", "check": "x", "left_out": "", "weakened": "none", "mood": "good"}"#,
+                "`mood`: not a field of the build form",
+            ),
+            (
+                "question",
+                r#"{"question": "Which way?", "kind": "legal"}"#,
+                "`kind`: must be one of design, process, tools",
+            ),
+            (
+                "question",
+                r#"{"question": "Which way?", "kind": "design"}"#,
+                "`checked`: required with outcome question",
+            ),
+            (
+                "blocked",
+                r#"{"blocked": {"kind": "tired", "details": "x"}}"#,
+                "`blocked.kind`: must be one of denied, environment, main_red, other",
+            ),
+            (
+                "blocked",
+                r#"{"blocked": {"kind": "denied"}}"#,
+                "`blocked.details`: required, a string",
+            ),
+            (
+                "blocked",
+                r#"{"blocked": {"kind": "denied", "details": "x", "command": "rm"}}"#,
+                "`blocked.cwd`: required with kind denied, a string",
+            ),
+            (
+                "blocked",
+                r#"{"blocked": {"kind": "denied", "details": "x", "command": "rm", "cwd": "/w"}}"#,
+                "`blocked.refused`: required with kind denied, a string",
+            ),
+            (
+                "approved",
+                GOOD,
+                "outcome `approved`: the build form ends with done, question, blocked",
+            ),
+        ];
+        for (outcome, form, fault) in cases {
+            let (store, _) = store();
+            let (ticket, job, key) = running(&store, "work");
+            let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, outcome, form));
+            assert!(
+                reason.lines().any(|line| line == fault),
+                "{fault}: {reason}"
+            );
+            assert_eq!(store.handoff(job).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_form_over_16_kb_or_not_an_object_is_refused() {
+        let (store, _) = store();
+        let (ticket, _, key) = running(&store, "work");
+        let big = format!(r#"{{"changed": "{}"}}"#, "x".repeat(MAX_FORM_BYTES));
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", &big));
+        assert!(reason.contains("at most 16384"), "{reason}");
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", "[1]"));
+        assert_eq!(reason, "the form is not a JSON object");
+    }
+
+    #[test]
+    fn a_question_and_a_blocked_need_only_their_own_fields() {
+        let (store, _) = store();
+        let (ticket, _, key) = running(&store, "work");
+        let question = r#"{"question": "A or B? A keeps the API.", "kind": "design",
+                           "checked": "docs/spec.md 4.4"}"#;
+        assert!(
+            store
+                .end_job_with_form(ticket, Some(&key), &key, "question", question)
+                .is_ok()
+        );
+        let (ticket, _, key) = running(&store, "other");
+        let blocked = r#"{"blocked": {"kind": "denied", "details": "rm -rf target",
+                          "command": "rm -rf target", "cwd": "/work/t-1",
+                          "refused": "denied by the guard"}}"#;
+        assert!(
+            store
+                .end_job_with_form(ticket, Some(&key), &key, "blocked", blocked)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn every_shipped_text_field_passes_the_leak_scan() {
+        let (store, _) = store();
+        let store = store.with_redactor(Known::new(
+            vec!["ghp_loadedsecret1234".to_string()],
+            None,
+            vec!["lane-host".to_string()],
+        ));
+        let (ticket, job, key) = running(&store, "work");
+        let form = r#"{
+            "changed": "- Used ghp_loadedsecret1234 on lane-host",
+            "check": "- read /Users/someone/notes",
+            "left_out": "", "weakened": "none",
+            "traps": "LANE-HOST is slow"
+        }"#;
+        store
+            .end_job_with_form(ticket, Some(&key), &key, "done", form)
+            .unwrap();
+        let stored = store.handoff(job).unwrap().unwrap();
+        assert_eq!(stored.text("changed"), "- Used [redacted] on [host]");
+        assert_eq!(stored.text("check"), "- read ~/notes");
+        assert_eq!(stored.text("traps"), "[host] is slow");
+    }
+
+    #[test]
+    fn a_token_naming_another_job_or_none_is_refused() {
+        let (store, _) = store();
+        let ticket = ticket(&store, "work", &[]).id;
+        let run = store.start_run(ticket, "test-host").unwrap();
+        let first = store.new_job(run, ticket, JobKind::Build).unwrap();
+        let later = store.new_job(run, ticket, JobKind::Build).unwrap();
+
+        // The first job's token, with the later job's key.
+        let reason =
+            refusal(store.end_job_with_form(ticket, Some(&first.key), &later.key, "done", GOOD));
+        assert!(reason.contains("a job ends only itself"), "{reason}");
+        let reason = refusal(store.end_job_with_form(ticket, None, &later.key, "done", GOOD));
+        assert!(reason.contains("names no job"), "{reason}");
+        assert_eq!(store.handoff(first.id).unwrap(), None);
+        assert_eq!(store.handoff(later.id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_known_token_as_a_key_inside_a_json_field_is_scanned() {
+        let (store, _) = store();
+        let store = store.with_redactor(Known::new(
+            vec!["ghp_loadedsecret1234".to_string()],
+            None,
+            Vec::new(),
+        ));
+        let (ticket, job, _) = running(&store, "work");
+        let form = json!({"evidence": {"ghp_loadedsecret1234": ["ghp_loadedsecret1234"]}});
+        store
+            .insert_handoff(job, ticket, "fix", "done", &form)
+            .unwrap();
+        let stored = store.handoff(job).unwrap().unwrap().form.to_string();
+        assert!(!stored.contains("ghp_loadedsecret1234"), "{stored}");
+        assert!(stored.contains("[redacted]"), "{stored}");
+    }
+
+    #[test]
+    fn every_node_of_section_3_has_a_form_with_its_readers() {
+        for node in [
+            "build",
+            "fix",
+            "repair",
+            "diagnose",
+            "questions",
+            "review",
+            "verify",
+        ] {
+            let form = form(node).unwrap();
+            assert!(
+                form.fields.iter().all(|field| !field.readers.is_empty()),
+                "{node}"
+            );
+        }
+        for node in AUTHOR_NODES {
+            let form = form(node).unwrap();
+            for name in ["changed", "check", "left_out", "weakened"] {
+                let field = form.fields.iter().find(|field| field.name == name).unwrap();
+                assert!(field.readers.contains(&Reader::Pr), "{node}.{name}");
+            }
+        }
+        assert!(form("check").is_none());
+    }
+}

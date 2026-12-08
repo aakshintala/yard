@@ -12,7 +12,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::topics::OWNER;
-use crate::store::{DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError};
+use crate::store::{
+    DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError, check_title,
+};
 use crate::types::TicketId;
 
 /// A write endpoint, with the id or name its path carries, unparsed.
@@ -26,14 +28,23 @@ pub enum Target {
     Place(String),
     /// `POST /api/topics/{id}/mute`.
     Mute(String),
+    /// `POST /api/topics/{id}/seen`: the owner's last look.
+    Seen(String),
+    /// `POST /api/topics/{id}/title`: rename the thread.
+    Title(String),
     Reply(String),
     Close(String),
+    /// `POST /api/topics/{id}/reopen`: Unarchive.
+    Reopen(String),
     Answer(String),
     Note(String),
     Unpark(String),
     ParkMove(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
+    /// `POST` or `DELETE /api/picture`: the owner's picture. Its body is
+    /// bytes, so `Console::picture_write` answers it, not [`run`].
+    Picture,
 }
 
 impl Target {
@@ -43,6 +54,7 @@ impl Target {
         match rest {
             "topics" => return Some(Target::Open),
             "works" => return Some(Target::Works),
+            "picture" => return Some(Target::Picture),
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
@@ -54,7 +66,10 @@ impl Target {
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "mute") => Some(Target::Mute(id)),
+            ("topics", "seen") => Some(Target::Seen(id)),
+            ("topics", "title") => Some(Target::Title(id)),
             ("topics", "close") => Some(Target::Close(id)),
+            ("topics", "reopen") => Some(Target::Reopen(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
@@ -126,16 +141,38 @@ impl From<serde_json::Error> for Refusal {
     }
 }
 
+/// Whether post `post` is in the topic of root `root`. A post that is
+/// missing or in no topic is `false`; a database error is the caller's to
+/// report as the server failure it is, not as a bad request.
+fn in_topic(store: &Store, root: i64, post: i64) -> Result<bool, StoreError> {
+    in_root(store.topic(post), root)
+}
+
+/// [`in_topic`] for the answer of the lookup.
+pub(super) fn in_root(
+    found: Result<crate::store::Topic, StoreError>,
+    root: i64,
+) -> Result<bool, StoreError> {
+    match found {
+        Ok(topic) => Ok(topic.root.id == root),
+        Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
         let status = match &error {
             StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
             StoreError::TopicClosed(_) => 409,
+            StoreError::TopicOpen(_) => return Refusal::coded(409, "open", &error.to_string()),
             StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy => 400,
             // A board rule refused it: a tag of a name that is no role, say.
             StoreError::Board(_) | StoreError::BadName(_) => 400,
             StoreError::NoTicket(_) => 404,
+            // A picture refused: `type`, `size` or `dimensions`.
+            StoreError::Picture { code, reason } => return Refusal::coded(400, code, reason),
             _ => {
                 eprintln!("yardd: console write: {error}");
                 return Refusal::new(500, "Internal Server Error");
@@ -171,7 +208,7 @@ struct Open {
     #[serde(default)]
     work: Option<String>,
     #[serde(default)]
-    to: Option<String>,
+    to: Option<To>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -179,6 +216,20 @@ struct Open {
     /// A closed topic this one continues.
     #[serde(default)]
     continues: Option<i64>,
+}
+
+/// `to` of `POST /api/topics`: one role, or a list of roles.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum To {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Title {
+    title: String,
 }
 
 #[derive(Deserialize)]
@@ -205,6 +256,12 @@ pub(super) struct Works {
 #[serde(deny_unknown_fields)]
 struct Mute {
     muted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    post: i64,
 }
 
 #[derive(Deserialize)]
@@ -240,14 +297,6 @@ pub fn slug_of(name: &str) -> String {
         }
     }
     slug.trim_matches('-').to_string()
-}
-
-/// The role `name`, or 404.
-fn role<'a>(roles: &[&str], name: &'a str) -> Result<&'a str, Refusal> {
-    match roles.contains(&name) {
-        true => Ok(name),
-        false => Err(Refusal::new(404, format!("no role is named {name}"))),
-    }
 }
 
 /// The body as `T`. Serde reads a struct from an array too, by position, so
@@ -328,12 +377,16 @@ pub fn run(
     body: &[u8],
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
+        Target::Picture => Err(Refusal::new(
+            415,
+            "send the picture's bytes as Content-Type: application/octet-stream",
+        )),
         Target::Open => {
             let Open {
                 text,
                 work,
                 to,
-                tags,
+                mut tags,
                 cc,
                 continues,
             } = parse(body)?;
@@ -343,20 +396,52 @@ pub fn run(
                     "a thread to a role is Direct and has no piece of work: send `to` or `work`, not both",
                 ));
             }
-            if let Some(to) = &to {
-                role(roles, to)?;
+            // A list names each role once, in the order given. One role is
+            // the string form; with several the root is addressed to `all`
+            // and each is tagged, so each owes (D-275-1).
+            let named = match to {
+                None => Vec::new(),
+                Some(To::One(name)) => vec![name],
+                Some(To::Many(names)) if names.is_empty() => {
+                    return Err(Refusal::new(400, "`to` is an empty list: name a role"));
+                }
+                Some(To::Many(names)) => names.into_iter().fold(Vec::new(), |mut once, name| {
+                    if !once.contains(&name) {
+                        once.push(name);
+                    }
+                    once
+                }),
+            };
+            for name in &named {
+                if !roles.contains(&name.as_str()) {
+                    return Err(Refusal::new(400, format!("no role is named {name}")));
+                }
             }
+            let to = match &named[..] {
+                [] => None,
+                [one] => Some(one.clone()),
+                several => {
+                    for name in several.iter().rev() {
+                        if !tags.contains(name) {
+                            tags.insert(0, name.clone());
+                        }
+                    }
+                    Some("all".to_string())
+                }
+            };
             if let Some(slug) = &work {
                 store
                     .work(slug)
                     .map_err(|_| Refusal::new(404, format!("no piece of work has slug {slug}")))?;
             }
-            // With no role named it goes to triage; with a piece of work and
-            // a tag, to the first role tagged, so triage is not started.
-            let addressee = match (&to, &work, tags.first()) {
-                (Some(to), _, _) => to.clone(),
-                (None, Some(_), Some(tagged)) => tagged.clone(),
-                _ => triage.to_string(),
+            // With no role named it goes to triage, which triages it (and
+            // only it: a Direct note to the same role is not triaged,
+            // D-125-1); with a piece of work and a tag, to the first role
+            // tagged, so triage is not started.
+            let (addressee, triaged) = match (&to, &work, tags.first()) {
+                (Some(to), _, _) => (to.clone(), false),
+                (None, Some(_), Some(tagged)) => (tagged.clone(), false),
+                _ => (triage.to_string(), true),
             };
             let from = match continues {
                 None => None,
@@ -376,26 +461,35 @@ pub fn run(
                     Some(topic.root.id)
                 }
             };
-            let post = store.new_post_placed(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: Some(addressee.clone()),
-                    kind: PostKind::Note,
-                    ticket: None,
-                    reply_to: from,
-                    body: text,
-                },
-                &tags,
-                &cc,
-                work.as_deref(),
-                None,
-            )?;
-            if let Some(from) = from {
-                store.note_continued(from, post.id)?;
-            }
+            let post = store.joined(|| {
+                let post = store.new_post_placed(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: Some(addressee.clone()),
+                        kind: PostKind::Note,
+                        ticket: None,
+                        reply_to: from,
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                    work.as_deref(),
+                    None,
+                )?;
+                if triaged {
+                    store.mark_triage(post.id)?;
+                }
+                if let Some(from) = from {
+                    store.note_continued(from, post.id)?;
+                }
+                Ok::<_, StoreError>(post)
+            })?;
             let reply = json!({
                 "ok": true,
-                "text": format!("Thread started with {addressee}"),
+                "text": format!("Thread started with {}", match named.len() {
+                    0 | 1 => addressee,
+                    _ => named.join(", "),
+                }),
                 "topic": post.id,
             });
             Ok((reply, Some(post.id)))
@@ -475,6 +569,20 @@ pub fn run(
                     })?;
             Ok((json!({ "ok": true, "text": event.body }), Some(event.id)))
         }
+        Target::Title(id) => {
+            let Title { title } = parse(body)?;
+            check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;
+            let event =
+                store
+                    .rename_topic(post_id(id)?, OWNER, &title)
+                    .map_err(|error| match error {
+                        StoreError::TopicClosed(_) => {
+                            Refusal::coded(409, "closed", &error.to_string())
+                        }
+                        error => error.into(),
+                    })?;
+            Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
+        }
         Target::Mute(id) => {
             let Mute { muted } = parse(body)?;
             store.set_muted(post_id(id)?, OWNER, muted)?;
@@ -483,6 +591,20 @@ pub fn run(
                 false => "Unmuted",
             };
             Ok((json!({ "ok": true, "text": text }), None))
+        }
+        Target::Seen(id) => {
+            let Seen { post } = parse(body)?;
+            let root = store.topic(post_id(id)?)?.root.id;
+            // The post must be in the thread; a lower id than the one held
+            // is accepted and changes nothing.
+            if !in_topic(store, root, post)? {
+                return Err(Refusal::new(
+                    400,
+                    format!("post {post} is not in topic {root}"),
+                ));
+            }
+            store.mark_read(root, post)?;
+            Ok((json!({ "ok": true, "text": "Seen" }), None))
         }
         Target::Reply(id) => {
             let Reply {
@@ -496,15 +618,13 @@ pub fn run(
                 None => id,
                 Some(quoted) => {
                     let root = store.topic(id)?.root.id;
-                    match store.topic(quoted) {
-                        Ok(topic) if topic.root.id == root => quoted,
-                        _ => {
-                            return Err(Refusal::new(
-                                400,
-                                format!("post {quoted} is not in topic {root}"),
-                            ));
-                        }
+                    if !in_topic(store, root, quoted)? {
+                        return Err(Refusal::new(
+                            400,
+                            format!("post {quoted} is not in topic {root}"),
+                        ));
                     }
+                    quoted
                 }
             };
             let post = store.new_post_tagged(
@@ -530,6 +650,11 @@ pub fn run(
             let Close { text } = parse(body)?;
             let post = store.close_topic(post_id(id)?, OWNER, Some(&text))?;
             Ok((json!({ "ok": true, "text": "Topic closed" }), Some(post.id)))
+        }
+        Target::Reopen(id) => {
+            let Nothing {} = parse(body)?;
+            let event = store.reopen_topic(post_id(id)?, OWNER, None)?;
+            Ok((json!({ "ok": true, "text": "Unarchived" }), Some(event.id)))
         }
         Target::Answer(id) => {
             let Choice { option, text } = parse(body)?;

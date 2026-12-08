@@ -14,11 +14,11 @@ form.addEventListener("submit", async e => {
   go.disabled = true;
   statusLine.textContent = "Waiting for the passkey…";
   try {
-    if (!window.PublicKeyCredential || !PublicKeyCredential.parseCreationOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
+    if (!window.PublicKeyCredential || !PublicKeyCredential.parseCreationOptionsFromJSON) throw new Error("this browser has no passkeys here: open Yard over https");
     const options = await post("auth/enrol/options", { code });
     const made = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey) });
     const done = await post("auth/enrol", { code, credential: made.toJSON() });
-    statusLine.textContent = `${done.text}. Sign in with it from the console.`;
+    statusLine.textContent = `${done.text}. Sign in with it in Yard.`;
     form.reset();
   } catch (err) {
     statusLine.textContent = `Not registered: ${err.message}`;

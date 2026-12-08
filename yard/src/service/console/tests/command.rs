@@ -45,6 +45,35 @@ fn issue(world: &World, identity: &str, token: &str, bind_uid: Option<u32>) {
     world.store.issue_token(&new, "admin").unwrap();
 }
 
+/// `lane-host` as a worker that has reported its capacity and takes any
+/// ticket: a remote host that has sent nothing takes only marked tickets.
+/// [`host_leaves`] ends it, so the rows after the claim see no worker.
+fn host_reports(world: &World) {
+    use crate::ports::job_runner::remote::Connection;
+    use crate::worker::protocol::Message;
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("lane-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+    });
+    // The worker's end stays open for the test.
+    std::mem::forget(peer);
+}
+
+fn host_leaves(world: &World) {
+    if let Some(connection) = world.shared.workers.get("lane-host") {
+        world.shared.workers.remove(&connection);
+    }
+}
+
 fn tokens(world: &World) {
     issue(world, "lane:t-1", LANE, None);
     issue(world, "worker:lane-host", WORKER, None);
@@ -88,9 +117,35 @@ fn command(argv: &[&str]) -> Command {
     crate::cli::request(&cli.command).unwrap()
 }
 
-/// Whether two answers are one.
+/// Whether two answers are one. Each world stamps its own start from the real
+/// clock, so a time in ms since the epoch (13 digits or more: `down_since`, in
+/// the value and in its text) is the same time with other digits, and so is
+/// an error that quotes the clock, as `host forget` does.
 fn same(socket: &Response, http: &Response) -> bool {
-    serde_json::to_value(socket).unwrap() == serde_json::to_value(http).unwrap()
+    let collapse = |text: &str, from: usize| {
+        let mut flat = String::new();
+        let mut run = String::new();
+        for c in text.chars().chain(std::iter::once(' ')) {
+            if c.is_ascii_digit() {
+                run.push(c);
+                continue;
+            }
+            if run.len() >= from {
+                flat.push('#');
+            } else {
+                flat.push_str(&run);
+            }
+            run.clear();
+            flat.push(c);
+        }
+        flat.pop();
+        flat
+    };
+    let flat = |response: &Response| match response {
+        Response::Error(error) => collapse(&serde_json::to_string(error).unwrap(), 1),
+        ok => collapse(&serde_json::to_string(ok).unwrap(), 13),
+    };
+    flat(socket) == flat(http)
 }
 
 /// The example config with `enforce = "on"` and its GitHub App pointed at
@@ -417,9 +472,9 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         row(&["lesson", "rescope", "1", "--scope", "repo:example/widgets", "--evidence", "P-1"], No, No, Writes("L-2")),
         row(&["lesson", "retire", "2", "--why", "W"], No, No, Writes("retired")),
         row(&["miss", "1", "--kind", "context", "--why", "W"], No, No, Writes("M-1")),
-        row(&["claim", "t-1", "--lease-secs", "60"], No, Writes("run@lane-host"), No),
+        prep(host_reports, row(&["claim", "t-1", "--lease-secs", "60"], No, Writes("run@lane-host"), No)),
         // The harness's lanes end a pass at once with `done` and write nothing.
-        row(&["run", "t-1", "--host", "local2"], Reads("done"), Reads("done"), Reads("done")),
+        prep(host_leaves, row(&["run", "t-1", "--host", "local2"], Reads("done"), Reads("done"), Reads("done"))),
         row(&["ack", "1"], No, No, Writes("rounds.acknowledged")),
         prep(found, row(&["settle", "t-4", "1", "--text", "R"], No, No, Writes("findings settled"))),
         prep(asked, row(&["answer", "t-1", "--text", "A"], No, No, Writes("recorded"))),
@@ -808,6 +863,200 @@ fn gh_token_and_the_credential_helper_work_over_the_network_with_no_config() {
         let body: Value = serde_json::from_str(&sent.body).unwrap();
         assert_eq!(body["permissions"], json!({ "contents": "read" }));
     }
+    let _ = std::fs::remove_file(key);
+}
+
+/// A build job `yardd` starts on its own host, with `YARD_CONFIG` in
+/// `yardd`'s environment and no `[client] url`: the runner points it at the
+/// network API `[console] listen` names and drops `YARD_CONFIG`, so its
+/// `yard job end done` is the lane's, and recorded. With the `YARD_CONFIG`
+/// left in, its `yard` would go to the socket instead, where `yardd`'s own
+/// user is admin, which may not end a job.
+#[test]
+fn a_job_given_yardds_environment_ends_as_its_lane_over_the_network_api() {
+    use std::io::Write as _;
+    let world = world_from(
+        "command-job-end",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        &crate::config::testing::text("yard.db"),
+    );
+    assert_eq!(world.config.client.url, None);
+    let address = world.config.job_api_url().unwrap();
+    assert_eq!(address, url(&world));
+    let ticket = super::tickets::ticket_n(&world, 1, "example/widgets", "Work", "", None);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(ticket, holder, Duration::from_secs(3600))
+        .unwrap();
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let job = world
+        .store
+        .new_job(run, ticket, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    world
+        .store
+        .issue_job_token(ticket, holder, &actor::hash(LANE), &job.key)
+        .unwrap();
+    // `yardd`'s config, which its environment names.
+    let config = world.dir.join("yard.toml");
+    std::fs::write(&config, crate::config::testing::text("yard.db")).unwrap();
+
+    let mut command = std::process::Command::new(crate::worker::tests::yard_binary());
+    command
+        .env("YARD_CONFIG", &config)
+        .env_remove("YARD_URL")
+        .env("YARD_TOKEN", LANE)
+        .env("YARD_JOB", &job.key);
+    crate::ports::job_runner::live::reach_at(&mut command, &address);
+    let mut child = command
+        .args(["job", "end", "done", "--form", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let form = r#"{"changed": "- A change.", "check": "- `cargo test`: passes",
+                   "left_out": "", "weakened": "none"}"#;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(form.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout.trim(), "recorded");
+    let handoff = world.store.handoff(job.id).unwrap().expect("no handoff");
+    assert_eq!(handoff.outcome, "done");
+}
+
+/// An activation's job on `yardd`'s own host reaches it at the network API
+/// too, with its activation's token, which is accepted there while the
+/// activation runs. A role token of no activation stays refused there.
+#[test]
+fn a_running_activations_token_is_accepted_over_the_network() {
+    let world = world_from(
+        "command-activation",
+        Duration::from_secs(5),
+        None,
+        None,
+        &enforced(),
+    );
+    tokens(&world);
+    let activation = crate::store::testing::running_activation(&world.store, "surveyor");
+    let token = "yard_role_activationtokenforthenetwork";
+    world
+        .store
+        .issue_activation_token(
+            activation,
+            "surveyor",
+            &actor::hash(token),
+            Timestamp(i64::MAX),
+        )
+        .unwrap();
+    let out = yard_by_url(&world, token, &["status"], "");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = yard_by_url(&world, ROLE, &["status"], "");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unauthorized"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The Mac's worker token (INSTALL.md, section 11) is one string in two
+/// places: `yardd`'s `worker_token` file, which a registration is checked
+/// against, and the store, which the network API checks. Issued by `yardd`,
+/// it passes both and mints the conductor's set for the worker's push; a
+/// string made by `openssl rand` is in the file only, so git over the network
+/// is refused.
+#[test]
+fn a_token_yardd_issued_for_a_host_registers_and_gets_git_tokens_over_the_network() {
+    use crate::ports::github::live::stub::{Stub, reply};
+    use crate::ports::github::live::tests::key_file;
+    let stub = Stub::serve(|line| match line {
+        "GET /repos/example/widgets/installation" => {
+            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+        }
+        "POST /app/installations/42/access_tokens" => reply(
+            "",
+            201,
+            r#"{"token": "ghs_forthemac", "expires_at": "2099-01-01T00:00:00Z"}"#,
+        ),
+        _ => reply("", 404, "{}"),
+    });
+    let key = key_file("command-worker-git");
+    let text = enforced()
+        .replacen(
+            "api = \"https://api.github.com\"",
+            &format!("api = {:?}", stub.url),
+            1,
+        )
+        .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+    let world = world_from(
+        "command-worker-git",
+        Duration::from_secs(5),
+        None,
+        None,
+        &text,
+    );
+    tokens(&world);
+    let dir = std::env::temp_dir().join(format!("yard-mac-token-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let issued = dir.join("mac-worker.token");
+    std::fs::write(&issued, format!("{WORKER}\n")).unwrap();
+    let made_by_openssl = "9f2c1be07a4d85306e1b7c92ad4f08e3b65d7a1c0e94f2b8d3a6c57e10b9f4a2";
+    let unissued = dir.join("unissued.token");
+    std::fs::write(&unissued, format!("{made_by_openssl}\n")).unwrap();
+
+    // Both files pass the registration's file check; only the issued one is
+    // a token the network API knows.
+    for (path, token) in [(&issued, WORKER), (&unissued, made_by_openssl)] {
+        assert_eq!(
+            crate::service::workers::expected_token(path).unwrap(),
+            token
+        );
+    }
+    let ask = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
+    let out = yard_by_url(&world, WORKER, &["credential", "get"], ask);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("password=ghs_forthemac"), "{stdout}");
+    let minted = stub
+        .sent()
+        .into_iter()
+        .filter(|sent| sent.line.starts_with("POST /app/installations"))
+        .collect::<Vec<_>>();
+    assert_eq!(minted.len(), 1);
+    let body: Value = serde_json::from_str(&minted[0].body).unwrap();
+    assert_eq!(body["permissions"]["contents"], "write");
+
+    let out = yard_by_url(
+        &world,
+        made_by_openssl,
+        &["gh-token", "--repo", "example/widgets"],
+        "",
+    );
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unauthorized"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_file(key);
 }
 

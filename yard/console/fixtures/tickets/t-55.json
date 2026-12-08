@@ -48,5 +48,9 @@
   },
   "steps": [],
   "title": "Copy mode: select a whole word on double press",
-  "tone": "normal"
+  "tone": "normal",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": []
 }

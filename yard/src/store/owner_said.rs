@@ -176,12 +176,6 @@ fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
     })
 }
 
-/// The headline of the post recording an answer the owner gave in a role's
-/// session: the owner's own words, so not the recording role's.
-pub fn recorded_answer_headline(text: &str) -> String {
-    super::posts::fit_headline(&format!("Recorded as your answer: \"{}\"", text.trim()))
-}
-
 /// The headline of the alert to a role that the owner retracted an answer
 /// it recorded.
 pub const RETRACTED_HEADLINE: &str = "The owner took back an answer you recorded";
@@ -369,24 +363,14 @@ impl Store {
             reference: None,
             url: None,
         };
-        self.new_post_headed(
-            &NewPost {
-                sender: YARDD.to_string(),
-                addressee: Some("owner".to_string()),
-                kind: PostKind::Report,
-                ticket,
-                reply_to: None,
-                body: format!(
-                    "{} recorded by {} as your answer in its session, said at {}: \"{text}\"",
-                    decision.name(),
-                    said.recorded_by,
-                    super::commitments::format_at(said.said_at),
-                ),
-            },
-            &[],
-            &[],
-            Some(&recorded_answer_headline(text)),
-        )?;
+        let mut card =
+            super::cards::recorded_answer_card(said.recorded_by, text, said.said_at, now);
+        card.detail = Some(decision.name());
+        self.write_card(PostKind::Report, super::posts::OWNER, ticket, None, &card)?;
+        if let Some(root) = &root {
+            let body = format!("{} recorded your answer: \"{text}\"", said.recorded_by);
+            self.topic_event(root, None, body)?;
+        }
         Ok(decision)
     }
 
@@ -733,6 +717,14 @@ impl Store {
             &[],
             Some(RETRACTED_HEADLINE),
         )?;
+        if let Some(topic) = decision.topic {
+            let root = self.post(topic)?;
+            let body = format!(
+                "You retracted the answer {} recorded",
+                decision.recorded_by.as_deref().unwrap_or_default()
+            );
+            self.topic_event(&root, None, body)?;
+        }
         let decision = self.decision_named(name)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -811,12 +803,12 @@ mod tests {
             (report.sender.as_str(), report.addressee.as_str()),
             (YARDD, "owner")
         );
-        assert!(report.body.contains(&decision.name()));
+        assert_eq!(report.detail.as_deref(), Some(decision.name().as_str()));
         assert!(report.body.contains("\"Yes, install it.\""));
         assert_eq!(report.topic, None);
         assert_eq!(
             report.headline.as_deref(),
-            Some("Recorded as your answer: \"Yes, install it.\"")
+            Some("Surveyor recorded an answer as yours")
         );
     }
 
@@ -886,6 +878,72 @@ mod tests {
             .map(|a| (a.decision.name(), a.holds))
             .collect();
         assert_eq!(holds, [("D-1-1".into(), false), ("D-1-2".into(), true)]);
+    }
+
+    /// The `event` posts in the topic of `root`, as their bodies.
+    fn events_in(store: &Store, root: i64) -> Vec<String> {
+        let topic = store.topic(root).unwrap();
+        let posts = topic.replies.into_iter();
+        posts
+            .filter(|post| post.kind == PostKind::Event)
+            .map(|post| {
+                assert_eq!((post.sender.as_str(), post.topic), (YARDD, Some(root)));
+                post.body
+            })
+            .collect()
+    }
+
+    /// A record with a topic writes an `event` there that makes no one owe;
+    /// one without a topic writes none anywhere. A retraction writes its own.
+    #[test]
+    fn a_record_with_a_topic_and_its_retraction_each_write_an_event_in_it() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        let none = store.posts_since(Timestamp(0)).unwrap();
+        assert!(
+            none.iter().all(|post| post.kind != PostKind::Event),
+            "{none:?}"
+        );
+
+        let asked = question(&store, Some(id));
+        let owes = store.topic(asked).unwrap().owes;
+        let decision = store
+            .record_owner_said(&said(None, Some(asked), store.now()))
+            .unwrap();
+        assert_eq!(
+            events_in(&store, asked),
+            ["surveyor recorded your answer: \"Yes, install it.\""]
+        );
+        assert_eq!(store.topic(asked).unwrap().owes, owes);
+
+        store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(
+            events_in(&store, asked)[1..],
+            ["You retracted the answer surveyor recorded"]
+        );
+        assert_eq!(store.topic(asked).unwrap().owes, owes);
+    }
+
+    /// `yard answer --owner-said` with a topic writes the same `event`.
+    #[test]
+    fn an_answer_recorded_with_a_topic_writes_the_event_too() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let asked = question(&store, Some(id));
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let mut words = said(Some(id), Some(asked), store.now());
+        words.recorded_by = "flywheel";
+        store
+            .record_owner_answer(&words, |_| Ok(vec![]), |_| vec![])
+            .unwrap();
+        assert_eq!(
+            events_in(&store, asked),
+            ["flywheel recorded your answer: \"Yes, install it.\""]
+        );
     }
 
     /// A record on a topic that names no ticket is named by the topic.
@@ -1040,7 +1098,7 @@ mod tests {
         assert_eq!(decision.text, "  Yes, install it.\n");
         assert_eq!(store.decisions(id).unwrap()[0].text, decision.text);
         let reports = store.posts_since(Timestamp(0)).unwrap();
-        assert!(reports[0].body.contains("\"  Yes, install it.\n\""));
+        assert!(reports[0].body.contains("\"Yes, install it.\""));
         words.text = " \n";
         assert!(store.record_owner_said(&words).is_err());
     }

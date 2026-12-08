@@ -60,7 +60,8 @@ struct Empty {}
 /// a failed commit rolls the challenge back, and the press must not have
 /// run.
 enum Effect {
-    Pause(Option<String>),
+    /// The reason and the since the stored pause holds.
+    Pause(Option<String>, crate::types::Timestamp),
     Resume,
     Stop(TicketId),
     /// `restart` goes to the first hosts' workers, which are connected; the
@@ -167,7 +168,15 @@ impl Console {
                                     Some(store.action_post(OWNER, None, &line)?.id)
                                 }
                             };
-                            effect = Some(Effect::Pause(reason));
+                            // Stored in the press's transaction; memory
+                            // follows once it commits.
+                            let since = state.pause_since(self.clock.now());
+                            store.set_pause(&crate::store::Pause {
+                                by: OWNER.to_string(),
+                                reason: reason.clone(),
+                                since,
+                            })?;
+                            effect = Some(Effect::Pause(reason, since));
                             Ok((json!({ "ok": true, "text": "Launching paused" }), post))
                         }
                         "resume" => {
@@ -192,6 +201,9 @@ impl Console {
                                 ),
                                 false => (None, "Launching is already on"),
                             };
+                            if state.paused {
+                                store.clear_pause()?;
+                            }
                             effect = Some(Effect::Resume);
                             Ok((json!({ "ok": true, "text": text }), post))
                         }
@@ -234,7 +246,7 @@ impl Console {
                                 &store,
                                 id,
                                 OWNER,
-                                format!("the owner pressed Stop on the console: {why}"),
+                                format!("the owner pressed Stop in Yard: {why}"),
                             )?;
                             let post =
                                 store.action_post(OWNER, Some(id), &format!("Stopped {id}"))?;
@@ -272,16 +284,10 @@ impl Console {
             });
         let (mut stop, mut restart) = (None, None);
         match (&done, effect) {
-            (Ok(_), Some(Effect::Pause(reason))) => {
-                state.paused = true;
-                state.pause_reason = reason;
-                state.paused_by = Some(OWNER.to_string());
+            (Ok(_), Some(Effect::Pause(reason, since))) => {
+                state.pause(OWNER.to_string(), reason, since);
             }
-            (Ok(_), Some(Effect::Resume)) => {
-                state.paused = false;
-                state.pause_reason = None;
-                state.paused_by = None;
-            }
+            (Ok(_), Some(Effect::Resume)) => state.resume(),
             (Ok(_), Some(Effect::Stop(id))) => stop = Some(id),
             (Ok(_), Some(Effect::Restart(up, down))) => restart = Some((up, down)),
             _ => {}

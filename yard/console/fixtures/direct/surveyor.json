@@ -1,5 +1,6 @@
 {
   "role": "surveyor",
-  "posts": [],
-  "next_before": null
+  "topics": [],
+  "next_before": null,
+  "activity": []
 }

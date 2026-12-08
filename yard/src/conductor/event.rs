@@ -54,12 +54,33 @@ pub enum Event {
     /// ticket.
     #[serde(rename = "diagnose.again")]
     DiagnoseAgain { by: String },
+    /// A role ruled on a `cause_not_found` park that more evidence is
+    /// needed (`yard ticket capture`): `capture` is the ticket filed for the
+    /// change that collects it. The ticket waits on a `sighting` hold, then
+    /// diagnoses again on the ordinary list (`docs/design/move.md`, 4a).
+    #[serde(rename = "capture.filed")]
+    CaptureFiled { capture: TicketId, by: String },
+    /// A ticket closed `quiet` was opened again by a sighting on its issue:
+    /// the close and its after-merge steps stand no more, and the ticket
+    /// diagnoses again (`docs/design/move.md`, 4a).
+    #[serde(rename = "ticket.reopened")]
+    TicketReopened { by: String },
+    /// The issue of a ticket `ticket.reopened` opened was reopened on GitHub.
+    #[serde(rename = "issue.reopened")]
+    IssueReopened { issue: IssueNumber },
     #[serde(rename = "build.done")]
     Built { job: JobId, commit: CommitSha },
     /// The local check passed on `commit`, the worktree's head when the
     /// check started; the head did not move while it ran.
+    /// With `receipt`, no check ran: the receipt that check `job` left on
+    /// the same tree answered it (pipeline.md section 5).
     #[serde(rename = "check.done")]
-    Checked { job: JobId, commit: CommitSha },
+    Checked {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<JobId>,
+    },
     /// The local check on `commit` failed in a way the lane can repair: a
     /// failed test the base does not share, or no test named. `tests` are the
     /// failed tests, `log` the check's full output. The job that made
@@ -401,6 +422,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uncommitted: Vec<String>,
     },
+    /// `yard job end`: the job `job` recorded `outcome` with its form, the
+    /// handoff `handoff` (`docs/design/pipeline.md`, section 2). Appended by
+    /// the lane while the job runs, not by the conductor.
+    #[serde(rename = "job.ended")]
+    JobEnded {
+        job: JobId,
+        outcome: String,
+        handoff: i64,
+    },
     /// A close with no merge saved the worktree as it stood, uncommitted
     /// files included, as `commit` under `reference` on the remote, before
     /// anything was removed. `yardd` deletes the ref 30 days on.
@@ -576,7 +606,11 @@ impl Event {
                 if !matches!(row.name.as_str(), "review.done" | "verify.done") {
                     fields.remove("node");
                 }
-                fields.remove("outcome")
+                // `job.ended` carries its own `outcome` as a field.
+                match row.name.as_str() {
+                    "job.ended" => None,
+                    _ => fields.remove("outcome"),
+                }
             }
             _ => None,
         };

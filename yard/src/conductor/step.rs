@@ -67,6 +67,10 @@ pub enum Wait {
     /// The worker of the named host is not connected. Like a rate limit, it
     /// does not count toward `pass_failed`.
     HostDown(String),
+    /// `[tools]` is set and the named host has no tools version yet: a job
+    /// would start unpinned. Like `HostDown`, not a failure; a
+    /// `yard tools deploy` ends it.
+    NoTools(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
     /// CI was asked to rerun the failed jobs, and the PR still shows the
@@ -77,11 +81,19 @@ pub enum Wait {
     FailedRunNotDone,
     /// No entry of the step's model list may run, for the reasons given.
     NoModel(String),
+    /// No entry of the `kind` list may run, and quota keeps at least one
+    /// out: each provider out, with when it resets. The ticket holds
+    /// `quota:<kind>` (`docs/design/models.md`, section 4).
+    Quota(crate::ports::job_runner::JobKind, Vec<String>),
     /// Main of the ticket's repo is red and what failed is main's: the
     /// head's failed checks all fail on main, or a check repair ended
     /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket
     /// goes on once main is green (`docs/design/order.md`, section 4).
     MainRed(String),
+    /// A ruling's merge of main found main already in the branch and the
+    /// check passed on it, yet GitHub still reports the PR as conflicting:
+    /// its read is stale, so the PR is read again, not parked on.
+    StaleConflict,
 }
 
 /// Why the conductor left the common path.

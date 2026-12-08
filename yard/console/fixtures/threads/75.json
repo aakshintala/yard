@@ -33,13 +33,17 @@
       "sender": "owner",
       "kind": "note",
       "text": "If I answer in two places, which counts?",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 76,
@@ -47,13 +51,17 @@
       "sender": "coordinator",
       "kind": "reply",
       "text": "Merged.",
+      "detail": null,
+      "card": false,
       "headline": "Merged. Your latest answer holds, wherever you gave it.",
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 77,
@@ -61,17 +69,28 @@
       "sender": "owner",
       "kind": "reply",
       "text": "Good.",
+      "detail": null,
+      "card": false,
       "headline": null,
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
   "continues": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "If I answer in two places, which counts?",
+  "root_more": false,
+  "repliers": [
+    "coordinator"
+  ],
+  "unread": false,
+  "activity": []
 }

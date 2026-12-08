@@ -498,6 +498,7 @@ fn a_session_alone_cannot_answer_a_keep_list_question_or_press_a_button() {
     }
     assert_eq!(posts(&world), before, "nothing written");
     assert!(!world.shared.lock().paused);
+    assert_eq!(world.store.pause().unwrap(), None, "no pause stored");
 }
 
 #[test]
@@ -661,6 +662,11 @@ fn with_signed_writes_off_a_session_and_a_challenge_answer_a_keep_list_question_
     let system: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
     assert_eq!(system["launching"]["on"], false, "{system}");
     assert_eq!(system["launching"]["reason"], "box upgrade", "{system}");
+    // The press is stored, so a restarted yardd is still paused.
+    let stored = world.store.pause().unwrap().expect("a stored pause");
+    assert_eq!(stored.by, "owner");
+    assert_eq!(stored.reason.as_deref(), Some("box upgrade"));
+    assert_eq!(Some(stored.since), world.shared.lock().paused_since);
 }
 
 #[test]
@@ -884,6 +890,11 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
     assert_eq!(code, "200", "{value}");
     let system = json_of(&get(world.addr, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], "owner", "{system}");
+    assert_eq!(
+        system["launching"]["since"],
+        world.store.now().0,
+        "{system}"
+    );
 
     // A resume refused for its reason took no effect, so it is no post.
     let (code, _) = press(&world, &phone, "/api/actions/resume", "{}");
@@ -897,6 +908,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
     assert_eq!(code, "200", "{value}");
     let system = json_of(&get(world.addr, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], Value::Null, "{system}");
+    assert_eq!(system["launching"]["since"], Value::Null, "{system}");
 
     let posts = actions(&world);
     let lines: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
@@ -1559,6 +1571,9 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
     let clock: Arc<dyn Clock> = world.clock.clone();
     let shared = world.shared.clone();
     let spec = move |kind| JobSpec {
+        quota: Default::default(),
+        not_harness: Vec::new(),
+        head: None,
         token: None,
         ticket: id,
         ticket_kind: TicketKind::Task,
@@ -1583,6 +1598,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         let gate = crate::service::gate::Gated {
             jobs: &runner,
             slots: &slots,
+            review_slots: None,
             starts: &shared.starts,
             apply_caps: &|| Ok(()),
             need: &|_| crate::service::gate::Need::default(),
@@ -1656,4 +1672,17 @@ fn a_pass_starting_its_job_as_stop_is_pressed_starts_it_before_the_park_then_sto
     let runs = world.store.runs(id).unwrap();
     assert_eq!(runs.last().unwrap().outcome.as_deref(), Some("claim_lost"));
     assert_eq!(park_reasons(&world, id), ["stopped"]);
+}
+
+/// A post that is missing or in another thread is a bad request; a database
+/// error on the lookup is not one: it stays a server failure.
+#[test]
+fn a_failed_post_lookup_is_a_server_error_not_a_bad_request() {
+    use super::super::writes::in_root;
+    use crate::store::StoreError;
+    assert!(!in_root(Err(StoreError::NoPost(9)), 1).unwrap());
+    assert!(!in_root(Err(StoreError::NotInTopic(9)), 1).unwrap());
+    let db = StoreError::from(rusqlite::Error::InvalidQuery);
+    let error = in_root(Err(db), 1).unwrap_err();
+    assert_eq!(super::super::writes::Refusal::from(error).status, 500);
 }

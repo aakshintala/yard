@@ -1,0 +1,5 @@
+stub "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+stub-name "Settings" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "Not built yet" 16 56 358 20 bg=#e0e0e0 ink=#606060
