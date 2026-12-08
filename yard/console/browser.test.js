@@ -156,8 +156,8 @@ wait("the thread at its newest post", () => items().length > 10 && atNewest(), (
 </script>`;
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
-   changes through /anchor-step, and the page polls). After each, once the first row on screen and the scroll are the same on
-   consecutive frames, the first row on screen is the same row at the same place. */
+   changes through /anchor-step, and the page polls). The page's faces are loaded first. After each, once the first row on
+   screen and the scroll are the same on consecutive frames, the first row on screen is the same row at the same place. */
 const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -190,10 +190,16 @@ const step = i => {
     fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => settle(where, () => { out[name] = { before, after: first() }; step(i + 1); })); });
   });
 };
-wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => {
+/* The page's faces load with font-display: swap, so until they arrive its text is drawn in a fallback face; the swap
+   reflows every row and the sticky header after the harness measured (t-407: 45 to 47 px). Load both and wait for them
+   before the first measure, so only the rows' changes are on trial. */
+const faces = then => { const F = D().fonts;
+  Promise.all(['400 16px "Atkinson Hyperlegible Next"', '700 16px "Atkinson Hyperlegible Next"'].map(q => F.load(q))).then(() => F.ready)
+    .then(() => wait("the faces loaded", () => F.size > 0 && [...F].every(x => x.status === "loaded"), then), e => done("a face did not load: " + e)); };
+wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => faces(() => {
   const b = box(); b.scrollTop = Math.round(b.scrollHeight / 2 - b.clientHeight / 2);
   wait("the middle", () => Math.abs(b.scrollTop - Math.round(b.scrollHeight / 2 - b.clientHeight / 2)) <= 1, () => step(0));
-});
+}));
 </script>`;
 /* The thread's header and a post's menu at width w (Amendment 2026-12-07 (16)). Thread 10 is served with a 120-byte title. */
 const TITLE = "A title of exactly one hundred and twenty bytes, written to be longer than one line of the header at any width of it, ok";
