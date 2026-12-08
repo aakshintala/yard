@@ -2420,6 +2420,54 @@ test("t-<n> links to a ticket yardd holds, in a body and a headline; an unknown 
   assert.match(thread, /Body names <a href="#w\/identities\/t\/t-49" data-ticket="t-49">t-49<\/a> and t-9999\./);
 });
 
+test("a channel list's rows link t-<n> in a headline once the ticket is known", async () => {
+  const page = await at("#needs");
+  const row = h => page.run(`threadRow({ id: 10, title: "T", muted: false, state: "closed", members: ["owner"], owes: [], kind: "note", last_from: "design", last_at: 1, last: "plain", headline: ${JSON.stringify(h)}, activity: null }, true)`);
+  assert.match(row("Fixed t-49"), /Fixed t-49<\/span>/, "text until the ticket is known");
+  await page.run(`askTicket("t-49")`);
+  assert.match(row("Fixed t-49"), /Fixed <a href="#needs\/t\/t-49" data-ticket="t-49">t-49<\/a><\/span>/);
+  assert.match(row("<b>x</b> t-49"), /&lt;b&gt;x&lt;\/b&gt; <a /, "nothing else is markup");
+});
+
+test("a ticket lookup answered after the box was cancelled or replaced does not open the ticket or close another sheet", async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => {
+    if (/fixtures\/tickets\/t-49\.json$/.test(url)) { await gate; return { ok: true, status: 200, text: async () => "{}", json: async () => ({}) }; }
+    return fromFixtures(url);
+  } });
+  await settle();
+  const press = async (n) => { page.key("g"); page.key("t"); page.el("#gt-num").value = n; return page.click({ dataset: { goticket: "" } }); };
+  // cancelled before the answer
+  const first = press("49");
+  await page.click({ dataset: { sheet: "cancel" } });
+  release();
+  await first; await settle();
+  assert.equal(page.ctx.location.hash, "#needs", "a dismissed box does not navigate");
+  // another sheet opened meanwhile
+  page.run(`actionSheet("Other", "")`);
+  assert.equal(page.el("#sheet").open, true);
+  const second = page.run(`goTicket()`);
+  await second;
+  assert.equal(page.el("#sheet").open, true, "the other sheet stays open");
+  assert.equal(page.ctx.location.hash, "#needs");
+});
+
+test("a ticket that did not answer does not hold up the next refresh's polls", async () => {
+  let navCalls = 0;
+  const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => {
+    if (/fixtures\/tickets\/t-77\.json$/.test(url)) return new Promise(() => {});   // never answers
+    if (/fixtures\/nav\.json$/.test(url)) navCalls++;
+    return fromFixtures(url);
+  } });
+  await settle();
+  page.run(`ticketIds.set("t-77", false)`);
+  const before = navCalls;
+  page.run(`refresh()`);
+  await settle();
+  assert.ok(navCalls > before, "nav is polled while the ticket lookup is still out");
+});
+
 test("a ticket yardd did not hold becomes a link once it does, without a reload", async () => {
   let created = false;
   const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/tickets\/t-77\.json$/.test(url) ? (created ? { ok: true, status: 200, text: async () => "{}", json: async () => ({}) } : down()) : fromFixtures(url) });
@@ -3309,9 +3357,9 @@ function fakeClock() {
     }
   };
 }
-async function menuAt(hash, posts, wide, clock) {
+async function menuAt(hash, posts, wide, clock, now = null) {
   const copied = [];
-  const page = boot({ fixtures: false, fetch: live(posts), hash, wide, touch: !wide,
+  const page = boot({ fixtures: false, fetch: live(posts), hash, wide, touch: !wide, now,
     globals: { ...(clock ? { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout } : {}), navigator: { credentials: { get: async () => ({ toJSON: () => ({ id: "cred" }) }) }, clipboard: { writeText: async t => { copied.push(t); } } } } });
   await settle();
   return { page, copied };
@@ -3323,7 +3371,7 @@ test("the header is one row: Back, the title on one line and More; the whole tit
   const title = "A title of exactly one hundred and twenty bytes, written to be longer than one line of the header at any width of it, ok";
   assert.equal(Buffer.byteLength(title), 120);
   for (const wide of [false, true]) {
-    const { page } = await menuAt("#needs/topic/10", [], wide);
+    const { page } = await menuAt("#needs/topic/10", [], wide, null, Date.UTC(2026, 11, 6, 12, 0));   // a fixed clock: who wrote in the last 7 days does not depend on today's date
     page.run(`data["topics/10"].title = ${JSON.stringify(title)}; renderOpen(true)`);
     const html = page.el("#thread").innerHTML, head = html.match(/<header class="one">[\s\S]*?<\/header>/)[0];
     assert.match(head, /<h2><button type="button" class="back" data-back aria-label="Back">Back<\/button><button type="button" class="ttl" id="thread-title" data-totop title="A title of exactly[^"]*">A title of exactly[^<]*<\/button><\/h2>/);

@@ -136,7 +136,7 @@ async function refresh() {
   try {
     do {
       again = false;
-      await Promise.all([...ticketIds].filter(([, known]) => known === false).map(([id]) => askTicket(id)));
+      [...ticketIds].filter(([, known]) => known === false).forEach(([id]) => askTicket(id));   // not awaited: a stalled ticket endpoint must not hold up the polls below
       const names = new Set(["nav", listSource()]);
       openSources().forEach(n => names.add(n));
       systemSources().forEach(n => names.add(n));
@@ -505,7 +505,7 @@ function threadRow(t, inWork) {
   return `<div class="trow${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
     <button type="button" class="t${ask ? " ask" : ""}${unread(t) ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>
       <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${when(t.last_at)}</time>
-      <span class="last">${activityHtml(t.activity) || `${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}`}</span>
+      <span class="last">${activityHtml(t.activity) || `${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${t.headline ? headHtml(t.headline) : esc(t.last)}`}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
     ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}` : ""}</div>`;
 }
@@ -1842,6 +1842,7 @@ function archiveSheet(id) {
 
 /* g then t: a box that takes a ticket number and opens its page, or says in one line that there is no such ticket. */
 function ticketBox() {
+  gtTurn++;
   $("#sheet-body").innerHTML = `<h3 id="sheet-title">Open a ticket</h3>
     <div class="field"><label for="gt-num">Ticket number <span class="note">Such as 49 or t-49.</span></label><input type="text" id="gt-num" inputmode="numeric" autocomplete="off"></div>
     <p class="formline q" id="gt-line" role="status"></p>
@@ -1849,9 +1850,11 @@ function ticketBox() {
   $("#sheet").showModal();
   $("#gt-num").focus();
 }
+let gtTurn = 0;   // each ticket box takes a turn; a lookup answers only the box it was asked from
 async function goTicket() {
-  const box = $("#gt-num"), m = String(box.value).trim().match(/^(?:t-)?(\d+)$/i);
-  const say = text => { $("#gt-line").textContent = text; box.focus(); };
+  const box = $("#gt-num"), turn = gtTurn, m = String(box.value).trim().match(/^(?:t-)?(\d+)$/i);
+  const live = () => turn === gtTurn && $("#sheet").open && $("#sheet-body").innerHTML.includes('id="gt-num"');   // cancelled, escaped or replaced by another sheet: not live
+  const say = text => { if (!live()) return; $("#gt-line").textContent = text; box.focus(); };
   if (!m) { say("Type a ticket number, such as 49."); return; }
   const id = `t-${Number(m[1])}`;
   try {
@@ -1860,6 +1863,7 @@ async function goTicket() {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
   } catch (e) { say(`Could not look up ${id}: ${e.message}`); return; }
   ticketIds.set(id, true);
+  if (!live()) return;
   $("#sheet").close();
   navigate(state.view, { kind: "t", id });
 }
