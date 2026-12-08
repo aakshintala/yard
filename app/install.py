@@ -157,7 +157,12 @@ def load_settings(path: Path, platform: str) -> dict[str, str]:
     if bundle and not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", bundle):
         problems.append(f'bundle_id "{bundle}" is not an identifier such as com.example.yard')
     host = top.get("console_host", "")
-    if host and not re.fullmatch(r"[A-Za-z0-9.-]+(:[0-9]+)?", host):
+    if re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]*", host):
+        problems.append(
+            "console_host is a host name with no port. The app's associated domain is served "
+            "on port 443 of that host (app.md)."
+        )
+    elif host and not re.fullmatch(r"[A-Za-z0-9.-]+", host):
         problems.append(f'console_host "{host}" is not a host name: leave out https:// and any path')
     if problems:
         raise Refused(problems)

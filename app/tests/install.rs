@@ -119,6 +119,40 @@ fn an_example_value_left_in_an_otherwise_real_file_is_refused() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// D-295-9: `console_host` is a host name only; a port is refused before anything is built or
+/// written, and the exit status is non-zero.
+#[test]
+fn a_console_host_with_a_port_is_refused_and_nothing_is_written() {
+    let dir = scratch("host-port");
+    let file = dir.join("signing.toml");
+    std::fs::write(
+        &file,
+        SETTINGS.replace("yard.test.internal", "yard.test.internal:8443"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("mac.provisionprofile"),
+        profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("phone.mobileprovision"),
+        phone_profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    let before = std::fs::read_dir(&dir).unwrap().count();
+    // No `--check`: the full run must stop at the settings, before any build.
+    let (ok, err) = install(&["mac", "--settings", file.to_str().unwrap()], &[]);
+    assert!(!ok);
+    assert!(
+        err.contains("console_host is a host name with no port"),
+        "{err}"
+    );
+    assert!(err.contains("port 443"), "{err}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+    std::fs::remove_dir_all(dir).ok();
+}
+
 #[test]
 fn a_missing_settings_file_says_where_it_looked() {
     let missing = scratch("missing").join("signing.toml");
