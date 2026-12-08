@@ -2126,23 +2126,6 @@ fn the_documented_watch_exit_codes_and_status_line_are_the_ones_read() {
     // line before it.
     let setup = Setup::new("status-line");
     let runner = setup.runner();
-    // The script is written once and reads its line from a data file: an
-    // executable rewritten while other tests fork can fail to exec with
-    // "Text file busy" until those children have exec'd themselves.
-    let lines = setup.bin("status-line");
-    let script = format!("#!/bin/sh\ncat {}\n", p(&lines));
-    fs::write(setup.bin("delegate"), script).unwrap();
-    let job_state = || {
-        for _ in 0..100 {
-            match runner.job_state("job-1") {
-                Err(e) if format!("{e:?}").contains("Text file busy") => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                other => return other.unwrap(),
-            }
-        }
-        panic!("delegate stayed busy");
-    };
     for (line, state) in [
         ("job-1: RUNNING", "RUNNING"),
         ("job-1: DONE (caller=yard; 2 files changed)", "DONE"),
@@ -2151,8 +2134,9 @@ fn the_documented_watch_exit_codes_and_status_line_are_the_ones_read() {
             "ERROR",
         ),
     ] {
-        fs::write(&lines, format!("{line}\n")).unwrap();
-        assert_eq!(job_state(), state);
+        let script = format!("#!/bin/sh\ncat <<'EOF'\n{line}\nEOF\n");
+        fs::write(setup.bin("delegate"), script).unwrap();
+        assert_eq!(runner.job_state("job-1").unwrap(), state);
     }
 }
 

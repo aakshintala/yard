@@ -700,7 +700,7 @@ function entryHtml(t) {
       <span class="eh"><b>${esc(nameOf(t.from))}</b> <time>${esc(when(t.at))}</time>${tag}${t.muted ? '<span class="mlabel">muted</span>' : ""}${alone}</span>
       <span class="etext">${esc(root.text)}${root.more ? "…" : ""}</span>${seen}${replies}${act ? `<span class="eact">${act}</span>` : ""}</span></button>
     ${root.more || wholeShown ? `<button type="button" class="showmore" data-whole="${esc(t.id)}" aria-expanded="${wholeShown}">${wholeShown ? "Show less" : "Show more"}</button>` : ""}
-    ${done ? "" : `<span class="rowacts">${muteButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}`}</div>`;
+    ${done ? "" : `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}`}</div>`;
 }
 /* The entries with their day lines, "Load older threads" above them while older ones remain. */
 function chatEntriesHtml(d) {
@@ -767,11 +767,21 @@ function syncNewReplies() {
   b.hidden = !n;
   b.textContent = n ? `${n} ${n === 1 ? "thread" : "threads"} with new replies` : "Threads with new replies";
 }
-/* Steps to each in turn: the nearest above the screen first (the page opens at the newest), then the nearest below. */
+/* Steps to each in turn: the nearest above the screen first (the page opens at the newest), then the nearest below. Going to
+   an entry does not read it, so the entries gone to in this round are remembered and passed over; when none is left, the
+   round starts again. */
+const stepped = { view: null, ids: new Set() };
 function stepNewReplies() {
-  const off = unreadOff(), above = off.filter(x => x.side < 0), below = off.filter(x => x.side > 0);
-  const to = above.length ? above[above.length - 1] : below[0];
+  const off = unreadOff();
+  if (stepped.view !== state.view) { stepped.view = state.view; stepped.ids = new Set(); }
+  const pick = () => {
+    const left = off.filter(x => !stepped.ids.has(x.e.dataset.row)), above = left.filter(x => x.side < 0), below = left.filter(x => x.side > 0);
+    return above.length ? above[above.length - 1] : below[0];
+  };
+  let to = pick();
+  if (!to && off.length) { stepped.ids = new Set(); to = pick(); }
   if (!to) { syncNewReplies(); return; }
+  stepped.ids.add(to.e.dataset.row);
   to.e.scrollIntoView({ block: "center" });
   const b = to.e.querySelector(".t");
   if (b) b.focus({ preventScroll: true });
@@ -780,12 +790,16 @@ function stepNewReplies() {
 /* Near the top of a chat, the page before is loaded; the first entry on screen stays where it stood (renderPane). */
 const NEAR_TOP = 240;
 function olderOnScroll() {
-  const posts = chatPosts();
-  if (state.open || !chatView() || !posts || !canMeasure() || !posts.getClientRects().length) return;
+  if (!chatView() || !canMeasure()) return;
+  // Beside an open thread (from 900px) the entries stand in the list column, which scrolls itself.
+  const list = state.open ? (wide() ? $("#list") : null) : null, posts = state.open ? list && $("#list .chat") : chatPosts();
+  if (!posts || !posts.getClientRects().length) return;
   const d = data[listSource()], next = d && chatNext(d);
   if (next == null) return;
-  const w = chatWindow(posts), first = posts.querySelector(".trow, .empty");
-  const fromTop = first ? w.top - first.getBoundingClientRect().top : w.box.scrollTop;
+  const first = posts.querySelector(".trow, .empty");
+  let fromTop;
+  if (list) fromTop = first ? list.getBoundingClientRect().top - first.getBoundingClientRect().top : list.scrollTop;
+  else { const w = chatWindow(posts); fromTop = first ? w.top - first.getBoundingClientRect().top : w.box.scrollTop; }
   if (fromTop <= NEAR_TOP) loadChatOlder(next);
 }
 const afterChat = () => { syncNewReplies(); olderOnScroll(); };
@@ -945,6 +959,7 @@ document.addEventListener("scroll", () => {   // the owner scrolled down to the 
   const posts = standPosts();
   if (stand.behind && posts && canMeasure() && newestInView(posts)) { stand.behind = false; syncNewButton(); }
   if (chatPosts()) afterChat();   // the new-replies count, and older entries near the top
+  else olderOnScroll();           // beside an open thread, the list column's entries
 }, true);
 /* The phone's thread covers the list, so the page must not scroll under it and the covered columns are inert. */
 function syncLock() {
@@ -1490,7 +1505,7 @@ function composerCtx() {
   if (state.view.startsWith("dm/")) return { id: `dm.${state.view.slice(3)}`, direct: state.view.slice(3) };
   // A channel's box starts a thread in it: a piece of work's sets `work`; General's goes as a new thread with no channel picked.
   if (state.view.startsWith("w/")) return { id: `chan.${state.view.slice(2)}`, channel: true, work: state.view.slice(2) };
-  if (state.view === "general") return { id: "chan.general", channel: true, work: null };
+  if (state.view === "general") return { id: "general", channel: true, work: null };   // not chan.general: a piece of work may be called general
   return { id: "none" };
 }
 const BACK = `<button type="button" class="back" data-back aria-label="Back">Back</button>`;
@@ -2596,7 +2611,7 @@ function swipeEnd(dx, width) {
   return null;
 }
 let gesture = null;
-const slide = (row, x) => { const t = row.querySelector(".t"); if (t) t.style.transform = x ? `translateX(${x}px)` : ""; };
+const slide = (row, x) => { for (const t of [row.querySelector(".t"), row.querySelector(".showmore")]) if (t) t.style.transform = x ? `translateX(${x}px)` : ""; };
 function unswipe(except) {
   for (const r of document.querySelectorAll(".trow[data-swiped]")) if (r !== except) { delete r.dataset.swiped; slide(r, 0); }
 }

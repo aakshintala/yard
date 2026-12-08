@@ -458,6 +458,8 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .trow { overflow: hidden; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   .trow .t { background: #F2F4EF; z-index: 1; touch-action: pan-y; }
   .chat .trow.entry .t.e { background: var(--sheet); }
+  /* Show more stands above the swipe layer, opaque and full width so no action shows through, and slides with its entry. */
+  .showmore { position: relative; z-index: 1; width: 100%; margin: -4px 0 0; padding: 4px 0 4px 52px; text-align: left; background: var(--sheet); }
   .chattools .new { min-height: 44px; }
   .trow.is-muted .t { opacity: 1; }
   .trow.is-muted .t > * { opacity: .78; }   /* the row stays opaque over the swipe actions */

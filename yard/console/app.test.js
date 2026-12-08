@@ -4000,6 +4000,8 @@ test("an entry shows the root text, cut with Show more, and the reply line with 
   await page.click({ dataset: { whole: "85" } });
   assert.match(entryOf(chatNow(page), 85), />Show more</);
   assert.doesNotMatch(e10, /showmore/, "a root that was not cut has no Show more");
+  assert.match(e10, /<span class="rowacts"><button[^>]*data-mute="10"[^>]*>[\s\S]*?<\/button><button[^>]*data-archive="10"[^>]*aria-label="Archive"/, "an open entry has Mute and Archive on hover and focus");
+  assert.doesNotMatch(entryOf(html, 80), /data-archive|rowacts/, "a done entry has no row actions");
 });
 
 test("the needs you tag and the bold reply line follow the reads; a done entry has neither", async () => {
@@ -4046,6 +4048,17 @@ test("the new-replies button counts unread entries off screen and steps to each 
   assert.equal(b.hidden, true, "none off screen: no button");
 });
 
+test("the new-replies button visits each unread entry once, below as well as above, before it wraps", async () => {
+  const page = boot({ fixtures: true, wide: true, hash: "#w/identities", fetch: fromFixtures });
+  const { rows } = measured(page, [-1400, -900, -400, 900].map(top => ({ top, bottom: top + 100, unread: true })));
+  await settle();
+  const visited = [];
+  // Going to an entry puts it mid-screen and the others where they stood from it; it stays unread.
+  rows.forEach((r, i) => { r.scrollIntoView = () => { visited.push(i); rows.forEach((o, j) => { o.top = 300 + (j - i) * 500; o.bottom = o.top + 100; }); }; });
+  for (let i = 0; i < 6; i++) await page.click({ dataset: { unreadStep: "" } });
+  assert.deepEqual(visited, [2, 1, 0, 3, 2, 1], "each once, the one below too, then round again from the nearest above");
+});
+
 test("the box at the foot starts a thread in that channel, in General, or with that role", async () => {
   const posts = [], store = new Map();
   const page = await liveAt("#w/identities", posts, undefined, { store });
@@ -4059,17 +4072,29 @@ test("the box at the foot starts a thread in that channel, in General, or with t
   await page.click({ dataset: { send: "chan.identities" }, disabled: false });
   assert.deepEqual(posts.pop()[1], { text: "@design look at this", work: "identities", to: null, tags: ["design"], cc: [], continues: null });
   const general = await liveAt("#general", posts, undefined, { store });
-  box(general, "chan.general", "where does this go?");
-  await general.click({ dataset: { send: "chan.general" }, disabled: false });
+  box(general, "general", "where does this go?");
+  await general.click({ dataset: { send: "general" }, disabled: false });
   assert.deepEqual(posts.pop()[1], { text: "where does this go?", work: null, to: null, tags: [], cc: [], continues: null });
-  store.set("yard.picks.chan.general", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
-  box(general, "chan.general", "@design one thing");
-  await general.click({ dataset: { send: "chan.general" }, disabled: false });
+  store.set("yard.picks.general", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
+  box(general, "general", "@design one thing");
+  await general.click({ dataset: { send: "general" }, disabled: false });
   assert.deepEqual(posts.pop()[1], { text: "@design one thing", work: null, to: "design", tags: [], cc: [], continues: null }, "one tagged role in General: to that role");
   const dm = await liveAt("#dm/design", posts, undefined, { store });
   box(dm, "dm.design", "just you");
   await dm.click({ dataset: { send: "dm.design" }, disabled: false });
   assert.deepEqual(posts.pop()[1], { text: "just you", work: null, to: "design", tags: [], cc: [], continues: null });
+});
+
+test("General's box and the box of a channel whose slug is general keep their own drafts and picks", async () => {
+  const posts = [], store = new Map();
+  const general = await liveAt("#general", posts, undefined, { store });
+  assert.equal(general.run("composerCtx().id"), "general");
+  box(general, "general", "for General");
+  general.run(`draft.set("general", "for General")`);
+  const work = await liveAt("#w/general", posts, undefined, { store });
+  assert.equal(work.run("composerCtx().id"), "chan.general");
+  assert.equal(work.el("#reply-text").value || "", "", "General's draft is not in the work channel's box");
+  assert.equal(work.run(`draft.get("chan.general")`), "");
 });
 
 test("older entries load on scroll up, and a scroll far from the top loads nothing", async () => {
@@ -4100,6 +4125,35 @@ test("older entries load on scroll up, and a scroll far from the top loads nothi
   page.fire("scroll", {});
   await settle();
   assert.equal(asked.filter(a => a !== "first").length, n, "at the oldest page a scroll asks for nothing older");
+});
+
+test("beside an open thread at 900px and over, scrolling the channel's list to the top loads older entries", async () => {
+  const asked = [], base = live([]);
+  const mk = (id, extra = {}) => ({ ...listOf(10), id, title: `thread ${id}`, root_text: `root ${id}`, unread: false, ...extra });
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const page = boot({ fixtures: false, wide: true, hash: "#w/identities/topic/10", fetch: async (u, o) => {
+    const m = /api\/topics\?work=identities&state=any&order=started(?:&before=(\d+))?$/.exec(String(u));
+    if (!m) return base(u, o);
+    asked.push(m[1] || "first");
+    return m[1] === "200" ? reply({ topics: [mk(150), mk(160)], next_before: null }) : reply({ topics: [mk(200), mk(210)], next_before: 200 });
+  } });
+  await settle();
+  assert.match(page.el("#list").innerHTML, /data-chat-older="200"/);
+  page.ctx.window.getComputedStyle = () => ({ overflowY: "auto" });
+  page.document.scrollingElement = { scrollTop: 0, scrollHeight: 5000, clientHeight: 800 };
+  const list = page.el("#list"), chat = page.el("#list .chat"), first = page.el(".trow, .empty"), stub = page.document.querySelector;
+  page.document.querySelector = sel => sel === "#thread #chat-posts" ? null : stub(sel);   // an open thread has no chat in the thread column
+  chat.getClientRects = () => [1];
+  Object.assign(list, { scrollTop: 3000, getBoundingClientRect: () => ({ top: 0, bottom: 800 }) });
+  Object.assign(first, { getBoundingClientRect: () => ({ top: -3000, bottom: -2900 }) });
+  page.fire("scroll", {});
+  await settle();
+  assert.ok(asked.every(a => a === "first"), "far from the top: nothing older is asked");
+  first.getBoundingClientRect = () => ({ top: 0, bottom: 100 });   // scrolled up to the first entry
+  page.fire("scroll", {});
+  await settle();
+  assert.ok(asked.includes("200"), "near the top: the page before");
+  assert.match(page.el("#list").innerHTML, /data-row="150"[\s\S]*data-row="160"[\s\S]*data-row="200"/, "older entries above, in started order");
 });
 
 /* ---------- files in the page (ticket 44) ---------- */
