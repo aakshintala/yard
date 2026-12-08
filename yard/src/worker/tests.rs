@@ -92,8 +92,7 @@ pub(crate) fn yard_binary() -> PathBuf {
             let parent = profile_dir.parent().unwrap();
             if parent.join("CACHEDIR.TAG").exists() {
                 build.arg("--target-dir").arg(parent);
-            } else if let Some(root) = parent.parent().filter(|r| r.join("CACHEDIR.TAG").exists())
-            {
+            } else if let Some(root) = parent.parent().filter(|r| r.join("CACHEDIR.TAG").exists()) {
                 build.arg("--target").arg(parent.file_name().unwrap());
                 build.arg("--target-dir").arg(root);
             }
