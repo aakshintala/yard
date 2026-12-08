@@ -10302,11 +10302,10 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The `yard` binary, which runs the job supervisor. `cargo test` builds
-    /// it beside the test binary's `deps` dir.
+    /// The `yard` binary, which runs the job supervisor, built if a filtered
+    /// test run left it out.
     fn yard_binary() -> PathBuf {
-        let exe = std::env::current_exe().unwrap();
-        exe.parent().unwrap().parent().unwrap().join("yard")
+        crate::testing::yard_binary()
     }
 
     #[test]

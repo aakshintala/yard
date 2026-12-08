@@ -321,17 +321,10 @@ impl Drop for Setup {
     }
 }
 
-/// The `yard` binary, which runs the supervisor. `cargo test` builds it
-/// beside the test binary's `deps` dir.
+/// The `yard` binary, which runs the supervisor, built if a filtered test
+/// run left it out.
 fn yard_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let yard = exe.parent().unwrap().parent().unwrap().join("yard");
-    assert!(
-        yard.exists(),
-        "{} is not built: run `cargo test`",
-        yard.display()
-    );
-    yard
+    crate::testing::yard_binary()
 }
 
 /// A watch on a directory, taken before the caller looks, so an entry made
