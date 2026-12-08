@@ -81,6 +81,22 @@ const PICTURE: &str = "/api/picture";
 const PICTURE_READ_MAX: usize = 2 * crate::store::PICTURE_MAX_BYTES;
 /// A name's picture, read by a signed-in session.
 const PICTURES: &str = "/api/pictures/";
+/// `POST /api/files`: an upload, its bytes the body, taken to
+/// `[console] file_max_bytes`.
+const FILES: &str = "/api/files";
+/// `GET` and `DELETE /api/files/{id}`.
+const FILES_ONE: &str = "/api/files/";
+/// `POST /api/files/blocked`: a browser's report of a load a file's policy
+/// blocked. No session, outside the `Origin` rule, at most
+/// [`BLOCKED_MAX`] bytes.
+const FILES_BLOCKED: &str = "/api/files/blocked";
+const BLOCKED_MAX: usize = 4 * 1024;
+/// `GET /files/{id}`: the viewer.
+const VIEWER: &str = "/files/";
+/// The viewer page's policy: it frames only its own origin.
+const VIEWER_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'";
+/// An image's and a PDF's policy: nothing loads, and it runs sealed.
+const SEALED_CSP: &str = "default-src 'none'; sandbox";
 
 /// A write route only the tests have: it answers with the passkey's label.
 #[cfg(test)]
@@ -126,6 +142,14 @@ struct Answer {
     cache: Option<&'static str>,
     /// `Content-Disposition: inline`.
     inline: bool,
+    /// A `Content-Disposition` in place of `inline`'s.
+    disposition: Option<String>,
+    /// A `Content-Security-Policy` in place of the console's.
+    csp: Option<String>,
+    /// An `X-Frame-Options` in place of `DENY`.
+    frame: Option<&'static str>,
+    /// A `Location`, for a 303.
+    location: Option<String>,
 }
 
 /// A request read whole, as the routes see it.
@@ -144,6 +168,11 @@ struct Request<'a> {
     /// The session's value: the `Authorization: Bearer` token when the
     /// request carries one, else the session cookie's.
     session: Option<&'a str>,
+    /// `Sec-Fetch-Dest` and `Sec-Fetch-Site`: where the browser puts the
+    /// answer, and whose page asked.
+    fetch: (Option<&'a str>, Option<&'a str>),
+    /// `X-Yard-File-Name`: an upload's name, percent-encoded UTF-8.
+    file_name: Option<&'a str>,
     /// Whether the session came as a bearer token. Its request was not
     /// held to the `Origin` rule, and no answer to it sets a cookie.
     bearer: bool,
@@ -161,6 +190,10 @@ impl Answer {
             revalidate: false,
             cache: None,
             inline: false,
+            disposition: None,
+            csp: None,
+            frame: None,
+            location: None,
         }
     }
 
@@ -189,6 +222,7 @@ impl Answer {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        303 => "See Other",
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
@@ -220,6 +254,8 @@ enum Incoming {
         session: Option<String>,
         /// The `Authorization` header.
         authorization: Option<String>,
+        /// `Sec-Fetch-Dest`, `Sec-Fetch-Site` and `X-Yard-File-Name`.
+        fetch: (Option<String>, Option<String>, Option<String>),
         /// The body's bytes that came with the head.
         start: Vec<u8>,
         /// The body's bytes still to read.
@@ -230,11 +266,12 @@ enum Incoming {
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
     Refuse(u16, bool),
-    /// A picture write over its body cap: the size refusal, for the
-    /// declared length in bytes, with that much of the body still unread;
+    /// A picture or file write over its body cap: the coded size refusal,
+    /// its status and reason, with `rest` bytes of the body still unread;
     /// the flag is as for `Refuse`.
-    PictureTooLarge {
-        length: usize,
+    TooLarge {
+        status: u16,
+        reason: String,
         rest: usize,
         head_only: bool,
     },
@@ -295,7 +332,8 @@ impl Console {
             rest,
             host,
             origin,
-        ) = match read_request(&mut request) {
+            (fetch_dest, fetch_site, file_name),
+        ) = match read_request(&mut request, self.config.file_limits().max_bytes) {
             Incoming::Request {
                 method,
                 target,
@@ -304,6 +342,7 @@ impl Console {
                 challenge,
                 session,
                 authorization,
+                fetch,
                 start,
                 rest,
                 host,
@@ -318,6 +357,7 @@ impl Console {
                 rest,
                 host,
                 origin,
+                fetch,
             ),
             Incoming::Refuse(status, head_only) => {
                 // The path may not be known, so every refusal is `no-store`.
@@ -325,13 +365,13 @@ impl Console {
                 let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
                 return;
             }
-            Incoming::PictureTooLarge {
-                length,
+            Incoming::TooLarge {
+                status,
+                reason,
                 rest,
                 head_only,
             } => {
-                let reason = crate::store::picture_too_large(length);
-                let answer = writes::Refusal::coded(400, "size", &reason).answer();
+                let answer = writes::Refusal::coded(status, "size", &reason).answer();
                 let mut out = Timed::new(stream, self.timeout);
                 let _ = write(&mut out, &answer, head_only, true);
                 // The body is neither kept nor measured, but its bytes are
@@ -404,6 +444,10 @@ impl Console {
         } else if bearer.is_none()
             && method != "GET"
             && method != "HEAD"
+            // A browser's report from a sealed file carries no console
+            // `Origin`: it is taken without one, and changes nothing but
+            // the record of what was blocked.
+            && path != FILES_BLOCKED
             && !origin.is_some_and(|origin| names.origins.contains(&origin))
         {
             Answer::error(403, api)
@@ -417,6 +461,8 @@ impl Console {
                 challenge: challenge.as_deref(),
                 session: bearer.or(session.as_deref()),
                 bearer: bearer.is_some(),
+                fetch: (fetch_dest.as_deref(), fetch_site.as_deref()),
+                file_name: file_name.as_deref(),
                 body: &body,
             })
         };
@@ -435,6 +481,10 @@ impl Console {
         } = *request;
         let api = path.starts_with("/api/");
         let read = method == "GET" || method == "HEAD";
+        // A report needs no session: the sealed page that sends it has none.
+        if path == FILES_BLOCKED {
+            return self.file_blocked(method, body);
+        }
         // Every write passes here before anything else about it is
         // looked at, but its tier: its target, its route, its content type.
         let by = match api && !read {
@@ -484,6 +534,9 @@ impl Console {
                     answer
                 }
             };
+        }
+        if path == FILES || path.starts_with(FILES_ONE) {
+            return self.files(request, by.as_ref());
         }
         // `GET /api/topics` reads; `POST` to the same path starts a thread.
         if let Some(write) = writes::Target::of(path)
@@ -610,6 +663,8 @@ impl Console {
                     }
                 } else if let Some(name) = path.strip_prefix(PICTURES) {
                     self.picture(request, name)
+                } else if let Some(id) = path.strip_prefix(VIEWER) {
+                    self.viewer(request, id)
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let roles = self.config.role_names();
                     match id.parse::<i64>() {
@@ -1173,7 +1228,7 @@ impl Write for Timed<'_> {
 }
 
 /// Read the request line and headers, and the body's length.
-fn read_request(stream: &mut impl Read) -> Incoming {
+fn read_request(stream: &mut impl Read, file_max: u64) -> Incoming {
     let mut head = Vec::new();
     let mut byte = [0u8; 1024];
     let end = loop {
@@ -1213,6 +1268,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
     let mut challenge = None;
     let mut session = None;
     let mut authorization = None;
+    let (mut fetch_dest, mut fetch_site, mut file_name) = (None, None, None);
     let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -1240,6 +1296,12 @@ fn read_request(stream: &mut impl Read) -> Incoming {
             if authorization.replace(value.to_string()).is_some() {
                 return refuse(400, &head);
             }
+        } else if name.eq_ignore_ascii_case("sec-fetch-dest") {
+            fetch_dest = Some(value.to_ascii_lowercase());
+        } else if name.eq_ignore_ascii_case("sec-fetch-site") {
+            fetch_site = Some(value.to_ascii_lowercase());
+        } else if name.eq_ignore_ascii_case("x-yard-file-name") {
+            file_name = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
@@ -1258,20 +1320,40 @@ fn read_request(stream: &mut impl Read) -> Incoming {
     // A picture write is taken to `PICTURE_READ_MAX`; over that it gets the
     // size refusal a picture over 512 KB gets, the rest of the body unread.
     let route = target.split(['?', '#']).next();
+    // An upload is taken to `[console] file_max_bytes`, and over it gets
+    // 413 `size`; a blocked-load report to 4 KB.
+    let file_max = usize::try_from(file_max).unwrap_or(usize::MAX);
     let max = match route {
         Some(COMMAND) => super::server::MAX_REQUEST as usize,
         Some(PICTURE) => PICTURE_READ_MAX,
+        Some(FILES) => file_max,
+        Some(FILES_BLOCKED) => BLOCKED_MAX,
         _ => MAX_BODY,
     };
     if body > max {
-        if route == Some(PICTURE) {
-            return Incoming::PictureTooLarge {
-                length: body,
-                rest: body.saturating_sub(already),
-                head_only: head.starts_with(b"HEAD "),
-            };
+        let too_large = |status: u16, reason: String| Incoming::TooLarge {
+            status,
+            reason,
+            rest: body.saturating_sub(already),
+            head_only: head.starts_with(b"HEAD "),
+        };
+        match route {
+            Some(PICTURE) => return too_large(400, crate::store::picture_too_large(body)),
+            Some(FILES) => {
+                return too_large(
+                    413,
+                    format!(
+                        "the file is {} KB; the most is {} KB",
+                        body.div_ceil(1000),
+                        file_max / 1000
+                    ),
+                );
+            }
+            Some(FILES_BLOCKED) => {
+                return too_large(413, format!("a report is at most {BLOCKED_MAX} bytes"));
+            }
+            _ => return refuse(413, &head),
         }
-        return refuse(413, &head);
     }
     let mut start = head[end + 4..].to_vec();
     start.truncate(body);
@@ -1283,6 +1365,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         challenge,
         session,
         authorization,
+        fetch: (fetch_dest, fetch_site, file_name),
         start,
         rest: body.saturating_sub(already),
         host,
@@ -1308,12 +1391,14 @@ fn write(
 ) -> std::io::Result<()> {
     let mut out = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
-         Content-Security-Policy: {CSP}\r\nX-Content-Type-Options: nosniff\r\n\
-         X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n",
+         Content-Security-Policy: {}\r\nX-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: {}\r\nReferrer-Policy: no-referrer\r\n",
         answer.status,
         reason(answer.status),
         answer.content_type,
         answer.body.len(),
+        answer.csp.as_deref().unwrap_or(CSP),
+        answer.frame.unwrap_or("DENY"),
     );
     if let Some(cache) = answer.cache {
         out += &format!("Cache-Control: {cache}\r\n");
@@ -1325,8 +1410,13 @@ fn write(
     if let Some(allow) = answer.allow {
         out += &format!("Allow: {allow}\r\n");
     }
-    if answer.inline {
+    if let Some(disposition) = &answer.disposition {
+        out += &format!("Content-Disposition: {disposition}\r\n");
+    } else if answer.inline {
         out += "Content-Disposition: inline\r\n";
+    }
+    if let Some(location) = &answer.location {
+        out += &format!("Location: {location}\r\n");
     }
     if let Some(cookie) = &answer.cookie {
         out += &format!("Set-Cookie: {cookie}\r\n");
@@ -1341,6 +1431,7 @@ fn write(
 
 mod actions;
 mod activity;
+mod files;
 mod passkey;
 mod roles;
 mod rounds;
