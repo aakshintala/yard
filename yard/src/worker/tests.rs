@@ -57,10 +57,10 @@ pub(crate) fn temp_dir(name: &str) -> TempDir {
     TempDir(dir)
 }
 
-/// The `yard` binary, which runs the job supervisor.
+/// The `yard` binary, which runs the job supervisor, built if a filtered
+/// test run left it out.
 pub(crate) fn yard_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().join("yard")
+    crate::testing::yard_binary()
 }
 
 pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfig {
