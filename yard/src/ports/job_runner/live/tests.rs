@@ -3943,7 +3943,9 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
     setup.record("DONE", "Done.");
     fs::write(setup.bin("claude.hold"), "").unwrap();
     let mut config = setup.config();
-    config.job_timeout = Some(Duration::from_secs(1));
+    // Long enough for the stub to start under a loaded host: a limit the
+    // job passes before the harness runs kills it before it writes its stdin.
+    config.job_timeout = Some(Duration::from_secs(10));
     let runner = LiveJobRunner::new(config);
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
@@ -3961,7 +3963,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         Some(JobState::Failed)
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("ran past its timeout of 1 s"), "{log}");
+    assert!(log.contains("ran past its timeout of 10 s"), "{log}");
 }
 
 /// H2: the `no_block` retry resumes the first job's harness session with
