@@ -170,9 +170,16 @@ pub struct QuestionOption {
     pub key: String,
     pub label: String,
     pub recommended: bool,
-    #[serde(rename = "for")]
-    pub for_: Vec<String>,
-    pub against: Vec<String>,
+    /// The option argued in prose, one string a paragraph (console-api.md
+    /// Amendment 20). A new option carries it, or `for` and `against`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body: Vec<String>,
+    /// Arguments for and against: the older form, still read for the
+    /// questions stored with it.
+    #[serde(rename = "for", default, skip_serializing_if = "Option::is_none")]
+    pub for_: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<Vec<String>>,
 }
 
 impl QuestionBody {
@@ -188,6 +195,53 @@ impl QuestionBody {
             return Err("the body and each option must be a JSON object, not an array".into());
         }
         serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+
+    /// The body of a new question post: [`QuestionBody::parse`], then each
+    /// option's `body`, if given, holds a paragraph (an empty list is not
+    /// an absent one), then [`QuestionBody::check_options`].
+    pub fn parse_new(body: &str) -> Result<QuestionBody, String> {
+        let question = QuestionBody::parse(body)?;
+        let value: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+        let raw = value["options"].as_array().into_iter().flatten();
+        for (option, raw) in question.options.iter().zip(raw) {
+            if raw
+                .get("body")
+                .is_some_and(|body| body == &serde_json::json!([]))
+            {
+                return Err(format!(
+                    "option {} has an empty body: write at least one paragraph, or leave body out",
+                    option.key
+                ));
+            }
+        }
+        question.check_options()?;
+        Ok(question)
+    }
+
+    /// Whether a new question's options are each written in one form: a
+    /// `body` of at least one paragraph, or both `for` and `against`, never
+    /// both forms. Stored questions are read whatever they hold.
+    pub fn check_options(&self) -> Result<(), String> {
+        for option in &self.options {
+            let key = &option.key;
+            let argued = option.for_.is_some() && option.against.is_some();
+            let paired = option.for_.is_some() || option.against.is_some();
+            match (option.body.is_empty(), argued, paired) {
+                (false, _, true) => {
+                    return Err(format!(
+                        "option {key} has both body and for/against: write its prose in body only"
+                    ));
+                }
+                (true, false, _) => {
+                    return Err(format!(
+                        "option {key} needs body (its prose, at least one paragraph), or both for and against"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2217,7 +2271,9 @@ impl Store {
         let Some(question) = parsed else {
             return self.redacted(body);
         };
-        let each = |lines: &[String]| lines.iter().map(|line| self.redacted(line)).collect();
+        let each = |lines: &[String]| -> Vec<String> {
+            lines.iter().map(|line| self.redacted(line)).collect()
+        };
         let redacted = QuestionBody {
             topic: self.redacted(&question.topic),
             keep_list: question.keep_list,
@@ -2230,8 +2286,9 @@ impl Store {
                     key: self.redacted(&option.key),
                     label: self.redacted(&option.label),
                     recommended: option.recommended,
-                    for_: each(&option.for_),
-                    against: each(&option.against),
+                    body: each(&option.body),
+                    for_: option.for_.as_deref().map(each),
+                    against: option.against.as_deref().map(each),
                 })
                 .collect(),
             recommendation: self.redacted(&question.recommendation),
@@ -2783,7 +2840,7 @@ mod tests {
             .unwrap();
         let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
         assert_eq!(stored.context, ["see ~/notes"]);
-        assert_eq!(stored.options[0].for_, ["see ~/notes"]);
+        assert_eq!(stored.options[0].for_.as_deref().unwrap(), ["see ~/notes"]);
         // A title ending in the worktree path leaves the JSON whole.
         let ending = question_json("Edit /srv/worktrees/acme/app/t-1", "c");
         let asked = store
