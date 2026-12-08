@@ -786,7 +786,7 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread (or by a post in its park thread) runs; else `has_it` | as above |
-| `next_before` | integer or null | As in `GET /api/topics`. With `order=started`, the smallest root id on the page while older threads remain | as there |
+| `next_before` | integer or null | As in `GET /api/topics`. With `order=started`, the smallest root id on the page while older threads remain. A list read with `state=closed` or `state=any` pages: "All threads" (`all=1&state=any`) ends with "Show older" while it is set, and a press appends the page below it; polling refreshes only the first page, and the older pages held are read again from its cursor, so no thread is dropped or shown twice (t-379) | as there |
 
 `order=started` lists rows by when the thread started, 30 to a page: the newest 30 roots below `before` (a root id), oldest first within the page. A thread's place is its root id, which is the order the roots were made and the cursor `before` takes; a clock that steps back gives a later root an earlier `at` and does not move it, so no page skips or repeats a thread. Any other `order` is refused with 400.
 
@@ -2096,6 +2096,16 @@ The text decides, by its picks, in this order:
 | General, or no channel, several tagged roles | Follows "Several roles on a new thread" (Amendment 10) |
 
 `POST /api/topics` is unchanged: the page turns the picks into `work`, `to`, `tags` and `cc`.
+
+### A send that got no answer
+
+| Item | Rule |
+|---|---|
+| Refused | A send `yardd` answered with anything but success is certain: the draft stays with the refusal's words |
+| No answer | A send with no reply (timeout, connection lost after the request left) is uncertain. The draft stays and Send is not offered at once. As soon as `yardd` answers, the page reads back: a reply reads the thread, a new thread reads the channel's list as the page reads it (D-298-1) |
+| Read-back | A post by the owner whose text equals the draft's, at or after the moment the send started, means the send happened: the draft is cleared and the page shows that post. Otherwise the draft stays under the line "This may not have sent." with Send again. If the read-back fails, the draft stays under that line, Send stays off, and the next refresh reads back again. Nothing is sent again without the owner pressing Send |
+
+Rejected: an idempotency key on `POST /api/topics` and on replies. It is exact where the text match is a heuristic, but it needs a store column and a server change across every write, and the match is wrong only when the owner sends the same text twice inside one uncertain window. If that proves real, the key comes as its own ticket.
 
 ### Quoting a part of a post
 

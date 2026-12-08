@@ -8123,6 +8123,81 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
     let _ = std::fs::remove_file(&charter);
 }
 
+/// Roles ticket R13: `yard activation cost --quality` prints, for the day,
+/// the rounds after the role's unpark with the rulings it counted, and the
+/// decision posts replaced by another role, by itself and by the owner,
+/// each with its ids; a bad `--day` is refused.
+#[test]
+fn activation_cost_quality_lists_each_figure_with_its_ids() {
+    let world = World::new("quality");
+    let id = world.ticket("ruled", TicketKind::Task);
+    let store = &world.store;
+    let event = |name: &str, payload: serde_json::Value| {
+        store.append_event(id, name, &payload).unwrap();
+    };
+    event("parked", json!({ "reason": "surveyor" }));
+    event("unparked", json!({ "by": "flywheel", "ruling": "D-1-1" }));
+    (0..3).for_each(|_| event("fix.done", json!({})));
+    event("merge.done", json!({}));
+    let decide = |sender: &str, replaces: Option<i64>| {
+        let new = yard::store::NewPost {
+            sender: sender.to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: yard::store::PostKind::Decision,
+            ticket: Some(id),
+            reply_to: None,
+            body: format!("{sender} rules."),
+        };
+        let reach = yard::store::NewReach {
+            replaces,
+            ..Default::default()
+        };
+        store.new_post_reaching(&new, Some(&reach)).unwrap().id
+    };
+    let [other, itself, owner] = [(); 3].map(|_| decide("flywheel", None));
+    decide("surveyor", Some(other));
+    decide("flywheel", Some(itself));
+    decide("owner", Some(owner));
+    let today = store.last_days(1).unwrap().remove(0);
+
+    let output = world.ask(&[
+        "activation",
+        "cost",
+        "--quality",
+        "--role",
+        "flywheel",
+        "--day",
+        &today,
+    ]);
+    let text = &output.text;
+    assert!(text.starts_with(&format!("flywheel {today}\n")), "{text}");
+    assert!(
+        text.contains("review rounds after a ruling, median 2 of 1: D-1-1 (2)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "replaced by another role or the owner within 7 days 2: P-{other} P-{owner}"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("replaced by itself (corrections) 1: P-{itself}")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("replaced by the owner 1: P-{owner}")),
+        "{text}"
+    );
+    assert!(text.contains("a D- ruling has no replace path"), "{text}");
+    assert_eq!(output.value[0]["rounds_median"], 2.0);
+    let error = refused(
+        &world,
+        &["activation", "cost", "--quality", "--day", "yesterday"],
+    );
+    assert!(error.contains("yesterday"), "{error}");
+}
+
 /// Roles ticket R14: a journal line is written only with an activation's
 /// token and stamped from it; a role's token reads only its own lines, and
 /// admin reads any.

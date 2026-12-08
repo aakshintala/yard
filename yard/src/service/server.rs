@@ -456,6 +456,12 @@ impl Server {
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
             }
+            Command::Park {
+                command: ParkCommand::Bundle { ticket, .. },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                park_bundle(&store, &*self.lanes, *ticket, &caller.actor)
+            }
             Command::Import { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 let github = crate::cli::live_github(&self.config, "main", &self.shared.tokens)?;
@@ -1554,6 +1560,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "parks"),
+        Command::Park {
+            command: ParkCommand::Bundle { out, .. },
+        } => (out.as_os_str() != "-").then_some("out"),
         Command::Job {
             command: JobCommand::End { form, .. },
         } => form
@@ -1858,6 +1867,53 @@ fn peer_closed(stream: &UnixStream) -> bool {
     };
     let _ = stream.set_nonblocking(false);
     closed
+}
+
+/// `yard park bundle` for `caller`: the park's commit, as a bundle the
+/// runner on the ticket's host writes, and `park.bundled` recorded. The
+/// answer carries the bundle in base64, which the client writes to its
+/// `--out`.
+pub fn park_bundle(
+    store: &Store,
+    lanes: &dyn super::Lanes,
+    ticket: TicketId,
+    caller: &actor::Actor,
+) -> Result<Output, CliError> {
+    let by = caller.name();
+    let admin = matches!(caller, actor::Actor::Admin);
+    let park = store.park_commit(ticket, &by, admin)?;
+    let refused = |why: String| CliError::Service(format!("{ticket}'s commit not bundled: {why}"));
+    let bundled = lanes
+        .park_bundle(ticket, park.outgoing)?
+        .ok_or_else(|| refused("it has no worktree on its host".to_string()))?;
+    if let Some(held) = park.held.as_ref().filter(|held| **held != bundled.commit) {
+        return Err(refused(format!(
+            "the worktree's head is {}, not {}, the head the park holds",
+            bundled.commit.0, held.0
+        )));
+    }
+    let Some(bundle) = bundled.bundle else {
+        return Err(refused(format!(
+            "the runner gave no bundle of {}",
+            bundled.commit.0
+        )));
+    };
+    store.record_park_bundle(ticket, &park, &bundled.commit, &by, admin)?;
+    let value = serde_json::json!({
+        "ticket": ticket,
+        "commit": bundled.commit,
+        "ref": park.reference,
+        "bundle_ref": crate::ports::git::live::bundle::bundle_ref(ticket),
+        "bundle": bundle,
+    });
+    let text = format!("{} {}", bundled.commit.0, park.reference);
+    Ok(Output {
+        value,
+        text,
+        code: 0,
+        raw: false,
+        notes: Vec::new(),
+    })
 }
 
 /// Send one request to the `yardd` serving `socket` and return its answer.

@@ -1486,6 +1486,18 @@ pub enum ParkCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Get the commit a `workflow_edit` park holds, for its taker to push
+    /// (parks.md section 3b): the held head, or what a close saves. The
+    /// runner on the ticket's host writes a git bundle holding one ref at
+    /// that commit; it lands at `--out`. Prints the commit and the ref to
+    /// push it to, and records `park.bundled`. Only the park's taker may.
+    Bundle {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Where to write the bundle.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1621,6 +1633,15 @@ pub enum ActivationCommand {
         /// How many days back, today included. Default: 7.
         #[arg(long, default_value_t = 7)]
         days: u32,
+        /// Print the ruling-quality figures instead (roles.md section 9):
+        /// review rounds after the role's answers and unparks, its decisions
+        /// replaced or corrected within 7 days, and those the owner replaced.
+        #[arg(long)]
+        quality: bool,
+        /// With --quality, only this UTC day (`YYYY-MM-DD`), in place of
+        /// --days.
+        #[arg(long, requires = "quality")]
+        day: Option<String>,
     },
 }
 
@@ -1679,6 +1700,45 @@ fn cost_line(day: &crate::store::CostDay) -> String {
     )
 }
 
+/// One day of `yard activation cost --quality`: a heading line, then each
+/// figure with the ids it counted.
+fn quality_lines(day: &crate::store::QualityDay) -> String {
+    let ids = |ids: &[String]| match ids {
+        [] => String::new(),
+        ids => format!(": {}", ids.join(" ")),
+    };
+    let median = day
+        .rounds_median
+        .map_or("-".to_string(), |median| format!("{median}"));
+    let counted: Vec<String> = day
+        .rounds
+        .iter()
+        .map(|ruling| format!("{} ({})", ruling.id, ruling.rounds))
+        .collect();
+    let open = match day.rounds_open.as_slice() {
+        [] => String::new(),
+        open => format!("; open: {}", open.join(" ")),
+    };
+    format!(
+        "{} {}\n\
+         \x20 review rounds after a ruling, median {median} of {}{}{open}\n\
+         \x20 replaced by another role or the owner within 7 days {}{}\n\
+         \x20 replaced by itself (corrections) {}{}\n\
+         \x20 replaced by the owner {}{}\n\
+         \x20 (decision posts only: a D- ruling has no replace path, so none is counted)",
+        day.role,
+        day.day,
+        counted.len(),
+        ids(&counted),
+        day.replaced.len(),
+        ids(&day.replaced),
+        day.corrected.len(),
+        ids(&day.corrected),
+        day.overridden.len(),
+        ids(&day.overridden),
+    )
+}
+
 /// One line of `yard activation list`.
 fn activation_line(row: &crate::store::Activation) -> String {
     let state = match row.end_reason {
@@ -1719,11 +1779,29 @@ fn activation_command(
                 .join("\n");
             return Output::new(rows, text);
         }
-        ActivationCommand::Cost { role, days } => {
+        ActivationCommand::Cost {
+            role,
+            days,
+            quality,
+            day,
+        } => {
             let roles = match role {
                 Some(role) => vec![role.as_str()],
                 None => config.role_names(),
             };
+            if *quality {
+                let window = match day {
+                    Some(day) => vec![day.clone()],
+                    None => store.last_days(*days)?,
+                };
+                let rows = store.quality_days(&roles, &config.role_names(), &window)?;
+                let text = rows
+                    .iter()
+                    .map(quality_lines)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Output::new(rows, text);
+            }
             let rows = store.cost_days(&roles, *days)?;
             let text = rows.iter().map(cost_line).collect::<Vec<_>>().join("\n");
             return Output::new(rows, text);
@@ -1983,7 +2061,44 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let mut request = request(&cli.command)?;
     request.token = token(config.as_ref(), &env_token)?;
-    send(config.as_ref(), &request)
+    let output = send(config.as_ref(), &request)?;
+    match &cli.command {
+        Command::Park {
+            command: ParkCommand::Bundle { out, .. },
+        } => write_bundle(output, out),
+        _ => Ok(output),
+    }
+}
+
+/// `yard park bundle`: write the bundle yardd answered with to `out`, and
+/// print the commit and the ref to push it to in place of its bytes.
+pub fn write_bundle(mut output: Output, out: &Path) -> Result<Output, CliError> {
+    use base64::Engine as _;
+    let data = output.value["bundle"].as_str().ok_or_else(|| {
+        CliError::Service("yardd's answer to park bundle holds no bundle".to_string())
+    })?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|error| CliError::Service(format!("the bundle is not base64: {error}")))?;
+    std::fs::write(out, bytes)
+        .map_err(|error| CliError::Usage(format!("{}: {error}", out.display())))?;
+    if let Value::Object(map) = &mut output.value {
+        map.remove("bundle");
+        map.insert("out".to_string(), json!(out.display().to_string()));
+    }
+    let field = |name: &str| output.value[name].as_str().unwrap_or_default().to_string();
+    output.text = format!(
+        "{} {}\nwrote {}, which holds {} at that commit: `git fetch {} {}`, then push the commit \
+         to {}",
+        field("commit"),
+        field("ref"),
+        out.display(),
+        field("bundle_ref"),
+        out.display(),
+        field("bundle_ref"),
+        field("ref"),
+    );
+    Ok(output)
 }
 
 /// Send `request` to `yardd`: to the network API at [`api_url`], else on the
@@ -2248,6 +2363,14 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         }
         *path = PathBuf::from("-");
         stdin = base64::engine::general_purpose::STANDARD.encode(bytes);
+    }
+    // A bundle comes back in the answer and the caller writes it: yardd is
+    // told no path.
+    if let Command::Park {
+        command: ParkCommand::Bundle { out, .. },
+    } = &mut command
+    {
+        *out = PathBuf::from("-");
     }
     let file = match &mut command {
         Command::Ticket {
@@ -3216,6 +3339,11 @@ pub fn execute_store_on(
             let text = event_line(&row);
             Output::new(row, text)
         }
+        // The bundle is written by the runner on the ticket's host, which
+        // only yardd reaches.
+        Command::Park {
+            command: ParkCommand::Bundle { .. },
+        } => Err(CliError::NeedsService("park bundle")),
         Command::Unpark {
             ticket,
             by,

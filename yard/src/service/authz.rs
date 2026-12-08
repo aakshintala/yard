@@ -329,6 +329,15 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("run a diagnosis again: only a role may"),
         },
+        // Only the park's taker gets its commit: the handler holds the
+        // caller to the park's record (parks.md section 3b).
+        Command::Park {
+            command: crate::cli::ParkCommand::Bundle { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("get a park's commit: only the park's taker may"),
+        },
         Command::Park { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
