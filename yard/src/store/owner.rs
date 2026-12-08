@@ -678,6 +678,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         old.migrate_with(&before).unwrap();
         old.conn
