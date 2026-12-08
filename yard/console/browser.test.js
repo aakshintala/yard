@@ -7,8 +7,11 @@
      post moves nothing and "New messages" shows and goes to the newest; scrolled up, a row added at the top, the bottom
      row removed, or a row above the screen growing leaves the first row on screen where it was;
    - at 390px a card's detail is closed under "Show the detail", in the fixed-width face, and scrolls inside the post;
-   - at 390px and 1280px a thread's header is one row with a 120-byte title cut to one line, the whole title is the posts'
-     first block and pressing the header's title scrolls to it; a post's Reply is hidden under 900px and shows on focus
+   - at 390px and 1280px a long post and a code excerpt, opened, end with "Show less" and have no control above the opened
+     text; "Show less" brings the opening control fully into view and focuses it, scrolling only when it is not in view;
+   - at 390px and 1280px a thread's bar is one row (Back or the place, a 120-byte title cut to one line, six members'
+     marks, ⋯) with no rule or outlined control and a shadow only once scrolled; pressing the title shows the whole title
+     until pressed again, Escape or a scroll; the marks name every member; ⋯ opens the thread's actions; a post's Reply is hidden under 900px and shows on focus
      from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
    - at 390px text selected in a post shows Quote below the selection, and at 1280px above it; a selection over two posts
      shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too;
@@ -156,8 +159,8 @@ wait("the thread at its newest post", () => items().length > 10 && atNewest(), (
 </script>`;
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
-   changes through /anchor-step, and the page polls). After each, once the first row on screen and the scroll are the same on
-   consecutive frames, the first row on screen is the same row at the same place. */
+   changes through /anchor-step, and the page polls). The page's faces are loaded first. After each, once the first row on
+   screen and the scroll are the same on consecutive frames, the first row on screen is the same row at the same place. */
 const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -190,10 +193,16 @@ const step = i => {
     fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => settle(where, () => { out[name] = { before, after: first() }; step(i + 1); })); });
   });
 };
-wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => {
+/* The page's faces load with font-display: swap, so until they arrive its text is drawn in a fallback face; the swap
+   reflows every row and the sticky header after the harness measured (t-407: 45 to 47 px). Load both and wait for them
+   before the first measure, so only the rows' changes are on trial. */
+const faces = then => { const F = D().fonts;
+  Promise.all(['400 16px "Atkinson Hyperlegible Next"', '700 16px "Atkinson Hyperlegible Next"'].map(q => F.load(q))).then(() => F.ready)
+    .then(() => wait("the faces loaded", () => F.size > 0 && [...F].every(x => x.status === "loaded"), then), e => done("a face did not load: " + e)); };
+wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => faces(() => {
   const b = box(); b.scrollTop = Math.round(b.scrollHeight / 2 - b.clientHeight / 2);
   wait("the middle", () => Math.abs(b.scrollTop - Math.round(b.scrollHeight / 2 - b.clientHeight / 2)) <= 1, () => step(0));
-});
+}));
 </script>`;
 /* The thread's header and a post's menu at width w (Amendment 2026-12-07 (16)). Thread 10 is served with a 120-byte title. */
 const TITLE = "A title of exactly one hundred and twenty bytes, written to be longer than one line of the header at any width of it, ok";
@@ -318,7 +327,7 @@ wait("the thread", () => D().querySelector("#posts .question.owed") && D().query
   const st = d.createElement("style"); st.textContent = "::-webkit-scrollbar { width: 15px; height: 15px }"; d.head.appendChild(st);
   f.contentWindow.dispatchEvent(new Event("resize"));
   out.pane = edges(q("#thread"));
-  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one .tools")).right };
+  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one .dots")).right };
   out.post = edges(post);
   out.text = edges(post.querySelector(".who"));
   out.day = edges(q("#posts > .day"));
@@ -441,20 +450,65 @@ const R = e => e.getBoundingClientRect();
 const seen = e => e && e.checkVisibility() && R(e).width > 0;
 const key = (k, mods) => D().activeElement.dispatchEvent(new (W().KeyboardEvent)("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));
 const sheet = () => { const s = D().getElementById("sheet"); return { open: s.open, acts: [...s.querySelectorAll("button")].map(b => b.textContent.trim()) }; };
-wait("the thread", () => D().getElementById("post-14") && D().getElementById("thread-intro") && D().querySelector("#thread > header"), () => {
-  const head = D().querySelector("#thread > header"), ttl = D().getElementById("thread-title"), h = R(head), t = R(ttl);
-  const parts = [...head.querySelectorAll("button")].filter(seen).map(b => ({ text: b.textContent.trim(), top: R(b).top, bottom: R(b).bottom }));
-  out.header = { height: h.height, title: ttl.textContent, titleHeight: t.height, line: parseFloat(getComputedStyle(ttl).lineHeight) || parseFloat(getComputedStyle(ttl).fontSize) * 1.3,
-    cut: ttl.scrollWidth > ttl.clientWidth, ellipsis: getComputedStyle(ttl).textOverflow, oneRow: parts.every(p => p.top < t.bottom && p.bottom > t.top), parts: parts.map(p => p.text),
+wait("the thread", () => D().getElementById("post-14") && D().querySelector("#thread > header.one .people"), () => {
+  const head = D().querySelector("#thread > header"), ttl = D().getElementById("thread-title"), h = R(head), t = R(ttl), cs = e => W().getComputedStyle(e);
+  const parts = [...head.querySelectorAll(":scope > div a, :scope > div button, :scope > button")].filter(seen).map(b => ({ text: b.innerText.trim(), left: R(b).left, top: R(b).top, bottom: R(b).bottom, border: ["Top", "Right", "Bottom", "Left"].map(k => cs(b)["border" + k + "Width"]).join(" ") }));
+  out.header = { height: h.height, title: ttl.textContent, tip: ttl.title, titleHeight: t.height, line: parseFloat(cs(ttl).lineHeight) || parseFloat(cs(ttl).fontSize) * 1.3,
+    cut: ttl.scrollWidth > ttl.clientWidth, ellipsis: cs(ttl).textOverflow, oneRow: parts.every(p => p.top < t.bottom && p.bottom > t.top), parts: parts.map(p => p.text),
+    inOrder: parts.every((p, k) => k === 0 || p.left > parts[k - 1].left), borders: parts.map(p => p.border), rule: cs(head).borderBottomWidth,
     pageScroll: D().documentElement.scrollWidth <= D().documentElement.clientWidth };
-  const intro = D().getElementById("thread-intro"), posts = D().getElementById("posts");
-  out.intro = { first: posts.firstElementChild === intro, title: intro.querySelector(".fulltitle").textContent, lines: Math.round(R(intro.querySelector(".fulltitle")).height / parseFloat(getComputedStyle(intro.querySelector(".fulltitle")).lineHeight)),
-    members: intro.querySelector(".where").textContent };
-  const below = () => R(intro).top >= R(head).bottom - 1 && R(intro).top < R(head).bottom + 40;
-  out.intro.shownAtNewest = below();
-  ttl.click();
-  wait("the first block after pressing the title", below, () => {
-    out.toTop = true;
+  out.intro = !!D().getElementById("thread-intro");
+  // The whole title: pressing the title, then again; Escape; a scroll.
+  const panel = () => D().getElementById("thread-full"), open = () => !!panel() && seen(panel()), title = () => D().getElementById("thread-title");
+  const posts = D().getElementById("posts"), box = cs(posts).overflowY === "auto" && posts.scrollHeight > posts.clientHeight ? posts : D().scrollingElement;
+  title().click();
+  out.full = { shown: open(), text: panel().textContent, under: Math.abs(R(panel()).top - R(D().querySelector("#thread > header")).bottom) <= 1,
+    lines: Math.round(R(panel()).height / parseFloat(cs(panel()).lineHeight)), focus: D().activeElement === title() };
+  title().click();
+  out.full.again = !open();
+  title().click(); title().focus();
+  key("Escape");
+  out.full.escape = !open() && !!D().getElementById("posts");
+  title().click();
+  // Under virtual time headless Chrome runs no rendering steps, so a scroll fires no event by itself: each scroll below
+  // moves the real scroller and then sends the event the browser would.
+  const scrollTo = y => { box.scrollTop = y; (box === D().scrollingElement ? D() : box).dispatchEvent(new (W().Event)("scroll")); };
+  scrollTo(Math.max(0, box.scrollTop - 120));
+  wait("the scroll to close the whole title", () => !open(), () => {
+    out.full.scroll = true;
+    // The shadow: none at the top, one once scrolled.
+    scrollTo(0);
+    wait("the bar at the top", () => !D().querySelector("#thread > header").classList.contains("scrolled"), () => {
+      out.shadow = { top: cs(D().querySelector("#thread > header")).boxShadow };
+      scrollTo(300);
+      wait("the bar scrolled", () => D().querySelector("#thread > header").classList.contains("scrolled"), () => {
+        out.shadow.scrolled = cs(D().querySelector("#thread > header")).boxShadow;
+        // The marks, by keyboard: focus names every member; a press (Enter on a focused button) lists them.
+        const people = D().querySelector("#thread > header .people");
+        if (seen(people)) {
+          people.focus();
+          const tip = people.querySelector(".tip");
+          out.people = { focused: D().activeElement === people, tip: seen(tip) ? tip.textContent : null, label: people.getAttribute("aria-label") };
+          // Enter on the focused marks, as a key and not a click: the page takes the key (so the browser's own press does not
+          // open the list a second time) and the list opens.
+          const enter = people.dispatchEvent(new (W().KeyboardEvent)("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+          out.people.enter = !enter && D().getElementById("sheet").open;
+          out.people.marks = people.querySelectorAll(".mark").length;
+          out.people.list = [...D().querySelectorAll("#sheet .peoplelist li")].map(li => li.textContent.trim());
+          D().getElementById("sheet").close();
+        }
+        // ⋯: the thread's actions; under 900px the place and the members lead.
+        D().querySelector("#thread > header .dots").click();
+        const body = D().getElementById("sheet-body");
+        out.dots = { ...sheet(), lead: [...body.children].slice(0, 2).map(e => e.textContent.trim()), link: body.querySelector(".sheetplace a") && body.querySelector(".sheetplace a").getAttribute("href") };
+        D().getElementById("sheet").close();
+        after();
+      });
+    });
+  });
+});
+function after() {
+  {
     const p = D().getElementById("post-14"), r = p.querySelector(".reply");
     const look = () => ({ display: getComputedStyle(r).display, opacity: getComputedStyle(r).opacity });
     out.reply = { before: look() };
@@ -472,8 +526,8 @@ wait("the thread", () => D().getElementById("post-14") && D().getElementById("th
       out.box = D().activeElement && D().activeElement.id;
       done();
     });
-  });
-});
+  }
+}
 </script>`;
 /* Quoting a part of a post at width w (Amendment 2026-12-07 (17)). */
 const quoteHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
@@ -524,6 +578,62 @@ wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) &
     });
   });
 });
+</script>`;
+/* Text cut short, at width w (D-362-1): in thread 75, post 76 is a long post whose rest is three lines, post 78 a
+   question whose code excerpt shows 3 of 12 lines, and post 79, the newest, a long post whose rest is taller than the
+   screen. Posts follow the first two, so closing them cannot meet the end of the thread, where the browser itself would
+   pull the thread down. For each:
+   closed, its opening control follows the first part and the rest is hidden; Enter on it is left to the button, and
+   pressed, "Show less" is after the last line of the rest, with no control above the opened text, and has focus. Then
+   "Show less" is pressed where it stands at the foot: the post folds and its opening control is fully between the sticky
+   header and the composer, with focus; when it already was, nothing scrolled. */
+const foldHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#needs/topic/75"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const R = e => e.getBoundingClientRect();
+const posts = () => D().querySelector("#thread #posts");
+const pos = () => posts().scrollTop + D().scrollingElement.scrollTop;
+const clear = () => {
+  const p = R(posts()), head = D().querySelector("#thread > header"), foot = D().querySelector("#thread .composer, #thread > .archbar");
+  return { top: Math.max(p.top, 0, head ? R(head).bottom : 0), bottom: Math.min(p.bottom, W().innerHeight, foot ? R(foot).top : Infinity) };
+};
+const fully = e => { const r = R(e), v = clear(); return r.height > 0 && r.top >= v.top - 1 && r.bottom <= v.bottom + 1; };
+const seen = e => !!e && e.checkVisibility();
+const ctl = e => ({ tag: e.tagName, type: e.type, tab: e.tabIndex, disabled: e.disabled, expanded: e.getAttribute("aria-expanded"), label: e.textContent.trim() });
+const one = (id, then) => {
+  const post = D().getElementById("post-" + id), fold = post.querySelector(".fold"), more = fold.querySelector('[data-fold-to="open"]');
+  const rest = fold.querySelector(".foldrest"), less = rest.querySelector('[data-fold-to="close"]'), o = out[id] = {};
+  const before = fold.previousElementSibling;
+  o.closed = { more: ctl(more), moreShown: seen(more), restShown: seen(rest), lessShown: seen(less), afterFirstPart: !!before && R(more).top >= R(before).bottom - 1 };
+  more.scrollIntoView({ block: "center" });
+  more.focus();
+  const enter = new (W().KeyboardEvent)("keydown", { key: "Enter", bubbles: true, cancelable: true }), space = new (W().KeyboardEvent)("keydown", { key: " ", bubbles: true, cancelable: true });
+  more.dispatchEvent(enter); more.dispatchEvent(space);
+  o.keys = { focused: D().activeElement === more, enterLeft: !enter.defaultPrevented, spaceLeft: !space.defaultPrevented };
+  more.click();
+  const last = less.previousElementSibling, above = [...post.querySelectorAll(".foldbtn, summary")].filter(b => seen(b) && R(b).top < R(rest).top);
+  o.open = { less: ctl(less), moreShown: seen(more), lessShown: seen(less), lessLast: rest.lastElementChild === less, afterLastLine: !!last && R(less).top >= R(last).bottom - 1,
+    above: above.length, focus: D().activeElement === less, restTaller: R(rest).height > clear().bottom - clear().top };
+  less.scrollIntoView({ block: "center" });
+  const v = clear(), r = R(less);
+  if (r.top < v.top || r.bottom > v.bottom) { const b = getComputedStyle(posts()).overflowY === "auto" ? posts() : D().scrollingElement; b.scrollTop += r.bottom - v.bottom + 4; }
+  // What the app sees when it decides: Show more's box, measured at once after the fold flips (the browser may move the
+  // thread itself as the folded part comes back, so the position before the press says nothing).
+  let seenAt = null, wasClear = null;
+  const get = more.getBoundingClientRect.bind(more);
+  more.getBoundingClientRect = () => { const r = get(); if (!seenAt) { seenAt = pos(); const v = clear(); wasClear = r.height > 0 && r.top >= v.top - 1 && r.bottom <= v.bottom + 1; } return r; };
+  o.atFoot = { lessInView: fully(less) };
+  less.focus(); less.click();
+  o.after = { moreShown: seen(more), restShown: seen(rest), moreInView: fully(more), focus: D().activeElement === more, moved: seenAt !== null && pos() !== seenAt, needed: wasClear === false };
+  then();
+};
+wait("the thread", () => [76, 78, 79].every(id => D().querySelector("#post-" + id + " .fold")) && posts(), () => one(79, () => one(76, () => one(78, () => done()))));
 </script>`;
 /* "All threads" over 45 threads (the fixture padded): 20 rows, then 40 and 45 after two presses of "Show older", which
    is then gone (t-379). */
@@ -608,6 +718,7 @@ function olderPage(d) {
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
+    if (url.pathname === "/fold.html") return res.writeHead(200, { "content-type": "text/html" }).end(foldHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
     const file = path.join(__dirname, path.normalize(url.pathname).replace(/^(\.\.[\\/])+/, ""));
     if (!file.startsWith(__dirname) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return res.writeHead(404).end();
@@ -626,6 +737,15 @@ function olderPage(d) {
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}`, headline: "A wide table and a long code line." });
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 98, sender: "yardd", kind: "alert", card: true, headline: "Fix it (t-5) is stopped: CI failed",
         text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
+      body = JSON.stringify(d);
+    }
+    if (url.pathname === "/fixtures/threads/75.json") {   // the fold harness: a long post that fits, a code excerpt, then a long post taller than the screen
+      const d = JSON.parse(body), base = d.posts.find(p => p.id === 76), lines = (n, w) => Array.from({ length: n }, (_, i) => `line ${i} ` + "x".repeat(w)).join("\n");
+      base.text = lines(41, 40) + "\n\nThe end, in three lines.\nSecond.\nThird."; base.headline = "line 0";
+      d.posts.push({ ...base, id: 78, at: base.at + 120000, kind: "question", to: "owner", text: "Push this?", headline: "Push this?",
+          question: { context: [], options: [], recommendation: "Push it.", diffs: [{ path: ".github/workflows/a.yml", text: lines(12, 20).replace(/^/gm, "+") + "\n", shown: 3 }] } },
+        { ...base, id: 79, at: base.at + 180000, text: lines(100, 40) });
+      d.last_id = 79;
       body = JSON.stringify(d);
     }
     if (pad45 && url.pathname === "/fixtures/threads.json") body = JSON.stringify(paddedThreads(JSON.parse(body)));
@@ -806,13 +926,27 @@ function olderPage(d) {
       assert.ok(!v.error, at + v.error + show);
       assert.equal(Buffer.byteLength(v.header.title), 120, at + "the title is 120 bytes" + show);
       assert.ok(v.header.cut && v.header.ellipsis === "ellipsis" && v.header.titleHeight <= v.header.line * 1.5, at + "the header's title is one line, cut with an ellipsis" + show);
-      assert.ok(v.header.oneRow && v.header.height < 90, at + "the header is one row" + show);
-      if (w < 900) assert.deepEqual(v.header.parts, ["Back", TITLE, "More"], at + "Back, the title and More" + show);
-      else assert.ok(v.header.parts[0] === TITLE && ["Rename", "Move"].every(x => v.header.parts.includes(x)) && !v.header.parts.includes("Summarise") && !v.header.parts.includes("More"), at + "the title and the controls" + show);
+      assert.ok(v.header.oneRow && v.header.height < 90 && v.header.inOrder, at + "the bar is one row, in order" + show);
+      if (w < 900) assert.deepEqual(v.header.parts, ["Back", TITLE, "⋯"], at + "Back, the title and ⋯" + show);
+      else assert.deepEqual(v.header.parts, ["Identities", TITLE, "6", "⋯"], at + "the place, the title, the members' count and ⋯" + show);
+      assert.equal(v.header.tip, TITLE, at + "the title is the bar's tooltip" + show);
       assert.ok(v.header.pageScroll, at + "the page does not scroll sideways" + show);
-      assert.ok(v.intro.first && v.intro.title === TITLE && /You, /.test(v.intro.members), at + "the whole title and the members are the first block of the posts" + show);
-      if (w < 900) assert.ok(v.intro.lines >= 2, at + "the whole title wraps" + show);
-      assert.ok(!v.intro.shownAtNewest && v.toTop, at + "the thread opens at its newest post, and pressing the title scrolls to the first block" + show);
+      assert.equal(v.header.rule, "0px", at + "no rule under the bar" + show);
+      assert.ok(v.header.borders.every(b => b === "0px 0px 0px 0px"), at + "no outlined control in the bar" + show);
+      assert.equal(v.intro, false, at + "a thread with no ticket or continuation has no first block" + show);
+      assert.ok(v.full.shown && v.full.text === TITLE && v.full.under, at + "pressing the title shows the whole title under the bar" + show);
+      if (w < 900) assert.ok(v.full.lines >= 2, at + "the whole title wraps" + show);
+      assert.ok(v.full.again && v.full.escape && v.full.scroll, at + "pressing it again, Escape and a scroll close it" + show);
+      assert.equal(v.shadow.top, "none", at + "no shadow at the top" + show);
+      assert.notEqual(v.shadow.scrolled, "none", at + "a shadow once scrolled" + show);
+      const names = "You, Surveyor, Design, Switchyard, Flywheel and Coordinator";
+      if (w >= 900) {
+        assert.ok(v.people.focused && v.people.tip === names && v.people.label === `6 members: ${names}`, at + "focusing the marks names every member" + show);
+        assert.ok(v.people.enter && v.people.marks === 6, at + "Enter on the focused marks opens the list, and the bar draws all six marks" + show);
+        assert.deepEqual(v.people.list, names.replace(" and ", ", ").split(", "), at + "pressing them lists the members" + show);
+      }
+      assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Mute,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);
+      if (w < 900) assert.ok(v.dots.lead[0] === "Identities" && v.dots.link === "#w/identities" && v.dots.lead[1] === names, at + "the sheet starts with the place, as a link, and the members" + show);
       if (w < 900) assert.ok(v.reply.before.display === "none" && v.reply.focused.display === "none", at + "a post has no visible Reply" + show);
       else assert.ok(v.reply.before.opacity === "0" && v.reply.focused.opacity === "1" && v.reply.focused.display !== "none", at + "Reply shows when the post has focus, not before" + show);
       assert.ok(v.reply.postFocused, at + "a post takes focus" + show);
@@ -820,6 +954,35 @@ function olderPage(d) {
       assert.match(v.quoted, /^Replying to Design: /, at + "Reply quotes the post" + show);
       assert.equal(v.box, "reply-text", at + "and puts the cursor in the box" + show);
     }
+    // Text cut short at both widths (D-362-1): "Show less" at the foot of what it opened; closing brings "Show more" into view.
+    let scrolled = false;
+    for (const w of [390, 1280]) {
+      const o = await dump(`${base}/fold.html?w=${w}`, "--virtual-time-budget=20000");
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${w}px: the fold harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), show = " " + m[1];
+      assert.ok(!v.error, `${w}px: ` + v.error + show);
+      for (const [id, what, label] of [[79, "a long post taller than the screen", "Show more"], [76, "a long post with a short rest", "Show more"], [78, "a code excerpt", "9 more lines"]]) {
+        const x = v[id], at = `${what} at ${w}px: `;
+        assert.deepEqual(x.closed.more, { tag: "BUTTON", type: "button", tab: 0, disabled: false, expanded: "false", label }, at + "closed, a button that Tab reaches, aria-expanded false" + show);
+        assert.ok(x.closed.moreShown && !x.closed.restShown && !x.closed.lessShown && x.closed.afterFirstPart, at + "closed, the control follows the first part and the rest is hidden" + show);
+        assert.ok(x.keys.focused && x.keys.enterLeft && x.keys.spaceLeft, at + "it takes focus and Enter and Space are left to the button" + show);
+        assert.deepEqual(x.open.less, { tag: "BUTTON", type: "button", tab: 0, disabled: false, expanded: "true", label: "Show less" }, at + "open, Show less, aria-expanded true" + show);
+        assert.ok(!x.open.moreShown && x.open.lessShown && x.open.lessLast && x.open.afterLastLine && x.open.above === 0, at + "Show less sits after the last line and no control is above the opened text" + show);
+        assert.ok(x.open.focus, at + "Show less has focus once opened" + show);
+        assert.ok(x.atFoot.lessInView, at + "Show less is pressed where it stands" + show);
+        assert.ok(x.after.moreShown && !x.after.restShown && x.after.moreInView && x.after.focus, at + "closed again, its control is fully in view and has focus" + show);
+      }
+      // Opened, the whole body takes the place of the folded part (D-373-1), so where "Show more" lands after closing is the
+      // browser's to say and differs by width; what the app decides is fixed: it scrolls when, and only when, the control it
+      // finds right after the fold flips is not fully clear of the header and the composer.
+      assert.ok(v[79].open.restTaller, `${w}px: the tall post's opened body is taller than the screen` + show);
+      for (const id of [76, 78, 79]) assert.ok(v[id].after.moved === v[id].after.needed, `${w}px: post ${id} scrolls when its Show more is not in view, and only then` + show);
+      assert.ok(!v[78].after.needed, `${w}px: the code excerpt's control is already in view, so nothing scrolls` + show);
+      scrolled ||= [76, 79].some(id => v[id].after.needed);
+    }
+    assert.ok(scrolled, "a long post's Show more, brought into view by Show less, is scrolled to in one case at least");
+    console.log("ok   headless Chrome: at 390px and 1280px a long post and a code excerpt open with Show less after their last line, and Show less brings Show more into view, scrolling only when it is not");
     // Quoting a part of a post at both widths (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/quote.html?w=${w}`, "--virtual-time-budget=20000");
@@ -914,12 +1077,55 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, the posts staying put; a post that arrives while it has focus leaves its text, cursor and selection as they were");
     console.log("ok   headless Chrome: at 2400px a thread's header, posts, day lines, owed question and box share one centred 1,000px column, and at 1280px the pane less 28px a side; an event line starts at the posts' text");
     console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold Attach, the text and Send with no role control or chip, and @ opens the roles above the box");
-    console.log("ok   headless Chrome: at 390px and 1280px the header is one row with a 120-byte title cut to one line, the title goes to the first block, and a focused post opens Reply and Copy text by the menu key and Shift+F10");
+    console.log("ok   headless Chrome: at 390px and 1280px the bar is one row (Back or the place, a 120-byte title cut to one line, six members' marks, ⋯) with no rule or outlined control and a shadow only once scrolled; the title shows the whole title until pressed again, Escape or a scroll; the marks name every member on focus and list them on a press; ⋯ opens the thread's actions; a focused post opens Reply and Copy text by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
     console.log("ok   headless Chrome: scrolled up in a thread and a Direct page at 390px and 1280px, a row added at the top, the bottom row removed or a row above growing leaves the first row on screen in place");
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");
     console.log("ok   headless Chrome: no request leaves the origin; the wide table and code scroll inside the post at 390px");
     console.log("ok   headless Chrome: at 390px a card's detail is closed under Show the detail, fixed-width, and scrolls inside the post");
+    // Real keys (D-362-1): Tab reaches each control, Enter and Space open and close it, sent as trusted key events over the DevTools protocol.
+    {
+      const { spawn } = require("node:child_process");
+      const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-keys-"));
+      const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
+      try {
+        const portFile = path.join(prof, "DevToolsActivePort");
+        for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise(r => setTimeout(r, 100));
+        assert.ok(fs.existsSync(portFile), "Chrome offered a DevTools port");
+        const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
+        const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+        const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
+        await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
+        let n = 0; const waiting = new Map();
+        ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } };
+        const send = (method, params = {}) => new Promise(res => { const id = ++n; waiting.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
+        const ev = async expr => { const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true }); if (r.result.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails)); return r.result.result.value; };
+        const press = async (key, code, text) => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code, ...(type === "keyDown" && text ? { text } : {}) }); };
+        const until = async (expr, what) => { for (let i = 0; i < 100; i++) { if (await ev(expr)) return; await new Promise(r => setTimeout(r, 50)); } assert.fail("timed out waiting for " + what); };
+        await send("Page.enable");
+        await send("Page.navigate", { url: `${base}/index.html?fixtures=1#needs/topic/75` });
+        await until(`!!document.querySelector("#post-76 .fold") && !!document.querySelector("#post-78 .fold")`, "the posts");
+        for (const id of [76, 78]) {
+          const q = `document.querySelector("#post-${id} .fold")`, more = `${q}.querySelector('[data-fold-to="open"]')`, less = `${q}.querySelector('[data-fold-to="close"]')`;
+          const state = `(() => { const m = ${more}, l = ${less}; return { active: document.activeElement === m ? "more" : document.activeElement === l ? "less" : "other", more: m.getAttribute("aria-expanded"), less: l.getAttribute("aria-expanded"), open: !${q}.querySelector(".foldrest").hidden }; })()`;
+          // Start from the post's own focus point and Tab forward until the control has focus.
+          await ev(`(() => { const p = document.getElementById("post-${id}"); p.scrollIntoView({ block: "center" }); const f = p.matches("[tabindex]") ? p : p.querySelector("[tabindex]"); (f || p).focus(); })()`);
+          let reached = false;
+          for (let i = 0; i < 40 && !reached; i++) { reached = (await ev(state)).active === "more"; if (!reached) await press("Tab", "Tab"); }
+          assert.ok(reached, `post ${id}: Tab reaches the closed control`);
+          for (const [name, k, c, t] of [["Enter", "Enter", "Enter", "\r"], ["Space", " ", "Space", " "]]) {
+            await press(k, c, t);
+            let s = await ev(state);
+            assert.ok(s.open && s.active === "less" && s.less === "true", `post ${id}: ${name} opens it and focus is on Show less ${JSON.stringify(s)}`);
+            await press(k, c, t);
+            s = await ev(state);
+            assert.ok(!s.open && s.active === "more" && s.more === "false", `post ${id}: ${name} on Show less folds it and focus is on Show more ${JSON.stringify(s)}`);
+          }
+        }
+        ws.close();
+      } finally { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await Promise.race([gone, new Promise(r => setTimeout(r, 5000))]); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+      console.log("ok   headless Chrome: real Tab reaches Show more / the excerpt's control, and real Enter and Space open and close it");
+    }
   } catch (e) { failed = e; }
   near.close(); far.close();
   fs.rmSync(profile, { recursive: true, force: true });

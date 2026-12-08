@@ -2233,9 +2233,10 @@ Amendment 16 put the title in the pinned bar and again, in full, as the first bl
 
 | Item | Rule |
 |---|---|
-| The bar, from 900px | One row, pinned: the place, then the title, then the members, then one ⋯ control. The place is the thread's piece of work, or General, followed by " / ", and is a link to it. The title is on one line, cut with an ellipsis. The members are drawn as their marks, overlapping, the owner's mark first, followed by their count. Hovering or focusing them names every member, and pressing them opens that list |
+| The bar, from 900px | One row, pinned: the place, then the title, then the members, then one ⋯ control. The place is the thread's piece of work, or General, followed by " / ", and is a link to it. The title is on one line, cut with an ellipsis. The members are drawn as their marks, one for every member, overlapping, the owner's mark first, followed by their count. Hovering or focusing them names every member, and pressing them opens that list |
+| The place | A thread with work shows its piece of work. A thread with no work that is a Direct thread (the owner and one role) shows "<Role> / " and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows "General / " and links to General (D-382-1) |
 | The bar, below 900px | Back, the title cut to one line, and ⋯. The place and the members are the first lines of the ⋯ sheet |
-| ⋯ | The one control for the thread's actions, at every width. It opens the menu that is More's sheet below 900px: Rename, Move, Summarise, Mute (Unmute when muted) and Archive, each named as today. It has the accessible name "Thread actions" |
+| ⋯ | The one control for the thread's actions, at every width. It opens the menu that is More's sheet below 900px: Rename, Move, Summarise, Mute (Unmute when muted) and Archive, each named as today. It has the accessible name "Thread actions". Summarise is added to the menu by ticket 17 (Console 17, t-120), which builds its route; until it lands the menu has no Summarise item, placeholder or disabled (D-382-3) |
 | The whole title | Pressing the title in the bar shows the whole title, wrapped, in a panel under the bar. Pressing it again, Escape or scrolling closes the panel. The title is also the bar's tooltip |
 | How the bar looks | No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
 | The thread's first block | It holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them. It holds no title, no members and no "is next" |
@@ -2411,3 +2412,14 @@ Done when:
 - [ ] The expand control hides the channel and "Show the channel" brings it back; `?solo=1` restores it after a reload; the close control and Escape close the thread (tests).
 - [ ] At 1000px the thread pane covers the channel and the left column stays; at 390px nothing changes (tests).
 - [ ] Ticket 40's criteria on "Moving about", Needs you and the address pass here. `console/shots.sh` takes a channel at 1440px with no thread, with a thread, and with the thread by itself.
+
+## Opening and closing text that is cut short
+
+A long post shows its first 2,000 bytes and "Show more" (Amendment 2026-12-05 (2)); a code excerpt under "The whole change" shows its first lines and "<n> more lines" (Amendment 14). Opened, the control that closed it sat above the text it opened, so a reader at the end had to scroll back up to fold it (D-362-1).
+
+- The control that closes sits at the foot of the opened text. While the text is open nothing is drawn above it; while it is closed, "Show more" or "<n> more lines" sits after the first part, as before.
+- It reads "Show less", for posts and code excerpts alike.
+- On close, "Show more" (or "<n> more lines") is brought fully into the part of the thread that the sticky header and the composer do not cover, by the least scroll, at once and never smoothly; when it is already fully there nothing scrolls. It then has focus.
+- Each control is a button that carries `aria-expanded`: `false` on the one that opens, `true` on "Show less".
+
+A card from `yardd` keeps "Show the detail" and "Hide the detail" (Amendment 14, "The detail"): its detail is a fold that holds a command and log names, not text cut short, and this section does not change it.

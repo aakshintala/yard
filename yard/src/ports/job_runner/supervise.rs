@@ -24,24 +24,19 @@
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
 //!   or `cleanup` when the temp dir could not be removed, written last and
 //!   with write-then-rename, after the temp dir is gone.
-//! - `timeout`: with `--job-timeout-ms`, for a model job. Once `delegate run`
-//!   ended well, the supervisor watches the `delegate` job whose id it
-//!   printed until the limit, counted from the lock's time. When the job
-//!   still runs then, it writes this file, the note the job's log ends with,
-//!   and cancels the job. It is written after `exit`, so the runner reads the
-//!   job's end as before; the runner confirms the cancel.
+//! - `timeout`: with `--job-timeout-ms`, for a model job that ran past its
+//!   limit: the note the job's log ends with (see [`super::builtin`]).
 //!
 //! With `--lease <file>`, as a worker starts it, the supervisor holds the job
 //! to the host's lease: the file holds the time, in ms since the epoch, after
 //! which nothing may run (`docs/design/worker.md` section 5). It reads the
 //! file before it starts the command and every [`LEASE_CHECK`] after; once
 //! the time is past, or the file is gone, it stops the command and records
-//! `exit` as `lost`. A model job's `delegate` job is held the same way after
-//! `delegate run` ends, and cancelled once the lease is past.
+//! `exit` as `lost`.
 //!
-//! With `--builtin` and no command, it runs a model job on a `builtin`
-//! harness itself, as [`super::builtin`] describes, and applies the job's
-//! limit, the lease and the harness's idle windows while it runs.
+//! With `--builtin` and no command, it runs a model job in its harness
+//! itself, as [`super::builtin`] describes, and applies the job's limit, the
+//! lease and the harness's idle windows while it runs.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -71,9 +66,6 @@ pub const BROKEN: i32 = 2;
 pub const TIMED_OUT: &str = "timeout";
 /// How often a supervisor with `--lease` reads the lease.
 pub const LEASE_CHECK: Duration = Duration::from_secs(10);
-/// How long a supervisor holding a model job to its lease alone waits after
-/// a `delegate watch` that failed.
-const WATCH_RETRY: Duration = Duration::from_secs(1);
 /// How a job stopped at the end of its host's lease ended.
 pub const LOST: &str = "lost";
 
@@ -122,10 +114,6 @@ struct Args {
     timeout: Option<Duration>,
     job_timeout: Option<Duration>,
     lease: Option<PathBuf>,
-    /// The `delegate` that watches and cancels a model job's `delegate` job,
-    /// when it is not the command's own: a pinned job's command is its
-    /// version's `delegate`, which must not decide when the job stops.
-    control: Option<OsString>,
     merge_stderr: bool,
     builtin: bool,
     /// A builtin job's `ctl` takes a `send` from the supervisor's own user
@@ -145,7 +133,6 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         timeout: None,
         job_timeout: None,
         lease: None,
-        control: None,
         merge_stderr: false,
         builtin: false,
         own_uid_sends: false,
@@ -171,7 +158,6 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 parsed.job_timeout = Some(Duration::from_millis(ms));
             }
             Some("--lease") => parsed.lease = Some(value()?.into()),
-            Some("--control") => parsed.control = Some(value()?),
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
@@ -184,7 +170,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--control <delegate>] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -198,8 +184,8 @@ pub fn main(args: &[OsString]) -> i32 {
             return BROKEN;
         }
     };
-    let check = match inputs(&args.dir) {
-        Ok(check) => check,
+    match inputs(&args.dir) {
+        Ok(_) => {}
         Err(message) => {
             let _ = writeln!(io::stderr(), "yard supervise: {message}");
             return BROKEN;
@@ -254,94 +240,7 @@ pub fn main(args: &[OsString]) -> i32 {
         let _ = writeln!(io::stderr(), "yard supervise: exit: {error}");
         return BROKEN;
     }
-    // Only a model job's command is `delegate run`, whose job is held; a
-    // check's command is the check itself, and a builtin job has no
-    // `delegate` job to hold.
-    if !check
-        && !args.builtin
-        && ended == "0"
-        && (args.job_timeout.is_some() || args.lease.is_some())
-    {
-        hold_to(
-            &args.dir,
-            args.control.as_ref().unwrap_or(&args.command[0]),
-            args.job_timeout,
-            args.lease.as_deref(),
-        );
-    }
     0
-}
-
-/// Hold the `delegate` job `delegate run` printed the id of to `limit`,
-/// counted from the time of the job dir's `lock`, and to the lease in
-/// `lease`: watch it until then, and when it still runs, cancel it. Past the
-/// limit it writes [`TIMED_OUT`] first; past the lease it rewrites `exit` as
-/// [`LOST`] after. The lock's time is read on every turn, so a test can move
-/// it. A watch that fails other than by timing out is tried again after a
-/// pause, so the limit and the lease still hold the job.
-fn hold_to(dir: &Path, delegate: &OsString, limit: Option<Duration>, lease: Option<&Path>) {
-    let stdout = fs::read_to_string(dir.join("stdout")).unwrap_or_default();
-    let Some(id) = stdout
-        .lines()
-        .next()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    else {
-        return;
-    };
-    let delegate = |args: &[&str]| {
-        Command::new(delegate)
-            .args(args)
-            // Under Claude Code `delegate watch` ignores `--timeout`.
-            .env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_CODE_ENTRYPOINT")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-    };
-    let lost = loop {
-        if lease.is_some_and(lease_past) {
-            break true;
-        }
-        let mut left = match limit {
-            Some(limit) => {
-                let started = fs::metadata(dir.join("lock")).and_then(|meta| meta.modified());
-                let Ok(started) = started else { return };
-                let left = limit.saturating_sub(started.elapsed().unwrap_or_default());
-                if left.is_zero() {
-                    break false;
-                }
-                left
-            }
-            None => LEASE_CHECK,
-        };
-        if lease.is_some() {
-            left = left.min(LEASE_CHECK);
-        }
-        let seconds = left.as_millis().div_ceil(1000).max(1).to_string();
-        match delegate(&["watch", id, "--timeout", &seconds]).map(|status| status.code()) {
-            Ok(Some(0)) => return,
-            // Still running at the watch's timeout: look at the clock again.
-            Ok(Some(1)) => {}
-            // The watch failed: try again, so the job is still held to its
-            // limit and its lease. With only a lease, a pause long enough not
-            // to spin until it ends and the job is cancelled.
-            _ if limit.is_some() => thread::sleep(Duration::from_millis(20)),
-            _ => thread::sleep(WATCH_RETRY),
-        }
-    };
-    if lost {
-        let _ = append(&dir.join("stderr"), lease_note());
-        let _ = delegate(&["cancel", id]);
-        let _ = write_atomic(&dir.join("exit"), LOST);
-        return;
-    }
-    let note = timeout_note(limit.unwrap_or_default());
-    let _ = append(&dir.join("stderr"), &format!("\n{note}"));
-    if write_atomic(&dir.join(TIMED_OUT), &note).is_ok() {
-        let _ = delegate(&["cancel", id]);
-    }
 }
 
 /// The job's inputs are in `dir`: `kind`, `findings`, and `prompt.md` unless
