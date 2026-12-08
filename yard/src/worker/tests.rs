@@ -282,20 +282,10 @@ fn check_order(lane: &Path) -> Order {
     }
 }
 
-/// How long [`wait_until`] waits before the test fails. A passing wait ends
-/// as soon as its condition holds, so the bound costs time only on a real
-/// failure; it is wide because these tests also run, some 266 at once, in
-/// the child of `no_live_check_test_starts_the_machines_sccache_server`, and
-/// a loaded machine took over 20 s there for a worker to register.
-const WAIT_BOUND: Duration = Duration::from_secs(120);
-
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let until = Instant::now() + WAIT_BOUND;
+    let until = Instant::now() + Duration::from_secs(20);
     while !done() {
-        assert!(
-            Instant::now() < until,
-            "timed out waiting for {what} within {WAIT_BOUND:?}"
-        );
+        assert!(Instant::now() < until, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
