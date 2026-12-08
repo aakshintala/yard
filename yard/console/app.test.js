@@ -657,8 +657,11 @@ test("a thread draws each kind of post: whole text, events, a quote, tags and co
   assert.doesNotMatch(html, /Show the detail/);
   assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
   assert.match(html, /tagged flywheel and coordinator, copied design/);
-  assert.match(html, /<b>Flywheel<\/b> <time>[^<]*<\/time>[^]*?<div class="qlabel">Switchyard answered /);
-  assert.match(html, /class="opt chosen"><span class="k">A<\/span>[\s\S]*?Switchyard's answer/);
+  assert.match(html, /<b>Flywheel<\/b> <time>[^<]*<\/time>[^]*?<section class="question done folded"/);
+  await page.click({ dataset: { unfold: "34" } });
+  const open = page.el("#posts").innerHTML;
+  assert.match(open, /<div class="qlabel">Switchyard answered [^]*?data-unfold="34" aria-expanded="true">Hide<\/button>/);
+  assert.match(open, /class="opt chosen"><p class="oh"><span class="k">A<\/span>[\s\S]*?Switchyard's answer/);
   assert.match(html, /Flywheel is reading now\./);
   assert.match(html, /<a href="#w\/fiber-cutover\/topic\/50" data-post="50">#50<\/a>/);
 });
@@ -781,7 +784,7 @@ test("a report's full body in the role sheet draws Markdown, and a done-when ite
   assert.match(tv, /<li><div class="md"><p>See <a href="https:\/\/example\.com\/d" target="_blank" rel="noopener noreferrer">docs<\/a><\/p>/);
 });
 
-test("a question draws its context, For, Against and recommendation as Markdown; a headline and an option label stay text", async () => {
+test("an older question draws its for, then against lines as plain paragraphs with no label; a headline and an option label stay text", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
   const p = { id: 7, at: 1, sender: "design", kind: "question", to: "owner", text: "**Ship** it?", headline: "**Ship** it?", tags: [], cc: [], reply_to: null, answered: null,
@@ -790,9 +793,73 @@ test("a question draws its context, For, Against and recommendation as Markdown;
   assert.match(html, /<p class="head">\*\*Ship\*\* it\?<\/p>/);
   assert.match(html, /<b>\*\*x\*\*<\/b>/, "an option label shows its asterisks");
   assert.match(html, /<li><div class="md"><p>See <code>yard read<\/code><\/p>/);
-  assert.match(html, /<div class="pro md"><p>For: It is <em>fast<\/em><\/p>/);
-  assert.match(html, /<div class="con md"><p>Against:<\/p><ul>\s*<li>one<\/li>/);
-  assert.match(html, /<div class="recw md"><p>A: <strong>now<\/strong><\/p>/);
+  assert.match(html, /<div class="ob"><div class="rec md"><p><b>Design recommends this\.<\/b> A: <strong>now<\/strong><\/p>\n<\/div><div class="md"><p>It is <em>fast<\/em><\/p>\n<\/div><div class="md"><ul>\s*<li>one<\/li>/, "the recommendation, then for, then against");
+  assert.doesNotMatch(html, /For:|Against:|class="recw/);
+});
+
+/* ---------- Console 58: the question card in prose, folded when answered ---------- */
+const qpost = (question, extra = {}) => ({ id: 7, at: 1, sender: "design", kind: "question", to: "owner", text: "Ship it?", headline: "Ship it?", tags: [], cc: [], reply_to: null, answered: null, question: { context: [], diffs: undefined, ...question }, ...extra });
+const card = (page, p, posts = []) => page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: ${JSON.stringify(posts)}, ids: new Set() })`);
+
+test("an option in prose draws its key, its label as a heading and its body paragraphs inset; the recommendation sits on the recommended option", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const html = card(page, qpost({ recommendation: "B. Waiting costs a *day*.", options: [
+    { key: "A", label: "Now", recommended: false, body: ["One.", "Two."] },
+    { key: "B", label: "Later", recommended: true, body: ["Three."], for: ["Not drawn."], against: ["Not drawn."] }] }));
+  assert.match(html, /<div class="opt"><p class="oh"><span class="k">A<\/span><b>Now<\/b><\/p>\s*<div class="ob"><div class="md"><p>One\.<\/p>\n<\/div><div class="md"><p>Two\.<\/p>\n<\/div><\/div><\/div>/);
+  assert.match(html, /<span class="k">B<\/span><b>Later<\/b><\/p>\s*<div class="ob"><div class="rec md"><p><b>Design recommends this\.<\/b> Waiting costs a <em>day<\/em>\.<\/p>\n<\/div><div class="md"><p>Three\.<\/p>/, "on B, between its heading and its body, without the B. prefix");
+  assert.doesNotMatch(html, /Not drawn|For|Against|class="recw/, "body only; no labels; no separate block");
+  assert.equal((html.match(/recommends this/g) || []).length, 1);
+});
+
+test("a recommendation starting with the key and a full stop is drawn without it; one naming no flagged option is a block after the options", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const one = card(page, qpost({ recommendation: "A. Because.", options: [{ key: "A", label: "Yes", recommended: true, body: ["P."] }] }));
+  assert.match(one, /recommends this\.<\/b> Because\.<\/p>/);
+  const colon = card(page, qpost({ recommendation: "A: Because.", options: [{ key: "A", label: "Yes", recommended: true, body: ["P."] }] }));
+  assert.match(colon, /recommends this\.<\/b> A: Because\.<\/p>/, "only a key and a full stop is left off");
+  const none = card(page, qpost({ recommendation: "Either works.", options: [{ key: "A", label: "Yes", recommended: false, body: ["P."] }, { key: "B", label: "No", recommended: false, body: ["Q."] }] }));
+  assert.match(none, /<span class="k">B<\/span>[^]*<\/div><\/div>\s*<div class="recw md"><p>Either works\.<\/p>/, "after the options, never dropped");
+  assert.doesNotMatch(none, /recommends this/);
+});
+
+test("an answered card folds to a tick, the question, the chosen option's chip and Show; its answer post is not drawn and its note shows under the row", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  const html = page.el("#thread").innerHTML, q = postOf(html, 34);
+  assert.match(q, /<section class="question done folded" aria-label="Question for switchyard, answered" data-answer="35"><div class="qrow"><span class="qtick" role="img" aria-label="Answered">[^]*?<\/span><p class="head">Move the queue now, or after the third box worker\?<\/p><span class="qchip">A\. Move now with 2 workers<\/span><button type="button" class="qshow" data-unfold="34" aria-expanded="false">Show<\/button><\/div><div class="qnote md"><p>The box's disk is fast enough that 2 workers keep up with a normal day\.<\/p>/);
+  assert.doesNotMatch(q, /class="opt|class="ctx|data-pick/, "one row");
+  assert.doesNotMatch(html, /id="post-35"/, "the answer's own post is not drawn");
+  // Show unfolds the whole card and becomes Hide; Hide folds it again.
+  await page.click({ dataset: { unfold: "34" } });
+  const open = postOf(page.el("#posts").innerHTML, 34);
+  assert.match(open, /<section class="question done" [^]*data-unfold="34" aria-expanded="true">Hide<\/button>[^]*class="opt chosen"[^]*<p class="answered">[^]*<div class="qnote md">/);
+  assert.doesNotMatch(page.el("#posts").innerHTML, /id="post-35"/, "still not drawn while unfolded");
+  await page.click({ dataset: { unfold: "34" } });
+  assert.match(postOf(page.el("#posts").innerHTML, 34), /question done folded/);
+  // Nothing is kept: leaving the thread folds it again.
+  await page.click({ dataset: { unfold: "34" } });
+  page.run(`resetComposer({ kind: "topic", id: 10 })`);
+  assert.equal(page.run(`state.unfolded.size`), 0);
+});
+
+test("an answer that matches no option draws no chip, and its post stays in the thread; an answer \"<key>, words\" shows the words as the note", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const opts = { recommendation: "", options: [{ key: "A", label: "Yes", recommended: true, body: ["P."] }, { key: "B", label: "No", recommended: false, body: ["Q."] }] };
+  const ans = text => ({ id: 8, at: 2, sender: "owner", kind: "answer", text, headline: null, tags: [], cc: [], reply_to: 7, answered: null, question: null, to: null });
+  const words = card(page, qpost(opts, { answered: 8 }), [ans("Neither: wait a week.")]);
+  assert.match(words, /question done folded/);
+  assert.doesNotMatch(words, /qchip|qnote/);
+  const ctx = posts => `{ posts: ${JSON.stringify(posts)}, ids: new Set() }`;
+  assert.deepEqual(page.run(`JSON.stringify([...foldedAnswers(${ctx([qpost(opts, { answered: 8 }), ans("Neither: wait a week.")])})])`), "[]", "drawn in the thread");
+  const comma = card(page, qpost(opts, { answered: 8 }), [ans("B, and tell flywheel.")]);
+  assert.match(comma, /<span class="qchip">B\. No<\/span>[^]*<div class="qnote md"><p>and tell flywheel\.<\/p>/);
+  assert.deepEqual(page.run(`JSON.stringify([...foldedAnswers(${ctx([qpost(opts, { answered: 8 }), ans("B, and tell flywheel.")])})])`), "[8]");
+  const bare = card(page, qpost(opts, { answered: 8 }), [ans("A. Yes")]);
+  assert.match(bare, /<span class="qchip">A\. Yes<\/span>/);
+  assert.doesNotMatch(bare, /qnote/, "the label alone is no note");
 });
 
 test("a question's diffs draw under The whole change, cut at shown lines with the rest opening in place", async () => {
@@ -2759,7 +2826,9 @@ test("answer buttons are in the question's card and nothing is pinned above the 
   await page.click({ dataset: { pick: "B", q: "18" } });
   assert.match(page.el("#posts").innerHTML, /data-pick="B" data-q="18" aria-pressed="true"/);
   assert.doesNotMatch(page.el(".ctop").innerHTML, /data-pick/);
-  const answered = (await phoneAt("#w/fiber-cutover/topic/30", [])).el("#thread").innerHTML.match(/<section class="question[\s\S]*?<\/section>/)[0];
+  const phone = await phoneAt("#w/fiber-cutover/topic/30", []);
+  await phone.click({ dataset: { unfold: "34" } });
+  const answered = phone.el("#posts").innerHTML.match(/<section class="question[\s\S]*?<\/section>/)[0];
   assert.match(answered, /<p class="answered"><b>Switchyard's answer:<\/b> A, Move now with 2 workers<\/p>/);
   assert.doesNotMatch(answered, /data-pick/);
 });
@@ -3307,7 +3376,7 @@ test("a role's long post to the owner is cut at a line end past 2,000 bytes with
   const lines = Array.from({ length: 60 }, (_, i) => `line ${i} ` + "x".repeat(40)).join("\n");
   const t = thread([{ ...mkPost(1, "design", t0), text: lines }, { ...mkPost(2, "design", t0 + 9 * MIN), text: "short" }]);
   const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
-  const m = postOf(html, 1).match(/<div class="text md">([^]*?)<\/div><details class="longtext"><summary><span class="more">Show more/);
+  const m = postOf(html, 1).match(/<div class="text fold md">([^]*?)<\/div><details class="longtext"><summary><span class="more">Show more/);
   assert.ok(m, "cut with Show more");
   const shown = m[1].replace(/<[^>]+>/g, "").replace(/\n/g, " ");
   assert.ok(Buffer.byteLength(shown) <= 2000 + 60);
@@ -3341,11 +3410,13 @@ test("a question's card sits under the asking post, edged in yellow while owed, 
   const q = postOf(owed.el("#thread").innerHTML, 18);
   assert.match(q, /^id="post-18" data-sender="design"[^>]*><span class="mark[^]*?<div class="who"><b>Design<\/b> <time>[^<]+<\/time><\/div><\/div><section class="question owed"/, "the post's mark, name and time, then the card, outside the text's cell so it can span the column");
   assert.match(q, /<div class="qlabel">Asks you<\/div><p class="head">Keep the touch off, given the browser gap\?<\/p>/);
-  assert.match(q, /<div class="recw md">[^]*<div class="picks" role="group" aria-label="Your answer">[^]*data-pick="A"[^]*<\/section>/, "the recommendation, then the answers as buttons");
-  const answered = postOf((await at("#w/fiber-cutover/topic/30")).el("#thread").innerHTML, 34);
+  assert.match(q, /<div class="rec md">[^]*<div class="picks" role="group" aria-label="Your answer">[^]*data-pick="A"[^]*<\/section>/, "the recommendation, then the answers as buttons");
+  const page30 = await at("#w/fiber-cutover/topic/30");
+  await page30.click({ dataset: { unfold: "34" } });
+  const answered = postOf(page30.el("#posts").innerHTML, 34);
   assert.match(answered, /<section class="question done"/, "answered: no yellow edge");
   assert.doesNotMatch(answered, /question owed|data-pick/);
-  assert.match(answered, /<div class="qlabel">Switchyard answered [^<]+<\/div>/);
+  assert.match(answered, /<div class="qlabel">Switchyard answered [^<]+<button [^>]*>Hide<\/button><\/div>/);
   assert.match(answered, /<p class="answered"><b>Switchyard's answer:<\/b> A, Move now with 2 workers<\/p>/);
   // A question to the owner in a closed thread is owed by nobody: no edge.
   owed.run(`data["topics/10"].state = "closed"`);
@@ -3379,8 +3450,8 @@ test("day lines, the header line and the activity line are placed as ruled; an e
 
 test("the dark text overrides come after the light rules they override", () => {
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
-  const dark = css.lastIndexOf("@media (prefers-color-scheme: dark)"), dk = css.indexOf(".body, .opt .pro, .opt .con { color: var(--ink); }", dark);
-  assert.ok(dk > dark && dark > css.lastIndexOf("\n.opt .pro, .opt .con {") && dark > css.lastIndexOf("\n.body {"));
+  const dark = css.lastIndexOf("@media (prefers-color-scheme: dark)"), dk = css.indexOf(".body { color: var(--ink); }", dark);
+  assert.ok(dk > dark && dark > css.lastIndexOf("\n.body {"));
 });
 
 /* ---------- Console 51: the thread: a one-row header, Reply in a post's menu, every post in full ---------- */
@@ -3535,7 +3606,7 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   const t = page.run(`data["topics/50"]`);
   assert.ok(!t.members.includes("owner") && t.state === "open");
   const html = page.el("#thread").innerHTML;
-  assert.match(postOf(html, 51), /<div class="text md"><p>Seen again on the box, in a merge this time\.[^]*<details class="longtext"><summary><span class="more">Show more<\/span>/, "the long post is whole up to its cut, then Show more");
+  assert.match(postOf(html, 51), /<div class="text fold md"><p>Seen again on the box, in a merge this time\.[^]*<details class="longtext"><summary><span class="more">Show more<\/span>/, "the long post is whole up to its cut, then Show more");
   assert.match(postOf(html, 52), /<div class="text md"><p>The path was too long for Linux\. Fixed in the config\.<\/p>/);
   assert.doesNotMatch(html, /Show the detail|<p class="head">/, "no role's post is headline first or folded");
   // A card from yardd in the same thread keeps its detail fold (Amendment 14); a role's post beside it has none.
@@ -3547,7 +3618,7 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   assert.match(postOf(drawn, 54), /<p>First line<br>\nSecond line<\/p>/);
 });
 
-test("a long post cut inside a fenced code block stays code on both sides of Show more", async () => {
+test("a long post cut inside a fenced code block is code when folded, and Show more opens the whole body once", async () => {
   const { page } = await menuAt("#needs", [], true);
   const code = Array.from({ length: 80 }, (_, i) => `let line_${i} = ${i}; // a line of code`).join("\n");
   const text = "The log:\n\n```rust\n" + code + "\n```\n\nThat is all.";
@@ -3555,9 +3626,10 @@ test("a long post cut inside a fenced code block stays code on both sides of Sho
   const [head, rest] = html.split('<details class="longtext">');
   assert.ok(rest, "it is cut");
   assert.match(head, /<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>/, "the shown part is code, closed");
-  assert.match(rest, /^<summary>[^]*?<\/summary><div class="text md"><pre><code class="language-rust">let line_\d+ = \d+;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<p>That is all\.<\/p>/, "the rest opens as code again and ends as prose");
-  assert.doesNotMatch(rest, /<p>let line_/, "no code line is drawn as prose");
-  assert.equal((html.match(/let line_(\d+) =/g) || []).length, 80, "every line once");
+  assert.equal(rest, `<summary><span class="more">Show more</span><span class="less">Show less</span></summary>${page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`)}</details>`, "Show more opens the whole body, rendered once");
+  assert.match(rest, /<\/summary><div class="text md"><p>The log:<\/p>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<p>That is all\.<\/p>/, "one code block from the first line to the last, then prose");
+  assert.doesNotMatch(html, /<p>let line_/, "no code line is drawn as prose");
+  assert.equal((rest.match(/let line_(\d+) =/g) || []).length, 80, "every line once in the opened body");
   // A fence closed before the cut, and a ~~~ fence, leave the cut as it was.
   assert.equal(page.run(`openFence("~~~\\nx\\n~~~\\nprose")`), null);
   assert.equal(page.run(`openFence("~~~~ sh\\nx\\n~~~")`).line, "~~~~ sh", "a shorter close does not close it");
@@ -3570,19 +3642,69 @@ test("the cut past 2,000 bytes never splits a character, and a fence inside a bl
   const text = "a".repeat(1997) + "😀" + " and more text after it. ".repeat(10);
   const html = page.run(`longText(${JSON.stringify(text)}, new Set())`);
   assert.doesNotMatch(html, /\uFFFD|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, "no replacement character and no lone half of a pair");
-  assert.equal((html.match(/😀/g) || []).length, 1, "the emoji is drawn once, whole");
-  const [head] = html.split('<details class="longtext">');
+  const [head, opened] = html.split('<details class="longtext">');
   assert.doesNotMatch(head, /😀/, "it does not fit in the first 2,000 bytes, so it is after the cut");
+  assert.equal((opened.match(/😀/g) || []).length, 1, "the opened body has it, whole");
   // A long fenced block inside a blockquote: both halves are code inside a quote.
   const code = Array.from({ length: 80 }, (_, i) => `> let line_${i} = ${i}; // a line of code`).join("\n");
   const quoted = "Quoted:\n\n> ```rust\n" + code + "\n> ```\n\nAfter.";
   const q = page.run(`longText(${JSON.stringify(quoted)}, new Set())`), [qh, qr] = q.split('<details class="longtext">');
   assert.ok(qr, "it is cut");
   assert.match(qh, /<blockquote>\n<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>\n<\/blockquote>/, "the shown part is code in a quote");
-  assert.match(qr, /<div class="text md"><blockquote>\n<pre><code class="language-rust">let line_\d+ = \d+;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<\/blockquote>\n<p>After\.<\/p>/, "the rest is code in a quote again");
+  assert.match(qr, /<div class="text md"><p>Quoted:<\/p>\n<blockquote>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<\/blockquote>\n<p>After\.<\/p>/, "opened, it is one code block in one quote");
   assert.doesNotMatch(q, /<p>let line_|<p>&gt; let/, "no code line is drawn as prose");
-  assert.equal((q.match(/let line_(\d+) =/g) || []).length, 80, "every line once");
+  assert.equal((qr.match(/let line_(\d+) =/g) || []).length, 80, "every line once in the opened body");
   assert.equal(page.run(`openFence("> \\x60\\x60\\x60\\nx\\n\\x60\\x60\\x60")`).prefix, "> ", "a fence at the top level does not close one in a quote");
+});
+
+test("opening a long post hides its folded part by a class, and closing shows it again", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  const fold = { classList: { set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, contains: c => c === "longtext" ? false : this.set.has(c) } };
+  const details = { open: true, previousElementSibling: fold, classList: { contains: c => c === "longtext" } };
+  page.fire("toggle", { target: details });
+  assert.ok(fold.classList.set.has("opened"), "opened: the fold gets the class");
+  details.open = false; page.fire("toggle", { target: details });
+  assert.ok(!fold.classList.set.has("opened"), "closed: the class goes");
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.fold\.opened\s*\{\s*display:\s*none/, "the class hides the fold");
+  assert.doesNotMatch(css.split("\n").filter(l => /\.fold|\.longtext/.test(l)).join("\n"), /:has\(/, "the fold depends on no :has()");
+});
+/* D-373-1: "Show more" opens the whole body as one Markdown document, so the text after the cut never leaves its container. */
+const folded = (page, text) => {
+  const html = page.run(`longText(${JSON.stringify(text)}, new Set())`), [head, rest] = html.split('<details class="longtext">');
+  assert.ok(rest, "it is cut");
+  const opened = rest.replace(/^<summary>[^]*?<\/summary>/, "").replace(/<\/details>$/, "");
+  assert.equal(opened, page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`), "the opened body is the whole text, rendered once");
+  return { head, opened };
+};
+test("opening a post cut inside a list item shows the rest in the same item", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  const item = Array.from({ length: 60 }, (_, i) => `   words ${i} of the first item, a long one that goes on`).join("\n");
+  const text = "Steps:\n\n1. First, which is long:\n" + item + "\n2. Second.\n3. Third.";
+  const { head, opened } = folded(page, text);
+  assert.match(head, /<ol>\n<li>First, which is long:<br>\nwords 0 [^]*<\/li>\n<\/ol>/, "folded, the list ends at the cut");
+  assert.match(opened, /<ol>\n<li>First, which is long:<br>\nwords 0 (?:[^<]|<br>)*words 59 of the first item, a long one that goes on<\/li>\n<li>Second\.<\/li>\n<li>Third\.<\/li>\n<\/ol>/, "opened, every line is in the first item and the numbering goes on");
+  assert.equal((opened.match(/<ol>/g) || []).length, 1, "one list");
+});
+test("opening a post cut inside a fence nested in a numbered item shows the code inside that item", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  // The diagnosis's reproduction: an 80-line fence indented four spaces under a numbered item.
+  const code = Array.from({ length: 80 }, (_, i) => `    let line_${i} = ${i}; // a line of code`).join("\n");
+  const text = "Two steps:\n\n1.  Run this:\n\n    ```rust\n" + code + "\n    ```\n\n2.  Then check.";
+  const { head, opened } = folded(page, text);
+  assert.match(head, /<li>[^]*<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>/, "folded, the code is code in the item");
+  assert.match(opened, /<ol>\n<li>\n<p>Run this:<\/p>\n<pre><code class="language-rust">let line_0 = 0;[^<]*line_79 = 79; \/\/ a line of code\n<\/code><\/pre>\n<\/li>\n<li>\n<p>Then check\.<\/p>\n<\/li>\n<\/ol>/, "opened, one code block in the first item, then the second item");
+  assert.doesNotMatch(head + opened, /<p>let line_/, "no code line is drawn as prose, flush left");
+  assert.equal((opened.match(/let line_\d+ =/g) || []).length, 80, "every line once");
+});
+test("opening a post cut inside a quote shows the rest quoted", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  const quote = Array.from({ length: 60 }, (_, i) => `> quoted line ${i}, which the role copied from the log`).join("\n");
+  const text = "They wrote:\n\n" + quote + "\n\nMy answer.";
+  const { head, opened } = folded(page, text);
+  assert.match(head, /<blockquote>\n<p>quoted line 0,[^]*<\/p>\n<\/blockquote>/, "folded, the quote ends at the cut");
+  assert.match(opened, /<blockquote>\n<p>quoted line 0,(?:[^<]|<br>)*quoted line 59, which the role copied from the log<\/p>\n<\/blockquote>\n<p>My answer\.<\/p>/, "opened, every line is in one quote");
+  assert.doesNotMatch(opened, /&gt; quoted|<\/blockquote>[^]*quoted line/, "no quoted line is outside the quote");
 });
 
 /* ---------- Console 54: quoting a part of a post ---------- */
@@ -3794,4 +3916,28 @@ test("a finished (hidden) channel is in the # panel only once letters are typed,
   assert.equal(ta.value, "#old-thing ");
   typeIn(page, ta, "x");
   assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), ["old-thing"]);
+});
+
+test("an answer keyed with a hyphen matches; \"<key>, <label>\" keeps the label as the note; a reference to a hidden answer reaches its card", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const opts = { recommendation: "", options: [{ key: "ship-now", label: "Ship", recommended: true, body: ["P."] }, { key: "A", label: "Keep", recommended: false, body: ["Q."] }] };
+  const ans = text => ({ id: 8, at: 2, sender: "owner", kind: "answer", text, headline: null, tags: [], cc: [], reply_to: 7, answered: null, question: null, to: null });
+  const dash = card(page, qpost(opts, { answered: 8 }), [ans("ship-now. Ship")]);
+  assert.match(dash, /<span class="qchip">ship-now\. Ship<\/span>/);
+  assert.doesNotMatch(dash, /qnote/);
+  const keep = card(page, qpost(opts, { answered: 8 }), [ans("A, Keep")]);
+  assert.match(keep, /<span class="qchip">A\. Keep<\/span>[^]*<div class="qnote md"><p>Keep<\/p>/, "after a comma the words are the writer's");
+  assert.doesNotMatch(card(page, qpost(opts, { answered: 8 }), [ans("A. Keep")]), /qnote/, "the console's own form carries the label");
+  assert.match(keep, /data-answer="8"/, "the card stands for the hidden answer's post");
+});
+
+test("a reference to an answer whose post is folded away scrolls to its question card", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  let went = null;
+  const asked = "[data-answer=\"35\"]", real = page.document.querySelector;
+  page.document.querySelector = s => s === "#post-35" ? null : s === asked ? { scrollIntoView: o => { went = o; } } : real(s);
+  await page.click({ dataset: { post: "35" }, getAttribute: () => "#post-35" });
+  assert.deepEqual(JSON.parse(JSON.stringify(went)), { block: "center" });
 });

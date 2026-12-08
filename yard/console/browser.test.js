@@ -15,6 +15,8 @@
      shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too;
    - at 2400px and 1280px a thread's header, posts, day lines, event lines, owed question and box share one column, at
      most 1,000px and centred; an event line starts at the posts' text;
+   - at 390px and 1280px a question's card draws each option's prose inset under its label, with no For or Against label,
+     and the recommendation first on the recommended option; an answered card is one row, and Show unfolds it into Hide;
    - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
      typing @ opens the roles above the box, inside the page, and a press on one writes @<name>;
@@ -258,6 +260,49 @@ wait("the thread", () => D().querySelector("#posts .question.owed") && D().query
   out.scrolls = q("#posts").scrollHeight > q("#posts").clientHeight;
   out.grown = { post: edges(post), day: edges(q("#posts > .day")), event: edges(q("#posts > .event")), question: edges(q("#posts .question.owed")), header: out.header, box: edges(q("#thread .composer .row")) };
   done();
+});
+</script>`;
+
+/* A question's card (console-api.md Amendment 2026-12-07 (20)) at width w on thread `hash`. A folded card is measured as
+   a row, then Show is pressed. The open card's options are read: the key's left edge, the prose's left edge, the number of
+   prose paragraphs, where the recommendation sits and how it starts. Also any For or Against label, and whether the card
+   or the page is wider than its box. */
+const questionHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const open = () => {
+  const d = D(), card = d.querySelector("#posts .question:not(.folded)"), cr = card.getBoundingClientRect();
+  out.options = [...card.querySelectorAll(".opt")].map(o => ({
+    key: o.querySelector(".k").textContent,
+    keyLeft: o.querySelector(".k").getBoundingClientRect().left,
+    labelLeft: o.querySelector(".oh b").getBoundingClientRect().left,
+    bodyLeft: o.querySelector(".ob").getBoundingClientRect().left + parseFloat(getComputedStyle(o.querySelector(".ob")).paddingLeft),
+    paras: [...o.querySelectorAll(".ob > :not(.rec)")].map(x => x.querySelectorAll("p").length || 1).reduce((a, b) => a + b, 0),
+    rec: o.querySelector(".ob > .rec") ? o.querySelector(".ob > .rec").textContent.trim() : null,
+    recFirst: !!o.querySelector(".ob > .rec:first-child"),
+  }));
+  out.labels = /(^|\\n)\\s*(For|Against)\\s*:?\\s*(\\n|$)|\\b(For|Against):/.test(card.innerText);
+  out.wider = [...card.querySelectorAll("*")].some(e => e.getBoundingClientRect().right > cr.right + 1);
+  out.pageScroll = d.documentElement.scrollWidth <= d.documentElement.clientWidth && d.querySelector("#posts").scrollWidth <= d.querySelector("#posts").clientWidth;
+  done();
+};
+wait("the card", () => D().querySelector("#posts .question"), () => {
+  const d = D(), folded = d.querySelector("#posts .question.folded");
+  if (!folded) return open();
+  const row = folded.querySelector(".qrow"), line = parseFloat(getComputedStyle(folded.querySelector(".head")).lineHeight);
+  out.folded = { height: row.getBoundingClientRect().height, line, chip: (folded.querySelector(".qchip") || {}).textContent || null,
+    show: folded.querySelector(".qshow").textContent, opts: folded.querySelectorAll(".opt").length };
+  folded.querySelector(".qshow").click();
+  wait("the unfolded card", () => D().querySelector("#posts .question:not(.folded) .opt"), () => {
+    out.hide = D().querySelector("#posts .question .qshow").textContent;
+    open();
+  });
 });
 </script>`;
 
@@ -530,6 +575,7 @@ function olderPage(d) {
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
+    if (url.pathname === "/question.html") return res.writeHead(200, { "content-type": "text/html" }).end(questionHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
@@ -684,6 +730,31 @@ function olderPage(d) {
         assert.ok(Math.abs(v.grown[k].left - left) <= 1 && Math.abs(v.grown[k].right - (left + width)) <= 1, at + k + ` still spans the column after the posts overflow, ${left} to ${left + width}` + show);
       }
     }
+    // The question card at both widths (Amendment 2026-12-07 (20)): prose options inset under their key, the recommendation
+    // on the recommended option, no For or Against label; an answered card is one row until Show.
+    for (const w of [390, 1280]) {
+      for (const [what, hash] of [["a question with body options", "needs/topic/1"], ["an older question with for and against", "needs/topic/10"], ["an answered question", "needs/topic/30"]]) {
+        const o = await dump(`${base}/question.html?w=${w}&hash=${encodeURIComponent(hash)}`, "--virtual-time-budget=20000");
+        const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+        assert.ok(m && m[1], `${what} at ${w}px: the question harness wrote a result`);
+        const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
+        assert.ok(!v.error, at + v.error + show);
+        if (hash.endsWith("/1")) {
+          assert.deepEqual(v.options.map(x => [x.key, x.paras]), [["A", 3], ["B", 3], ["C", 3]], at + "three options of three paragraphs" + show);
+        }
+        if (hash.endsWith("/30")) {
+          assert.ok(v.folded && v.folded.opts === 0 && v.folded.show === "Show" && v.folded.chip === "A. Move now with 2 workers", at + "folded to a row with the chosen option and Show" + show);
+          if (w >= 900) assert.ok(v.folded.height < v.folded.line * 2, at + "the folded card is one row" + show);
+          assert.equal(v.hide, "Hide", at + "Show unfolds the card and becomes Hide" + show);
+        }
+        for (const x of v.options) assert.ok(x.bodyLeft > x.keyLeft + 10 && Math.abs(x.bodyLeft - x.labelLeft) <= 2, at + `option ${x.key}'s prose is inset under its label` + show);
+        const recs = v.options.filter(x => x.rec);
+        assert.equal(recs.length, 1, at + "one option carries the recommendation" + show);
+        assert.ok(recs[0].recFirst && / recommends this\. /.test(recs[0].rec + " ") && !/recommends this\.\s*A\. /.test(recs[0].rec), at + "it opens the recommended option's prose, without its key" + show);
+        assert.ok(!v.labels, at + "no For or Against label" + show);
+        assert.ok(!v.wider && v.pageScroll, at + "nothing is wider than the card and the page does not scroll sideways" + show);
+      }
+    }
     // "All threads" pages at both widths (t-379).
     for (const w of [390, 1280]) {
       pad45 = true;
@@ -753,6 +824,7 @@ function olderPage(d) {
         assert.ok(v.second.value.startsWith(v.quoted.value) && /\n\n> [^\n]+\n\n$/.test(v.second.value) && v.second.box && /^Replying to Flywheel: /.test(v.second.replying), at + "a second quote goes after the first and the reply answers it" + show);
       }
     }
+    console.log("ok   headless Chrome: at 390px and 1280px a question's options draw their prose inset under the label, the recommendation opens the recommended option, no For or Against label shows, and an answered card is one row until Show");
     console.log("ok   headless Chrome: at 390px and 1280px All threads over 45 threads shows 20, then 40, then 45 after two presses of Show older, which is then gone");
     console.log("ok   headless Chrome: text selected in a post shows Quote below it at 390px and above it at 1280px, none over two posts; Quote writes it into the box, and the menu key offers it from 900px");
     // The box at both widths: the text and Send, no role control or chip; @ opens the roles above it (Amendment 2026-12-07 (17)).
