@@ -133,6 +133,9 @@ pub struct ParkRouting {
     pub activating: BTreeMap<String, super::Activating>,
     /// Each configured role's `attach_stale_secs` (section 8).
     pub attach_stale_secs: BTreeMap<String, u64>,
+    /// Each role's charter file, as `[roles.<name>] charter` resolves it: a
+    /// decision whose body is a diff of one is a charter edit (section 2b).
+    pub charters: BTreeMap<String, std::path::PathBuf>,
 }
 
 impl Default for ParkRouting {
@@ -152,6 +155,7 @@ impl Default for ParkRouting {
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
             activating: BTreeMap::new(),
             attach_stale_secs: BTreeMap::new(),
+            charters: BTreeMap::new(),
         }
     }
 }
