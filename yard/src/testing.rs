@@ -86,23 +86,57 @@ pub(crate) fn yard_binary() -> PathBuf {
 /// Build the `yard` binary into the target dir that holds `yard`, as
 /// `target/debug/yard` lies in `target`.
 fn build_yard(yard: &Path) {
-    let profile_dir = yard.parent().unwrap();
-    let target = profile_dir.parent().unwrap();
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut build = std::process::Command::new(cargo);
-    build
-        .args(["build", "--bin", "yard", "--manifest-path"])
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(target);
+    build_yard_with(&cargo, yard);
+}
+
+/// The cargo arguments that put `yard` at the path it is wanted at: the
+/// target dir, the profile, and the target triple when `yard` lies under one.
+/// With `build.target` set, cargo lays out `target/<triple>/debug`, and the
+/// triple dir is the one below the target root, which alone holds
+/// `CACHEDIR.TAG`; the build is then told the same triple, not left to apply
+/// `build.target` on top of a dir that already holds it.
+fn build_args(yard: &Path) -> Vec<std::ffi::OsString> {
+    let profile_dir = yard.parent().unwrap();
+    let mut target = profile_dir.parent().unwrap();
+    let mut triple = None;
+    if !target.join("CACHEDIR.TAG").exists() {
+        if let Some(root) = target.parent().filter(|r| r.join("CACHEDIR.TAG").exists()) {
+            triple = target.file_name().map(|t| t.to_os_string());
+            target = root;
+        }
+    }
+    let mut args: Vec<std::ffi::OsString> = ["build", "--bin", "yard", "--manifest-path"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    args.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("Cargo.toml")
+            .into(),
+    );
+    args.push("--target-dir".into());
+    args.push(target.into());
+    if let Some(triple) = triple {
+        args.push("--target".into());
+        args.push(triple);
+    }
     // `debug` is the dev profile's dir; any other is named for its profile.
     match profile_dir.file_name().and_then(|name| name.to_str()) {
         Some("debug") | None => {}
         Some(profile) => {
-            build.args(["--profile", profile]);
+            args.push("--profile".into());
+            args.push(profile.into());
         }
     }
-    let out = build.output().expect("cargo runs");
+    args
+}
+
+fn build_yard_with(cargo: &std::ffi::OsStr, yard: &Path) {
+    let out = std::process::Command::new(cargo)
+        .args(build_args(yard))
+        .output()
+        .expect("cargo runs");
     assert!(
         out.status.success() && yard.exists(),
         "building {} failed: {}",
@@ -213,5 +247,45 @@ mod tests {
         .join()
         .unwrap();
         assert!(!path.exists());
+    }
+
+    /// Lay out a target root, optionally with a triple dir, and a fake cargo
+    /// that makes the `yard` the arguments ask for; the absent-binary branch
+    /// then yields a supervisor that runs, whatever the layout.
+    fn fallback_makes_a_runnable_yard(triple: Option<&str>) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::new("yard-bin", "fallback");
+        std::fs::write(root.join("CACHEDIR.TAG"), "").unwrap();
+        let mut profile = root.to_path_buf();
+        if let Some(t) = triple {
+            profile.push(t);
+        }
+        profile.push("debug");
+        std::fs::create_dir_all(profile.join("deps")).unwrap();
+        let yard = profile.join("yard");
+        assert!(!yard.exists());
+        // Places the stub where cargo would: <target-dir>[/<triple>]/debug/yard.
+        let cargo = root.join("cargo");
+        std::fs::write(
+            &cargo,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in\n\
+             --target-dir) d=$2; shift;; --target) t=/$2; shift;; esac; shift; done\n\
+             mkdir -p \"$d$t/debug\" && printf '#!/bin/sh\\nexit 0\\n' > \"$d$t/debug/yard\" \
+             && chmod +x \"$d$t/debug/yard\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        build_yard_with(cargo.as_os_str(), &yard);
+        assert!(std::process::Command::new(&yard).status().unwrap().success());
+    }
+
+    #[test]
+    fn a_missing_yard_binary_is_built_where_it_is_wanted() {
+        fallback_makes_a_runnable_yard(None);
+    }
+
+    #[test]
+    fn a_missing_yard_binary_is_built_under_the_build_target_triple() {
+        fallback_makes_a_runnable_yard(Some("x86_64-unknown-linux-gnu"));
     }
 }
