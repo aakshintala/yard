@@ -288,6 +288,11 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         .unwrap();
     // Flywheel has it: the reads show its pick-up and its activity.
     world.store.pick_up("flywheel", &[more]).unwrap();
+    // A role's note to the owner is an unread Direct thread.
+    world
+        .store
+        .new_post(&post("surveyor", "owner", PostKind::Note, None, "Look."))
+        .unwrap();
     // yardd's alert and a general thread the owner muted.
     world
         .store
@@ -939,16 +944,8 @@ fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
             .unwrap()["unread"]
             .clone()
     };
-    // A thread with no `reads` row is unread, even when the owner wrote its
-    // only post (D-278-1 (2)); looking at it makes it read.
-    assert_eq!(row(&world)["unread"], true);
-    assert_eq!(nav_unread(&world), 1);
-    ok(
-        &world,
-        &phone,
-        &format!("/api/topics/{note}/seen"),
-        json!({"post": note}),
-    );
+    // A new thread holding only the owner's own post is read, with no
+    // `reads` row (D-214-4).
     assert_eq!(row(&world)["unread"], false);
     assert_eq!(nav_unread(&world), 0);
     let answer = reply(&world, "flywheel", note, "On it.");
@@ -1003,6 +1000,7 @@ fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
     )["topic"]
         .as_i64()
         .unwrap();
+    assert_eq!(json_of(&world, "/api/nav")["works"][0]["unread"], 0);
     let late = reply(&world, "surveyor", eval, "Yes.");
     let nav = json_of(&world, "/api/nav");
     let work = &nav["works"][0];
@@ -1777,6 +1775,15 @@ fn works_refuses_a_field_the_trim_would_have_let_through() {
     ] {
         refused(&world, &phone, "/api/works", bad, "400");
     }
+}
+
+#[test]
+fn direct_names_no_standing_topic_yet() {
+    let (world, _phone) = enrolled_with("threads-standing", false);
+    assert_eq!(
+        json_of(&world, "/api/direct/surveyor")["standing"],
+        Value::Null
+    );
 }
 
 #[test]

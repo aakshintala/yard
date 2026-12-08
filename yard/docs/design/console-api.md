@@ -849,6 +849,7 @@ Fixture: `fixtures/direct/*.json`.
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `role` | string | The role | the path |
+| `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; `null` while the role has none, as every role has until roles.md R17 | posts |
 | `topics[].id`, `topics[].title`, `topics[].state`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].members`, `topics[].owes`, `topics[].root_text`, `topics[].root_more`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics`, for each thread between the owner and the role that has no piece of work, open or closed | topics |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since` (D-278-1), so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |

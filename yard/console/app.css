@@ -35,7 +35,7 @@ a { color: var(--owner); }
 [data-role="coordinator"] { --role: #1F7A72; } [data-role="design"] { --role: #5C6B1E; } [data-role="yardd"] { --role: #66736C; }
 @media (prefers-color-scheme: dark) { [style*="--role-dark"] { --role: var(--role-dark) !important; } }
 
-/* column 1: pieces of work */
+/* column 1: channels */
 .work { padding: 20px 12px 16px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
 .work h1 { font-size: 19px; font-weight: 700; margin: 0 8px 2px; }
 .status { margin: 0 8px 18px; color: var(--quiet); font-size: 14px; }
@@ -54,6 +54,8 @@ a { color: var(--owner); }
 .work .stream, .work .dm { font-size: 15px; padding-top: 6px; padding-bottom: 6px; }
 .work .add { color: var(--quiet); font-size: 15px; }
 .work .waiting { color: var(--quiet); }
+.work button.unread > span:first-child::after { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--owner); margin-left: 8px; vertical-align: middle; }
+.work button.unread[aria-current="true"] > span:first-child::after { background: var(--sheet); }
 .work .foot { margin-top: auto; padding: 14px 0 0; font-size: 14px; color: var(--quiet); border-top: 1px solid var(--rule); text-align: left; }
 .work .foot p { margin: 4px 0 0; padding: 0 10px; }
 .work .foot a { color: inherit; }
@@ -379,6 +381,7 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 .btn.danger, .new.danger { color: var(--red); border-color: var(--red); }
 /* Over the columns, not in them: .app is a grid of exactly three. */
 #origin-notice { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 30; margin: 0; max-width: 92%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
 /* Dark overrides of rules above, last so they win at equal specificity. */
 @media (prefers-color-scheme: dark) {
   .threads, .trow .t { background: var(--ballast); }
