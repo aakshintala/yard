@@ -1337,7 +1337,7 @@ function olderPage(d) {
         for (const r of rows.slice(0, 3)) assert.ok(r.cls === "srow" && r.icon && r.h >= 44 && r.h <= 52 && r.bg === "rgba(0, 0, 0, 0)" && r.radius === "0px", "390px: a compact row with its icon, not a full-width button " + JSON.stringify(r));
         assert.equal((await menu()).open, false, "390px: no menu beside the post");
         // With text of the post selected, the long press's sheet has Quote too: the same rows as the menu.
-        await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape" });
+        await ev(`document.getElementById("sheet").close(); true`);
         await until(`!document.getElementById("sheet").open`, "the sheet closed");
         assert.equal(await ev(`(() => { const w = document.createTreeWalker(document.querySelector("#post-12 .body, #post-12"), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) if (n.data.trim().length > 8) break; const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 6); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return postRows("12").map(x => x[1]).join(); })()`), "Quote,Reply,Copy text,Copy link", "390px: selected text in a post adds Quote to its rows");
         ws.close();

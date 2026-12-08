@@ -827,6 +827,14 @@ test("a recommendation starting with the key and a full stop is drawn without it
   assert.doesNotMatch(none, /recommends this/);
 });
 
+test("a marked answer post marks its folded question card, and a redraw keeps it", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  page.run(`state.marked = { id: 35, until: Date.now() + 2000 }; renderOpen(false)`);
+  assert.match(postOf(page.el("#posts").innerHTML, 34), /<section class="question done folded marked"[^>]*data-answer="35"/);
+  page.run(`state.marked = null; renderOpen(false)`);
+  assert.doesNotMatch(postOf(page.el("#posts").innerHTML, 34), /folded marked/);
+});
+
 test("an answered card folds to a tick, the question, the chosen option's chip and Show; its answer post is not drawn and its note shows under the row", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML, q = postOf(html, 34);
