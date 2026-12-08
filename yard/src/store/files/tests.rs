@@ -646,54 +646,37 @@ fn a_purge_never_deletes_the_bytes_of_an_upload_that_reuses_them() {
     let world = world("purge-race");
     let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
     let store = &world.store;
-    // Many unused hashes make the purge take a while; the one reused sorts
-    // last, so it is deleted last.
-    let mut hashes: Vec<(String, String)> = (0..5000)
-        .map(|n| {
-            (
-                sha256_hex(format!("unused {n}").as_bytes()),
-                format!("unused {n}"),
-            )
-        })
-        .collect();
-    hashes.sort();
-    let (reused_hash, reused) = hashes.pop().unwrap();
-    let dir = store.files_dir().unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
-    for (hash, text) in &hashes {
-        std::fs::write(dir.join(hash), text).unwrap();
-    }
-    let row = store
-        .add_file("a.txt", reused.as_bytes(), "r", &limits())
-        .unwrap();
-    assert_eq!(row.hash, reused_hash);
+    let row = store.add_file("a.txt", b"reused", "r", &limits()).unwrap();
     store.remove_file(row.id, "owner").unwrap();
-    let (scanned_tx, scanned) = std::sync::mpsc::channel::<()>();
-    let (added_tx, added_rx) = std::sync::mpsc::channel::<()>();
-    let added = std::thread::scope(|scope| {
-        let purge = scope.spawn(|| {
-            let store = handle(&db, &clock);
-            // At the boundary between the scan and the deletes, say so and
-            // give the upload the chance to finish: if the purge holds no
-            // lock it does, and the bytes it reuses are then deleted.
-            AFTER_SCAN.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(move || {
-                    scanned_tx.send(()).unwrap();
-                    let _ = added_rx.recv_timeout(Duration::from_millis(300));
-                }));
-            });
-            store.purge_files(true).unwrap();
-        });
-        let store = handle(&db, &clock);
-        scanned.recv().unwrap();
-        let added = store.add_file("again.txt", reused.as_bytes(), "r", &limits());
-        // The purge may be done and its hook gone by now.
-        let _ = added_tx.send(());
-        purge.join().unwrap();
-        added.unwrap()
+    let other = store.add_file("b.txt", b"other", "r", &limits()).unwrap();
+    store.remove_file(other.id, "owner").unwrap();
+    // At the boundary between the scan and the deletes the purge's thread
+    // runs an upload of the bytes it is about to delete, on a connection of
+    // its own that does not wait for a lock. Without the transaction that
+    // holds the scan to the deletes, the upload completes here and the purge
+    // then deletes its bytes; with it, the upload is refused as busy.
+    let refused = std::rc::Rc::new(std::cell::RefCell::new(None));
+    AFTER_SCAN.with(|hook| {
+        let (db, clock, refused) = (db.clone(), clock.clone(), refused.clone());
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let upload = handle(&db, &clock);
+            upload.conn.busy_timeout(Duration::ZERO).unwrap();
+            *refused.borrow_mut() = Some(upload.add_file("again.txt", b"reused", "r", &limits()));
+        }));
     });
-    let again = store.file(added.id).unwrap().unwrap();
-    assert!(!again.missing, "the new upload's bytes were purged");
+    let purged = store.purge_files(true).unwrap();
+    AFTER_SCAN.with(|hook| *hook.borrow_mut() = None);
+    assert_eq!(purged.hashes.len(), 2);
+    let refused = refused.borrow_mut().take().expect("the hook ran");
+    assert!(
+        refused.is_err(),
+        "an upload of the purge's bytes finished while it ran: {refused:?}"
+    );
+    // Retried after the purge, the upload stores the bytes again.
+    let again = store
+        .add_file("again.txt", b"reused", "r", &limits())
+        .unwrap();
+    assert!(!store.file(again.id).unwrap().unwrap().missing);
 }
 
 #[test]
