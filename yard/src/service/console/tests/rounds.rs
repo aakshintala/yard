@@ -85,6 +85,10 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             "waits": [],
             "waits_from": 1_000_000 + DAY,
             "unassisted": {"count": 1, "total": 1},
+            // No run of `yardd` recorded any of the window.
+            "held": [],
+            "unseen_secs": 7 * DAY / 1000,
+            "held_from": 1_000_000 + DAY,
         })
     );
     // A wider window takes in the old ticket's note.
@@ -106,6 +110,9 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             // starts when the store was made.
             "waits_from": 1_000_000,
             "unassisted": {"count": 1, "total": 1},
+            "held": [],
+            "unseen_secs": 30 * DAY / 1000,
+            "held_from": 1_000_000 + 8 * DAY - 30 * DAY,
         })
     );
     for bad in ["days=0", "days=91", "days=x"] {
@@ -190,6 +197,14 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
     };
     // Merged 8 days before the read, with one `environment` round.
     let old = filed(&world, "surveyor", "Old");
+    // `yardd` runs from the start; `old` waits on a lane from before the
+    // window to 10 minutes after the read's day 8 begins.
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let lane_cap = crate::store::Waiting::new(crate::store::Reason::LaneCap)
+        .on("box")
+        .cause("unplaced");
+    world.store.wait_set(old, &lane_cap).unwrap();
     let found = reviewed(&world, old, &[Cause::Environment]);
     fix(old, &found);
     merge(old);
@@ -226,6 +241,8 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
             .unwrap();
     };
     park(three, "ci_failed");
+    at(&world, start + 10 * MINUTE);
+    world.store.wait_end(old).unwrap();
     at(&world, start + 20 * MINUTE);
     world
         .store
@@ -241,7 +258,14 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
     // GitHub waited on for 15 minutes by one ticket; a host still down,
     // with two.
     world.store.condition_hold("github", stuck).unwrap();
+    // A ticket refused a job slot, holding its lane, 15 minutes at the read.
+    let queued = filed(&world, "surveyor", "Queued");
     at(&world, start + 35 * MINUTE);
+    let job_cap = crate::store::Waiting::new(crate::store::Reason::JobCap)
+        .on("box")
+        .cause("placed")
+        .holding(true);
+    world.store.wait_set(queued, &job_cap).unwrap();
     world.store.condition_close("github").unwrap();
     world
         .store
@@ -251,6 +275,21 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
 
     let report = json_of(&world, "/api/rounds");
     super::tickets::rebuilt("rounds.json", &report);
+    // Each stretch is clipped to the window; the open one counts to now.
+    let window = 7 * DAY / 1000;
+    assert_eq!(
+        report["held"],
+        json!([
+            {"reason": "lane_cap", "host": "box", "tickets": 1,
+             "total_secs": window - 40 * 60, "median_secs": window - 40 * 60,
+             "p90_secs": window - 40 * 60, "peak_tickets": 1, "lane_secs": 0},
+            {"reason": "job_cap", "host": "box", "tickets": 1,
+             "total_secs": 900, "median_secs": 900, "p90_secs": 900,
+             "peak_tickets": 1, "lane_secs": 900},
+        ])
+    );
+    assert_eq!(report["unseen_secs"], 0);
+    assert_eq!(report["held_from"], start + 50 * MINUTE - 7 * DAY);
     assert_eq!(report["tickets"], 3);
     assert_eq!(
         report["per_ticket"],
