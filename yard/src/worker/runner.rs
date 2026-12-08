@@ -35,8 +35,7 @@ use super::protocol::{
 };
 use super::tools::{self, Tools};
 use super::{
-    WorkerConfig, failed, holding, job_file, key_kind, key_ticket, read, ticket_lock,
-    write_tombstone,
+    WorkerConfig, failed, job_file, key_kind, key_ticket, read, ticket_lock, write_tombstone,
 };
 use crate::ports::PortError;
 use crate::ports::git::Git;
@@ -126,7 +125,7 @@ pub(crate) enum Answer {
 
 impl Runner {
     /// A runner for `config`. It reads `state`, `clones`, `worktrees`,
-    /// `check_tmp`, `yard`, `delegate`, `lease` and `runner`, and never
+    /// `check_tmp`, `yard`, `lease` and `runner`, and never
     /// `token_file`.
     pub fn new(config: WorkerConfig) -> Runner {
         Runner {
@@ -313,9 +312,7 @@ impl Runner {
         peer.send(&reply);
     }
 
-    /// Every job dir under the state root and how it stands. A model job's
-    /// `exit` says only how `delegate run` ended: while its supervisor still
-    /// holds the `delegate` job that run started, the job runs.
+    /// Every job dir under the state root and how it stands.
     pub(crate) fn jobs(&self) -> Vec<JobEntry> {
         let Ok(dirs) = fs::read_dir(&self.config.state) else {
             return Vec::new();
@@ -640,8 +637,7 @@ impl Runner {
             .collect();
         // The harness the job's order names, when it names one: one the
         // table does not list, or lists with no variable, reads its live
-        // skills dir. A job whose order names none runs through `delegate`,
-        // which picks the harness, so the table must list every one it may.
+        // skills dir.
         let named = fs::read_to_string(dir.join(ORDER))
             .ok()
             .and_then(|text| serde_json::from_str::<Order>(&text).ok())
@@ -692,9 +688,7 @@ impl Runner {
 
     /// Under the ticket's lock, end the job under `key` as failed, with
     /// `note` in the log its failure is read from. A job that has ended is
-    /// left as it ended; one that has not is stopped, and a model job's
-    /// `exit` does not say it has: a `delegate` job it started runs on while
-    /// its supervisor holds it ([`dir_state`]).
+    /// left as it ended; one that has not is stopped.
     pub(crate) fn fail(&self, key: &str, note: &str) -> Result<Answer, PortError> {
         check_key(key)?;
         let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
@@ -706,16 +700,15 @@ impl Runner {
             let line = format!("\nyard: {note}\n");
             let model = key_kind(key).is_some_and(|kind| kind != JobKind::Check);
             // A check's log is its stdout. A model job's is its stderr when
-            // it failed before `delegate` ran it, and the text of its
-            // `delegate` job with the timeout marker's note after it
-            // otherwise: both are written, so the reason is in whichever
-            // the failure is read from.
+            // it failed before its harness ran, and its text with the
+            // timeout marker's note after it otherwise: both are written,
+            // so the reason is in whichever the failure is read from.
             let log = if model { "stderr" } else { "stdout" };
             supervise::append(&dir.join(log), &line).map_err(|e| failed(format!("{key}: {e}")))?;
             self.live(key).stop(key)?;
             // After the stop, so a wait that reads the marker finds the lock
-            // the stop took. It makes the job failed whatever the `delegate`
-            // job did before it was cancelled, and its note is in the text.
+            // the stop took. It makes the job failed whatever its harness
+            // did before it was stopped, and its note is in the text.
             if model {
                 supervise::write_atomic(&dir.join(supervise::TIMED_OUT), note)
                     .map_err(|e| failed(format!("{key}: {e}")))?;
@@ -1118,19 +1111,16 @@ impl Runner {
     }
 }
 
-/// The tools version the job dir `dir`'s link names.
-/// How the job dir `dir` stands. A model job's `exit` says only how `delegate
-/// run` ended: while its supervisor still holds the `delegate` job that run
-/// started, the job runs.
+/// How the job dir `dir` stands.
 pub(crate) fn dir_state(dir: &Path) -> JobDirState {
     match (dir.join("exit").exists(), dir.join("lock").exists()) {
-        (true, true) if holding(dir) => JobDirState::Running,
         (true, _) => JobDirState::Ended,
         (false, true) => JobDirState::Running,
         (false, false) => JobDirState::Pending,
     }
 }
 
+/// The tools version the job dir `dir`'s link names.
 pub(crate) fn link_version(dir: &Path) -> Option<String> {
     let target = fs::read_link(dir.join(TOOLS_LINK)).ok()?;
     Some(target.file_name()?.to_str()?.to_string())

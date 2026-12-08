@@ -13,6 +13,18 @@ thread_local! {
     static AFTER_SCAN: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// The free space the store reads on this thread, in place of the disk's.
+    static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The disk's free space, or the figure a test on this thread set, so a
+/// test of the floor does not race other writers to the same disk.
+pub(super) fn free_bytes(dir: &Path) -> Option<u64> {
+    FREE.with(|free| free.get())
+        .or_else(|| crate::gauges::free_bytes(dir))
+}
+
 pub(super) fn after_scan() {
     AFTER_SCAN.with(|hook| {
         if let Some(hook) = hook.borrow().as_ref() {
@@ -532,28 +544,19 @@ fn a_whole_upload_counts_what_an_open_upload_reserved() {
         code(store.add_file("b.txt", &[b'b'; 10], "owner", &total)),
         "size"
     );
-    // The disk floor counts the bytes the open upload has still to write.
-    // The disk is shared with the tests that run beside this one, so its free space can grow by
-    // more than the margin between the reading and the check: read it again until the check
-    // is made against the figure it was set from. A floor that is never refused fails.
-    let refused = (0..200).any(|_| {
-        let free = crate::gauges::free_bytes(&store.files_dir().unwrap()).unwrap();
-        let tight = FileLimits {
-            floor_bytes: free - 5,
-            ..limits()
-        };
-        match store.check_room(&tight, 10, None) {
-            Err(StoreError::File { code, .. }) => {
-                assert_eq!(code, "size");
-                true
-            }
-            other => {
-                assert!(other.is_ok(), "{other:?}");
-                false
-            }
-        }
-    });
-    assert!(refused, "the floor never counted the open upload's bytes");
+    // The disk floor counts the bytes the open upload has still to write:
+    // 1_000_000 - 10 unwritten - 10 new is under the floor, though
+    // 1_000_000 - 10 new alone is not.
+    FREE.with(|free| free.set(Some(1_000_000)));
+    let tight = FileLimits {
+        floor_bytes: 1_000_000 - 15,
+        ..limits()
+    };
+    assert_eq!(
+        code(store.add_file("c.txt", b"0123456789", "owner", &tight)),
+        "size"
+    );
+    FREE.with(|free| free.set(None));
     // The upload that is ended is not counted against itself.
     store
         .upload_chunk(open, "r", 0, b"0123456789", &total)

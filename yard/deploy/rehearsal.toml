@@ -100,7 +100,6 @@ app_id = 1
 key_path = "agents.pem"
 
 [jobs]
-delegate = "delegate"
 state = "jobs"
 briefs = "briefs"
 check_tmp = "tmp"
@@ -112,12 +111,7 @@ check_env = []
 # requires and nothing calls.
 [harness.claude]
 program = "claude"
-models = ["claude-"]
-via = "delegate"
-
-[harness.example-agent]
-program = "example-agent"
-models = ["model-a", "model-b"]
+models = ["claude-", "model-a", "model-b"]
 
 [models]
 diagnose = { model = "model-a", effort = "high", family = "family-a" }
