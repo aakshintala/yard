@@ -245,8 +245,12 @@ pub fn authorize(
                 _ => refuse("set a ticket's holds"),
             },
         },
-        // pipeline.md, "Contract changes": every identity may read it.
-        Command::Events { .. } | Command::Status { .. } | Command::Pipeline { .. } => Ok(()),
+        // pipeline.md, "Contract changes": every identity may read it; so
+        // too where waiting went (worker.md section 6b).
+        Command::Events { .. }
+        | Command::Status { .. }
+        | Command::Pipeline { .. }
+        | Command::Waits { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
@@ -399,6 +403,13 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("forget a host"),
+        },
+        // Any role may hand yardd's alert to the owner (console-api.md
+        // Amendment 15).
+        Command::Alert { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("hand an alert on"),
         },
         // Turning review trust on is admin's alone (identities.md ticket 6).
         Command::Review { .. } => match who {
@@ -712,6 +723,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Host { .. }
+            | Command::Alert { .. }
             | Command::Review { .. }
             | Command::Check { .. }
             | Command::Restart { .. }

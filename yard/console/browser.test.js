@@ -83,8 +83,9 @@ setTimeout(look, 100);
    newest post's end sits half its height below the composer, so its top shows and its end does not, and another arrives; "New messages" is pressed. Then the box is
    scrolled to the top, another arrives, and it is pressed again. What the reader sees is measured from the page's boxes,
    not the app's own state: the posts show between the sticky header (or the posts box's top) and the composer. Each step
-   waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time: the page draws a
-   post and decides where the box stands in one pass, so once the post is there the scroll has been decided. */
+   waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time; a post drawn, it
+   also waits until the scroll and the first post's place are the same on consecutive frames, as the page's own
+   correction and the browser's scroll anchoring can land in different frames. */
 const followHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -109,17 +110,24 @@ const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catc
   if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
 const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
 const grow = (label, then) => { const n = items().length; fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait(label, () => items().length > n, then); }); };
+/* Waits until read() gives the same value on consecutive animation frames (the page's own correction and the browser's
+   scroll anchoring can land in different frames), then calls then(). A frame is the iframe's next animation frame,
+   or 100 ms when no frame comes. */
+const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
+const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
+  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
 const scrollTo = (label, top, then) => { box().scrollTop = top; wait(label, () => Math.abs(box().scrollTop - Math.max(0, top)) <= 1, then); };
 /* A post arrives while the owner is scrolled up: record whether anything moved and the button, press it, wait until the
    newest post shows and the button is gone. */
-const behind = (key, then) => {
+const where = () => [pos(), items()[0].getBoundingClientRect().top, items().length];
+const behind = (key, then) => settle(where, () => {
   const before = pos(), first = items()[0].getBoundingClientRect().top;
-  grow(key + ": the new post", () => {
+  grow(key + ": the new post", () => settle(where, () => {
     out[key] = { moved: pos() !== before || items()[0].getBoundingClientRect().top !== first, newestInView: inView(newest()), button: button() };
     const b = D().querySelector("[data-newest]"); if (b) b.click();
     wait(key + ": the newest post after pressing", () => atNewest() && !button().shown, () => { out[key].pressed = true; then(); });
-  });
-};
+  }));
+});
 /* A Direct page pages by when a thread started: "Show older", pressed while scrolled up, brings in threads whose newest
    post is newer than any shown. No post arrived, so "New messages" stays hidden. The page is then unloaded: in fixtures
    mode every page of a Direct list is the same file, so a poll's re-read of the older pages would never reach the end. */
@@ -146,7 +154,8 @@ wait("the thread at its newest post", () => items().length > 10 && atNewest(), (
 </script>`;
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
-   changes through /anchor-step, and the page polls). After each, the first row on screen is the same row at the same place. */
+   changes through /anchor-step, and the page polls). After each, once the first row on screen and the scroll are the same on
+   consecutive frames, the first row on screen is the same row at the same place. */
 const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -164,11 +173,20 @@ const edge = () => { const p = posts().getBoundingClientRect(), head = D().query
 const first = () => { const t = edge(), all = items(), i = all.findIndex(e => e.getBoundingClientRect().bottom > t + 1);
   return { key: all[i].id || all[i].dataset.row, index: i, at: Math.round(all[i].getBoundingClientRect().top) }; };
 const height = i => items()[i].getBoundingClientRect().height;
+/* Waits until read() gives the same value on consecutive animation frames (the page's own correction and the browser's
+   scroll anchoring can land in different frames), then calls then(). A frame is the iframe's next animation frame,
+   or 100 ms when no frame comes. */
+const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
+const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
+  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
 const steps = [["top", n => items().length === n + 1], ["bottom", n => items().length === n - 1], ["grow", (n, h) => height(1) > h + 50]];
 const step = i => {
   if (i === steps.length) return done();
-  const [name, ok] = steps[i], before = first(), n = items().length, h = height(1);
-  fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => { out[name] = { before, after: first() }; step(i + 1); }); });
+  const [name, ok] = steps[i], where = () => [first(), box().scrollTop, items().length];
+  settle(where, () => {
+    const before = first(), n = items().length, h = height(1);
+    fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => settle(where, () => { out[name] = { before, after: first() }; step(i + 1); })); });
+  });
 };
 wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => {
   const b = box(); b.scrollTop = Math.round(b.scrollHeight / 2 - b.clientHeight / 2);
