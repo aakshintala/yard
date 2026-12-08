@@ -99,9 +99,7 @@ The parser also reports a compaction when the stream shows one. roles.md reads t
 
 ### Moving one harness at a time
 
-`[harness.<name>] via = "delegate"` keeps a harness on today's path: the supervisor runs `delegate run` as now. `via = "builtin"` uses the layer. The default is `delegate` until that harness's ticket lands and a role changes the value. Sections 2 and 3 apply to `builtin` harnesses only: a job on a `delegate` harness takes no message mid-run and leaves no session log, and the job row says which path ran.
-
-When no harness is left on `delegate`: `[jobs] delegate`, `worker.toml`'s `delegate`, the `doctor` check for it and the `delegate` part of a tools version (worker.md section 9) are removed by H10.
+Each harness moved to the layer by a `via` value on its `[harness.<name>]`, `"delegate"` for today's path and `"builtin"` for the layer, one ticket at a time. H10 removed the value and the `delegate` path with it: every harness yard drives runs through the layer, and a `[harness.<name>]` that names a harness yard has no driver for, or still sets `via`, fails config load. `[jobs] delegate`, `worker.toml`'s `delegate`, the `doctor` check for it and the `delegate` part of a tools version (worker.md section 9) went with it.
 
 `delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn by H9 (below). R11 uses them until then (D-196-4).
 
@@ -264,17 +262,17 @@ roles.md section 10 rejected "an archive that copies session logs into a databas
 
 | Where | Was | Becomes |
 |---|---|---|
-| spec 4.4 | "Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON)" | Each step is a model job started by yard's own harness layer (this document); a harness still on `delegate` is so by config |
+| spec 4.4 | "Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON)" | Each step is a model job started by yard's own harness layer (this document) |
 | roles.md section 3, "An activation delegates" | Helper jobs "started with `delegate run`"; "Two things in `delegate` come first" (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) | Helper jobs are `yard job run` (section 1). The two changes in `delegate` are withdrawn |
 | roles.md section 7 | "Which harness runs it is set by `model`, through `delegate`" | Set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | "State reaches a live session only at a boundary. Nothing is pushed while an activation runs." | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, Looking things up | Session logs are "the harness's own log files"; `yard session show` prints their paths; the archive is rejected for now | The session log of section 3, and its commands |
 | roles.md section 10, What the harness must do | "Resume a session by id: `delegate resume`"; a compaction is found by reading the transcript | Resume is the layer's; a compaction is reported by the parser |
 | worker.md section 2 | | Adds `send` and `log.append` |
-| worker.md section 9 | A version is a commit "with the `delegate` program of that moment"; "`delegate`'s job records are such a state" | When no harness is on `delegate` (H10), a version is the commit alone. Harness programs are installed per host and are not pinned; the job row records the version that ran |
+| worker.md section 9 | A version is a commit "with the `delegate` program of that moment"; "`delegate`'s job records are such a state" | A version is the commit alone (H10). Harness programs are installed per host and are not pinned; the job row records the version that ran |
 | contracts.md Store | | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`; kind `helper` |
 | contracts.md Events | | `message.delivered` |
-| contracts.md Config | `[jobs] delegate` | `[harness.<name>]` (`program`, `models`, `via`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
+| contracts.md Config | `[jobs] delegate` | `[harness.<name>]` (`program`, `models`, `carries_env`; `via` until H10); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
 | contracts.md CLI | | `yard job run`, `yard job wait`, `yard session list`, `show`, `search`; `yard post --to lane` |
 
 ## Decided
@@ -360,6 +358,7 @@ A deployment whose review lists name the harness of H3 has no H2: one harness is
 
 - [ ] `via` and the `delegate` path are removed; `[jobs] delegate`, `worker.toml`'s `delegate` and the `doctor` check go; a tools version is named by its commit alone.
 - [ ] The docs named in "Contract changes" are brought into line.
+- [ ] Cutover: H10 is deployed with no model job running through `delegate` on any host, since the supervisor no longer reads a `delegate` job id and a dir whose `exit` records only that `delegate run` started would read as ended. A job dir that holds a `delegate` job id and no `session` is not resumable: `can_resume` is false and the caller starts a fresh session.
 
 ### H11. Sessions on the console (after H8)
 
