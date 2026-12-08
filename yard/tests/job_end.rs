@@ -340,24 +340,40 @@ fn a_build_that_ends_with_status_done_and_no_result_gets_one_more_turn() {
     assert_eq!(world.started(JobKind::Check), 0);
 }
 
-#[test]
-fn a_build_that_records_done_and_then_times_out_fails() {
-    let world = World::new("timeout");
+/// A build that recorded `done` and was then killed, its log ending with
+/// `last`, goes on to the check as a build that ended well does.
+fn killed_after_done_goes_on(name: &str, last: &str) {
+    let world = World::new(name);
     let ticket = world.ticket();
-    let text = "Working.\nyard: the job ran past its timeout of 14400 s and was cancelled\n";
+    let text = format!("Writing my closing text.\n{last}");
     world
         .jobs
-        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, text);
+        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, &text);
     world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
 
     let report = world.run(ticket);
 
-    let Outcome::Park(park) = report.outcome else {
-        panic!("expected a park: {report:?}");
-    };
-    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
     assert_eq!(world.started(JobKind::Build), 1);
-    assert_eq!(world.started(JobKind::Check), 0);
+    assert_eq!(world.started(JobKind::Check), 1);
+    let body = world.github.body(PR).unwrap();
+    assert!(body.contains("## What changed\n\n- A change."), "{body}");
+}
+
+#[test]
+fn a_build_that_records_done_and_then_times_out_goes_on() {
+    killed_after_done_goes_on(
+        "timeout",
+        "yard: the job ran past its timeout of 14400 s and was cancelled\n",
+    );
+}
+
+#[test]
+fn a_build_that_records_done_and_is_then_killed_by_the_idle_watchdog_goes_on() {
+    killed_after_done_goes_on(
+        "idle",
+        "yard: the harness gave no output for 300 s and was stopped\n",
+    );
 }
 
 #[test]
