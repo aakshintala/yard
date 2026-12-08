@@ -358,6 +358,7 @@ A deployment whose review lists name the harness of H3 has no H2: one harness is
 
 - [ ] `via` and the `delegate` path are removed; `[jobs] delegate`, `worker.toml`'s `delegate` and the `doctor` check go; a tools version is named by its commit alone.
 - [ ] The docs named in "Contract changes" are brought into line.
+- [ ] Cutover: H10 is deployed with no model job running through `delegate` on any host, since the supervisor no longer reads a `delegate` job id and a dir whose `exit` records only that `delegate run` started would read as ended. A job dir that holds a `delegate` job id and no `session` is not resumable: `can_resume` is false and the caller starts a fresh session.
 
 ### H11. Sessions on the console (after H8)
 

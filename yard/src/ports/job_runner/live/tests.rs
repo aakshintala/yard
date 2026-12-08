@@ -4856,6 +4856,29 @@ fn a_builtin_job_whose_session_cannot_be_written_fails() {
     assert!(!runner.can_resume(&job));
 }
 
+/// A job dir a `delegate`-era supervisor left holds the delegate job id in
+/// `stdout` and no `session`: it is not resumable (harness.md, H10), so the
+/// callers start a fresh session, and a forced resume says why.
+#[test]
+fn a_job_dir_left_by_the_delegate_era_cannot_be_resumed() {
+    let setup = Setup::new("legacy-dir");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let key = "t-3-build-1-1";
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(runner.can_resume(&job));
+    let dir = setup.job_dir(key);
+    fs::remove_file(dir.join("session")).unwrap();
+    fs::write(dir.join("stdout"), "job-77\n").unwrap();
+    assert!(!runner.can_resume(&job));
+    let error = runner.resumable_id(key).unwrap_err().to_string();
+    assert!(error.contains("no harness session to resume"), "{error}");
+}
+
 /// A stop reaches the supervisor on `ctl`: it stops the harness and
 /// records the end.
 #[test]
