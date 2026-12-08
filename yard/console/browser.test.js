@@ -224,6 +224,64 @@ wait("the box and the roles", () => D().querySelector("#thread .composer textare
 });
 </script>`;
 
+/* Files at one width (ticket 44): a post's two images and its file row, and the box holding ten kept files, then a file
+   picked and an image pasted, each refused as an eleventh, and one removed. The ten are put in the draft before the page
+   loads, as a reload finds them. */
+const filesHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<pre id="result"></pre><script>
+const out = {};
+const done = msg => { if (msg) out.error = msg; localStorage.removeItem("yard.files.10"); document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+localStorage.setItem("yard.files.10", JSON.stringify(Array.from({ length: 10 }, (_, i) => ({ id: 200 + i, name: i ? "shot-" + i + ".png" : "a-screenshot-with-a-name-far-too-long-for-one-line-of-the-box-at-any-width.png", kind: "png", size: 40960 }))));
+const f = document.createElement("iframe");
+f.style.cssText = "width:${w}px;height:900px;border:0"; f.src = "index.html?fixtures=1#needs/topic/10";
+document.body.prepend(f);
+const D = () => f.contentDocument, W = () => f.contentWindow, R = e => e.getBoundingClientRect();
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const rows = () => [...D().querySelectorAll("#thread .composer .cfiles li")];
+const row = name => rows().find(li => li.querySelector(".fname").textContent === name);
+const seen = li => { const x = li.querySelector(".x"), n = li.querySelector(".fname"), why = li.querySelector(".fwhy"), form = R(D().querySelector("#thread .composer"));
+  return { name: n.textContent, shown: n.checkVisibility() && R(n).width > 0, remove: x.getAttribute("aria-label"), inside: R(x).left >= form.left && R(x).right <= form.right + 1 && R(li).right <= form.right + 1,
+    why: why ? why.textContent : null, whyShown: why ? why.checkVisibility() && R(why).width > 0 : null }; };
+const file = (name, type) => new (W().File)(["bytes"], name, { type });
+wait("the post's files and the box's", () => D().querySelectorAll("#post-12 .files .img").length === 2 && rows().length === 10, () => {
+  const post = D().querySelector("#post-12"), text = R(post.querySelector(".text"));
+  // A box whose image never loads keeps the space its width and height reserve.
+  const ghost = post.querySelector(".files .img").cloneNode(true);
+  ghost.querySelector("img").src = ghost.href = "about:blank#never";
+  post.querySelector(".imgs").appendChild(ghost);
+  out.images = [...post.querySelectorAll(".files .img")].map(a => { const r = R(a), i = a.querySelector("img");
+    return { w: r.width, h: r.height, ratio: +a.style.getPropertyValue("--w") / +a.style.getPropertyValue("--h"), left: r.left, right: r.right, textLeft: text.left, postRight: R(post).right,
+      lazy: i.loading, full: a.getAttribute("href") === i.getAttribute("src"), tab: a.target }; });
+  ghost.remove();
+  const row4 = post.querySelector("a.file");
+  out.row = { href: row4.getAttribute("href"), tab: row4.target, text: row4.textContent, right: R(row4).right, width: D().documentElement.clientWidth };
+  out.kept = rows().map(seen);
+  // A file picked and an image pasted: each an eleventh, refused with the reason.
+  const input = D().getElementById("attach-input"), dt = new (W().DataTransfer)();
+  dt.items.add(file("notes.txt", "text/plain"));
+  input.files = dt.files;
+  input.dispatchEvent(new (W().Event)("change", { bubbles: true }));
+  wait("the picked file", () => row("notes.txt"), () => {
+    const ta = D().getElementById("reply-text"), clip = new (W().DataTransfer)();
+    clip.items.add(file("pasted.png", "image/png"));
+    const e = new (W().ClipboardEvent)("paste", { clipboardData: clip, bubbles: true, cancelable: true });
+    ta.dispatchEvent(e);
+    out.pastePrevented = e.defaultPrevented;
+    wait("the pasted image", () => row("pasted.png"), () => {
+      out.refused = [seen(row("notes.txt")), seen(row("pasted.png"))];
+      row("shot-3.png").querySelector(".x").click();
+      wait("a file removed", () => !row("shot-3.png"), () => {
+        out.left = rows().length;
+        out.page = { scroll: D().documentElement.scrollWidth, client: D().documentElement.clientWidth };
+        done();
+      });
+    });
+  });
+});
+</script>`;
+
 /* The thread's column at one width (Amendment 2026-12-07 (18)): the edges of the header's title and controls, a post, a
    day line, an event line, the owed question's card and the box, against the pane's. */
 const columnHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
@@ -483,6 +541,7 @@ function olderPage(d) {
     if (url.pathname === "/paging.html") return res.writeHead(200, { "content-type": "text/html" }).end(pagingHarness(url.searchParams.get("w")));
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
+    if (url.pathname === "/files.html") return res.writeHead(200, { "content-type": "text/html" }).end(filesHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
@@ -535,7 +594,7 @@ function olderPage(d) {
     // No request leaves the origin, and the origin is asked only for the page's own files.
     assert.deepEqual(farLog, [], "no request reached another origin");
     const own = nearLog.filter(p => p !== "/favicon.ico");
-    assert.ok(own.every(p => /^\/(harness\.html|index\.html|app\.css|app\.js|origin\.js|marks\.json|auth\/origin|fonts\/[\w-]+\.woff2|vendor\/markdown-it\.min\.js|fixtures\/.*\.json)$/.test(p)), "the origin was asked for " + own.join(" "));
+    assert.ok(own.every(p => /^\/(harness\.html|index\.html|app\.css|app\.js|origin\.js|marks\.json|auth\/origin|fonts\/[\w-]+\.woff2|vendor\/markdown-it\.min\.js|fixtures\/.*\.json|fixtures\/files\/\d+)$/.test(p)), "the origin was asked for " + own.join(" "));
     assert.equal(r.loaders, 0, "a post draws no img, iframe, script, link, svg, object, embed, source, video or audio");
 
     // 390px: the table and the code scroll inside the post; the page does not scroll sideways.
@@ -703,7 +762,7 @@ function olderPage(d) {
         assert.ok(m, `${what} at ${w}px: the box harness wrote a result`);
         const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
         assert.ok(!v.error, at + v.error + show);
-        assert.deepEqual(v.controls, ["Send"], at + "the box holds the text and Send" + show);
+        assert.deepEqual(v.controls, ["Attach", "Send"], at + "the box holds Attach, the text and Send" + show);
         assert.equal(v.chips, 0, at + "no role control or chip" + show);
         assert.equal(v.placeholder, holder, at + show);
         assert.ok(v.panel.shown && v.panel.above, at + "@ opens the roles above the box" + show);
@@ -712,6 +771,30 @@ function olderPage(d) {
         assert.ok(v.after.text.endsWith("@design ") && !v.after.panel, at + "a press writes @design and closes the panel" + show);
       }
     }
+    // Files (ticket 44): images within the post and 360px, their space reserved from width and height, loaded lazily and
+    // opened full size in a new tab; a file row to the viewer; the box's files each named with a remove control, a
+    // refused one saying why, at both widths.
+    for (const w of [390, 1280]) {
+      const o = await dump(`${base}/files.html?w=${w}`, "--virtual-time-budget=20000");
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `files at ${w}px: the harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `files at ${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.equal(v.images.length, 3, at + show);
+      for (const i of v.images) {
+        assert.ok(i.h <= 360.5 && i.left >= i.textLeft - 1 && i.right <= i.postRight + 1, at + "an image is at most 360px tall and inside the post" + show);
+        assert.ok(i.h > 0 && Math.abs(i.w / i.h - i.ratio) < 0.02, at + "its box keeps the image's own shape, loaded or not" + show);
+        assert.ok(i.lazy === "lazy" && i.full && i.tab === "_blank", at + "it loads near the screen and opens at full size in a new tab" + show);
+      }
+      assert.ok(v.row.href === "files/4" && v.row.tab === "_blank" && /rollout-plan\.pdf/.test(v.row.text) && v.row.right <= v.row.width, at + "a PDF is a row that opens the viewer in a new tab" + show);
+      assert.equal(v.kept.length, 10, at + show);
+      for (const k of v.kept) assert.ok(k.shown && k.inside && k.remove === `Remove ${k.name}`, at + "each file shows its name and a remove control inside the box" + show);
+      assert.equal(v.pastePrevented, true, at + "a pasted image is taken by the box" + show);
+      for (const r of v.refused) assert.ok(r.shown && r.inside && r.why === "not attached: a post takes at most 10 files" && r.whyShown, at + "a refused file says why" + show);
+      assert.equal(v.left, 11, at + "a press on remove takes the file off: nine kept and the two refused" + show);
+      assert.ok(v.page.scroll <= v.page.client, at + "the page does not scroll sideways" + show);
+    }
+    console.log("ok   headless Chrome: at 390px and 1280px a post's images sit inside the post at most 360px tall, keep their space before loading, load lazily and open full size; a PDF is a row to the viewer; the box shows each file with its name and a remove control and says why a picked or pasted eleventh is refused");
     // The box grows from two lines to eight and then scrolls; a post that arrives while it has focus leaves it as it was.
     for (const w of [390, 1280]) {
       for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["Direct", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
@@ -735,7 +818,7 @@ function olderPage(d) {
     }
     console.log("ok   headless Chrome: at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, the posts staying put; a post that arrives while it has focus leaves its text, cursor and selection as they were");
     console.log("ok   headless Chrome: at 2400px a thread's header, posts, day lines, owed question and box share one centred 1,000px column, and at 1280px the pane less 28px a side; an event line starts at the posts' text");
-    console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold the text and Send with no role control or chip, and @ opens the roles above the box");
+    console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold Attach, the text and Send with no role control or chip, and @ opens the roles above the box");
     console.log("ok   headless Chrome: at 390px and 1280px the header is one row with a 120-byte title cut to one line, the title goes to the first block, and a focused post opens Reply and Copy text by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
     console.log("ok   headless Chrome: scrolled up in a thread and a Direct page at 390px and 1280px, a row added at the top, the bottom row removed or a row above growing leaves the first row on screen in place");

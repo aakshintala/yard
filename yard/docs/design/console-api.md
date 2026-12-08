@@ -1730,6 +1730,15 @@ Ticket 43 settled four points the rules left open.
 3. Media types: HTML is `text/html`, SVG is `image/svg+xml`, every other text kind `text/plain; charset=utf-8`. SVG is a text kind, served only in the viewer's frame, since it can hold script. The sandbox policy is for text kinds; an image and a PDF get `Content-Security-Policy: default-src 'none'; sandbox`.
 4. A bare host name is ASCII, two labels or more, each 1 to 63 characters of `a-z0-9-` not starting or ending with `-`, at most 253 characters, the last label not all digits. Uppercase, a trailing dot, a single label, an IP, non-ASCII, an empty entry, white space, a wildcard, a port, a scheme or a path stops `yardd` at start.
 
+### D-319-1: a reply of files alone, and the draft keeps its files
+
+Ticket 44 settled two points the rules left open.
+
+1. In a reply, files alone enable Send: a screenshot needs no words. `yardd` takes a reply, or an answer, with blank text when it carries a file, and still refuses one with neither. A new thread still needs text, because its first line is its title.
+2. A kept draft keeps its uploaded files with its text, in `yard.files.<box>` beside `yard.draft.<box>`, as `{id, name, kind, size}`. Leaving the thread, a reload, a refused send and an uncertain send lose nothing; only a send `yardd` accepted clears the files it carried, and emptying the text does not clear them. An upload under way or refused is the page's alone and is not kept. `yardd` drops an upload not put on a post within an hour, so the page asks `HEAD /api/files/{id}` for each kept file once a page load, and again after a send refused with `files`: a 404 shows that file as gone, with its remove control, and Send stays enabled and carries the rest. The read-back after an uncertain send (Amendment (17)) compares the text and the set of file ids: a post that matches both counts as sent.
+
+Rejected: keeping only the text and asking for the files again, which loses a pasted image that exists nowhere else. Rejected: refusing Send while a gone file is in the box, which makes the owner remove it before sending what is still held.
+
 ### 43. Files: stored, served and read
 
 Depends on 33.

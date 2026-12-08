@@ -948,7 +948,22 @@ function postHtml(p, ctx, prev) {
   else text = longText(p.text, ctx.ids);
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
   return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for ${isRoot(p, ctx.thread) ? "" : "Reply and "}Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
-    ${who}${quote}${text}${card ? `</div>${card}<div class="after">` : ""}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
+    ${who}${quote}${text}${filesHtml(p)}${card ? `</div>${card}<div class="after">` : ""}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
+}
+/* A post's files (Amendment 2026-12-06 (12)): images in a row that wraps, under the text, each in a box sized from its
+   width and height before it loads, loaded as it nears the screen, opened at full size by a press; any other file a row
+   that opens the viewer in a new tab. */
+const fileUrl = id => FIXTURES ? `fixtures/files/${encodeURIComponent(id)}` : `api/files/${encodeURIComponent(id)}`;
+const KIND_SIGN = { pdf: "PDF", html: "HTML", svg: "SVG", markdown: "MD", csv: "CSV", json: "JSON", text: "TXT" };
+function filesHtml(p) {
+  const fs = Array.isArray(p.files) ? p.files : [];
+  if (!fs.length) return "";
+  const gone = f => f.removed ? `<p class="file gone">${esc(f.name)} was removed</p>` : `<p class="file gone">${esc(f.name)} is missing</p>`;
+  const imgs = fs.filter(f => !f.removed && !f.missing && f.width > 0 && f.height > 0).map(f =>
+    `<a class="img" href="${esc(fileUrl(f.id))}" target="_blank" rel="noopener" style="--w:${Number(f.width)};--h:${Number(f.height)}" aria-label="${esc(f.name)}, open at full size"><img src="${esc(fileUrl(f.id))}" width="${Number(f.width)}" height="${Number(f.height)}" alt="${esc(f.name)}" loading="lazy" decoding="async"></a>`);
+  const rows = fs.map(f => f.removed || f.missing ? gone(f) : f.width > 0 && f.height > 0 ? ""
+    : `<a class="file" href="files/${esc(f.id)}" target="_blank" rel="noopener"><span class="kind" aria-hidden="true">${esc(KIND_SIGN[f.kind] || "FILE")}</span><span class="fname">${esc(f.name)}</span><span class="fsize">${esc(sizeText(f.size))}</span></a>`);
+  return `<div class="files">${imgs.length ? `<div class="imgs">${imgs.join("")}</div>` : ""}${rows.join("")}</div>`;
 }
 /* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
 function askButton(p) {
@@ -1236,7 +1251,7 @@ function composerTop(c) {
   let h = "";
   const sel = state.sel != null && (t ? t.posts : []).find(p => p.id === state.sel);
   if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
-  return h + panelHtml(c);
+  return h + boxFilesHtml(c) + panelHtml(c);
 }
 function composerFoot(c) {
   const t = c.thread;
@@ -1251,7 +1266,8 @@ function composerHtml(c) {
   const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
   const label = c.isNew ? "The first message" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : "Write in this thread";
   return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
-    <div class="row"><textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Message, # a channel, or @ a role" : "Message, or @ a role"}">${esc(draft.get(c.id))}</textarea>
+    <div class="row"><button type="button" class="attach" data-attach><span class="lbl">Attach</span></button><label hidden>Attach files<input type="file" id="attach-input" multiple></label>
+    <textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Message, # a channel, or @ a role" : "Message, or @ a role"}">${esc(draft.get(c.id))}</textarea>
     <button type="button" class="send" data-send="${esc(c.id)}">${sendLabel()}</button></div><div class="cfoot" id="cfoot" aria-live="polite">${composerFoot(c)}</div></form>`;
 }
 /* Redraws the composer's changing parts, leaving the box and what is typed in it alone. */
@@ -1745,6 +1761,90 @@ async function sendBytes(method, path, body, done) {
     }
   } catch (e) { toast(`Not sent: ${e.message}`); return false; }
 }
+/* ---------- files in the box (Amendment 2026-12-06 (12), ticket 44) ----------
+   The reply box and the new-thread box take a file, a photo or a pasted image. Each is uploaded when picked and shown in
+   the box with its name and a remove control; the post carries the ids. A kept draft keeps its uploaded files with its
+   text (D-319-1, 2): `yard.files.<box>` holds {id, name, kind, size}. yardd drops an upload left an hour, so a file yardd
+   no longer holds shows as gone, with its remove control, and Send carries the rest. An upload under way or refused is
+   this page's alone and is not kept. */
+const FILES_OF = k => `yard.files.${k}`, FILE_MAX = 10;
+const upFiles = {};          // box -> [{key, name, size, why}]: uploading (no why) or refused (why)
+const goneFiles = new Set(); // ids yardd answered 404 for
+const probedFiles = new Set();
+function filesOf(k) {
+  let fs;
+  try { fs = JSON.parse(store.get(FILES_OF(k)) || "[]"); } catch { fs = []; }
+  return Array.isArray(fs) ? fs.filter(f => f && Number.isInteger(f.id) && typeof f.name === "string") : [];
+}
+const saveFiles = (k, fs) => store.set(FILES_OF(k), fs.length ? JSON.stringify(fs) : "");
+const liveFiles = k => filesOf(k).filter(f => !goneFiles.has(f.id));
+const uploading = k => (upFiles[k] || []).some(u => !u.why);
+const sizeText = n => n == null ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+/* Asks yardd whether it still holds each of a draft's files, once a page load for each, or again when `again` (a send
+   refused for its files). A 404 is a file gone; anything else, a redirect to the viewer included, is one still held. */
+async function probeFiles(k, again) {
+  if (FIXTURES) return;
+  const ask = filesOf(k).filter(f => again || !probedFiles.has(f.id));
+  if (!ask.length) return;
+  let changed = false;
+  await Promise.all(ask.map(async f => {
+    probedFiles.add(f.id);
+    try {
+      const r = await fetch(new URL(`api/files/${f.id}`, location.href), { method: "HEAD", redirect: "manual" });
+      if (r.status === 404 && !goneFiles.has(f.id)) { goneFiles.add(f.id); changed = true; }
+    } catch { /* offline: say nothing until a send */ }
+  }));
+  if (changed && composerCtx().id === k) syncComposer();
+}
+function boxFilesHtml(c) {
+  if (c.id === "none") return "";
+  const kept = filesOf(c.id), up = upFiles[c.id] || [];
+  if (!kept.length && !up.length) return "";
+  if (kept.some(f => !probedFiles.has(f.id))) probeFiles(c.id, false);
+  const x = (attr, name) => `<button type="button" class="x" ${attr} aria-label="Remove ${esc(name)}">×</button>`;
+  const rows = kept.map(f => goneFiles.has(f.id)
+    ? `<li class="gone"><span class="fname">${esc(f.name)}</span><span class="fwhy">is gone: Yard keeps an unsent file an hour</span>${x(`data-unfile="${esc(f.id)}"`, f.name)}</li>`
+    : `<li><span class="fname">${esc(f.name)}</span><span class="fsize">${esc(sizeText(f.size))}</span>${x(`data-unfile="${esc(f.id)}"`, f.name)}</li>`)
+    .concat(up.map(u => u.why
+      ? `<li class="refused"><span class="fname">${esc(u.name)}</span><span class="fwhy">not attached: ${esc(u.why)}</span>${x(`data-unup="${esc(u.key)}"`, u.name)}</li>`
+      : `<li class="up"><span class="fname">${esc(u.name)}</span><span class="fsize">uploading…</span>${x(`data-unup="${esc(u.key)}"`, u.name)}</li>`));
+  return `<ul class="cfiles" aria-label="Files">${rows.join("")}</ul>`;
+}
+let upKey = 0;
+/* Uploads each file to the box `k`, the session alone, signing in once when yardd asks, as sendBytes does. */
+async function attachFiles(k, list) {
+  for (const file of Array.from(list || [])) {
+    const u = { key: String(++upKey), name: file.name || "image", size: file.size };
+    (upFiles[k] = upFiles[k] || []).push(u);
+    const count = liveFiles(k).length + upFiles[k].filter(x => !x.why).length;
+    if (count > FILE_MAX) u.why = `a post takes at most ${FILE_MAX} files`;
+    else if (FIXTURES) u.why = "fixtures: nothing was sent";
+    if (composerCtx().id === k) syncComposer();
+    if (u.why) continue;
+    try {
+      for (let tried = false; ; tried = true) {
+        const r = await fetch(new URL("api/files", location.href), { method: "POST", body: file,
+          headers: { Accept: "application/json", "Content-Type": "application/octet-stream", "X-Yard-File-Name": encodeURIComponent(u.name) } });
+        const j = await r.json().catch(() => ({}));
+        if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+        if (!r.ok || j.id == null) { u.why = why(j, r); break; }
+        const kept = upFiles[k].includes(u);   // not removed while it uploaded
+        upFiles[k] = upFiles[k].filter(x => x !== u);
+        if (kept) saveFiles(k, filesOf(k).concat({ id: j.id, name: j.name, kind: j.kind, size: j.size }));
+        probedFiles.add(j.id);
+        break;
+      }
+    } catch (e) { u.why = e.message; }
+    if (u.why) toast(`${u.name} not attached: ${u.why}`);
+    if (composerCtx().id === k) syncComposer();
+  }
+}
+function removeFile(k, d) {
+  if (d.unfile) saveFiles(k, filesOf(k).filter(f => String(f.id) !== d.unfile));
+  else upFiles[k] = (upFiles[k] || []).filter(u => u.key !== d.unup);
+  syncComposer();
+  const ta = $("#reply-text"); if (ta) ta.focus();
+}
 const doneButton = id => `<button type="button" class="new" data-done="${esc(id)}"><span aria-hidden="true">✓</span> Done</button>`;
 const muteLabel = t => `<button type="button" class="new" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button>`;
 function moreSheet(id) {
@@ -1974,13 +2074,16 @@ const oneLine = s => s.trim() && !/\n/.test(s) && new TextEncoder().encode(s).le
 async function sendComposer(b) {
   const c = composerCtx(), ta = $("#reply-text"), text = ta.value.trim();
   if (b.disabled) return;
+  if (uploading(c.id)) { toast("Wait for the files to finish uploading"); return; }
+  const files = liveFiles(c.id).map(f => f.id);
   let path, body, done, signed = false;
   if (state.pick && c.thread) {
     const q = c.thread.posts.find(p => p.id === state.pick.post);
     path = `questions/${state.pick.post}/answer`; body = text ? { option: state.pick.key, text } : { option: state.pick.key }; done = "Answer sent";
     signed = q && q.id === c.thread.id && !!c.thread.keep_list;   // a keep-list answer is signed: the challenge is fetched on this press
   } else {
-    if (!text) { ta.focus(); toast("Write something first"); return; }
+    // Files alone make a reply; a new thread needs text, as its first line is its title (D-319-1, 1).
+    if (!text && (c.isNew || !files.length)) { ta.focus(); toast("Write something first"); return; }
     // The picks still whole in the box say where it goes; the box's own text is what was typed (a pick lives in it).
     const named = { text: ta.value, picks: boxOf(c.id).picks }, { tags, cc } = namesOf(named);
     if (c.isNew) {
@@ -2009,10 +2112,14 @@ async function sendComposer(b) {
       path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags, cc }; done = "Sent";
     } else return;
   }
+  if (!text && path === "topics") { ta.focus(); toast("Write something first"); return; }   // a new thread with no topic to reply in
+  if (files.length) body.files = files;
   b.disabled = true;
   const mine = { sel: state.sel, pick: state.pick && state.pick.key };
   const sent = await send(path, body, done, signed).finally(() => { b.disabled = false; });
-  if (!sent) return;
+  // A send refused for its files: ask again which yardd still holds, so the gone ones show and the next Send carries the rest.
+  if (!sent) { if (files.length) probeFiles(c.id, true); return; }
+  saveFiles(c.id, filesOf(c.id).filter(f => !files.includes(f.id)));
   // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
   const box = $("#reply-text"), now = box && box.dataset.draft === c.id ? box.value : draft.get(c.id);
   if (now.trim() === text) { draft.set(c.id, ""); if (box && box.dataset.draft === c.id) box.value = ""; }
@@ -2036,6 +2143,14 @@ async function openWork() {
 }
 
 /* ---------- events ---------- */
+/* A pasted image (or file) is attached; text pasted with it, as some apps send, is pasted as text and the file left. */
+document.addEventListener("paste", e => {
+  const ta = e.target, cd = e.clipboardData;
+  if (!ta || ta.id !== "reply-text" || !cd || !cd.files || !cd.files.length) return;
+  if (cd.getData && cd.getData("text/plain")) return;
+  e.preventDefault();
+  attachFiles(ta.dataset.draft, cd.files);
+});
 /* Typing @ (or # in a new thread) opens the panel at once: boxInput. */
 document.addEventListener("input", e => {
   const ta = e.target, k = ta.dataset && ta.dataset.draft;
@@ -2043,6 +2158,7 @@ document.addEventListener("input", e => {
   if (ta.id === "reply-text") boxInput(ta, e.data, e.inputType); else draft.set(k, ta.value);
 });
 document.addEventListener("change", e => {
+  if (e.target.id === "attach-input") { const fs = Array.from(e.target.files || []); e.target.value = ""; attachFiles(composerCtx().id, fs); return; }
   if (e.target.dataset && e.target.dataset.stream !== undefined) {
     const s = e.target.checked;
     $("#nw-keeper-field").hidden = !s; $("#nw-keeper").disabled = !s;
@@ -2109,6 +2225,8 @@ document.addEventListener("click", async e => {
   if (d.cc) { pickRow({ kind: "cc", name: d.cc }); return; }
   if (d.chan !== undefined) { pickRow(d.chan ? { kind: "work", name: d.chan } : { kind: "general", name: "general" }); return; }
   if (d.send) { await sendComposer(b); return; }
+  if (d.attach !== undefined) { const i = $("#attach-input"); if (i) i.click(); return; }
+  if (d.unfile || d.unup) { removeFile(composerCtx().id, d); return; }
   if (d.openWork !== undefined) { await openWork(); return; }
   if (d.goticket !== undefined) { await goTicket(); return; }
   if (d.action === "pause") { if (!b.disabled) pauseSheet(); return; }

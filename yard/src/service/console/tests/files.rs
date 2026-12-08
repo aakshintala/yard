@@ -240,6 +240,23 @@ fn a_post_takes_up_to_ten_files_and_a_bad_list_refuses_the_whole_post() {
     assert_eq!(code, "200", "{reply}");
     let read = topic(&world, s, root);
     assert_eq!(read["posts"][1]["files"].as_array().unwrap().len(), 10);
+    // Files alone make a reply (D-319-1, 1); nothing at all is still refused.
+    let (code, reply) = write(
+        &world,
+        s,
+        &format!("/api/topics/{root}/reply"),
+        &json!({ "text": "", "files": [eleven[10]] }),
+    );
+    assert_eq!(code, "200", "{reply}");
+    let read = topic(&world, s, root);
+    assert_eq!(read["posts"][2]["files"][0]["id"], eleven[10]);
+    let (code, _) = write(
+        &world,
+        s,
+        &format!("/api/topics/{root}/reply"),
+        &json!({ "text": " ", "files": [] }),
+    );
+    assert_eq!(code, "400");
 }
 
 #[test]
@@ -431,8 +448,31 @@ fn the_viewer_frames_a_text_kind_and_sends_a_pdf_to_its_download() {
         "{body}"
     );
     assert!(!body.contains("<iframe"));
-    let (head, _) = call(&world, None, "GET", &format!("/files/{html}"), "", b"");
+    // With no session the viewer signs in first: its own script, nothing framed.
+    let (head, body) = call(&world, None, "GET", &format!("/files/{html}"), "", b"");
+    let body = String::from_utf8(body).unwrap();
     assert_eq!(status(&head), "401");
+    assert_eq!(
+        header(&head, "content-security-policy"),
+        Some(
+            "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'"
+        )
+    );
+    assert!(
+        body.contains("<script src=\"/viewer.js\"></script>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("id=\"signin\"") && !body.contains("<iframe"),
+        "{body}"
+    );
+    let (head, body) = call(&world, None, "GET", "/viewer.js", "", b"");
+    assert_eq!(status(&head), "200", "{head}");
+    assert!(
+        String::from_utf8(body)
+            .unwrap()
+            .contains("/auth/login/options")
+    );
 }
 
 #[test]
