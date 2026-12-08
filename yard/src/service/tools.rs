@@ -41,8 +41,6 @@ struct Round {
     since: Instant,
     /// Each host's answer: the version it installed, or why it failed.
     answered: BTreeMap<String, Result<String, String>>,
-    /// The version each host held when the deploy was sent to it.
-    before: BTreeMap<String, String>,
 }
 
 impl Deployer {
@@ -131,10 +129,7 @@ impl Deployer {
                         .or_insert_with(|| Ok(at.version.clone()));
                 }
                 _ if held.sent == Some(newest.n as u64) => {}
-                at => {
-                    if let Some(at) = at {
-                        round.before.insert(host.clone(), at.version.clone());
-                    }
+                _ => {
                     if let Err(error) = connection.send_tools(
                         &newest.repo,
                         &newest.sha,
@@ -179,7 +174,6 @@ impl Round {
             n,
             since,
             answered: BTreeMap::new(),
-            before: BTreeMap::new(),
         }
     }
 }
@@ -251,8 +245,8 @@ pub fn for_running_work(body: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The deploy's note: what it is, what running work should do, whether
-/// `delegate` changed, who did not answer, and which jobs run older tools.
+/// The deploy's note: what it is, what running work should do, who did not
+/// answer, and which jobs run older tools.
 /// `superseded` is the deploy that replaced this one before the note was due.
 fn note(
     store: &Store,
@@ -285,30 +279,6 @@ fn note(
                  `## For running work` section is not quoted here."
             .to_string(),
     });
-    let suffix = |version: &str| version.rsplit('-').next().unwrap_or("").to_string();
-    let new: BTreeSet<String> = round
-        .answered
-        .values()
-        .filter_map(|answer| answer.as_ref().ok())
-        .map(|version| suffix(version))
-        .collect();
-    // Whether `delegate` changed is read host by host: each host's new hash
-    // against its own old one. Two hosts whose hashes swapped have the same
-    // sets before and after and both changed.
-    let compared: Vec<bool> = round
-        .answered
-        .iter()
-        .filter_map(|(host, answer)| {
-            let new = suffix(answer.as_ref().ok()?);
-            Some(new != suffix(round.before.get(host)?))
-        })
-        .collect();
-    lines.push(match (new.is_empty(), compared.is_empty()) {
-        (true, _) => "delegate: no host installed it.".to_string(),
-        (_, true) => "delegate: no earlier version to compare.".to_string(),
-        _ if compared.contains(&true) => "delegate: changed.".to_string(),
-        _ => "delegate: unchanged.".to_string(),
-    });
     lines.push(match (waiting, superseded) {
         ([], _) => "Every host answered.".to_string(),
         (hosts, None) => format!(
@@ -322,23 +292,16 @@ fn note(
         ),
     });
     // A job is on an older version when its version is not the one its host
-    // installed for this deploy. On a host that has not answered that is not
-    // known: its job is older when it was not made from this commit, or when
-    // no host has said which `delegate` the commit now has, or the hosts that
-    // did answer installed another one than the job's (a redeploy of the
-    // same commit with a new `delegate` is a new version of the same commit,
-    // and a silent host may have the new one by now: its job is listed, not
-    // passed over).
+    // installed for this deploy. On a host that has not answered, a version
+    // is named by its commit alone, so its job is older when its version is
+    // not this commit's name (one named with a `delegate` hash, from before
+    // `delegate` left yard, is older too).
     let older: Vec<_> = store
         .unfinished_pinned_jobs()?
         .into_iter()
         .filter(|job| match round.answered.get(&job.host) {
             Some(Ok(version)) => &job.version != version,
-            _ => {
-                !job.version.starts_with(short)
-                    || new.is_empty()
-                    || !new.contains(&suffix(&job.version))
-            }
+            _ => job.version != short,
         })
         .collect();
     if older.is_empty() {
@@ -878,7 +841,7 @@ mod tests {
         }
         connection.receive(Message::ToolsOk {
             n: 1,
-            version: format!("{}-22222222", &SHA[..12]),
+            version: SHA[..12].to_string(),
         });
         deployer.pass(&store, start + NOTE_AFTER).unwrap();
         let posts = store.posts_since(since).unwrap();
@@ -897,6 +860,7 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("aaaaaaaaaaaa-11111111"), "{body}");
+        assert!(!body.contains("delegate:"), "{body}");
         let silent: Vec<_> = config.hosts.keys().skip(1).cloned().collect();
         match silent.is_empty() {
             true => assert!(body.contains("Every host answered."), "{body}"),
@@ -908,11 +872,11 @@ mod tests {
         assert_eq!(store.posts_since(since).unwrap().len(), 1);
     }
 
-    /// A deploy of a commit already deployed, with a new `delegate`, makes a
-    /// version with the same commit and another hash: the jobs still on the
-    /// old one are on an older version.
+    /// A version of the same commit named with a `delegate` hash, from
+    /// before `delegate` left yard, is not the version named by the commit
+    /// alone: the jobs still on it are on an older version.
     #[test]
-    fn a_job_on_the_old_delegate_of_the_same_commit_is_on_an_older_version() {
+    fn a_job_on_a_delegate_named_version_of_the_same_commit_is_on_an_older_version() {
         let (config, store) = (config(), merged());
         let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
         let run = store.start_run(ticket.id, &host(&config)).unwrap();
@@ -930,7 +894,7 @@ mod tests {
         assert!(matches!(read(&mut worker), Message::Tools { .. }));
         connection.receive(Message::ToolsOk {
             n: 1,
-            version: format!("{}-22222222", &SHA[..12]),
+            version: SHA[..12].to_string(),
         });
         deployer.pass(&store, start + NOTE_AFTER).unwrap();
         let body = &store.posts_since(Timestamp(0)).unwrap()[0].body;
@@ -1050,11 +1014,10 @@ mod tests {
         );
     }
 
-    /// A job on the host's old `delegate` of the same commit, on a host that
-    /// has not answered, is on an older version when another host installed
-    /// a new one.
+    /// A job on a version of the same commit named with a `delegate` hash,
+    /// on a host that has not answered, is on an older version.
     #[test]
-    fn a_silent_hosts_job_on_the_old_delegate_of_the_same_commit_is_listed() {
+    fn a_silent_hosts_job_on_a_delegate_named_version_of_the_same_commit_is_listed() {
         let (config, store) = (config(), merged());
         let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
         let run = store.start_run(ticket.id, "silent-host").unwrap();
@@ -1072,7 +1035,7 @@ mod tests {
         assert!(matches!(read(&mut worker), Message::Tools { .. }));
         connection.receive(Message::ToolsOk {
             n: 1,
-            version: format!("{}-22222222", &SHA[..12]),
+            version: SHA[..12].to_string(),
         });
         deployer.pass(&store, start + NOTE_AFTER).unwrap();
         let body = &store.posts_since(Timestamp(0)).unwrap()[0].body;
@@ -1423,60 +1386,35 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Hosts whose `delegate` hashes swapped between deploys have the same
-    /// sets before and after: the note still says it changed, on both.
+    /// With no host answering, a silent host's job is on an older version
+    /// unless its version is this commit's: one named with a `delegate` hash
+    /// is listed, one named by the commit alone is not.
     #[test]
-    fn swapped_delegate_hashes_on_two_hosts_are_a_change() {
-        let (config, store) = (config(), merged());
-        let wanted = store.newest_tools().unwrap().unwrap();
-        let short = &SHA[..12];
-        let answered = |a: &str, b: &str| {
-            let mut round = Round::new(wanted.n, Instant::now());
-            for (host, hash) in [("one", a), ("two", b)] {
-                round
-                    .answered
-                    .insert(host.to_string(), Ok(format!("{short}-{hash}")));
-            }
-            round
-        };
-        let mut round = answered("22222222", "11111111");
-        round.before = BTreeMap::from([
-            ("one".to_string(), format!("{short}-11111111")),
-            ("two".to_string(), format!("{short}-22222222")),
-        ]);
-        let pr: PrText = Box::new(|_, _, _| None);
-        let text = note(&store, &pr, &wanted, &round, &[], None).unwrap();
-        assert!(text.contains("delegate: changed."), "{text}");
-        let mut same = answered("11111111", "22222222");
-        same.before = round.before.clone();
-        let text = note(&store, &pr, &wanted, &same, &[], None).unwrap();
-        assert!(text.contains("delegate: unchanged."), "{text}");
-        let _ = config;
-    }
-
-    /// No host answered a redeploy of the commit a silent host's job runs:
-    /// nobody can say its `delegate` is the new one, so the job is listed.
-    #[test]
-    fn a_silent_hosts_job_on_the_commit_is_listed_when_no_host_answered() {
-        let (config, store) = (config(), merged());
-        let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
-        let run = store.start_run(ticket.id, "silent-host").unwrap();
-        let job = store
-            .new_job(run, ticket.id, crate::ports::job_runner::JobKind::Build)
-            .unwrap();
-        store
-            .set_job_tools(job.id, &format!("{}-11111111", &SHA[..12]), &[])
-            .unwrap();
-        let workers = Arc::new(Workers::default());
-        let mut deployer = Deployer::new(config, workers).with_pr_text(github());
-        let start = Instant::now();
-        deployer.pass(&store, start).unwrap();
-        deployer.pass(&store, start + NOTE_AFTER).unwrap();
-        let body = &store.posts_since(Timestamp(0)).unwrap()[0].body;
-        assert!(
-            body.contains(&format!("job {} on ticket", job.id.0)),
-            "{body}"
-        );
+    fn a_silent_hosts_job_is_listed_unless_its_version_is_the_commits() {
+        for (version, listed) in [
+            (format!("{}-11111111", &SHA[..12]), true),
+            (SHA[..12].to_string(), false),
+            ("aaaaaaaaaaaa".to_string(), true),
+        ] {
+            let (config, store) = (config(), merged());
+            let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
+            let run = store.start_run(ticket.id, "silent-host").unwrap();
+            let job = store
+                .new_job(run, ticket.id, crate::ports::job_runner::JobKind::Build)
+                .unwrap();
+            store.set_job_tools(job.id, &version, &[]).unwrap();
+            let workers = Arc::new(Workers::default());
+            let mut deployer = Deployer::new(config, workers).with_pr_text(github());
+            let start = Instant::now();
+            deployer.pass(&store, start).unwrap();
+            deployer.pass(&store, start + NOTE_AFTER).unwrap();
+            let body = &store.posts_since(Timestamp(0)).unwrap()[0].body;
+            assert_eq!(
+                body.contains(&format!("job {} on ticket", job.id.0)),
+                listed,
+                "{version}: {body}"
+            );
+        }
     }
 
     #[test]

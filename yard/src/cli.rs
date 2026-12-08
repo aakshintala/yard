@@ -2775,7 +2775,6 @@ pub fn live_ports(
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
-        delegate: config.jobs.delegate.clone(),
         path: config.jobs.path.clone().map(Into::into),
         state: config.jobs.state.clone(),
         briefs: config.jobs.briefs.clone(),
@@ -9884,17 +9883,15 @@ mod tests {
         );
     }
 
-    /// A fake `delegate`: `run` writes a file into the `--cwd` worktree and
-    /// prints the job id; `watch` prints a finished record.
-    const FAKE_DELEGATE: &str = r#"#!/bin/sh
-case "$1" in
-run)
-  if grep -q yard-questions "$7"; then echo job-q; else echo built > "$5/widget.txt"; echo job-1; fi ;;
-watch)
-  if [ "$2" = job-q ]; then text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE'; else text='Built.\n\nSTATUS: DONE'; fi
-  printf '%s\n' "{\"status\":\"DONE\",\"result\":{\"status\":\"DONE\",\"text\":\"$text\"}}" ;;
-*) exit 2 ;;
+    /// A stand-in `claude` harness: a question pass gets no questions; any
+    /// other job writes a file into the worktree it runs in, and is done.
+    const FAKE_CLAUDE: &str = r#"#!/bin/sh
+prompt=$(head -n 1)
+case "$prompt" in
+*yard-questions*) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
+*) echo built > widget.txt; text='Built.\n\nSTATUS: DONE' ;;
 esac
+printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\"result\":\"$text\"}"
 "#;
 
     fn git(dir: &Path, args: &[&str]) {
@@ -10200,14 +10197,11 @@ esac
         git(&clone, &["commit", "--quiet", "-m", "first"]);
         git(&clone, &["push", "--quiet", "origin", "main"]);
 
-        let delegate = dir.join("bin/delegate");
-        std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
-        std::fs::write(&delegate, FAKE_DELEGATE).unwrap();
-        std::fs::set_permissions(
-            &delegate,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        let claude = dir.join("bin/claude");
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::write(&claude, FAKE_CLAUDE).unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let stub = Stub::serve(open_pr_router);
         let key = key_file("cli-live");
         let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
@@ -10219,7 +10213,11 @@ esac
             )
             .replacen("\"keys/agents.pem\"", &format!("{:?}", key), 1)
             .replacen("\"keys/reviewer.pem\"", &format!("{:?}", key), 1)
-            .replacen("\"delegate\"", "\"bin/delegate\"", 1)
+            .replacen(
+                "program = \"claude\"",
+                &format!("program = {:?}", claude),
+                1,
+            )
             .replacen("\"briefs\"", &format!("{:?}", briefs), 1)
             .replacen("\"cargo test\"", "\"test -f widget.txt\"", 1);
         let path = dir.join("yard.toml");
