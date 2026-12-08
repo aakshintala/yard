@@ -345,6 +345,16 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# Files on a post: the largest file and the most files/ holds, in bytes,
+# and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
+# json, text; default all).
+# file_max_bytes = 10000000
+# files_max_total_bytes = 5000000000
+# file_kinds = ["png", "jpeg", "webp", "gif", "pdf", "html", "svg", "markdown", "csv", "json", "text"]
+# The hosts a file in the viewer may load scripts, styles and fonts from,
+# over https: bare host names, matched exactly. Anything else stops yardd
+# at start. An empty list lets a page load nothing.
+# file_script_hosts = ["cdnjs.cloudflare.com"]
 # The time zone, an IANA name, that the times on a card to the owner are
 # written in. yardd refuses to start on a name the system's zone database
 # lacks. Absent, the zone of the host yardd runs on.

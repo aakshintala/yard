@@ -45,6 +45,11 @@ pub enum Target {
     /// `POST` or `DELETE /api/picture`: the owner's picture. Its body is
     /// bytes, so `Console::picture_write` answers it, not [`run`].
     Picture,
+    /// `POST /api/files`: an upload, its bytes the body. `Console` answers
+    /// it, not [`run`].
+    Files,
+    /// `DELETE /api/files/{id}`: remove a file. `Console` answers it.
+    File(String),
 }
 
 impl Target {
@@ -55,9 +60,13 @@ impl Target {
             "topics" => return Some(Target::Open),
             "works" => return Some(Target::Works),
             "picture" => return Some(Target::Picture),
+            "files" => return Some(Target::Files),
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
+        if let ["files", id] = parts[..] {
+            return Some(Target::File(id.to_string()));
+        }
         let [base, id, action] = parts[..] else {
             return None;
         };
@@ -173,6 +182,16 @@ impl From<StoreError> for Refusal {
             StoreError::NoTicket(_) => 404,
             // A picture refused: `type`, `size` or `dimensions`.
             StoreError::Picture { code, reason } => return Refusal::coded(400, code, reason),
+            // A file refused: 413 `size`, 404 for one not there, else 400
+            // `kind` or `files`.
+            StoreError::File { code, reason } => {
+                let status = match *code {
+                    "size" => 413,
+                    "missing" => 404,
+                    _ => 400,
+                };
+                return Refusal::coded(status, code, reason);
+            }
             _ => {
                 eprintln!("yardd: console write: {error}");
                 return Refusal::new(500, "Internal Server Error");
@@ -199,6 +218,9 @@ struct Reply {
     tags: Vec<String>,
     #[serde(default)]
     cc: Vec<String>,
+    /// Uploads to put on the post.
+    #[serde(default)]
+    files: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +238,9 @@ struct Open {
     /// A closed topic this one continues.
     #[serde(default)]
     continues: Option<i64>,
+    /// Uploads to put on the root.
+    #[serde(default)]
+    files: Vec<i64>,
 }
 
 /// `to` of `POST /api/topics`: one role, or a list of roles.
@@ -283,6 +308,9 @@ struct Choice {
     /// The owner's words, stored after the option's key and label.
     #[serde(default)]
     text: Option<String>,
+    /// Uploads to put on the answer.
+    #[serde(default)]
+    files: Vec<i64>,
 }
 
 /// A slug made from a name: lower case, each run of other characters a
@@ -381,6 +409,7 @@ pub fn run(
             415,
             "send the picture's bytes as Content-Type: application/octet-stream",
         )),
+        Target::Files | Target::File(_) => Err(Refusal::new(405, "Method Not Allowed")),
         Target::Open => {
             let Open {
                 text,
@@ -389,6 +418,7 @@ pub fn run(
                 mut tags,
                 cc,
                 continues,
+                files,
             } = parse(body)?;
             if to.is_some() && work.is_some() {
                 return Err(Refusal::new(
@@ -482,6 +512,7 @@ pub fn run(
                 if let Some(from) = from {
                     store.note_continued(from, post.id)?;
                 }
+                store.attach_files(post.id, &files, OWNER)?;
                 Ok::<_, StoreError>(post)
             })?;
             let reply = json!({
@@ -612,6 +643,7 @@ pub fn run(
                 reply_to,
                 tags,
                 cc,
+                files,
             } = parse(body)?;
             let id = post_id(id)?;
             let reply_to = match reply_to {
@@ -639,6 +671,7 @@ pub fn run(
                 &tags,
                 &cc,
             )?;
+            store.attach_files(post.id, &files, OWNER)?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),
@@ -657,7 +690,11 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Unarchived" }), Some(event.id)))
         }
         Target::Answer(id) => {
-            let Choice { option, text } = parse(body)?;
+            let Choice {
+                option,
+                text,
+                files,
+            } = parse(body)?;
             let id = post_id(id)?;
             let topic = store.topic(id).map_err(|error| match error {
                 StoreError::NotInTopic(id) => StoreError::NotAQuestion(id),
@@ -700,6 +737,7 @@ pub fn run(
                 reply_to: Some(question.id),
                 body,
             })?;
+            store.attach_files(post.id, &files, OWNER)?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Answered {} with {}", post.addressee, chosen.key),
