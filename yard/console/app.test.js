@@ -2355,7 +2355,7 @@ test("the bar's members are every member's mark, the owner first, and their coun
   const names = "You, Surveyor, Design, Switchyard, Flywheel and Coordinator";
   assert.match(btn, new RegExp(`aria-label="6 members: ${names}"`), "focusing the marks names every member");
   assert.match(btn, new RegExp(`<span class="tip" role="tooltip" aria-hidden="true">${names}</span>`), "and so does hovering them");
-  assert.deepEqual([...btn.matchAll(/data-role="([^"]+)"/g)].map(m => m[1]), ["owner", "surveyor", "design", "switchyard", "flywheel"], "the owner's mark first, five marks at most");
+  assert.deepEqual([...btn.matchAll(/data-role="([^"]+)"/g)].map(m => m[1]), ["owner", "surveyor", "design", "switchyard", "flywheel", "coordinator"], "the owner's mark first, then a mark for every member, six here");
   assert.match(btn, /<span class="n" aria-hidden="true">6<\/span>/, "the count is every member");
   // The owner not a member: no owner's mark, the members in the thread's order.
   const two = page.run(`threadHead({ ...data["topics/10"], members: ["design", "flywheel"] }, "")`).match(/<button type="button" class="people"[\s\S]*?<\/button>/)[0];

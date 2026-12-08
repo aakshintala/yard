@@ -1018,12 +1018,11 @@ function placeLink(t) {
 }
 /* The members, the owner first, then in the thread's own order. */
 const membersOf = t => t.members.slice().sort((a, b) => (b === "owner") - (a === "owner"));
-const MARKS_SHOWN = 5;   // a thread of more shows the first five marks; the count and the names hold every member
 /* The members as overlapping marks and their count. Hovering or focusing names every member; pressing lists them. */
 function peopleButton(t) {
   const ms = membersOf(t), names = andList(ms.map(nameOf));
   return `<button type="button" class="people" data-people="${esc(t.id)}" aria-haspopup="dialog" aria-label="${ms.length} ${ms.length === 1 ? "member" : "members"}: ${esc(names)}">
-    <span class="marks" aria-hidden="true">${ms.slice(0, MARKS_SHOWN).map(m => mark(m, true)).join("")}</span><span class="n" aria-hidden="true">${ms.length}</span><span class="tip" role="tooltip" aria-hidden="true">${esc(names)}</span></button>`;
+    <span class="marks" aria-hidden="true">${ms.map(m => mark(m, true)).join("")}</span><span class="n" aria-hidden="true">${ms.length}</span><span class="tip" role="tooltip" aria-hidden="true">${esc(names)}</span></button>`;
 }
 /* The thread's bar is one quiet row (Amendment 2026-12-07 (19)): from 900px the place, the title, the members and ⋯;
    under it Back, the title and ⋯, with the place and the members first in ⋯'s sheet. The title is cut to one line;
