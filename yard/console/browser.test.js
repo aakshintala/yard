@@ -220,6 +220,9 @@ const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catc
 const edges = e => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right }; };
 wait("the thread", () => D().querySelector("#posts .question.owed") && D().querySelector("#posts > .event") && D().querySelector("#thread .composer .row"), () => {
   const d = D(), q = s => d.querySelector(s), post = q("#posts > .post:not(:has(.question))");
+  // A 15px classic scrollbar, as on Linux, whatever the platform draws; the pane is re-measured as the page does on a resize.
+  const st = d.createElement("style"); st.textContent = "::-webkit-scrollbar { width: 15px; height: 15px }"; d.head.appendChild(st);
+  f.contentWindow.dispatchEvent(new Event("resize"));
   out.pane = edges(q("#thread"));
   out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one .tools")).right };
   out.post = edges(post);
@@ -229,6 +232,12 @@ wait("the thread", () => D().querySelector("#posts .question.owed") && D().query
   out.eventAlign = getComputedStyle(q("#posts > .event")).textAlign;
   out.question = edges(q("#posts .question.owed"));
   out.box = edges(q("#thread .composer .row"));
+  // The posts grow past the screen with no resize and no call to fitBox, as when a post's detail is opened: the column holds.
+  f.style.height = "4000px"; f.contentWindow.dispatchEvent(new Event("resize"));
+  out.noScroll = q("#posts").scrollHeight <= q("#posts").clientHeight;
+  const spacer = d.createElement("div"); spacer.style.height = "6000px"; q("#posts").appendChild(spacer);
+  out.scrolls = q("#posts").scrollHeight > q("#posts").clientHeight;
+  out.grown = { post: edges(post), day: edges(q("#posts > .day")), event: edges(q("#posts > .event")), question: edges(q("#posts .question.owed")), header: out.header, box: edges(q("#thread .composer .row")) };
   done();
 });
 </script>`;
@@ -606,6 +615,10 @@ function olderPage(d) {
       }
       assert.ok(Math.abs(v.event.left - v.text.left) <= 1 && v.event.right <= left + width + 1, at + "an event line starts at the posts' text" + show);
       assert.equal(v.eventAlign, "left", at + "an event line is left-aligned" + show);
+      assert.ok(v.noScroll && v.scrolls, at + "the posts had no scrollbar, then overflow" + show);
+      for (const k of ["header", "post", "day", "question", "box"]) {
+        assert.ok(Math.abs(v.grown[k].left - left) <= 1 && Math.abs(v.grown[k].right - (left + width)) <= 1, at + k + ` still spans the column after the posts overflow, ${left} to ${left + width}` + show);
+      }
     }
     // "All threads" pages at both widths (t-379).
     for (const w of [390, 1280]) {
