@@ -57,10 +57,42 @@ pub(crate) fn temp_dir(name: &str) -> TempDir {
     TempDir(dir)
 }
 
-/// The `yard` binary, which runs the job supervisor.
+/// The `yard` binary, which runs the job supervisor, beside the test
+/// binary's `deps` dir. A plain `cargo test` builds it, but `cargo test
+/// --lib` does not, so the first call in a test process builds it with the
+/// same profile and target dir, which also keeps an old one from standing in.
 pub(crate) fn yard_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().join("yard")
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let exe = std::env::current_exe().unwrap();
+            let profile_dir = exe.parent().unwrap().parent().unwrap();
+            let yard = profile_dir.join("yard");
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            let mut build = std::process::Command::new(cargo);
+            build
+                .args(["build", "--quiet", "--bin", "yard"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"));
+            // `target/debug` is the dev profile; any other dir is named for
+            // its profile. A `--target` build sits one level deeper, so the
+            // target dir is only passed when it is the profile dir's parent.
+            let profile = profile_dir.file_name().unwrap().to_str().unwrap();
+            if profile != "debug" {
+                build.args(["--profile", profile]);
+            }
+            let target_dir = profile_dir.parent().unwrap();
+            if target_dir.join("CACHEDIR.TAG").exists() {
+                build.arg("--target-dir").arg(target_dir);
+            }
+            let status = build.status().expect("run cargo to build the yard binary");
+            assert!(
+                status.success(),
+                "building the yard binary failed: {status}"
+            );
+            assert!(yard.exists(), "{} is not built", yard.display());
+            yard
+        })
+        .clone()
 }
 
 pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfig {
