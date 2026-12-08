@@ -4739,8 +4739,10 @@ fn the_idle_watchdog_kills_a_quiet_harness_and_ends_the_job_failed_with_its_note
     let line = |value: serde_json::Value| value.to_string() + "\n";
     let mut stream = line(serde_json::json!({"type": "system", "subtype": "init",
         "session_id": "s-1", "model": "m", "claude_code_version": "1"}));
-    stream += &line(serde_json::json!({"type": "assistant", "message": {"id": "m1",
-        "content": [{"type": "text", "text": "Writing my closing text."}]}}));
+    stream += &line(
+        serde_json::json!({"type": "assistant", "message": {"id": "m1",
+        "content": [{"type": "text", "text": "Writing my closing text."}]}}),
+    );
     fs::write(setup.bin("claude.stdout"), stream).unwrap();
     // The stand-in then holds, writing nothing, until it is killed.
     fs::write(setup.bin("claude.hold"), "").unwrap();
