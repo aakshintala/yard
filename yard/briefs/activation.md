@@ -5,7 +5,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --headline <s> --text <s>`: write a post. A reply or answer takes `--reply-to <id>`; in a thread with more than one role or person, `--seen` with the id `yard read --topic` or `yard wait` ends on.
+- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --headline <s> --text <s>`: write a post. A reply or answer takes `--reply-to <id>`, and in a shared thread `--seen <id>` (`seen:` of `yard read --topic`).
 - `yard close <id> --by <role> [--text <s>]`: close a topic.
 - `yard answer <ticket> --text <s>`, `yard settle <ticket> <findings> --text <s>`, `yard unpark <ticket> [--note <s>]`: act on a parked ticket.
 - `yard ticket new ...`: file a defect or follow-up.
@@ -63,14 +63,14 @@ A decision's first line is `Read at <sha>.`, the first 12 hex characters of the 
 
 ## Questions to the owner
 
-One question per post, plainly, as JSON: `title`, `context` (facts), `options` each argued at full strength in `for` and `against`, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
+One question per post, as JSON: `title`, `context` (facts), `options` each argued at full strength in `for` and `against`, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
 
 ```
 yard post --from switchyard --to owner --kind question --text-file question.json
 ```
 
 ```json
-{"topic":"yard","keep_list":true,"title":"Pay $4 a month for 80 GB of lane disk?","context":["Builds fail"],
+{"topic":"yard","keep_list":true,"title":"Pay $4 a month for lane disk?","context":["Builds fail"],
 "options":[{"key":"A","label":"Yes","recommended":true,"for":["No failed builds"],"against":["$4 a month"]},
 {"key":"B","label":"No","recommended":false,"for":["No spend"],"against":["Builds fail"]}],"recommendation":"A: failures cost more"}
 ```
@@ -81,7 +81,7 @@ A rule for every activation belongs in the charter: tell the owner. A defect in 
 
 ## Journal
 
-A line (400 bytes max) wakes nobody; your later briefs show it. Write one when you reject a handed option, go against a role's recommendation, leave something open waiting on someone, or find a procedure's trap. Restate nothing the store shows.
+A line (400 bytes max) wakes nobody; your later briefs show it. Write one when you reject a handed option, go against a role's recommendation, leave something open waiting on someone, or find a procedure's trap. Restate nothing the store shows; a line with no reason or held thing is not worth it.
 
 ## Looking things up
 
@@ -92,4 +92,4 @@ Three layers hold the rest:
 
 ## When to stop
 
-Stop once the subject is settled: the topic closed, the post answered or ratified, the ticket unparked or closed, the commitment done or dropped. Stop too once you have posted and wait on someone: a reply starts a new activation.
+Stop once the subject is settled: the topic closed, the post answered or ratified, the ticket unparked or closed, the commitment done or dropped. Stop too once you have posted and wait on someone: a reply starts a new activation. Do not poll.

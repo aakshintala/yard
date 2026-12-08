@@ -186,13 +186,6 @@ impl From<StoreError> for Refusal {
             StoreError::TopicOpen(_) => return Refusal::coded(409, "open", &error.to_string()),
             StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy | StoreError::BadSeen(_) => 400,
-            // A reply written against a stale read of its thread.
-            StoreError::Stale { newest, newer, .. } => {
-                let mut refusal = Refusal::new(409, "stale");
-                refusal.fields.insert("newer".into(), json!(newer));
-                refusal.fields.insert("seen".into(), json!(newest));
-                return refusal;
-            }
             // A board rule refused it: a tag of a name that is no role, say.
             StoreError::Board(_) | StoreError::BadName(_) => 400,
             StoreError::NoTicket(_) => 404,
@@ -704,6 +697,18 @@ pub fn run(
                 })
                 .map_err(|error| match error {
                     StoreError::TopicClosed(_) => Refusal::coded(409, "closed", &error.to_string()),
+                    // A reply written against a stale read of its thread.
+                    StoreError::Stale { newest, newer, .. } => {
+                        match crate::cli::file::posts_json(store, &newer) {
+                            Ok(newer) => {
+                                let mut refusal = Refusal::new(409, "stale");
+                                refusal.fields.insert("newer".into(), newer);
+                                refusal.fields.insert("seen".into(), json!(newest));
+                                refusal
+                            }
+                            Err(error) => error.into(),
+                        }
+                    }
                     error => error.into(),
                 })?;
             let reply = json!({

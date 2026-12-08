@@ -2603,10 +2603,15 @@ mod tests {
         let note = write(&store, PostKind::Note, None, "Look.");
         let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
         let preamble = part(&brief, "How an activation works");
-        let rule = "A reply or answer takes `--reply-to <id>`; in a thread with more than \
-                    one role or person, `--seen` with the id `yard read --topic` or `yard \
-                    wait` ends on.";
+        let rule = "and in a shared thread `--seen <id>` (`seen:` of `yard read --topic`).";
         assert!(preamble.contains(rule), "{preamble}");
+        // The rules this one was fitted beside stay.
+        for kept in [
+            "Do not poll.",
+            "a line with no reason or held thing is not worth it",
+        ] {
+            assert!(preamble.contains(kept), "{kept}");
+        }
     }
 
     /// Section 10, Looking things up: the three layers, and an example of

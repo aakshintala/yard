@@ -160,6 +160,20 @@ fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
             body: "A".to_string(),
         })
         .unwrap();
+    // A file on the newer post comes with it, as `read --topic` gives it.
+    let chart = world
+        .store
+        .add_file(
+            "chart.png",
+            &crate::store::picture_samples::png(4, 3),
+            "surveyor",
+            &world.config.file_limits(),
+        )
+        .unwrap();
+    world
+        .store
+        .attach_files(theirs.id, &[chart.id], "surveyor")
+        .unwrap();
     let path = format!("/api/topics/{note}/reply");
     let stale = format!(r#"{{"text": "B", "seen": {note}}}"#);
     let (status, value) = post_json(world.addr, &phone, &path, &stale);
@@ -168,6 +182,8 @@ fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
     assert_eq!(value["seen"], theirs.id);
     assert_eq!(value["newer"][0]["id"], theirs.id);
     assert_eq!(value["newer"][0]["body"], "A");
+    assert_eq!(value["newer"][0]["files"][0]["id"], chart.id);
+    assert_eq!(value["newer"][0]["files"][0]["name"], "chart.png");
     assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
 
     let other = root(&world, "owner", "flywheel", PostKind::Note, "elsewhere");

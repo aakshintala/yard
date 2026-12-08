@@ -1561,6 +1561,20 @@ impl Store {
     /// owner or `yardd`. Fails, writing nothing, on a closed topic and on a
     /// post in no topic.
     pub fn close_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
+        self.close_topic_seen(id, by, text, None)
+    }
+
+    /// [`Store::close_topic`], refused with [`StoreError::Stale`] when the
+    /// topic holds a post after `seen` that is not an `event` and not
+    /// `by`'s own. With no `seen`, an activation's close is checked against
+    /// what its session has read ([`Store::activation_seen`]).
+    pub fn close_topic_seen(
+        &self,
+        id: i64,
+        by: &str,
+        text: Option<&str>,
+        seen: Option<i64>,
+    ) -> Result<Post, StoreError> {
         check_sender(by)?;
         let tx = self.join()?;
         let root = self.topic_root(id)?;
@@ -1572,6 +1586,8 @@ impl Store {
         }
         self.check_may_close(&root, by)?;
         self.check_alert_close(&root, by)?;
+        // An activation closes only what it has read, as it replies.
+        self.check_seen(by, Some(root.id), seen)?;
         let addressee = self
             .addressee_in(&root, by, &[])
             .unwrap_or_else(|_| root.sender.clone());
@@ -1847,15 +1863,17 @@ impl Store {
     }
 
     /// The newest post of topic `root` that the session of `role`'s
-    /// activation, when this store writes for one, was shown: the newest
-    /// written at or before the session's `shown_seq` (roles.md section 10).
-    /// `None` outside an activation, for a session with no cursor, and for a
-    /// topic the session was never shown.
+    /// activation, when this store writes for one, has read: the larger of
+    /// the newest written at or before the session's `shown_seq`
+    /// (roles.md section 10) and the newest with a `message.delivered` for
+    /// the session (harness.md section 2), and at least the root itself, so
+    /// a topic the session was never shown counts every reply as unread.
+    /// `None` outside an activation: only then is nothing checked.
     pub(super) fn activation_seen(&self, role: &str, root: i64) -> Result<Option<i64>, StoreError> {
         let Some(activation) = self.activation_of(role) else {
             return Ok(None);
         };
-        Ok(self.conn.query_row(
+        let shown: Option<i64> = self.conn.query_row(
             "SELECT MAX(p.id) FROM posts AS p
              JOIN writes AS w ON w.kind = 'post' AND w.ref = p.id
              WHERE (p.id = ?2 OR p.topic = ?2)
@@ -1864,7 +1882,25 @@ impl Store {
                              WHERE a.id = ?1)",
             params![activation, root],
             |row| row.get(0),
-        )?)
+        )?;
+        // A delivery names the job it went to: the key of any activation of
+        // this session.
+        let delivered: Option<i64> = self.conn.query_row(
+            "SELECT MAX(p.id) FROM events AS e
+             JOIN posts AS p ON p.id = json_extract(e.payload, '$.post')
+             WHERE e.name = 'message.delivered'
+               AND (p.id = ?2 OR p.topic = ?2)
+               AND json_extract(e.payload, '$.job') IN (
+                   SELECT 't-0-activation-' || b.queued_at || '-' || b.id
+                   FROM activations AS a
+                   JOIN activations AS b ON b.session_id = a.session_id
+                   WHERE a.id = ?1)",
+            params![activation, root],
+            |row| row.get(0),
+        )?;
+        Ok(Some(
+            root.max(shown.unwrap_or(0)).max(delivered.unwrap_or(0)),
+        ))
     }
 
     pub(super) fn refuse_closed(&self, root: i64) -> Result<(), StoreError> {

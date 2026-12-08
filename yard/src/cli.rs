@@ -36,7 +36,7 @@ use crate::types::{
 mod archive;
 pub mod check_perms;
 pub mod doctor;
-mod file;
+pub(crate) mod file;
 mod journal;
 mod lessons;
 mod search;
@@ -485,6 +485,11 @@ pub enum Command {
         /// Why it closes.
         #[arg(long)]
         text: Option<String>,
+        /// The newest post in the thread you have read (`seen:` of `yard
+        /// read --topic`): the close is refused, exit 3, while a newer post
+        /// by someone else is there.
+        #[arg(long)]
+        seen: Option<i64>,
     },
     /// Open and list pieces of work and streams.
     Work {
@@ -3240,7 +3245,7 @@ pub fn execute_store_on(
                     seen,
                     newest,
                     newer,
-                }) => return stale_output(seen, newest, &newer),
+                }) => return stale_output(store, seen, newest, &newer),
                 written => written?,
             };
             let mut notes: Vec<String> = store
@@ -3431,8 +3436,15 @@ pub fn execute_store_on(
             }
             (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
         },
-        Command::Close { id, by, text } => {
-            let post = store.close_topic(*id, by, text.as_deref())?;
+        Command::Close { id, by, text, seen } => {
+            let post = match store.close_topic_seen(*id, by, text.as_deref(), *seen) {
+                Err(StoreError::Stale {
+                    seen,
+                    newest,
+                    newer,
+                }) => return stale_output(store, seen, newest, &newer),
+                closed => closed?,
+            };
             let text = post.id.to_string();
             Output::new(post, text)
         }
@@ -4605,18 +4617,22 @@ pub fn wait_output(
 
 /// `yard post` refused as stale: exit 3, the newer posts in the `read`
 /// format, then the line saying what to pass next.
-fn stale_output(seen: i64, newest: i64, newer: &[Post]) -> Result<Output, CliError> {
-    let text = format!(
-        "{}\nnewer posts since {seen}; read them and post again with --seen {newest}",
-        post_lines(newer)
-    );
-    Ok(Output {
-        code: 3,
-        ..Output::new(
+fn stale_output(store: &Store, seen: i64, newest: i64, newer: &[Post]) -> Result<Output, CliError> {
+    let ids: Vec<i64> = newer.iter().map(|post| post.id).collect();
+    let mut output = file::with_files(
+        store,
+        Output::new(
             json!({ "error": "stale", "newer": newer, "seen": newest }),
-            text,
-        )?
-    })
+            post_lines(newer),
+        )?,
+        &ids,
+    )?;
+    output.text = format!(
+        "{}\nnewer posts since {seen}; read them and post again with --seen {newest}",
+        output.text
+    );
+    output.code = 3;
+    Ok(output)
 }
 
 /// The posts for `addressee` or `all` with an id above `after` that were
@@ -11598,6 +11614,252 @@ esac
             )
             .unwrap();
         assert_eq!(report.code, 0);
+    }
+
+    /// An activation whose session was prompted, a thread it was never
+    /// shown (written after the prompt, to `flywheel`), and the owner's
+    /// reply in it. Returns the activation, the root and the reply.
+    fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, String) {
+        world.activate_flywheel();
+        let id = world.activation();
+        let activation = world.store.activation(id).unwrap();
+        let shown = world.store.write_seq().unwrap();
+        world
+            .store
+            .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
+            .unwrap();
+        let root = world
+            .yard(&[
+                "post",
+                "--from",
+                "owner",
+                "--to",
+                "flywheel",
+                "--kind",
+                "note",
+                "--text",
+                "a new thread",
+            ])
+            .unwrap()
+            .text;
+        let mut args = vec![
+            "post",
+            "--from",
+            "owner",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--text",
+            "also",
+        ];
+        let file = file.map(|file| file.to_str().unwrap().to_string());
+        if let Some(file) = &file {
+            args.extend(["--file", file]);
+        }
+        let later = world.yard(&args).unwrap().text;
+        (id, root, later)
+    }
+
+    /// A topic written after the session's prompt has no post the session
+    /// was shown, and an activation's reply in it is still checked: the
+    /// root is the floor, so another role's reply there is unread.
+    #[test]
+    fn an_activations_reply_in_a_thread_it_was_never_shown_is_checked() {
+        let mut world = World::new("seen-unshown");
+        let (id, root, later) = unshown_thread(&mut world, None);
+        let before = post_ids(&world);
+        let reply = |more: &[&str]| {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    &[
+                        "post",
+                        "--from",
+                        "flywheel",
+                        "--kind",
+                        "reply",
+                        "--reply-to",
+                        &root,
+                        "--text",
+                        "done",
+                        "--headline",
+                        "Done",
+                    ][..],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        let stale = reply(&[]).unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert!(stale.text.contains("also"), "{}", stale.text);
+        assert_eq!(post_ids(&world), before);
+        assert_eq!(reply(&["--seen", &later]).unwrap().code, 0);
+    }
+
+    /// A post that was delivered to the activation's session counts as
+    /// read, whatever `shown_seq` says; one delivered to another job does
+    /// not (D-364-1, 2).
+    #[test]
+    fn a_post_delivered_to_the_session_counts_as_seen() {
+        let mut world = World::new("seen-delivered");
+        let (id, root, later) = unshown_thread(&mut world, None);
+        let ticket: crate::types::TicketId =
+            serde_json::from_value(world.new_ticket("anything", &[])["id"].clone()).unwrap();
+        let deliver = |job: String| {
+            world
+                .store
+                .append_event(
+                    ticket,
+                    "message.delivered",
+                    &json!({ "job": job, "post": later.parse::<i64>().unwrap(), "how": "mid_run" }),
+                )
+                .unwrap();
+        };
+        let reply = || {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post",
+                    "--from",
+                    "flywheel",
+                    "--kind",
+                    "reply",
+                    "--reply-to",
+                    &root,
+                    "--text",
+                    "done",
+                    "--headline",
+                    "Done",
+                ],
+            )
+        };
+        deliver("t-0-activation-1-999".into());
+        assert_eq!(reply().unwrap().code, 3);
+        deliver(world.store.activation(id).unwrap().job_key());
+        assert_eq!(reply().unwrap().code, 0);
+    }
+
+    /// An activation's `yard close` is checked like its reply, and takes
+    /// `--seen` to clear it.
+    #[test]
+    fn an_activations_close_is_refused_while_a_newer_post_is_unread() {
+        let mut world = World::new("seen-close");
+        world.activate_flywheel();
+        let id = world.activation();
+        let activation = world.store.activation(id).unwrap();
+        let shown = world.store.write_seq().unwrap();
+        world
+            .store
+            .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
+            .unwrap();
+        // A thread the activation starts, and another role's reply in it.
+        let root = world
+            .yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post",
+                    "--from",
+                    "flywheel",
+                    "--to",
+                    "surveyor",
+                    "--kind",
+                    "note",
+                    "--text",
+                    "may I close this?",
+                    "--headline",
+                    "Close?",
+                ],
+            )
+            .unwrap()
+            .text;
+        let later = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "wait, one more thing",
+            ])
+            .unwrap()
+            .text;
+        let close = |more: &[&str]| {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    &["close", &root, "--by", "flywheel", "--text", "done"][..],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        let stale = close(&[]).unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert!(
+            stale.text.ends_with(&format!("again with --seen {later}")),
+            "{}",
+            stale.text
+        );
+        assert!(world.store.topic(root.parse().unwrap()).unwrap().open);
+        assert_eq!(close(&["--seen", &later]).unwrap().code, 0);
+        assert!(!world.store.topic(root.parse().unwrap()).unwrap().open);
+    }
+
+    /// The stale refusal carries the newer posts' files, as `read --topic`
+    /// does: in `newer[].files` and as `file` lines under the post.
+    #[test]
+    fn a_stale_refusal_carries_the_files_of_the_newer_posts() {
+        let mut world = World::new("seen-files");
+        for host in world.config.hosts.values_mut() {
+            host.disks.push(crate::gauges::DiskFloor {
+                path: world.dir.to_path_buf(),
+                min_free_gb: 0,
+            });
+        }
+        let page = world.dir.join("page.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+        let (id, root, _) = unshown_thread(&mut world, Some(&page));
+        let stale = world
+            .yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post",
+                    "--from",
+                    "flywheel",
+                    "--kind",
+                    "reply",
+                    "--reply-to",
+                    &root,
+                    "--text",
+                    "done",
+                    "--headline",
+                    "Done",
+                ],
+            )
+            .unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert_eq!(
+            stale.value["newer"][0]["files"][0]["name"],
+            json!("page.html")
+        );
+        assert!(
+            stale
+                .text
+                .lines()
+                .any(|line| line.starts_with("file\t") && line.ends_with("\thtml\t9\tpage.html")),
+            "{}",
+            stale.text
+        );
     }
 
     /// `yard read --topic` ends with `seen: <id>`, and `yard wait` with one
