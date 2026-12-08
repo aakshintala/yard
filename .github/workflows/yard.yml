@@ -128,4 +128,4 @@ jobs:
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo test
       # No second run with YARD_TOKEN and YARD_URL here: macOS cargo test alone
-      # takes 15-19 minutes of this job's 20. The Linux job runs it.
+      # takes 15-19 minutes of this job's 30. The Linux job runs it.
