@@ -182,6 +182,9 @@ impl From<StoreError> for Refusal {
             StoreError::NoTicket(_) => 404,
             // A picture refused: `type`, `size` or `dimensions`.
             StoreError::Picture { code, reason } => return Refusal::coded(400, code, reason),
+            // The session log's readers refused it (harness.md section 3).
+            StoreError::SessionRefused(why) => return Refusal::coded(403, "forbidden", why),
+            StoreError::Lookup(why) => return Refusal::coded(400, "bad_request", why),
             // A file refused: 413 `size`, 404 for one not there, else 400
             // `kind` or `files`.
             StoreError::File { code, reason } => {

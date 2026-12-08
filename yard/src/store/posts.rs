@@ -3404,6 +3404,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -3456,6 +3457,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -4222,6 +4224,7 @@ mod thread_tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -4268,6 +4271,7 @@ mod thread_tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
