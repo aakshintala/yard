@@ -963,6 +963,7 @@ mod passkey;
 mod pictures;
 mod roles;
 mod rounds;
+mod sessions;
 mod system;
 mod threads;
 mod tickets;

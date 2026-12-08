@@ -572,17 +572,25 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("search or query the store: only a role, the owner or admin may"),
         },
-        // A role's sessions are read by the roles, the owner and admin; a
-        // reset is the session's role's or the owner's, which the store
-        // checks by `--by` (roles.md, section 10).
+        // The session log (harness.md section 3): the owner, admin and the
+        // roles, and a lane, whose reads the store holds to the job its
+        // token names: an author-side job its own ticket's runs, any other
+        // job nothing.
         Command::Session {
             command:
-                crate::cli::SessionCommand::List { .. } | crate::cli::SessionCommand::Show { .. },
+                crate::cli::SessionCommand::List { .. }
+                | crate::cli::SessionCommand::Show { .. }
+                | crate::cli::SessionCommand::Search { .. },
         } => match who {
-            Owner | Admin => Ok(()),
+            Owner | Admin | Lane(_) => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("read a role's sessions: only a role, the owner or admin may"),
+            _ => refuse(
+                "read the session log: only the owner, a role or a job on a ticket's author \
+                 side may",
+            ),
         },
+        // A reset is the session's role's or the owner's, which the store
+        // checks by `--by` (roles.md, section 10).
         Command::Session {
             command: crate::cli::SessionCommand::Reset { .. },
         } => match who {
@@ -770,10 +778,12 @@ pub fn always_applied(command: &Command) -> bool {
             // New with search and query (roles.md, section 10): the same.
             | Command::Search { .. }
             | Command::Query { .. }
-            // New with sessions (roles.md, section 10, R15).
+            // New with sessions (roles.md, section 10, R15) and the session
+            // log (harness.md section 3).
             | Command::Session {
                 command: crate::cli::SessionCommand::List { .. }
                     | crate::cli::SessionCommand::Show { .. }
+                    | crate::cli::SessionCommand::Search { .. }
                     | crate::cli::SessionCommand::Reset { .. }
             }
             | Command::Activation {
@@ -989,6 +999,26 @@ mod tests {
         row(&query, &facts, "yyyyy----");
         row(&schema, &facts, "yyyyy----");
         for words in [&search[..], &query[..], &schema[..]] {
+            assert!(always_applied(&command(words)));
+        }
+    }
+
+    /// The session log's reads are the owner's, admin's, a role's and a
+    /// lane's, whose reads the store holds to the job its token names;
+    /// a worker, the review worker and a caller with no token, as a helper
+    /// job is, are refused, under every `enforce` value (harness.md
+    /// section 3).
+    #[test]
+    fn the_session_log_is_read_by_the_owner_a_role_and_a_lane_and_always_applied() {
+        let facts = holding();
+        let list = ["session", "list", "--ticket", "t-1"];
+        let show = ["session", "show", "3", "--kind", "tool"];
+        let search = ["session", "search", "flake", "--since", "2d"];
+        //                         oasfslwru
+        row(&list, &facts, "yyyyyy---");
+        row(&show, &facts, "yyyyyy---");
+        row(&search, &facts, "yyyyyy---");
+        for words in [&list[..], &show[..], &search[..]] {
             assert!(always_applied(&command(words)));
         }
     }

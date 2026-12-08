@@ -399,7 +399,12 @@ impl Console {
             // bearer or challenge check: refused as wanting a sign-in or a
             // challenge, it reads as a broken sign-in.
             writes::Refusal::new(404, "not_found").answer()
-        } else if let Some(Err(refusal)) = bearer.map(|token| self.live(token)) {
+        } else if let Some(Err(refusal)) = bearer
+            // The session log's routes take a job's token too, and resolve
+            // the bearer themselves (harness.md section 3).
+            .filter(|_| sessions::Route::of(path).is_none())
+            .map(|token| self.live(token))
+        {
             refusal.answer()
         } else if bearer.is_none()
             && method != "GET"
@@ -574,7 +579,9 @@ impl Console {
                 })
             }
             _ => {
-                if let Some(id) = path.strip_prefix("/api/tickets/") {
+                if let Some(route) = sessions::Route::of(path) {
+                    self.sessions(request, &route, query_of(target))
+                } else if let Some(id) = path.strip_prefix("/api/tickets/") {
                     match id.parse::<TicketId>() {
                         Ok(id) => {
                             let models = &self.config.models;
@@ -1043,6 +1050,7 @@ fn routed(path: &str) -> bool {
         return true;
     }
     writes::Target::of(path).is_some()
+        || sessions::Route::of(path).is_some()
         || path == PICTURE
         || READS.contains(&path)
         || path
@@ -1344,6 +1352,7 @@ mod activity;
 mod passkey;
 mod roles;
 mod rounds;
+mod sessions;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
