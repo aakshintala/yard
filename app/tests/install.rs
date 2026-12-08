@@ -398,8 +398,8 @@ fn a_profile_with_malformed_xml_is_refused() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-/// A profile whose end has passed is refused, with the day it ended on; the fixture's end is a
-/// fixed past date.
+/// A profile whose end has passed is refused, with the day it ended on. The script's clock is
+/// set by `YARD_INSTALL_NOW`, so the test does not depend on the host's.
 #[test]
 fn an_ended_profile_is_refused() {
     let dir = scratch("ended");
@@ -420,15 +420,130 @@ fn an_ended_profile_is_refused() {
         phone_profile("ABCDE12345", "ABCDE12345.org.test.yard"),
     )
     .unwrap();
-    let (ok, err) = install(
-        &["mac", "--check", "--settings", file.to_str().unwrap()],
-        &[],
-    );
+    let check = |now: &'static str| {
+        install(
+            &["mac", "--check", "--settings", file.to_str().unwrap()],
+            &[("YARD_INSTALL_NOW", Path::new(now))],
+        )
+    };
+    let (ok, err) = check("2000-06-01T00:00:00");
     assert!(!ok);
     assert!(
         err.contains("The Mac profile ended on 02 Jan 2000"),
         "{err}"
     );
+    // The same profile, read on a clock before its end, has not ended.
+    let (_, err) = check("1999-12-01T00:00:00");
+    assert!(!err.contains("ended on"), "{err}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A profile whose `Entitlements` is not a dictionary is one that cannot be read, not a crash.
+#[test]
+fn a_profile_with_an_entitlements_list_is_refused_not_a_crash() {
+    let dir = scratch("ents-list");
+    let file = dir.join("signing.toml");
+    std::fs::write(&file, SETTINGS).unwrap();
+    let mut bytes = b"\x30\x82".to_vec();
+    bytes.extend_from_slice(
+        br#"<?xml version="1.0"?><plist version="1.0"><dict>
+<key>Platform</key><array><string>OSX</string></array>
+<key>TeamIdentifier</key><array><string>ABCDE12345</string></array>
+<key>Entitlements</key><array><string>x</string></array>
+</dict></plist>"#,
+    );
+    std::fs::write(dir.join("mac.provisionprofile"), bytes).unwrap();
+    std::fs::write(
+        dir.join("phone.mobileprovision"),
+        phone_profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
+    assert!(!ok);
+    assert!(!err.contains("Traceback"), "{err}");
+    assert!(
+        err.contains("The Mac profile at")
+            && err.contains("could not be read: Entitlements is not a dict"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Runs python with `install` imported from the app directory and `body` after it, with the
+/// programs of `bin` ahead of the host's on PATH; what it printed on stdout.
+fn python_with(bin: &Path, body: &str) -> String {
+    let code = format!(
+        "import sys, pathlib\nsys.path.insert(0, {app:?})\nimport install\n{body}",
+        app = app_dir().to_str().unwrap(),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new("python3")
+        .args(["-c", &code])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn fake_program(bin: &Path, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin).unwrap();
+    let path = bin.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The bundle embeds the profile that was checked, not whatever the file holds by the time the
+/// build has finished.
+#[test]
+fn the_bundle_embeds_the_checked_profile_not_a_replacement() {
+    let dir = scratch("embed");
+    let bin = dir.join("bin");
+    fake_program(&bin, "codesign", "exit 0");
+    std::fs::write(dir.join("Yard"), b"binary").unwrap();
+    std::fs::write(dir.join("mac.provisionprofile"), b"REPLACEMENT").unwrap();
+    let out = python_with(
+        &bin,
+        &format!(
+            "install.APP_DIR = pathlib.Path({dir:?})\n\
+             install.info_plist = lambda *a: {{}}\n\
+             app = install.bundle('mac', {{'bundle_id': 'org.test.yard', 'team': 'T', 'console_host': 'h', \
+             'profile': {profile:?}}}, pathlib.Path({binary:?}), 'ID', 'c', b'CHECKED')\n\
+             print((app / 'Contents' / 'embedded.provisionprofile').read_bytes().decode())\n",
+            dir = dir.to_str().unwrap(),
+            profile = dir.join("mac.provisionprofile").to_str().unwrap(),
+            binary = dir.join("Yard").to_str().unwrap(),
+        ),
+    );
+    assert_eq!(out.lines().last(), Some("CHECKED"), "{out}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// `devicectl list devices` that fails is reported with its own error, not as an unpaired
+/// iPhone.
+#[test]
+fn a_failing_devicectl_is_reported_not_taken_for_no_iphone() {
+    let dir = scratch("devicectl");
+    let bin = dir.join("bin");
+    fake_program(
+        &bin,
+        "xcrun",
+        "echo 'CoreDevice service unavailable' >&2; exit 3",
+    );
+    let out = python_with(
+        &bin,
+        "try:\n    install.choose_device({}, {})\nexcept install.Refused as e:\n    print('; '.join(e.problems))\n",
+    );
+    assert!(out.contains("CoreDevice service unavailable"), "{out}");
+    assert!(!out.contains("Pair one iPhone"), "{out}");
     std::fs::remove_dir_all(dir).ok();
 }
 

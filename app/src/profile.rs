@@ -53,15 +53,109 @@ pub fn embedded() -> Profile {
 }
 
 /// A profile's end. The profile is a signed message whose content, a property list, is stored
-/// in it as plain XML; its `ExpirationDate` is a `<date>` in UTC.
+/// in it as plain XML; its `ExpirationDate` is a `<date>` in UTC, a key of the list's top
+/// dictionary. A list that is cut short or whose tags do not nest is not read, whatever it holds.
 pub fn read(bytes: &[u8]) -> Profile {
     let text = String::from_utf8_lossy(bytes);
-    let date = text
-        .split_once("<key>ExpirationDate</key>")
-        .and_then(|(_, rest)| rest.trim_start().strip_prefix("<date>"))
-        .and_then(|rest| rest.split_once("</date>"))
-        .and_then(|(date, _)| parse_date(date.trim()));
-    date.map_or(Profile::Unreadable, Profile::Ends)
+    top_level_date(&text)
+        .and_then(parse_date)
+        .map_or(Profile::Unreadable, Profile::Ends)
+}
+
+enum Tok<'a> {
+    Open(&'a str),
+    Close(&'a str),
+    Text(&'a str),
+}
+
+/// The next tag or text of `rest`, and what follows it. Comments, declarations and processing
+/// instructions are passed over; a self-closing tag such as `<true/>` is an open and a close.
+fn next_tok<'a>(rest: &mut &'a str, pending: &mut Option<&'a str>) -> Option<Tok<'a>> {
+    if let Some(name) = pending.take() {
+        return Some(Tok::Close(name));
+    }
+    loop {
+        let text = *rest;
+        if text.is_empty() {
+            return None;
+        }
+        if !text.starts_with('<') {
+            let end = text.find('<').unwrap_or(text.len());
+            *rest = &text[end..];
+            return Some(Tok::Text(text[..end].trim()));
+        }
+        for (start, end) in [("<!--", "-->"), ("<?", "?>"), ("<!", ">")] {
+            if text.starts_with(start) {
+                *rest = &text[text.find(end)? + end.len()..];
+                break;
+            }
+        }
+        if *rest != text {
+            continue;
+        }
+        let close = text.find('>')?;
+        let tag = &text[1..close];
+        *rest = &text[close + 1..];
+        if let Some(name) = tag.strip_prefix('/') {
+            return Some(Tok::Close(name.trim()));
+        }
+        let name = tag.trim_end_matches('/').split_whitespace().next()?;
+        if tag.ends_with('/') {
+            *pending = Some(name);
+        }
+        return Some(Tok::Open(name));
+    }
+}
+
+/// The text of the `<date>` that follows the `ExpirationDate` key of the property list's top
+/// dictionary, once the whole `<plist>` has been read to its end with every tag closed.
+fn top_level_date(text: &str) -> Option<&str> {
+    let mut rest = &text[text.find("<plist")?..];
+    let (mut pending, mut stack, mut found) = (None, Vec::<&str>::new(), None);
+    let mut toks = Vec::new();
+    while let Some(tok) = next_tok(&mut rest, &mut pending) {
+        match tok {
+            Tok::Open(name) => {
+                // The list holds one dictionary.
+                if stack == ["plist"] && name != "dict" {
+                    return None;
+                }
+                stack.push(name);
+            }
+            Tok::Close(name) => {
+                if stack.pop()? != name {
+                    return None;
+                }
+            }
+            Tok::Text(_) => {}
+        }
+        // Whitespace between elements is not a token of the list.
+        if !matches!(tok, Tok::Text("")) {
+            toks.push((stack.len(), tok));
+        }
+        if stack.is_empty() {
+            // The signature's bytes after `</plist>` are not read.
+            break;
+        }
+    }
+    if !stack.is_empty() || toks.len() < 2 {
+        return None;
+    }
+    for w in toks.windows(6) {
+        // `<key>ExpirationDate</key><date>…</date>`, with the key directly in the top dictionary (depth 3: plist, dict, key).
+        if let [
+            (3, Tok::Open("key")),
+            (_, Tok::Text("ExpirationDate")),
+            (_, Tok::Close("key")),
+            (_, Tok::Open("date")),
+            (_, Tok::Text(d)),
+            (_, Tok::Close("date")),
+        ] = w
+        {
+            found.get_or_insert(*d);
+        }
+    }
+    found
 }
 
 /// `2027-12-06T10:00:00Z` as milliseconds since 1970 UTC.
@@ -205,6 +299,43 @@ mod tests {
         assert_eq!(
             read(&wrapped("<key>ExpirationDate</key><string>soon</string>")),
             Profile::Unreadable
+        );
+    }
+
+    #[test]
+    fn a_profile_that_is_cut_short_or_malformed_is_not_read() {
+        let end = "<key>ExpirationDate</key><date>2026-12-02T12:00:00Z</date>";
+        // Cut short: the date is whole, the list is not.
+        assert_eq!(
+            read(&wrapped(&format!("<plist><dict>{end}"))),
+            Profile::Unreadable
+        );
+        assert_eq!(
+            read(&wrapped(&format!("<plist><dict>{end}</dict>"))),
+            Profile::Unreadable
+        );
+        // Tags that do not nest.
+        assert_eq!(
+            read(&wrapped(&format!(
+                "<plist><dict><array>{end}</dict></plist>"
+            ))),
+            Profile::Unreadable
+        );
+        // The key sits in a nested dictionary, not the top one.
+        assert_eq!(
+            read(&wrapped(&format!(
+                "<plist><dict><key>Entitlements</key><dict>{end}</dict></dict></plist>"
+            ))),
+            Profile::Unreadable
+        );
+        // Without a list around it, a bare fragment is not a profile.
+        assert_eq!(read(&wrapped(end)), Profile::Unreadable);
+        // The whole list reads, with a comment, a self-closing tag and bytes after it.
+        assert_eq!(
+            read(&wrapped(&format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><!-- < --><key>X</key><true/>{end}</dict></plist>"
+            ))),
+            Profile::Ends(NOW)
         );
     }
 

@@ -708,6 +708,8 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .child(channels(&lists.nav, k)),
         _ => unreachable!("not_ready covers the other reads"),
     });
+    // The About row is the last thing in the scrolling list, below the last section.
+    let body = col().w_full().child(body).children(about_row(device, k));
     col()
         .key("home")
         .w_full()
@@ -715,7 +717,6 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .child(header(home, true, k))
         .children(warning(device, k))
         .child(list(home, body))
-        .children(about_row(device, k))
         .child(bar(k))
 }
 

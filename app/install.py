@@ -172,29 +172,63 @@ def load_settings(path: Path, platform: str) -> dict[str, str]:
     return flat
 
 
-def read_profile(path: Path) -> dict:
+# The types of the profile's fields the script reads; a field of another type is a profile
+# that cannot be read, not a crash further on.
+PROFILE_FIELDS = {
+    "Platform": list,
+    "TeamIdentifier": list,
+    "Entitlements": dict,
+    "DeveloperCertificates": list,
+    "ProvisionedDevices": list,
+    "ExpirationDate": datetime.datetime,
+}
+
+
+def parse_profile(data: bytes) -> dict:
     """The property list inside a provisioning profile. The profile is a signed CMS message
     whose content, the list, is stored in it as plain XML."""
-    data = path.read_bytes()
     start, end = data.find(b"<?xml"), data.find(b"</plist>")
     if start < 0 or end < start:
         raise ValueError("holds no property list")
-    return plistlib.loads(data[start:end + len(b"</plist>")])
+    profile = plistlib.loads(data[start:end + len(b"</plist>")])
+    if not isinstance(profile, dict):
+        raise ValueError("its property list is not a dictionary")
+    for key, kind in PROFILE_FIELDS.items():
+        if key in profile and not isinstance(profile[key], kind):
+            raise ValueError(f"{key} is not a {kind.__name__}")
+    ents = profile.get("Entitlements", {})
+    for key in ("application-identifier", "com.apple.application-identifier"):
+        if key in ents and not isinstance(ents[key], str):
+            raise ValueError(f"Entitlements {key} is not a string")
+    for key in ("Platform", "TeamIdentifier", "ProvisionedDevices"):
+        if not all(isinstance(each, str) for each in profile.get(key, [])):
+            raise ValueError(f"{key} holds more than strings")
+    if not all(isinstance(each, bytes) for each in profile.get("DeveloperCertificates", [])):
+        raise ValueError("DeveloperCertificates holds more than certificates")
+    return profile
 
 
-def check_profile(settings: dict[str, str], platform: str) -> dict:
-    """The profile, once it is for this platform, team and identifier, has push and associated
-    domains, and has not ended."""
+def now() -> datetime.datetime:
+    """Now in UTC, naive. YARD_INSTALL_NOW (an ISO time) stands in for it in a test."""
+    fixed = os.environ.get("YARD_INSTALL_NOW")
+    if fixed:
+        return datetime.datetime.fromisoformat(fixed).replace(tzinfo=None)
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
+def check_profile(settings: dict[str, str], platform: str) -> tuple[dict, bytes]:
+    """The profile and its bytes, once it is for this platform, team and identifier, has push
+    and associated domains, and has not ended. The bytes are the ones checked: the bundle embeds
+    them, not a second read of the file."""
     name = NAME[platform]
     path = Path(settings["profile"])
     if not path.is_file():
         raise Refused([f"The {name} profile is not at {path}: download it from the developer site"])
     try:
-        profile = read_profile(path)
-    except (ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError) as e:
+        data = path.read_bytes()
+        profile = parse_profile(data)
+    except (OSError, ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError) as e:
         raise Refused([f"The {name} profile at {path} could not be read: {e}"]) from e
-    if not isinstance(profile, dict):
-        raise Refused([f"The {name} profile at {path} could not be read: its property list is not a dictionary"])
     problems = []
     platforms = profile.get("Platform", [])
     if PROFILE_PLATFORM[platform] not in platforms:
@@ -224,11 +258,11 @@ def check_profile(settings: dict[str, str], platform: str) -> dict:
             "for the identifier, then make the profile again"
         )
     ends = profile.get("ExpirationDate")
-    if isinstance(ends, datetime.datetime) and ends <= datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None):
+    if ends is not None and ends <= now():
         problems.append(f"The {name} profile ended on {ends:%d %b %Y}: make it again on the developer site")
     if problems:
         raise Refused(problems)
-    return profile
+    return profile, data
 
 
 def run(*cmd: str, **kw) -> subprocess.CompletedProcess:
@@ -280,13 +314,13 @@ def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> s
     raise Refused([f"The keychain holds more than one certificate the profile allows ({names}): name one as identity"])
 
 
-def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict, str]:
+def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict, bytes, str]:
     """Every problem found before the build, all at once."""
     problems: list[str] = []
-    settings, profile, identity = None, None, ""
+    settings, profile, data, identity = None, None, b"", ""
     try:
         settings = load_settings(settings_path, platform)
-        profile = check_profile(settings, platform)
+        profile, data = check_profile(settings, platform)
     except Refused as e:
         problems += e.problems
     if settings is not None:
@@ -310,7 +344,7 @@ def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict,
                 problems += e.problems
     if problems:
         raise Refused(problems)
-    return settings, profile, identity
+    return settings, profile, data, identity
 
 
 def git(*args: str) -> str:
@@ -385,8 +419,9 @@ def entitlements(platform: str, settings: dict[str, str]) -> dict:
     }
 
 
-def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str, commit: str) -> Path:
-    """Yard.app under target/install/<platform>, with the profile embedded and signed."""
+def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str, commit: str, profile: bytes) -> Path:
+    """Yard.app under target/install/<platform>, with the checked profile's bytes embedded and
+    signed."""
     app = APP_DIR / "target" / "install" / platform / "Yard.app"
     if app.exists():
         shutil.rmtree(app)
@@ -400,7 +435,7 @@ def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str,
         shutil.copy2(binary, app / EXECUTABLE)
         info, embedded = app / "Info.plist", app / "embedded.mobileprovision"
     info.write_bytes(plistlib.dumps(info_plist(platform, settings, commit)))
-    shutil.copy2(settings["profile"], embedded)
+    embedded.write_bytes(profile)
     with tempfile.NamedTemporaryFile("wb", suffix=".entitlements", delete=False) as f:
         f.write(plistlib.dumps(entitlements(platform, settings)))
     try:
@@ -457,7 +492,10 @@ def choose_device(settings: dict[str, str], profile: dict) -> str:
         return settings["device"]
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "devices.json"
-        run("xcrun", "devicectl", "list", "devices", "--json-output", str(out))
+        listed = run("xcrun", "devicectl", "list", "devices", "--json-output", str(out))
+        if listed.returncode != 0:
+            why = (listed.stderr.strip() or listed.stdout.strip() or "no output").splitlines()[-1]
+            raise Refused([f"devicectl could not list the devices ({listed.returncode}): {why}"])
         devices = json.loads(out.read_text())["result"]["devices"] if out.exists() else []
     phones = [
         d for d in devices
@@ -495,14 +533,14 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     settings_path = args.settings or Path(os.environ.get("YARD_APP_SIGNING") or DEFAULT_SETTINGS)
     try:
-        settings, profile, identity = preflight(settings_path.expanduser(), args.platform)
+        settings, profile, data, identity = preflight(settings_path.expanduser(), args.platform)
         if args.check:
             print(f"Ready to build for the {NAME[args.platform]}.")
             return 0
         commit = git("rev-parse", "--short=12", "HEAD") or "unknown"
         if git("status", "--porcelain", "--", "."):
             commit += " with changes"
-        app = bundle(args.platform, settings, build(args.platform), identity, commit)
+        app = bundle(args.platform, settings, build(args.platform), identity, commit, data)
         if args.platform == "mac":
             install_mac(app, settings)
         else:

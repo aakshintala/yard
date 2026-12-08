@@ -592,6 +592,39 @@ fn about_opens_from_the_foot_of_home_on_the_iphone() {
 }
 
 #[test]
+fn the_about_row_scrolls_with_home_below_the_last_section() {
+    // Short enough that the Roles and Channels run past the bottom of the screen.
+    let short = (PHONE.0, 400.0);
+    let mut rt = runtime_with(
+        &Arc::new(Fake::console()),
+        kept(KEPT),
+        Device {
+            phone: true,
+            ..device(short, Profile::None)
+        },
+        short,
+    );
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    let list = rect(&rt, "home-list");
+    let about = rect(&rt, "about-row");
+    let last = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("channel-")))
+        .map(|e| e.rect[1] + e.rect[3])
+        .fold(0.0, f32::max);
+    assert!(
+        last > list[1] + list[3],
+        "the sections must overflow the list"
+    );
+    assert!(
+        about[1] >= last,
+        "About at {about:?} is above the last channel's foot {last}"
+    );
+}
+
+#[test]
 fn on_the_mac_about_opens_from_the_menu_not_from_home() {
     let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), MAC);
     assert!(!has(&rt, "about-row"));

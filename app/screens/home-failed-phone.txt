@@ -2,14 +2,14 @@ home "" 0 0 390 844 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 14 283 21 bg=#e0e0e0 ink=#202020
 home-settings "" 299 12 75 24 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 311 14 51 20 bg=#e0e0e0 ink=#202020
-home-list "" 0 44 390 715 bg=#e0e0e0 ink=#202020
+home-list "" 0 44 390 747 bg=#e0e0e0 ink=#202020
 home-error "Could not reach Yard at https://yard.example.ts.net" 16 52 358 20 bg=#e0e0e0 ink=#202020
 try-again "" 16 84 82 24 bg=#e0e0e0 ink=#202020 label="Try again"
 - "Try again" 28 86 58 20 bg=#e0e0e0 ink=#202020
 change-address "" 106 84 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
 - "Change address" 118 86 102 20 bg=#e0e0e0 ink=#202020
-about-row "" 16 759 61 24 bg=#e0e0e0 ink=#202020 label="About"
-- "About" 28 761 37 20 bg=#e0e0e0 ink=#202020
+about-row "" 16 108 61 24 bg=#e0e0e0 ink=#202020 label="About"
+- "About" 28 110 37 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 792 390 52 bg=#e0e0e0 ink=#202020
 - "Home" 28 808 37 20 bg=#e0e0e0 ink=#202020
 - "System" 154 808 46 20 bg=#e0e0e0 ink=#202020
