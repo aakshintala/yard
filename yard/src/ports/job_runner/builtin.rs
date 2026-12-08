@@ -1,6 +1,5 @@
-//! A model job on a `builtin` harness (`docs/design/harness.md`, section 1):
-//! `yard supervise --builtin` starts and holds the harness through the
-//! `harness` crate, in place of running `delegate run`.
+//! A model job (`docs/design/harness.md`, section 1): `yard supervise
+//! --builtin` starts and holds its harness through the `harness` crate.
 //!
 //! In the job dir, beside what every supervisor writes:
 //! - `session`: the harness's session id, written when the stream first
@@ -13,9 +12,8 @@
 //!   message. Each line's secrets are removed before it is written
 //!   ([`crate::session_log`]); a line that removed any says how many in
 //!   `removed`. The worker sends the lines to `yardd`.
-//! - `record.json`: the result, in the shape of `delegate`'s record, so the
-//!   runner reads both paths alike, with the run's harness facts under
-//!   `/yard`.
+//! - `record.json`: the result (`status`, and `result` with the text,
+//!   usage and cost), with the run's harness facts under `/yard`.
 //! - `ctl`: a Unix socket the supervisor listens on while the harness runs,
 //!   mode 0660 so the worker's group reaches it. A line `stop` stops the
 //!   run. A line `send <text>` gives the session a message (the text is a
@@ -33,8 +31,8 @@
 //! written to the other files.
 //!
 //! The harness gets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN`, set to the
-//! job's key: the older ticket tools refuse to run where they are set, as
-//! they do under `delegate`.
+//! job's key: the older ticket tools refuse to run where they are set, while
+//! they are installed on a lane host.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
@@ -85,8 +83,7 @@ pub fn run(
     let picked = order
         .harness
         .as_ref()
-        .filter(|h| h.builtin)
-        .ok_or_else(|| invalid("the order names no builtin harness".into()))?;
+        .ok_or_else(|| invalid("the order names no harness".into()))?;
     let driver = harness::Driver::named(&picked.name)
         .ok_or_else(|| invalid(format!("yard has no driver for harness {:?}", picked.name)))?;
     let resume = match &order.resume {
@@ -297,7 +294,7 @@ fn ended_name(ended: Ended) -> &'static str {
     }
 }
 
-/// The result in `delegate`'s record shape. Its text is the final text
+/// The result as `record.json` keeps it. Its text is the final text
 /// alone: the harness's error message is never in it.
 fn record(
     finished: &Finished,
