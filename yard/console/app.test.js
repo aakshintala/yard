@@ -3135,6 +3135,18 @@ test("the cut past 2,000 bytes never splits a character, and a fence inside a bl
   assert.equal(page.run(`openFence("> \\x60\\x60\\x60\\nx\\n\\x60\\x60\\x60")`).prefix, "> ", "a fence at the top level does not close one in a quote");
 });
 
+test("opening a long post hides its folded part by a class, and closing shows it again", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  const fold = { classList: { set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, contains: c => c === "longtext" ? false : this.set.has(c) } };
+  const details = { open: true, previousElementSibling: fold, classList: { contains: c => c === "longtext" } };
+  page.fire("toggle", { target: details });
+  assert.ok(fold.classList.set.has("opened"), "opened: the fold gets the class");
+  details.open = false; page.fire("toggle", { target: details });
+  assert.ok(!fold.classList.set.has("opened"), "closed: the class goes");
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.fold\.opened\s*\{\s*display:\s*none/, "the class hides the fold");
+  assert.doesNotMatch(css, /:has\(/, "nothing depends on :has()");
+});
 /* D-373-1: "Show more" opens the whole body as one Markdown document, so the text after the cut never leaves its container. */
 const folded = (page, text) => {
   const html = page.run(`longText(${JSON.stringify(text)}, new Set())`), [head, rest] = html.split('<details class="longtext">');

@@ -149,7 +149,7 @@ summary::-webkit-details-marker { display: none; }
 details[open] summary .more { display: none; }
 details:not([open]) summary .less { display: none; }
 /* A long post: open, the whole body takes the place of its folded part, and "Show less" follows it (D-373-1). */
-.fold:has(+ details.longtext[open]) { display: none; }
+.fold.opened { display: none; }   /* app.js sets the class when the post opens */
 details.longtext[open] { display: flex; flex-direction: column; }
 details.longtext[open] > summary { order: 1; align-self: flex-start; margin-top: 4px; }
 .body { margin-top: 8px; font-size: 15px; color: #33423B; border-left: 3px solid var(--rule); padding-left: 12px; }

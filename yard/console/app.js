@@ -324,6 +324,11 @@ const mark = (n, sm) => {
   return `<span class="${cls} glyph${d.colour ? "" : " fixed"}" data-role="${esc(n)}"${roleStyle(n)} aria-hidden="true"><svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="${esc(d.path)}"/></svg>${pic}</span>`;
 };
 /* Load and error do not bubble: caught on the way down. A loaded picture hides the mark under it; a failed one goes. */
+/* Opening a long post hides its folded part: the class is set here, so no browser needs :has() (D-373-2). "toggle" does not bubble. */
+document.addEventListener("toggle", e => {
+  const d = e.target, fold = d && d.classList && d.classList.contains("longtext") ? d.previousElementSibling : null;
+  if (fold && fold.classList) fold.classList.toggle("opened", !!d.open);
+}, true);
 document.addEventListener("load", e => { const t = e.target; if (t && t.classList && t.classList.contains("pic")) t.parentNode.classList.add("pic-on"); }, true);
 document.addEventListener("error", e => {
   const t = e.target;
