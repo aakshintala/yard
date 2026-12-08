@@ -338,7 +338,7 @@ pub trait Git {
 
     /// Every path under `.github/workflows/` at the worktree's head, at the
     /// head of the remote branch it pushes to (fetched first) and at the
-    /// newest commit of main (`origin/<main>` as last fetched) that the head
+    /// newest commit of main (`origin/<main>`, fetched first) that the head
     /// descends from, with its text at each: what decides whether a push
     /// edits a workflow (`docs/design/identities.md`, section 5, D-161-1).
     /// In path order, with the remote branch's head as it was read.
