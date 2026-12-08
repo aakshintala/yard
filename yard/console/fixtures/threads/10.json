@@ -98,9 +98,29 @@
           "id": 1,
           "name": "queue-depth.png",
           "kind": "png",
-          "size": 48213,
+          "size": 3710,
           "width": 1200,
           "height": 640,
+          "removed": false,
+          "missing": false
+        },
+        {
+          "id": 3,
+          "name": "front-door.png",
+          "kind": "png",
+          "size": 3059,
+          "width": 600,
+          "height": 800,
+          "removed": false,
+          "missing": false
+        },
+        {
+          "id": 4,
+          "name": "rollout-plan.pdf",
+          "kind": "pdf",
+          "size": 182044,
+          "width": null,
+          "height": null,
           "removed": false,
           "missing": false
         }

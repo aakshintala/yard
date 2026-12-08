@@ -53,10 +53,10 @@ pub struct SessionEvent {
     pub meta: Value,
 }
 
-const RUN_COLUMNS: &str = "id, job, session_id, ticket, role, kind, side, outside, harness, model, \
+pub(super) const RUN_COLUMNS: &str = "id, job, session_id, ticket, role, kind, side, outside, harness, model, \
      started_at, ended_at, removed, events, pruned_at";
 
-fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
+pub(super) fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
     Ok(SessionRun {
         id: row.get(0)?,
         job: row.get(1)?,
@@ -77,7 +77,7 @@ fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
 }
 
 /// Which side of a ticket a job's kind is on.
-fn side(kind: Option<JobKind>) -> Option<&'static str> {
+pub(super) fn side(kind: Option<JobKind>) -> Option<&'static str> {
     match kind? {
         JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions => Some("author"),
         JobKind::Review | JobKind::Behaviour | JobKind::Verify => Some("review"),

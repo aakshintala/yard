@@ -150,10 +150,9 @@ summary { list-style: none; cursor: pointer; color: var(--owner); font-size: 14p
 summary::-webkit-details-marker { display: none; }
 details[open] summary .more { display: none; }
 details:not([open]) summary .less { display: none; }
-/* A long post: open, the whole body takes the place of its folded part, and "Show less" follows it (D-373-1). */
-.fold.opened { display: none; }   /* app.js sets the class when the post opens */
-details.longtext[open] { display: flex; flex-direction: column; }
-details.longtext[open] > summary { order: 1; align-self: flex-start; margin-top: 4px; }
+/* Text cut short (a long post, a code excerpt): "Show more" after the first part; open, "Show less" at the foot of the rest. */
+.fold { margin-top: 4px; }
+.foldbtn { display: block; background: none; border: 0; padding: 4px 0; min-height: 44px; cursor: pointer; color: var(--owner); font: inherit; font-size: 14px; font-weight: 700; text-align: left; }
 .body { margin-top: 8px; font-size: 15px; color: #33423B; border-left: 3px solid var(--rule); padding-left: 12px; }
 .body a { font-weight: 700; }
 .reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
@@ -239,6 +238,29 @@ pre.detail { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width
   min-height: calc(2 * 1.4em + 23px); max-height: calc(8 * 1.4em + 23px); }   /* two lines to eight, then it scrolls: 1.4em a line, 20px of padding, 3px of border */
 textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus { border-color: var(--owner); outline: none; }   /* a switch, checkbox or radio has no border to change, so it keeps the global outline */
 .send { background: var(--owner); color: var(--owner-ink); border: 0; border-radius: 10px; padding: 11px 18px; font-weight: 700; }
+/* Files in the box (Amendment 2026-12-06 (12)): the attach control beside the text, each file a line above it with its
+   remove control; a refused or gone file says why. */
+.attach { background: var(--sheet); border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; display: inline-flex; gap: 6px; align-items: center; }
+.attach::before { content: "+" / ""; font-weight: 700; }   /* a glyph a screen reader skips: the name is "Attach" */
+.cfiles { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cfiles li { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
+.cfiles .fname { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfiles .fsize { color: var(--quiet); flex: none; }
+.cfiles .fwhy { color: var(--red); min-width: 0; }
+.cfiles .x { margin-left: auto; flex: none; }
+.cfoot .unsure { color: var(--red); margin: 0 0 4px; }
+/* Files in a post: images in a row that wraps, each at most 360px tall and the post's width, its box sized from its width
+   and height before it loads; any other file a row with its kind, name and size. */
+.files { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; max-width: 100%; }
+.imgs { display: flex; flex-wrap: wrap; gap: 8px; align-self: stretch; }   /* the post's width, which each image's 100% is of */
+.files .img { display: block; aspect-ratio: var(--w) / var(--h); width: min(100%, calc(360px * var(--w) / var(--h)), calc(var(--w) * 1px)); border-radius: 8px; overflow: hidden; background: var(--ballast); border: 1px solid var(--rule); }
+.files .img img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.files .file { display: flex; gap: 10px; align-items: center; max-width: 100%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--card); color: inherit; text-decoration: none; }
+.files a.file:hover { border-color: var(--owner); }
+.files .kind { font-size: 12px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 4px; padding: 0 5px; flex: none; }
+.files .fname { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files .fsize { color: var(--quiet); font-size: 13px; flex: none; }
+.files .gone { margin: 0; color: var(--quiet); font-style: normal; border-style: dashed; }
 .hint { margin: 8px 0 0; font-size: 13px; color: var(--quiet); }
 .starts { margin: 8px 0 0; font-size: 14px; }
 .notice { margin: 0 0 10px; font-size: 14px; color: var(--quiet); }
@@ -396,6 +418,8 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .archbar { padding: 12px 16px 16px; position: sticky; bottom: 0; background: var(--sheet); }
   .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice, .reply { min-height: 44px; }
   .x { min-width: 44px; min-height: 44px; }
+  .attach { min-height: 44px; padding: 10px; }
+  .attach .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* the glyph alone on a phone; the name stays for a screen reader */
   .ico { min-width: 44px; height: 44px; }
   /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left and Done on the right. */
   .rowacts { display: none; }
