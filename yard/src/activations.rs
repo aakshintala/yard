@@ -84,7 +84,7 @@ fn end_if_over(
         // ended `failed`, but the limit is what ended it.
         (false, Some(JobState::Failed), Some(handle)) => {
             let read = read(jobs, handle)?;
-            let timed_out = read.log.as_deref().is_some_and(log_timed_out);
+            let timed_out = read.0.log.as_deref().is_some_and(log_timed_out);
             ended = Some(read);
             match timed_out {
                 true => Exit::Timeout,
@@ -113,10 +113,19 @@ fn end_if_over(
     if matches!(exit, Exit::Stopped | Exit::Timeout) || handle.is_none() {
         jobs.stop(&key).map_err(|error| error.to_string())?;
     }
-    let ended = match (ended, &handle) {
+    let (ended, seen) = match (ended, &handle) {
         (Some(ended), _) => ended,
         (None, Some(handle)) => read(jobs, handle)?,
-        (None, None) => Ended::default(),
+        (None, None) => (Ended::default(), None),
+    };
+    // A compaction the stream showed that `restore` did not record: the
+    // session ran on without its state put back (section 10).
+    let recorded = store
+        .compactions_recorded(row.id)
+        .map_err(|error| error.to_string())?;
+    let exit = match exit {
+        Exit::Job { .. } if seen.is_some_and(|seen| u64::from(seen) > recorded) => Exit::Compacted,
+        exit => exit,
     };
     store
         .end_activation(row.id, exit, &ended)
@@ -138,10 +147,17 @@ fn handle(jobs: &dyn JobRunner, row: &Activation) -> Result<Option<JobHandle>, S
     }
 }
 
-/// What the job reported: its log, its total and its usage.
-fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<Ended, String> {
+/// What the job reported: its log, its total and its usage; and the
+/// compactions its stream showed, when it can tell. A job whose record
+/// does not count them (`delegate`'s) has its log read for them.
+fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>), String> {
     let result = jobs.result(handle).map_err(|error| error.to_string())?;
-    Ok(Ended {
+    let seen = result.usage.compactions.or_else(|| {
+        std::fs::read_to_string(&result.log)
+            .ok()
+            .map(|log| log.matches("\"compact_boundary\"").count() as u32)
+    });
+    let ended = Ended {
         log: Some(result.log),
         tokens: result.tokens,
         tokens_in: result.usage.input_tokens,
@@ -151,7 +167,110 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<Ended, String> {
         wall_ms: result.usage.duration_ms,
         cost_usd: result.usage.cost_usd,
         cost_per_session: result.usage.cost_per_session,
-    })
+        last_context: result.usage.last_context,
+    };
+    Ok((ended, seen))
+}
+
+/// The brief `name` gets for `subject` from the store as it is now.
+fn brief_of(
+    store: &Store,
+    config: &Config,
+    name: &str,
+    charter_path: &Path,
+    subject: Subject,
+) -> Result<crate::brief::Brief, String> {
+    let role = config.role(name);
+    let read = |path: &Path| {
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let charter = read(charter_path)?;
+    match subject.kind {
+        // The self-improvement run has its own brief (section 4).
+        SubjectKind::Improve => {
+            let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+            crate::improve::build(store, name, &role, &preamble, &charter)
+        }
+        _ => {
+            let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+            let triage = crate::brief::triage_for(store, config, name, subject)?;
+            crate::brief::build(store, name, &role, subject, &preamble, &charter, &triage)
+                .map_err(|error| error.to_string())
+        }
+    }
+}
+
+/// What `yard activation restore` prints for activation `id` after a
+/// compaction (section 10), and its record: the brief as built now, with
+/// the subject header in place of part 6, and the compaction recorded with
+/// the context size before and after it from `hook`, the hook's input as
+/// [`compaction_of`] reads it.
+pub fn restore(
+    store: &Store,
+    config: &Config,
+    id: i64,
+    hook: &serde_json::Value,
+) -> Result<String, String> {
+    let row = store.activation(id).map_err(|error| error.to_string())?;
+    let role = config.role(&row.role);
+    let charter_path = role
+        .charter
+        .as_ref()
+        .ok_or_else(|| format!("[roles.{}] names no charter", row.role))?;
+    let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
+    // Taken before the brief reads the store, as at a start.
+    let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
+    let brief = brief_of(store, config, &row.role, charter_path, subject)?;
+    let text =
+        crate::brief::restore(store, &role, &brief, subject).map_err(|error| error.to_string())?;
+    let (before, after, mark) = compaction_of(hook);
+    store
+        .record_compaction(&crate::store::Compaction {
+            activation: id,
+            before,
+            after,
+            mark,
+            shown_seq,
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(text)
+}
+
+/// The context size before and after a compaction, and the harness's id
+/// for it, from the `SessionStart` hook's input: its `before`, `after` and
+/// `mark` when the caller has read them already, or else the last
+/// `compact_boundary` line of the transcript at `transcript_path`
+/// (`compactMetadata.preTokens` and `postTokens`, and its `uuid`).
+pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Option<String>) {
+    let read = |value: &serde_json::Value| {
+        (
+            value["before"].as_u64(),
+            value["after"].as_u64(),
+            value["mark"].as_str().map(str::to_string),
+        )
+    };
+    if hook.get("before").is_some() || hook.get("mark").is_some() {
+        return read(hook);
+    }
+    let Some(path) = hook["transcript_path"].as_str() else {
+        return (None, None, None);
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (None, None, None);
+    };
+    text.lines()
+        .rev()
+        .filter(|line| line.contains("\"compact_boundary\""))
+        .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .map(|line| {
+            let meta = &line["compactMetadata"];
+            (
+                meta["preTokens"].as_u64(),
+                meta["postTokens"].as_u64(),
+                line["uuid"].as_str().map(str::to_string),
+            )
+        })
+        .unwrap_or((None, None, None))
 }
 
 /// Build `row`'s brief, record it with the row running, and start its job.
@@ -171,10 +290,6 @@ fn start(
         .as_ref()
         .and_then(|step| step.get(Tier::Normal).first())
         .ok_or_else(|| format!("[roles.{}] names no model", row.role))?;
-    let read = |path: &Path| {
-        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
-    };
-    let charter = read(charter_path)?;
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
     // The sequence number the prompt reads the store at, taken before it
     // reads anything: a write made while it is built, or while the
@@ -184,22 +299,9 @@ fn start(
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
-    let brief = match subject.kind {
-        // The self-improvement run has its own brief (section 4).
-        SubjectKind::Improve => {
-            let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
-            crate::improve::build(store, &row.role, &role, &preamble, &charter)?
-        }
-        _ => {
-            let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
-            let triage = crate::brief::triage_for(store, config, &row.role, subject)?;
-            crate::brief::build(
-                store, &row.role, &role, subject, &preamble, &charter, &triage,
-            )
-            .map_err(|error| error.to_string())?
-        }
-    };
-    let text = brief.text();
+    let brief = brief_of(store, config, &row.role, charter_path, subject)?;
+    // The fixed part between its two lines, as after every compaction.
+    let text = brief.framed();
     let name = model.recorded();
     let key = row.job_key();
     // The session this one belongs to and the activation of it this one
@@ -217,7 +319,17 @@ fn start(
     let before = store
         .session_before(row)
         .map_err(|error| error.to_string())?;
-    let resume = before.as_ref().and_then(|before| {
+    // Without the hooks that put state back, a session is never compacted
+    // on purpose: one whose last turn read more than half the window starts
+    // fresh (section 10).
+    let past_half = match (&before, role.compaction_hooks) {
+        (Some(before), false) => store
+            .activation_last_context(before.id)
+            .map_err(|error| error.to_string())?
+            .is_some_and(|context| context > role.compact_window_tokens / 2),
+        _ => false,
+    };
+    let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = session.as_ref().filter(|session| session.job.is_some())?;
         let ended_well = matches!(
             before.end_reason,
@@ -263,6 +375,10 @@ fn start(
             expires,
         )
         .map_err(|error| error.to_string())?;
+    let worktree = charter_path
+        .parent()
+        .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf);
+    hook_settings(&worktree, role.compaction_hooks)?;
     let spec = JobSpec {
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -271,9 +387,7 @@ fn start(
         ticket: TicketId(0),
         ticket_kind: TicketKind::Task,
         kind: JobKind::Activation,
-        worktree: charter_path
-            .parent()
-            .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
+        worktree,
         brief: text,
         // An activation's brief is not a ticket's text: nothing to pin.
         revision: 0,
@@ -295,6 +409,7 @@ fn start(
             // supervisor's limit, a minute later, holds while yardd is down.
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
+            compact_window_tokens: role.compact_window_tokens,
         }),
     };
     // A resume that fails starts fresh, from the full brief.
@@ -363,6 +478,80 @@ fn start(
     store
         .pick_up(&row.role, &shown)
         .map_err(|error| error.to_string())
+}
+
+/// The settings file in an activation's directory that holds the hooks.
+pub const HOOK_SETTINGS: &str = ".claude/settings.json";
+/// The hook commands `yardd` writes, each found again by this start.
+const HOOK_COMMANDS: [(&str, Option<&str>, &str); 2] = [
+    ("PreCompact", None, "yard activation compact-note"),
+    ("SessionStart", Some("compact"), "yard activation restore"),
+];
+
+/// Write the harness's hook settings into `dir`, the directory a role's
+/// activations run in, so `yard activation compact-note` runs before a
+/// compaction and `yard activation restore` after one (section 10). With
+/// `on` false they are taken out. Every other setting and hook in the file
+/// is kept, and a file that already holds them is not written. No setting
+/// of the role's account is touched.
+pub fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
+    use serde_json::{Map, Value, json};
+    let path = dir.join(HOOK_SETTINGS);
+    let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let read = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(serde_json::from_str::<Value>(&text).map_err(|e| failed(&e))?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(failed(&error)),
+    };
+    if read.is_none() && !on {
+        return Ok(());
+    }
+    let mut settings = read.clone().unwrap_or_else(|| json!({}));
+    let Some(object) = settings.as_object_mut() else {
+        return Err(failed(&"not a JSON object"));
+    };
+    let hooks = object
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(hooks) = hooks.as_object_mut() else {
+        return Err(failed(&"its hooks are not a JSON object"));
+    };
+    let ours = |entry: &Value| {
+        entry["hooks"].as_array().is_some_and(|list| {
+            list.iter().any(|hook| {
+                HOOK_COMMANDS
+                    .iter()
+                    .any(|(_, _, command)| hook["command"] == *command)
+            })
+        })
+    };
+    for (event, matcher, command) in HOOK_COMMANDS {
+        let list = hooks
+            .entry(event)
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Some(list) = list.as_array_mut() else {
+            return Err(failed(&format!("its {event} hooks are not a list")));
+        };
+        list.retain(|entry| !ours(entry));
+        if on {
+            let mut entry = json!({"hooks": [{"type": "command", "command": command}]});
+            if let Some(matcher) = matcher {
+                entry["matcher"] = json!(matcher);
+            }
+            list.push(entry);
+        }
+        if list.is_empty() {
+            hooks.remove(event);
+        }
+    }
+    if read.as_ref() == Some(&settings) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| failed(&e))?;
+    }
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| failed(&e))? + "\n";
+    std::fs::write(&path, text).map_err(|e| failed(&e))
 }
 
 #[cfg(test)]
@@ -914,7 +1103,7 @@ mod tests {
         assert_eq!(row.subject, "improve");
         let brief = h.jobs.started().last().unwrap().brief.clone();
         assert!(
-            brief.starts_with("## How a self-improvement run works"),
+            brief.starts_with("<yard-fixed>\n## How a self-improvement run works"),
             "{brief}"
         );
         assert!(
@@ -1448,6 +1637,17 @@ mod tests {
                 h.clock.advance(Duration::from_secs(10 * 60));
                 [next] = h.tick().try_into().unwrap();
             }
+            EndReason::Compacted => {
+                script(JobState::Succeeded);
+                h.park(t1);
+                [first] = h.tick().try_into().unwrap();
+                h.jobs.use_usage(Usage {
+                    compactions: Some(1),
+                    ..Usage::default()
+                });
+                [next] = h.tick().try_into().unwrap();
+                h.jobs.use_usage(Usage::default());
+            }
             EndReason::Stopped => {
                 script(JobState::Succeeded);
                 h.park(t1);
@@ -1473,12 +1673,13 @@ mod tests {
     }
 
     #[test]
-    fn the_next_activation_starts_fresh_after_unsettled_timeout_failed_or_stopped() {
+    fn the_next_activation_starts_fresh_after_unsettled_timeout_failed_stopped_or_compacted() {
         for end in [
             EndReason::Unsettled,
             EndReason::Timeout,
             EndReason::Failed,
             EndReason::Stopped,
+            EndReason::Compacted,
         ] {
             let (h, first, next) = next_after(end);
             assert!(h.jobs.resumed().is_empty(), "{end:?}");
@@ -3606,5 +3807,277 @@ mod tests {
         assert!(decisions.contains(&format!("P-{fix}")), "{decisions}");
         assert!(decisions.contains(&"z".repeat(500)), "{decisions}");
         assert!(section(&prompt, crate::brief::HEADLINES).contains("writes left out"));
+    }
+
+    // R16: compaction with state put back (roles.md section 10).
+
+    impl Harness {
+        /// The alerts `yardd` wrote to the role, body and detail.
+        fn role_alerts(&self) -> Vec<String> {
+            let filter = PostFilter {
+                addressee: ROLE,
+                after: 0,
+                kind: Some(PostKind::Alert),
+                open_questions: false,
+            };
+            self.store
+                .read_posts(&filter)
+                .unwrap()
+                .into_iter()
+                .filter(|post| post.sender == "yardd" && post.addressee == ROLE)
+                .map(|post| format!("{}\n\n{}", post.body, post.detail.unwrap_or_default()))
+                .collect()
+        }
+
+        /// `yard activation restore` for `id`, recording `mark`.
+        fn restore(&self, id: i64, mark: &str) -> String {
+            let hook = json!({"before": 160000, "after": 20000, "mark": mark});
+            restore(&self.store, &self.config, id, &hook).unwrap()
+        }
+
+        /// The brief `id` would get from the store as it is now.
+        fn fresh(&self, id: i64) -> crate::brief::Brief {
+            let row = self.row(id);
+            let charter = self.config.role(ROLE).charter.unwrap();
+            let subject = Subject::parse(&row.subject).unwrap();
+            brief_of(&self.store, &self.config, ROLE, &charter, subject).unwrap()
+        }
+    }
+
+    /// The text up to and including the fixed part's closing line.
+    fn fixed(text: &str) -> &str {
+        let end = text.find(crate::brief::FIXED_CLOSE).unwrap() + crate::brief::FIXED_CLOSE.len();
+        &text[..end]
+    }
+
+    #[test]
+    fn restore_is_a_fresh_brief_with_the_subject_header_and_the_first_briefs_fixed_part() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        let first = h.jobs.started().last().unwrap().brief.clone();
+        // A commitment made after the session started.
+        h.store
+            .add_commitment(
+                ROLE,
+                &format!("ticket:{t1}:merged"),
+                "file the follow-up",
+                30,
+            )
+            .unwrap();
+        let restored = h.restore(id, "m1");
+        assert_eq!(fixed(&restored), fixed(&first));
+        assert!(restored.contains("file the follow-up"), "{restored}");
+        // Every part but the subject is the brief built now, byte for byte.
+        let fresh = h.fresh(id).framed();
+        let subject = section(&fresh, "Subject");
+        let header = section(&restored, "Subject");
+        assert!(!subject.is_empty() && !header.is_empty());
+        assert_eq!(restored, fresh.replacen(subject, header, 1));
+        assert!(header.starts_with(&format!("Ticket {t1} (")), "{header}");
+        assert!(
+            header.contains(&format!("`yard ticket show {t1}`")),
+            "{header}"
+        );
+        assert!(
+            header.contains("### The newest posts on the subject\n"),
+            "{header}"
+        );
+    }
+
+    #[test]
+    fn a_compaction_restore_recorded_is_counted_once_and_does_not_stop_the_activation() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        h.restore(id, "m1");
+        h.restore(id, "m1");
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 1);
+        let session = h.row(id).session_id.unwrap();
+        assert_eq!(h.store.role_session(session).unwrap().compactions, 1);
+        h.jobs.use_usage(Usage {
+            compactions: Some(1),
+            ..Usage::default()
+        });
+        h.jobs.hold(false);
+        h.tick();
+        h.jobs.use_usage(Usage::default());
+        assert_ne!(h.row(id).end_reason, Some(EndReason::Compacted));
+        assert!(h.role_alerts().is_empty());
+        let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!((day.compactions, day.sessions), (1, 1));
+    }
+
+    #[test]
+    fn a_compacted_end_restarts_once_and_a_second_gives_one_alert_with_the_writes() {
+        let mut h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.writing(Some(first));
+        let wrote = h.post(ROLE, "surveyor", PostKind::Note, None);
+        h.writing(None);
+        h.jobs.use_usage(Usage {
+            compactions: Some(1),
+            ..Usage::default()
+        });
+        // The restart, and the role's activation on the alert it was sent.
+        let started = h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Compacted));
+        let [second] = started
+            .iter()
+            .copied()
+            .filter(|id| h.row(*id).retry_of == Some(first))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        // The session was reset: the restart is fresh.
+        assert!(h.jobs.resumed().is_empty());
+        let [alert] = h.role_alerts().try_into().unwrap();
+        assert!(alert.contains("was compacted"), "{alert}");
+        assert!(
+            alert.contains(&format!("A-{first} wrote: post P-{wrote}")),
+            "{alert}"
+        );
+        assert!(h.alerts().is_empty());
+        // The second compacted end in the chain starts nothing and gives
+        // one alert, carrying the failure and the writes.
+        h.tick();
+        h.jobs.use_usage(Usage::default());
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Compacted));
+        assert!(h.rows().iter().all(|row| row.retry_of != Some(second)));
+        let of_second = |alerts: Vec<String>| -> Vec<String> {
+            let name = format!("A-{second}");
+            alerts
+                .into_iter()
+                .filter(|alert| alert.contains(&name))
+                .collect()
+        };
+        assert!(of_second(h.role_alerts()).is_empty());
+        let [failed] = of_second(h.alerts()).try_into().unwrap();
+        assert!(failed.contains("twice"), "{failed}");
+        assert!(
+            failed.contains(&format!("A-{second} wrote nothing")),
+            "{failed}"
+        );
+    }
+
+    #[test]
+    fn with_compaction_hooks_off_a_session_past_half_the_window_is_not_resumed() {
+        for (context, resumed) in [(60_000, false), (40_000, true)] {
+            let h = harness("compaction_hooks = false\ncompact_window_tokens = 100000");
+            h.jobs.resumable();
+            let t1 = ticket(&h.store, "one", &[]).id;
+            h.jobs.use_usage(Usage {
+                last_context: Some(context),
+                ..Usage::default()
+            });
+            h.settled_park(t1);
+            h.jobs.use_usage(Usage::default());
+            h.park(t1);
+            h.jobs.hold(true);
+            h.tick();
+            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context}");
+        }
+    }
+
+    #[test]
+    fn the_activation_directory_gets_the_hooks_merged_and_no_other_setting_changed() {
+        let dir = crate::testing::TempDir::new("activation-hooks", "merge");
+        let path = dir.join(HOOK_SETTINGS);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let theirs = json!({"model": "m", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}});
+        std::fs::write(&path, theirs.to_string()).unwrap();
+        hook_settings(&dir, true).unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+        };
+        let on = read();
+        assert_eq!(on["model"], "m");
+        assert_eq!(on["hooks"]["Stop"], theirs["hooks"]["Stop"]);
+        assert_eq!(
+            on["hooks"]["PreCompact"][0]["hooks"][0]["command"],
+            "yard activation compact-note"
+        );
+        assert_eq!(on["hooks"]["SessionStart"][0]["matcher"], "compact");
+        assert_eq!(
+            on["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            "yard activation restore"
+        );
+        hook_settings(&dir, true).unwrap();
+        assert_eq!(read(), on);
+        hook_settings(&dir, false).unwrap();
+        assert_eq!(read(), theirs);
+    }
+
+    #[test]
+    fn a_start_writes_the_hooks_and_the_window_into_the_job() {
+        let h = harness("compact_window_tokens = 120000");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        h.tick();
+        let spec = h.jobs.started().last().unwrap().clone();
+        let settings = std::fs::read_to_string(spec.worktree.join(HOOK_SETTINGS)).unwrap();
+        assert!(settings.contains("yard activation restore"), "{settings}");
+        let job = spec.activation.unwrap();
+        assert_eq!(job.compact_window_tokens, 120_000);
+    }
+
+    #[test]
+    fn the_hooks_input_names_the_compaction_by_the_transcripts_last_boundary() {
+        let dir = crate::testing::TempDir::new("activation-hooks", "transcript");
+        let transcript = dir.join("t.jsonl");
+        let lines = [
+            json!({"type": "user"}),
+            json!({"type": "system", "subtype": "compact_boundary", "uuid": "a",
+                   "compactMetadata": {"preTokens": 1}}),
+            json!({"type": "system", "subtype": "compact_boundary", "uuid": "b",
+                   "compactMetadata": {"preTokens": 155000, "postTokens": 21000}}),
+            json!({"type": "assistant"}),
+        ];
+        let text: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+        std::fs::write(&transcript, text.join("\n")).unwrap();
+        let hook = json!({"hook_event_name": "SessionStart", "source": "compact",
+                          "transcript_path": transcript.display().to_string()});
+        assert_eq!(
+            compaction_of(&hook),
+            (Some(155_000), Some(21_000), Some("b".to_string()))
+        );
+        let read = json!({"before": 9, "after": null, "mark": "c"});
+        assert_eq!(compaction_of(&read), (Some(9), None, Some("c".to_string())));
+        assert_eq!(compaction_of(&json!({})), (None, None, None));
+    }
+
+    #[test]
+    fn the_cost_table_lists_a_wake_after_the_cache_lifetime_and_the_park_to_answer_time() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.settled_park(t1);
+        h.clock.advance(Duration::from_secs(2 * 60 * 60));
+        h.jobs.use_usage(Usage {
+            cache_write_tokens: Some(30_000),
+            ..Usage::default()
+        });
+        let late = h.settled_park(t1);
+        h.jobs.use_usage(Usage::default());
+        assert!(h.row(late).resumed);
+        h.park(t1);
+        h.clock.advance(Duration::from_secs(90));
+        h.store
+            .append_event(t1, "unparked", &json!({"by": ROLE}))
+            .unwrap();
+        let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(
+            day.late_wakes,
+            vec![crate::store::LateWake {
+                activation: late,
+                cache_write: Some(30_000)
+            }]
+        );
+        assert_eq!(day.park_answer_median_ms, Some(90_000.0));
+        assert!(day.cost_by_kind.is_empty() || day.cost_by_kind.contains_key("ticket"));
     }
 }

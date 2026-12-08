@@ -48,7 +48,7 @@ mod runs;
 mod search;
 mod service;
 mod sessions;
-pub use sessions::{Correction, RoleSession, Write, WriteKind};
+pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
 mod slots;
 mod tickets;
 mod tokens;
@@ -90,7 +90,8 @@ pub use decisions::{
 };
 pub use events::EventRow;
 pub use experiment::{
-    CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
+    CACHE_LIFETIME_MS, CostDay, LateWake, Miss, MissDay, MissKind, QualityDay, RulingRounds,
+    SessionDay, SpecGapMiss,
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;

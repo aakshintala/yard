@@ -9,6 +9,20 @@ use serde::Serialize;
 use super::{Activation, Store, StoreError, Subject, SubjectKind};
 use crate::types::{TicketId, Timestamp};
 
+/// One compaction as `yard activation restore` records it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Compaction {
+    pub activation: i64,
+    /// The context size in tokens before and after, from the hook's input.
+    pub before: Option<u64>,
+    pub after: Option<u64>,
+    /// The harness's id for the compaction, when the hook's input leads to
+    /// one.
+    pub mark: Option<String>,
+    /// The `writes` sequence number the restore read the store at.
+    pub shown_seq: i64,
+}
+
 /// A `sessions` row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoleSession {
@@ -364,6 +378,57 @@ impl Store {
         Ok(())
     }
 
+    /// Record a compaction `yard activation restore` put state back after
+    /// (section 10): a row of `compactions`, one more on
+    /// `sessions.compactions`, and the session's cursor moved to
+    /// `shown_seq`, the sequence number the restore read the store at.
+    /// `mark` is the harness's id for the compaction when known: a second
+    /// record of one marked compaction adds nothing. True when it added
+    /// the row.
+    pub fn record_compaction(&self, compaction: &Compaction) -> Result<bool, StoreError> {
+        let tx = self.join()?;
+        let row = self.activation(compaction.activation)?;
+        let added = self.conn.execute(
+            "INSERT OR IGNORE INTO compactions
+                 (session_id, activation, at, tokens_before, tokens_after, mark)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                row.session_id,
+                compaction.activation,
+                self.now().0,
+                compaction.before.map(|n| n as i64),
+                compaction.after.map(|n| n as i64),
+                compaction.mark,
+            ],
+        )? == 1;
+        if let Some(session) = row.session_id {
+            if added {
+                self.conn.execute(
+                    "UPDATE sessions SET compactions = compactions + 1 WHERE id = ?1",
+                    [session],
+                )?;
+            }
+            self.conn.execute(
+                "UPDATE sessions SET shown_seq = MAX(COALESCE(shown_seq, 0), ?2) WHERE id = ?1",
+                params![session, compaction.shown_seq],
+            )?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(added)
+    }
+
+    /// How many compactions `restore` recorded in activation `id`.
+    pub fn compactions_recorded(&self, id: i64) -> Result<u64, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM compactions WHERE activation = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(count as u64)
+    }
+
     /// Mark the session of an activation that ended.
     pub(super) fn session_ended(
         &self,
@@ -398,6 +463,37 @@ impl Store {
             params![id, self.now().0, by, why],
         )?;
         self.role_session(id)
+    }
+
+    /// Every write activation `id` made, oldest first, each as what it was
+    /// and its id: `post P-4`, `decision D-2-1`, `commitment done C-3`.
+    pub fn activation_writes(&self, id: i64) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT w.kind, w.ref, w.op, d.ticket_id, d.n FROM writes AS w
+             LEFT JOIN decisions AS d ON w.kind = 'decision' AND d.id = w.ref
+             WHERE w.activation = ?1 ORDER BY w.seq",
+        )?;
+        let rows = statement.query_map([id], |row| {
+            let kind: String = row.get(0)?;
+            let id: i64 = row.get(1)?;
+            let op: String = row.get(2)?;
+            let ticket: Option<i64> = row.get(3)?;
+            let n: Option<i64> = row.get(4)?;
+            Ok(match (kind.as_str(), op.as_str()) {
+                ("post", _) => format!("post P-{id}"),
+                ("decision", _) => format!(
+                    "decision D-{}-{}",
+                    ticket.unwrap_or_default(),
+                    n.unwrap_or_default()
+                ),
+                ("journal", _) => format!("journal line J-{id}"),
+                ("commitment", "new") => format!("commitment added C-{id}"),
+                ("commitment", op) => format!("commitment {op} C-{id}"),
+                ("lesson", "new") => format!("lesson added L-{id}"),
+                (_, op) => format!("{kind} {op} L-{id}"),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The writes of `role`'s activations a headline reports, newest first:

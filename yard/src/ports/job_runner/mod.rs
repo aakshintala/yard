@@ -59,6 +59,9 @@ pub struct ActivationJob {
     /// as `YARD_TOKEN`: valid while the activation runs (roles.md
     /// section 7).
     pub token: String,
+    /// The role's `compact_window_tokens`, set in the job's environment as
+    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
+    pub compact_window_tokens: u64,
 }
 
 // The token is a credential: it is never printed.
@@ -69,6 +72,7 @@ impl fmt::Debug for ActivationJob {
             .field("model", &self.model)
             .field("timeout_ms", &self.timeout_ms)
             .field("token", &"<redacted>")
+            .field("compact_window_tokens", &self.compact_window_tokens)
             .finish()
     }
 }
@@ -359,6 +363,13 @@ pub struct Usage {
     /// The job's wall time as its record gives it.
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// How many times the harness compacted the session in this run, and
+    /// the context in tokens its newest turn read (`docs/design/roles.md`,
+    /// section 10). Set for a `builtin` harness only.
+    #[serde(default)]
+    pub compactions: Option<u32>,
+    #[serde(default)]
+    pub last_context: Option<u64>,
 }
 
 // A cost is read from JSON, which has no NaN.

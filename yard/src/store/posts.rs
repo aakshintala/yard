@@ -2062,6 +2062,11 @@ impl Store {
         self
     }
 
+    /// The activation whose token the caller holds, if one is.
+    pub fn caller_activation(&self) -> Option<i64> {
+        self.activation.as_ref().map(|(id, _)| *id)
+    }
+
     /// The store with no activation's token behind its writes.
     #[cfg(test)]
     pub(crate) fn without_activation(mut self) -> Store {
@@ -2323,6 +2328,28 @@ impl Store {
             }
         }
         Ok(unstarted)
+    }
+
+    /// The posts of a subject, newest first (`docs/design/roles.md`,
+    /// section 10, After a compaction): each post on `ticket` or in a topic
+    /// opened on it, and each post of the topic rooted at `topic`.
+    pub fn subject_posts(
+        &self,
+        ticket: Option<TicketId>,
+        topic: Option<i64>,
+    ) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
+                    p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
+                    p.quiet, p.detail
+             FROM posts p
+             WHERE (?1 IS NOT NULL AND (p.ticket = ?1
+                    OR p.topic IN (SELECT id FROM posts WHERE ticket = ?1)))
+                OR (?2 IS NOT NULL AND COALESCE(p.topic, p.id) = ?2)
+             ORDER BY p.id DESC",
+        )?;
+        let rows = statement.query_map(params![ticket.map(|t| t.0), topic], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Every post from `since` on, whoever it is for, oldest first.

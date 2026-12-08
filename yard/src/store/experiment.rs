@@ -130,7 +130,33 @@ pub struct CostDay {
     pub session_shows: i64,
     /// The long session's recorded day, if any.
     pub session: Option<SessionDay>,
+    /// Compactions that day: those `yard activation restore` recorded and
+    /// the activations stopped `compacted`, beside the sessions the day's
+    /// activations ran in (section 9, compactions per session).
+    pub compactions: i64,
+    pub sessions: i64,
+    /// The day's activations that resumed their session more than
+    /// [`CACHE_LIFETIME_MS`] after its last one ended, each with its
+    /// cache-write tokens.
+    pub late_wakes: Vec<LateWake>,
+    /// `cost_usd` as the day's sum counts it, split by kind of session
+    /// (`ticket`, `topic`, `post`, `dm`, `due`, `improve`).
+    pub cost_by_kind: std::collections::BTreeMap<String, f64>,
+    /// The median time from a ticket's `parked` event to the role's
+    /// `answer` or `unpark` that ended it, over the unparks of that day.
+    pub park_answer_median_ms: Option<f64>,
 }
+
+/// An activation that resumed after the cache lifetime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LateWake {
+    pub activation: i64,
+    pub cache_write: Option<i64>,
+}
+
+/// The harness's prompt cache lifetime: a resume later than this writes
+/// the whole context to the cache again (roles.md, section 10).
+pub const CACHE_LIFETIME_MS: i64 = 60 * 60 * 1000;
 
 /// One role's ruling-quality figures for one UTC day (`yard activation cost
 /// --quality`, section 9 of `docs/design/roles.md`; D-198-4). The same
@@ -446,6 +472,11 @@ impl Store {
                     lookups_empty: 0,
                     session_shows: 0,
                     session: self.session_day(role, day)?,
+                    compactions: 0,
+                    sessions: 0,
+                    late_wakes: Vec::new(),
+                    cost_by_kind: Default::default(),
+                    park_answer_median_ms: None,
                 });
             }
         }
@@ -480,8 +511,9 @@ impl Store {
         // run in between with no cost neither counts nor resets it.
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.cost_usd,
-                    coalesce(a.cost_per_session, 0) = 1 AND a.resumed = 1, a.resumes
-             FROM activations a
+                    coalesce(a.cost_per_session, 0) = 1 AND a.resumed = 1, a.resumes,
+                    coalesce(s.kind, a.subject_kind)
+             FROM activations a LEFT JOIN sessions s ON s.id = a.session_id
              WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -503,6 +535,66 @@ impl Store {
                 0.0
             };
             entry.cost_usd = Some(entry.cost_usd.unwrap_or(0.0) + cost - earlier);
+            let kind: String = row.get(5)?;
+            *entry.cost_by_kind.entry(kind).or_insert(0.0) += cost - earlier;
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT role, day, SUM(n), COUNT(DISTINCT session_id) FROM (
+                 SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+                        (a.end_reason = 'compacted')
+                        + (SELECT count(*) FROM compactions c WHERE c.activation = a.id) AS n,
+                        a.session_id
+                 FROM activations a
+                 WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1)
+             GROUP BY role, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].compactions = row.get(2)?;
+                out[at].sessions = row.get(3)?;
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.id, a.cache_write
+             FROM activations a JOIN activations e ON e.id = a.resumes
+             WHERE a.state = 'ended' AND a.resumed = 1
+               AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+               AND a.started_at - e.ended_at > ?2
+             ORDER BY a.id",
+        )?;
+        let mut rows = statement.query(params![first, CACHE_LIFETIME_MS])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].late_wakes.push(LateWake {
+                    activation: row.get(2)?,
+                    cache_write: row.get(3)?,
+                });
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT json_extract(u.payload, '$.by'), date(u.at / 1000, 'unixepoch') AS day,
+                    u.at - (SELECT MAX(p.at) FROM events p
+                            WHERE p.ticket_id = u.ticket_id AND p.name = 'parked'
+                              AND p.seq < u.seq)
+             FROM events u
+             WHERE u.name = 'unparked' AND date(u.at / 1000, 'unixepoch') >= ?1",
+        )?;
+        let mut waits: std::collections::HashMap<(String, String), Vec<i64>> = Default::default();
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day, wait): (Option<String>, String, Option<i64>) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
+            if let (Some(role), Some(wait)) = (role, wait) {
+                waits.entry((role, day)).or_default().push(wait);
+            }
+        }
+        for ((role, day), waits) in waits {
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].park_answer_median_ms = median(&waits);
+            }
         }
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(p.at / 1000, 'unixepoch') AS day, count(*)

@@ -1518,6 +1518,10 @@ impl LiveJobRunner {
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
                 ("YARD_TOKEN".to_string(), job.token.clone()),
+                (
+                    "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                    job.compact_window_tokens.to_string(),
+                ),
             ];
             return Ok(order);
         }
@@ -2625,6 +2629,11 @@ fn usage(record: &Value) -> Usage {
             .and_then(Value::as_str)
             .map(|backend| backend == "claude"),
         duration_ms: count(DURATION_MS),
+        compactions: record
+            .pointer("/yard/compactions")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        last_context: count("/yard/lastContext"),
     }
 }
 

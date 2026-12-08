@@ -40,6 +40,7 @@ run|resume)
     echo "$@" > "$dir/run-$n.args"
     echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
     printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
+    printf '%s' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" > "$dir/run-$n.window"
     printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
     printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
     hold() {
@@ -543,6 +544,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 120_000,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -566,6 +568,9 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     assert_eq!(activation, "9\n");
     let token = fs::read_to_string(setup.bin("run-1.token")).unwrap();
     assert_eq!(token, "role-token-for-9");
+    // The harness compacts at the role's window (roles.md section 10).
+    let window = fs::read_to_string(setup.bin("run-1.window")).unwrap();
+    assert_eq!(window, "120000");
 }
 
 #[test]
@@ -4460,6 +4465,7 @@ fn in_process_jobs_under_a_yard_config() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 150_000,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -4508,6 +4514,7 @@ fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
+            compact_window_tokens: 150_000,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -4803,6 +4810,9 @@ fn a_builtin_job_is_held_by_the_supervisor() {
             model_reported: Some("claude-haiku-5-5".to_string()),
             retries: Some(0),
             sends_refused: Some(0),
+            // No compaction; the last turn's input, cache read and write.
+            compactions: Some(0),
+            last_context: Some(30_094),
             ..Usage::default()
         }
     );

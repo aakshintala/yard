@@ -805,6 +805,7 @@ pub fn ended_words(reason: &str) -> &'static str {
         "unsettled" => "without settling what it was started for",
         "timeout" => "out of time",
         "failed" => "with an error",
+        "compacted" => "compacted without its state put back",
         _ => "badly",
     }
 }
@@ -820,6 +821,36 @@ pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &st
         means: "Yard will not start it again by itself.".to_string(),
         act: vec![format!("{} looks at why.", cap(looker)), ask(looker)],
         evidence: vec![format!("It ended {} both times", ended_words(reason))],
+        detail: None,
+        key: None,
+    }
+}
+
+/// The lines of a compacted activation's alert that list its writes
+/// (`docs/design/roles.md`, section 10): what it wrote between the
+/// compaction and the stop is among them.
+pub fn writes_evidence(id: i64, writes: &[String]) -> String {
+    match writes.is_empty() {
+        true => format!("A-{id} wrote nothing to the store"),
+        false => format!("A-{id} wrote: {}", writes.join(", ")),
+    }
+}
+
+/// An activation was stopped because its session was compacted without
+/// its state put back, and was started again fresh. `doing` is what it was
+/// doing in words; `writes` its writes.
+pub fn compacted_card(role: &str, id: i64, doing: Vec<Part>, writes: &[String]) -> Card {
+    let mut parts = vec![fill(cap(role)), words(" was compacted on ")];
+    parts.extend(doing);
+    parts.push(words(" and was started again fresh"));
+    Card {
+        first: first_line(&parts),
+        means: "What it wrote after the compaction may rest on context it had lost.".to_string(),
+        act: vec![format!("{} checks each write listed below.", cap(role))],
+        evidence: vec![
+            "The harness compacted its session and yard activation restore did not run".to_string(),
+            writes_evidence(id, writes),
+        ],
         detail: None,
         key: None,
     }

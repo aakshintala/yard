@@ -54,6 +54,18 @@ const CORRECTION_MAX: usize = 400;
 /// The part of the full brief and of a boundary prompt that holds the
 /// headlines.
 pub const HEADLINES: &str = "What your other sessions wrote";
+/// The lines the fixed part sits between, at a session's start and after
+/// each compaction (section 10, Two kinds of state).
+pub const FIXED_OPEN: &str = "<yard-fixed>\n";
+pub const FIXED_CLOSE: &str = "</yard-fixed>\n\n";
+/// The subject header `restore` puts in place of part 6 (section 10).
+pub const SUBJECT_HEADER_MAX: usize = 4000;
+/// What `yard activation compact-note` prints: the harness's instruction
+/// for the summary (section 10, After a compaction).
+pub const COMPACT_NOTE: &str = "When you summarise this session: leave out everything between \
+the lines <yard-fixed> and </yard-fixed>, which is put back whole after the compaction. Keep the \
+id of every record named (P-, D-, J-, C-, L-, E-, A- and S- ids, and ticket ids). Keep every \
+item the session said it is holding.\n";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BriefError {
@@ -109,6 +121,17 @@ pub struct Brief {
 impl Brief {
     pub fn text(&self) -> String {
         self.parts.iter().map(|part| part.text.as_str()).collect()
+    }
+
+    /// The brief as a session gets it: the fixed part, parts 1 to 3,
+    /// between [`FIXED_OPEN`] and [`FIXED_CLOSE`], then the rest.
+    pub fn framed(&self) -> String {
+        let text = self.text();
+        format!(
+            "{FIXED_OPEN}{}{FIXED_CLOSE}{}",
+            &text[..self.stable_bytes],
+            &text[self.stable_bytes..]
+        )
     }
 
     /// SHA-256 of the stable part (parts 1 to 3), in hex.
@@ -286,6 +309,134 @@ pub fn build(
     })
 }
 
+/// What `yard activation restore` prints after a compaction (section 10,
+/// After a compaction): `brief`, built now for `subject`, framed, with a
+/// subject header in place of part 6, then the subject's newest posts,
+/// whole, within `restore_posts_max_bytes`. The header is the ticket's id,
+/// title, state and done-when list, or a topic's root post, within
+/// [`SUBJECT_HEADER_MAX`] bytes with the command for the rest; a subject
+/// with neither has its part 6 cut to that size.
+pub fn restore(
+    store: &Store,
+    role: &Role,
+    brief: &Brief,
+    subject: Subject,
+) -> Result<String, BriefError> {
+    let about = about(store, subject)?;
+    let part = restore_subject(store, role, brief, subject, &about)?;
+    let mut brief = brief.clone();
+    if let Some(slot) = brief.parts.iter_mut().find(|part| part.name == "Subject") {
+        *slot = part;
+    }
+    Ok(brief.framed())
+}
+
+/// Part 6 as `restore` gives it: the subject header, then the newest posts.
+fn restore_subject(
+    store: &Store,
+    role: &Role,
+    brief: &Brief,
+    subject: Subject,
+    about: &About,
+) -> Result<Part, BriefError> {
+    let id = subject.id.unwrap_or_default();
+    // The topic whose posts are the subject's, besides its ticket's.
+    let topic = match subject.kind {
+        SubjectKind::Topic => about.topic,
+        SubjectKind::Post => {
+            let post = store.post(id)?;
+            Some(post.topic.unwrap_or(post.id))
+        }
+        SubjectKind::Park => store.park_topic(&park_event(store, id)?)?,
+        SubjectKind::Due if subject.wake.is_none() => store.commitment(id)?.fired_post,
+        _ => None,
+    };
+    let mut root = None;
+    let header = match (about.ticket, about.topic) {
+        (Some(ticket), _) => {
+            let ticket = store.ticket(ticket)?;
+            let done_when: Vec<&str> = ticket
+                .body
+                .lines()
+                .filter(|line| line.trim_start().starts_with("- ["))
+                .collect();
+            let done_when = match done_when.is_empty() {
+                true => "(none listed)".to_string(),
+                false => done_when.join("\n"),
+            };
+            let rest = format!("\n\nThe rest: `yard ticket show {}`.\n\n", ticket.id);
+            let head = format!(
+                "Ticket {} ({}, {}): {}\n\nDone when:\n{done_when}",
+                ticket.id,
+                ticket.repo,
+                crate::cli::word(&ticket.state).unwrap_or_default(),
+                plain(&ticket.title)
+            );
+            cut(&head, SUBJECT_HEADER_MAX - rest.len()) + &rest
+        }
+        (None, Some(topic)) => {
+            let topic = store.topic(topic)?;
+            root = Some(topic.root.id);
+            let rest = format!("The rest: `yard read --topic {}`.\n\n", topic.root.id);
+            cut_entry(
+                &post_entry(&topic.root, None),
+                SUBJECT_HEADER_MAX - rest.len(),
+            ) + &rest
+        }
+        (None, None) => {
+            let part = brief
+                .parts
+                .iter()
+                .find(|part| part.name == "Subject")
+                .map_or("", |part| part.text.as_str());
+            let body = part.strip_prefix(&heading("Subject")).unwrap_or(part);
+            cut_entry(body, SUBJECT_HEADER_MAX)
+        }
+    };
+    let budget = role.restore_posts_max_bytes;
+    let posts: Vec<Post> = store
+        .subject_posts(about.ticket, topic)?
+        .into_iter()
+        .filter(|post| Some(post.id) != root)
+        .collect();
+    let head = "### The newest posts on the subject\n".to_string();
+    let left_out = |n: usize| match (n, topic) {
+        (0, _) => String::new(),
+        (n, Some(topic)) => format!("{n} older posts left out; `yard read --topic {topic}`\n\n"),
+        (n, None) => format!("{n} older posts left out\n\n"),
+    };
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = head.len() + left_out(posts.len()).len();
+    for post in &posts {
+        let entry = post_entry(post, None);
+        if used + entry.len() > budget {
+            // The newest is never only a summary's paraphrase: cut, it
+            // still names its post and opens with its words.
+            if kept.is_empty() {
+                let piece = cut_entry(&entry, budget.saturating_sub(used));
+                if !piece.is_empty() {
+                    kept.push(piece);
+                }
+            }
+            break;
+        }
+        used += entry.len();
+        kept.push(entry);
+    }
+    let mut text = heading("Subject") + &header;
+    if !kept.is_empty() {
+        text += &head;
+        text += &left_out(posts.len() - kept.len());
+        kept.iter().rev().for_each(|entry| text += entry);
+    }
+    let text = format!("{}\n\n", text.trim_end());
+    Ok(Part {
+        name: "Subject",
+        budget: SUBJECT_HEADER_MAX + budget + heading("Subject").len(),
+        text,
+    })
+}
+
 /// The session a resumed activation goes on from (roles.md section 10,
 /// "Boundaries").
 pub struct Resuming {
@@ -348,9 +499,9 @@ pub fn resume_prompt(
         .is_some_and(|hash| hash != brief.stable_hash())
     {
         text += "The fixed part of your brief changed. It replaces the earlier one:\n\n";
-        text += "<yard-fixed>\n";
+        text += FIXED_OPEN;
         text += &brief.text()[..brief.stable_bytes];
-        text += "</yard-fixed>\n\n";
+        text += FIXED_CLOSE;
     }
     let written = store.written_after(last.shown_seq)?;
     let new_posts: std::collections::BTreeSet<i64> = written

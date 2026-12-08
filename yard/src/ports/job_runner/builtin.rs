@@ -149,6 +149,12 @@ pub fn run(
     // so its usage is kept, but it does not end as a success, since a
     // resume would find no session or an account short of turns.
     let mut unwritten: Option<io::Error> = None;
+    // The compactions the stream showed, and the context the newest turn
+    // read: `yardd` stops a compaction `restore` did not record, and does
+    // not resume a session past half its window when no hooks run
+    // (`docs/design/roles.md`, section 10).
+    let mut compactions = 0u32;
+    let mut last_context: Option<u64> = None;
     let finished = harness::run(&spec, &handle, &mut |event| match event {
         Event::Session(id) => {
             if let Err(error) = supervise::write_atomic(&session, id) {
@@ -156,14 +162,26 @@ pub fn run(
             }
         }
         Event::Usage(usage) => {
+            // A turn's first counts carry its context; a repeat of its
+            // message adds only what grew.
+            let context = usage.input + usage.cache_read + usage.cache_write;
+            if context > 0 {
+                last_context = Some(context);
+            }
             let line = json!({"kind": "usage", "input": usage.input, "output": usage.output,
                 "cache_read": usage.cache_read, "cache_write": usage.cache_write});
             if let Err(error) = writeln!(events, "{line}") {
                 unwritten.get_or_insert(error);
             }
         }
-        // Kept from H7, with the rest of the session log.
-        Event::Compacted { .. } => {}
+        Event::Compacted { before, after } => {
+            compactions += 1;
+            last_context = Some(*after);
+            let line = json!({"kind": "compacted", "before": before, "after": after});
+            if let Err(error) = writeln!(events, "{line}") {
+                unwritten.get_or_insert(error);
+            }
+        }
     });
     let _ = fs::remove_file(dir.join(CTL));
     if let Some(path) = send_socket {
@@ -198,7 +216,14 @@ pub fn run(
     supervise::append(&dir.join("stderr"), &errors)?;
     supervise::write_atomic(
         &dir.join(RECORD),
-        &record(&finished, &picked.name, refused.load(Ordering::SeqCst)).to_string(),
+        &record(
+            &finished,
+            &picked.name,
+            refused.load(Ordering::SeqCst),
+            compactions,
+            last_context,
+        )
+        .to_string(),
     )?;
     let end = json!({"kind": "end", "status": finished.status, "ended": ended_name(finished.last.ended),
         "limit": finished.last.limit, "retries": finished.retries});
@@ -236,7 +261,13 @@ fn ended_name(ended: Ended) -> &'static str {
 
 /// The result in `delegate`'s record shape. Its text is the final text
 /// alone: the harness's error message is never in it.
-fn record(finished: &Finished, harness: &str, sends_refused: u32) -> Value {
+fn record(
+    finished: &Finished,
+    harness: &str,
+    sends_refused: u32,
+    compactions: u32,
+    last_context: Option<u64>,
+) -> Value {
     let usage = &finished.usage;
     json!({
         "status": finished.status,
@@ -259,6 +290,8 @@ fn record(finished: &Finished, harness: &str, sends_refused: u32) -> Value {
             "modelReported": finished.last.model,
             "retries": finished.retries,
             "sendsRefused": sends_refused,
+            "compactions": compactions,
+            "lastContext": last_context,
         },
     })
 }
