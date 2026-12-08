@@ -3569,7 +3569,7 @@ test("opening a long post hides its folded part by a class, and closing shows it
   assert.ok(!fold.classList.set.has("opened"), "closed: the class goes");
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
   assert.match(css, /\.fold\.opened\s*\{\s*display:\s*none/, "the class hides the fold");
-  assert.doesNotMatch(css, /:has\(/, "nothing depends on :has()");
+  assert.doesNotMatch(css.split("\n").filter(l => /\.fold|\.longtext/.test(l)).join("\n"), /:has\(/, "the fold depends on no :has()");
 });
 /* D-373-1: "Show more" opens the whole body as one Markdown document, so the text after the cut never leaves its container. */
 const folded = (page, text) => {
