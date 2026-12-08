@@ -2084,6 +2084,13 @@ impl Store {
         self
     }
 
+    /// The store with no activation's token behind its writes.
+    #[cfg(test)]
+    pub(crate) fn without_activation(mut self) -> Store {
+        self.activation = None;
+        self
+    }
+
     /// The activation whose token is writing as `role`, if one is: what a
     /// write that is not a post records, so the self-improvement run sees
     /// which activations wrote nothing (section 4).

@@ -248,7 +248,7 @@ fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreError> {
 const MAX_AT: i64 = 253_402_300_800_000;
 
 /// `YYYY-MM-DDTHH:MMZ`, UTC, to ms. None when malformed or not a real date.
-fn parse_at(text: &str) -> Option<Timestamp> {
+pub fn parse_at(text: &str) -> Option<Timestamp> {
     let b = text.as_bytes();
     let shape = b.len() == 17
         && b[4] == b'-'

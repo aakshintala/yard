@@ -702,6 +702,28 @@ impl Store {
         self.matched_in(role, &facts, usize::MAX)
     }
 
+    /// Whether `lesson`, live or retired, would match `subject` as the
+    /// brief renders it (`rendered`, for `tool:` scopes). An `always`
+    /// lesson matches nothing here: it is part of the fixed part.
+    pub fn lesson_matches_in(
+        &self,
+        lesson: &Lesson,
+        subject: Subject,
+        rendered: &str,
+    ) -> Result<bool, StoreError> {
+        if lesson.always() {
+            return Ok(false);
+        }
+        let mut facts = self.subject_facts(subject)?;
+        facts.text = rendered.to_string();
+        for scope in &lesson.scopes {
+            if Scope::parse(scope)?.matches(&facts) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn matched_in(
         &self,
         role: &str,

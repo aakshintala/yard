@@ -607,6 +607,7 @@ function renderPane() {
   }
   col.dataset.pane = d && direct ? state.view : ""; col.dataset.topic = "";
   col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : directHtml(d);
+  fitBox();
   if (d && direct) standAfter(`dm:${state.view}`, dmSnap(d), was);
 }
 /* ---------- where the thread stands ----------
@@ -696,7 +697,19 @@ function syncLock() {
   document.body.classList.toggle("open", !!state.open);
   $("#nav").inert = covered; $("#list").inert = covered;
 }
-window.addEventListener("resize", syncLock);
+window.addEventListener("resize", () => { syncLock(); fitBox(); });
+/* The reply box grows with its text from two lines to eight, then scrolls, in a thread, a new thread and Direct
+   (Amendment 2026-12-05 (2)): app.css holds the two bounds as its min and max height. The posts above stay scrolled to
+   where they were as it grows. Called whenever the box's text changes or the box is drawn. */
+function fitBox() {
+  const ta = $("#thread #reply-text");
+  if (!ta || !canMeasure() || !ta.getClientRects().length) return;
+  const posts = standPosts(), box = posts ? scrollBox(posts) : null, top = box ? box.scrollTop : 0;
+  const cs = window.getComputedStyle(ta), border = parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+  ta.style.height = "auto";
+  ta.style.height = `${ta.scrollHeight + border}px`;
+  if (box) box.scrollTop = top;
+}
 /* The row index after a j/k step from i of n rows; from no row, j goes to the first and k to the last. */
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
 
@@ -1110,6 +1123,7 @@ function syncComposer() {
   f.querySelector(".ctop").innerHTML = composerTop(c);
   f.querySelector(".cfoot").innerHTML = composerFoot(c);
   f.querySelector("[data-send]").textContent = sendLabel();
+  fitBox();
 }
 function composerCtx() {
   const o = state.open;
@@ -1170,7 +1184,7 @@ function renderOpen(full) {
   if (o) col.dataset.pane = "";
   if (!o) { if (!pane()) col.innerHTML = `<p class="placeholder">Pick a thread to read it.</p>`; else if (!full) renderPane(); return; }
   if (o.kind === "new") {   // only a navigation redraws it; a poll fills in the keeper list and leaves the fields as typed
-    if (full) col.innerHTML = o.id === "work" ? newWorkView() : newThreadView();
+    if (full) { col.innerHTML = o.id === "work" ? newWorkView() : newThreadView(); fitBox(); }
     else if (o.id === "work") fillKeepers();
     else syncComposer();   // nav may have just brought the roles and channels the panel lists
     return;
@@ -1194,6 +1208,7 @@ function renderOpen(full) {
     if (!full && typing && v && col.dataset.state === v.state) return;
     col.dataset.state = v ? v.state : ""; col.dataset.topic = v ? String(v.id) : "";
     col.innerHTML = v ? topicView(v) : `<header><div><h2>${BACK}Thread</h2></div></header>${failed(name)}`;
+    fitBox();
     if (v) standAfter(skey, topicSnap(v), was);
     return;
   }
@@ -1239,6 +1254,7 @@ function applyRoute({ view, open }) {
     older.length = 0; older.next = undefined; older.start = undefined;
     renderOpen(true);
     syncLock();
+    fitBox();   // on the phone the column was hidden while renderOpen drew it, so a restored draft is sized only now
     const col = $("#thread");
     if (open) col.scrollTop = 0;
     if (open && !wide()) { const b = col.querySelector("[data-back]"); if (b) b.focus({ preventScroll: true }); }
@@ -1791,8 +1807,18 @@ async function sendComposer(b) {
       path = "topics"; done = "Thread started";
       body = { text, ...newThreadTo(named), continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
-      // Writing on a role's page starts a thread with it; a reply goes in the thread itself.
-      path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started";
+      // Until the role has a standing topic (roles.md R17), writing on its page replies in the newest open thread with it,
+      // by when it started, and starts a note with it only when none is open (console-api.md, the Direct composer).
+      const first = data[`direct/${c.direct}`] || {}, newestOf = ts => ts.filter(t => t.state === "open").reduce((a, t) => !a || Number(t.id) > Number(a.id) ? t : a, null);
+      let newest = newestOf((state.view === `dm/${c.direct}` ? dmTopics(first) : first.topics || []));
+      // Pages are by when a thread started, newest first: the first page holding an open thread holds the newest one, so
+      // read on past the pages held until one does, without keeping them.
+      let next = state.view === `dm/${c.direct}` && dmOlder.topics.length ? dmOlder.next : first.next_before;
+      try {
+        while (!newest && next != null) { const j = await directPage(c.direct, next); newest = newestOf(j.topics || []); next = j.next_before; }
+      } catch (err) { toast(`Could not look for an open thread: ${err.message}`); return; }
+      if (newest) { path = `topics/${newest.id}/reply`; body = { text, reply_to: null, tags, cc }; done = "Sent"; }
+      else { path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started"; }
     } else if (c.thread) {
       path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags, cc }; done = "Sent";
     } else return;
