@@ -326,7 +326,9 @@ fn check_order(lane: &Path) -> Order {
 }
 
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(20);
+    // The wait polls the condition, so a long limit costs a passing test
+    // nothing and holds on a host under a full lane load.
+    let until = Instant::now() + Duration::from_secs(120);
     while !done() {
         assert!(Instant::now() < until, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(20));
@@ -1694,8 +1696,13 @@ impl Lane {
             true => drop(serving.run()),
             false => drop(serving.connect_once()),
         });
-        wait_until("the worker to register", || {
+        // A launch finds the host down until yardd has read the worker's
+        // first `capacity`, which follows its registration.
+        wait_until("the worker to register and send its capacity", || {
             shared.lock().awaiting.is_empty()
+                && workers
+                    .get("lane-host")
+                    .is_some_and(|c| c.capacity().is_some())
         });
 
         let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
