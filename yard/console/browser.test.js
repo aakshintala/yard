@@ -1184,6 +1184,8 @@ function olderPage(d) {
         };
         await send("Page.enable");
 
+        // The Copy text row shows the platform's key: ⌘C on macOS, Ctrl+C elsewhere.
+        const copyKey = process.platform === "darwin" ? "⌘C" : "Ctrl+C";
         // 1280px: the bar on hover and on focus.
         await open("#needs/topic/10", 1280);
         await ev(`document.getElementById("post-14").scrollIntoView({ block: "center" }); true`);
@@ -1212,7 +1214,6 @@ function olderPage(d) {
         let m = await menu();
         assert.ok(m.open && !m.dialog, "1280px: a right click opens the menu, not a dialog " + JSON.stringify(m));
         assert.ok(Math.abs(m.left - (p.left + 240)) <= 1 && Math.abs(m.top - p.y) <= 1, "1280px: at the pointer " + JSON.stringify([m, p]));
-        const copyKey = await ev(`MAC() ? "⌘C" : "Ctrl+C"`); // the menu names the key by the page's platform
         assert.deepEqual(m.rows, [["Reply", "R", true], ["Copy text", copyKey, true], ["Copy link", "", true]], "1280px: with nothing selected, no Quote; each row an icon, a label and its key");
         assert.equal(m.focus, "Reply", "the first row has focus");
         const seq = [];
