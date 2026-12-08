@@ -45,6 +45,7 @@ mod reviews;
 mod roles;
 mod rounds;
 mod runs;
+mod search;
 mod service;
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
@@ -140,6 +141,10 @@ pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use search::{
+    IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
+    SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
+};
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
@@ -351,6 +356,10 @@ pub enum StoreError {
     /// A journal rule refused the call (roles.md, section 10).
     #[error("{0}")]
     Journal(String),
+    /// `yard search` or `yard query` refused or stopped the call
+    /// (roles.md, section 10, Looking things up).
+    #[error("{0}")]
+    Lookup(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
