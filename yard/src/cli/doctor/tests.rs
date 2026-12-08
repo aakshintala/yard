@@ -495,6 +495,58 @@ fn each_harness_is_listed_with_its_program_and_version() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Doctor lists the hashes whose bytes are gone as a failure, and the
+/// stored hashes no file uses as a note.
+#[test]
+fn the_doctor_lists_missing_and_unused_file_hashes() {
+    use std::sync::Arc;
+    let dir = temp_dir("files");
+    let path = install(&dir);
+    let mut config = Config::load(&path).unwrap();
+    for host in config.hosts.values_mut() {
+        host.disks.push(crate::gauges::DiskFloor {
+            path: dir.clone(),
+            min_free_gb: 0,
+        });
+    }
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(1_000),
+    ));
+    let store = crate::store::Store::open(&config.database, clock).unwrap();
+    let limits = config.file_limits();
+    let files = |checks: &[Check]| {
+        let check = checks.iter().find(|check| check.name == "files").unwrap();
+        (check.problem.clone(), check.note.clone())
+    };
+    assert_eq!(files(&all_checks(&config)), (None, None));
+
+    store
+        .add_file("kept.txt", b"kept", "surveyor", &limits)
+        .unwrap();
+    let gone = store
+        .add_file("gone.txt", b"gone", "surveyor", &limits)
+        .unwrap();
+    let stray = crate::service::owner::sha256_hex(b"stray");
+    fs::write(store.files_dir().unwrap().join(&stray), b"stray").unwrap();
+    let gone_hash = crate::service::owner::sha256_hex(b"gone");
+    fs::remove_file(store.files_dir().unwrap().join(&gone_hash)).unwrap();
+    assert_eq!(gone.size, 4);
+
+    // Both are found at once: the missing one fails and the stray one is
+    // still listed.
+    let (problem, note) = files(&all_checks(&config));
+    let problem = problem.unwrap();
+    assert!(problem.contains(&gone_hash), "{problem}");
+    let note = note.unwrap();
+    assert!(note.contains(&stray), "{note}");
+    fs::write(store.files_dir().unwrap().join(&gone_hash), b"gone").unwrap();
+    let (problem, note) = files(&all_checks(&config));
+    assert_eq!(problem, None);
+    let note = note.unwrap();
+    assert!(note.contains(&stray) && note.contains("1 hashes"), "{note}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A config whose jobs run in process needs an address for its network
 /// API, which those jobs reach `yardd` at: with neither `[client] url` nor
 /// `[console] listen`, the doctor fails naming both. With every host on a

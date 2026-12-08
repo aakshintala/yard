@@ -214,10 +214,15 @@ impl Guards {
     }
 }
 
-/// Free space on the disk holding `path`, in whole GB, as an unprivileged
+/// Free space on the disk holding `path`, in whole GB: [`free_bytes`].
+fn free_gb(path: &Path) -> Option<u64> {
+    free_bytes(path).map(|bytes| bytes / 1_000_000_000)
+}
+
+/// Free space on the disk holding `path`, in bytes, as an unprivileged
 /// process can use it. A path not made yet is read at its nearest parent
 /// that exists, the disk it will be made on; any other failure is `None`.
-fn free_gb(path: &Path) -> Option<u64> {
+pub fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let mut probe = path;
     let stat = loop {
@@ -235,8 +240,7 @@ fn free_gb(path: &Path) -> Option<u64> {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())?;
     };
-    let bytes = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
-    Some(bytes / 1_000_000_000)
+    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
 }
 
 #[cfg(target_os = "linux")]

@@ -2477,6 +2477,30 @@ fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
     assert_eq!(copy.list_tickets().unwrap().len(), 1);
 }
 
+/// Backup keeps one `files/` beside the copies: a stored file is copied,
+/// and one gone from the live `files/` is removed (D-318-1 part 2).
+#[test]
+fn backup_copies_files_with_the_database() {
+    let mut world = World::with("backup-files", |text| {
+        text + "\n[[hosts.lane-host.disks]]\npath = \"/\"\nmin_free_gb = 0\n"
+    });
+    let limits = world.config().file_limits();
+    let row = world
+        .store
+        .add_file("a.txt", b"kept", "surveyor", &limits)
+        .unwrap();
+    world.tick();
+    let backup = world.config().service.backup_dir.join("files");
+    let hash = yard::service::owner::sha256_hex(b"kept");
+    assert_eq!(std::fs::read(backup.join(&hash)).unwrap(), b"kept");
+    assert_eq!(row.size, 4);
+
+    std::fs::remove_file(world.store.files_dir().unwrap().join(&hash)).unwrap();
+    world.clock.advance(Duration::from_secs(3_600));
+    world.tick();
+    assert!(!backup.join(&hash).exists());
+}
+
 #[test]
 fn backup_keep_keeps_the_newest_copies_from_before_a_migration() {
     let mut world = World::with("backup-before", |text| {
@@ -9028,6 +9052,252 @@ fn a_restart_after_trust_on_recovers_a_lane_hosts_review_and_leaves_the_review_w
         .collect();
     assert_eq!(left, std::slice::from_ref(&sent.key));
     assert!(!left.contains(&before.key));
+}
+
+/// Send `args` with `stdin` as a role, from the role's uid.
+fn ask_role(world: &World, token: &str, args: &[&str], stdin: &str) -> Response {
+    let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: stdin.to_string(),
+        token: Some(token.to_string()),
+    };
+    world.server().answer_from(&request, role_uid())
+}
+
+fn answered(response: Response) -> Output {
+    match response {
+        Response::Ok(output) => output,
+        Response::Error(error) => panic!("{error}"),
+    }
+}
+
+/// Upload `bytes` as `name` the way `yard post --file` does: begin, chunks
+/// of at most 512 KiB, end with the hash (D-318-1 part 1).
+fn upload_as(world: &World, token: &str, name: &str, bytes: &[u8]) -> i64 {
+    use base64::Engine as _;
+    let size = bytes.len().to_string();
+    let begun = answered(ask_role(
+        world,
+        token,
+        &["file", "begin", "--name", name, "--size", &size],
+        "",
+    ));
+    let upload = begun.value["upload"].as_i64().unwrap().to_string();
+    let mut offset = 0;
+    for chunk in bytes.chunks(yard::store::CHUNK_MAX_BYTES) {
+        let at = offset.to_string();
+        let text = base64::engine::general_purpose::STANDARD.encode(chunk);
+        answered(ask_role(
+            world,
+            token,
+            &["file", "chunk", &upload, "--offset", &at],
+            &text,
+        ));
+        offset += chunk.len();
+    }
+    let hash = yard::service::owner::sha256_hex(bytes);
+    let ended = answered(ask_role(
+        world,
+        token,
+        &["file", "end", &upload, "--hash", &hash],
+        "",
+    ));
+    ended.value["id"].as_i64().unwrap()
+}
+
+/// A world whose database disk has no floor, so an upload does not depend
+/// on the free space of the machine running the tests.
+fn files_world(name: &str) -> World {
+    enforcing_with(
+        name,
+        "\n[[hosts.lane-host.disks]]\npath = \"/\"\nmin_free_gb = 0\n",
+    )
+}
+
+/// Console 43: a role's files go up in chunks on the socket, a post takes
+/// them by id, and `yard read` and `yard file get` give them back. A role
+/// may not read another's waiting upload, remove another's file, or purge.
+#[test]
+fn a_role_posts_reads_and_removes_its_files_on_the_socket() {
+    let world = files_world("files-role");
+    let surveyor = role_token(&world, "surveyor");
+    let flywheel = role_token(&world, "flywheel");
+
+    // Over one chunk, to see the parts join.
+    let big: Vec<u8> = b"# notes\n".repeat(80_000);
+    let notes = upload_as(&world, &surveyor, "notes.md", &big);
+    let id = notes.to_string();
+    let post = answered(ask_role(
+        &world,
+        &surveyor,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "see",
+            "--file-id",
+            &id,
+        ],
+        "",
+    ));
+    let post = post.value["id"].as_i64().unwrap().to_string();
+    let read = answered(ask_role(&world, &flywheel, &["read", "--id", &post], ""));
+    assert_eq!(read.value["files"][0]["id"], json!(notes));
+    assert_eq!(read.value["files"][0]["kind"], json!("markdown"));
+    assert!(
+        read.notes
+            .iter()
+            .any(|line| line.starts_with(&format!("file\t{id}\tmarkdown\t"))),
+        "{:?}",
+        read.notes
+    );
+
+    // Another role reads it back in parts.
+    let mut got = Vec::new();
+    loop {
+        use base64::Engine as _;
+        let at = got.len().to_string();
+        let part = answered(ask_role(
+            &world,
+            &flywheel,
+            &["file", "read", &id, "--offset", &at, "--length", "524288"],
+            "",
+        ));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(part.value["bytes"].as_str().unwrap())
+            .unwrap();
+        if bytes.is_empty() {
+            break;
+        }
+        got.extend(bytes);
+    }
+    assert_eq!(got, big);
+
+    // `yard file get` names a local path: the client writes it, yardd never.
+    let out = refusal(ask_role(
+        &world,
+        &flywheel,
+        &["file", "get", &id, "--out", "/tmp/x"],
+        "",
+    ));
+    assert!(out.contains("out"), "{out}");
+    let path = refusal(ask_role(
+        &world,
+        &surveyor,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "x",
+            "--file",
+            "/etc/hosts",
+        ],
+        "",
+    ));
+    assert!(path.contains("file"), "{path}");
+
+    // Another's waiting upload is not readable; another's file not removable.
+    let waiting = upload_as(&world, &flywheel, "w.txt", b"waiting").to_string();
+    let error = refusal(ask_role(
+        &world,
+        &surveyor,
+        &["file", "read", &waiting, "--offset", "0", "--length", "10"],
+        "",
+    ));
+    assert!(error.contains("no file"), "{error}");
+    let error = refusal(ask_role(&world, &flywheel, &["file", "rm", &id], ""));
+    assert!(error.contains("remove"), "{error}");
+    let error = refusal(ask_role(&world, &flywheel, &["file", "purge"], ""));
+    assert!(error.contains("purge"), "{error}");
+
+    // Its sender removes it: the read still lists it, marked removed, and it
+    // is no longer served.
+    answered(ask_role(&world, &surveyor, &["file", "rm", &id], ""));
+    let read = answered(ask_role(&world, &flywheel, &["read", "--id", &post], ""));
+    assert_eq!(read.value["files"][0]["id"], json!(notes));
+    assert_eq!(read.value["files"][0]["removed"], json!(true));
+    assert!(
+        read.notes
+            .iter()
+            .any(|line| line.starts_with(&format!("file\t{id}\tmarkdown\t"))
+                && line.ends_with("\tremoved")),
+        "{:?}",
+        read.notes
+    );
+    let error = refusal(ask_role(
+        &world,
+        &flywheel,
+        &["file", "read", &id, "--offset", "0", "--length", "10"],
+        "",
+    ));
+    assert!(error.contains("no file"), "{error}");
+
+    // A post with no file carries an empty `files`.
+    let bare = answered(ask_role(
+        &world,
+        &surveyor,
+        &[
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "bare",
+        ],
+        "",
+    ));
+    let bare = bare.value["id"].as_i64().unwrap().to_string();
+    let read = answered(ask_role(&world, &flywheel, &["read", "--id", &bare], ""));
+    assert_eq!(read.value["files"], json!([]), "{}", read.value);
+}
+
+/// An eleventh file, an unknown id or a used one refuses the whole post.
+#[test]
+fn a_post_with_an_eleventh_unknown_or_used_file_is_refused_whole() {
+    let world = files_world("files-refused");
+    let surveyor = role_token(&world, "surveyor");
+    let ids: Vec<String> = (0..11)
+        .map(|n| {
+            upload_as(
+                &world,
+                &surveyor,
+                &format!("{n}.txt"),
+                format!("{n}").as_bytes(),
+            )
+            .to_string()
+        })
+        .collect();
+    let post = |ids: &[String]| {
+        let mut args = vec![
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "x",
+        ];
+        for id in ids {
+            args.extend(["--file-id", id.as_str()]);
+        }
+        ask_role(&world, &surveyor, &args, "")
+    };
+    let eleven = refusal(post(&ids));
+    assert!(eleven.contains("at most 10"), "{eleven}");
+    refusal(post(&["999".to_string()]));
+    answered(post(&ids[..1]));
+    let used = refusal(post(&ids[..1]));
+    assert!(used.contains(&ids[0]), "{used}");
+    let posts = world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: None,
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(posts.len(), 1, "{posts:?}");
 }
 
 /// A lane-host with `lanes` lanes, as many build slots, and `jobs` set in
