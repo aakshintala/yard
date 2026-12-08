@@ -599,35 +599,108 @@ Promise.all([
     .into_bytes()
 }
 
+/// Headless Chrome and `node` for the browser test. A local check runs with
+/// a cleared environment, so `PATH` may miss where they are installed: each
+/// is looked for where its variable (`CHROME`, `NODE`) names it, then on
+/// `PATH`, then in the usual install places. The error names what is missing
+/// and where it was looked for.
+fn browser_tools() -> Result<(PathBuf, PathBuf), String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let chrome = find_tool(
+        "CHROME",
+        &[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+        ],
+        &[
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "~/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+        ],
+        home.as_deref(),
+    );
+    let node = find_tool(
+        "NODE",
+        &["node"],
+        &[
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+            "/usr/bin/node",
+        ],
+        home.as_deref(),
+    );
+    match (chrome, node) {
+        (Ok(chrome), Ok(node)) => Ok((chrome, node)),
+        (chrome, node) => Err([chrome.err(), node.err()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("; ")),
+    }
+}
+
+/// The first of: the file `var` names, a file called one of `names` on
+/// `PATH`, one of `places` (a leading `~/` is `home`).
+fn find_tool(
+    var: &str,
+    names: &[&str],
+    places: &[&str],
+    home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let named = std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let on_path =
+        std::env::split_paths(&path).flat_map(|dir| names.iter().map(move |name| dir.join(name)));
+    let usual = places
+        .iter()
+        .filter_map(|place| match place.strip_prefix("~/") {
+            Some(rest) => home.map(|home| home.join(rest)),
+            None => Some(PathBuf::from(place)),
+        });
+    named
+        .into_iter()
+        .chain(on_path)
+        .chain(usual)
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| {
+            format!(
+                "no {} (set {var}, or put it on PATH or in {})",
+                names[0],
+                places.join(", ")
+            )
+        })
+}
+
 /// The browser test the amendment asks for: an HTML file's script runs in
 /// the viewer, reads no console cookie, reads nothing of the console and
 /// writes nothing, loads a script from a listed host, and reaches no
 /// unlisted host by script, fetch, image, form, new window, link, or the
 /// frame's or the top window's address; its blocked loads are reported.
-/// Needs headless Chrome (`CHROME` names it, else a usual place) and `node`;
+/// Needs headless Chrome and `node`, each found by [`browser_tools`];
 /// without them it fails, and only `YARD_SKIP_BROWSER_TEST=1` skips it, with
 /// a line saying so.
 #[test]
 fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
-    let chrome = [
-        std::env::var("CHROME").unwrap_or_default(),
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
-        "/usr/bin/google-chrome".into(),
-        "/usr/bin/chromium".into(),
-        "/usr/bin/chromium-browser".into(),
-    ]
-    .into_iter()
-    .find(|path| !path.is_empty() && Path::new(path).exists());
-    let node = std::process::Command::new("node").arg("--version").output();
-    let (Some(chrome), Ok(_)) = (chrome, node) else {
-        let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
-        assert!(
-            std::env::var("YARD_SKIP_BROWSER_TEST").is_ok_and(|skip| skip == "1"),
-            "{name} needs headless Chrome (set CHROME) and node; \
-             YARD_SKIP_BROWSER_TEST=1 skips it"
-        );
-        eprintln!("{name}: no Chrome or node, skipped on request");
-        return;
+    let (chrome, node) = match browser_tools() {
+        Ok(tools) => tools,
+        Err(missing) => {
+            let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
+            assert!(
+                std::env::var("YARD_SKIP_BROWSER_TEST").is_ok_and(|skip| skip == "1"),
+                "{name} needs headless Chrome and node: {missing}; \
+                 YARD_SKIP_BROWSER_TEST=1 skips it"
+            );
+            eprintln!("{name}: {missing}, skipped on request");
+            return;
+        }
     };
     let (world, phone) = enrolled_with("files-browser", false);
     let session = phone.session.clone();
@@ -657,10 +730,10 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     let script = work.join("files_browser.js");
     std::fs::write(&script, include_str!("files_browser.js")).unwrap();
     let base = format!("http://{}", world.addr);
-    let out = std::process::Command::new("node")
+    let out = std::process::Command::new(&node)
         .arg(&script)
         .args([
-            &chrome,
+            chrome.to_str().unwrap(),
             &base,
             &session,
             &files.join(","),
