@@ -533,15 +533,27 @@ fn a_whole_upload_counts_what_an_open_upload_reserved() {
         "size"
     );
     // The disk floor counts the bytes the open upload has still to write.
-    let free = crate::gauges::free_bytes(&store.files_dir().unwrap()).unwrap();
-    let tight = FileLimits {
-        floor_bytes: free - 5,
-        ..limits()
-    };
-    assert_eq!(
-        code(store.add_file("c.txt", b"0123456789", "owner", &tight)),
-        "size"
-    );
+    // The disk is shared with the tests that run beside this one, so its free space can grow by
+    // more than the margin between the reading and the check: read it again until the check
+    // is made against the figure it was set from. A floor that is never refused fails.
+    let refused = (0..200).any(|_| {
+        let free = crate::gauges::free_bytes(&store.files_dir().unwrap()).unwrap();
+        let tight = FileLimits {
+            floor_bytes: free - 5,
+            ..limits()
+        };
+        match store.check_room(&tight, 10, None) {
+            Err(StoreError::File { code, .. }) => {
+                assert_eq!(code, "size");
+                true
+            }
+            other => {
+                assert!(other.is_ok(), "{other:?}");
+                false
+            }
+        }
+    });
+    assert!(refused, "the floor never counted the open upload's bytes");
     // The upload that is ended is not counted against itself.
     store
         .upload_chunk(open, "r", 0, b"0123456789", &total)
