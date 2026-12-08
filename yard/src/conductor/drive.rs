@@ -5755,6 +5755,40 @@ pub(crate) struct Amendment {
     pub line: String,
 }
 
+/// The Amendments line of a settled decision, and what a running job is sent
+/// of it.
+pub(crate) fn decision_amendment(decision: &crate::store::Decision) -> Amendment {
+    let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
+    // An owner decision says so: a role must not read it as its own.
+    let who = if decision.kind == DecisionKind::Owner {
+        " (owner)"
+    } else {
+        ""
+    };
+    let by = match decision.kind {
+        DecisionKind::Owner | DecisionKind::OwnerSession => "owner".to_string(),
+        _ => decision
+            .decided_by
+            .clone()
+            .unwrap_or_else(|| "a role".to_string()),
+    };
+    let in_force_at = match decision.kind {
+        DecisionKind::Team => decision.ratified_at.unwrap_or(decision.at),
+        _ => decision.at,
+    };
+    Amendment {
+        item: decision.name(),
+        by,
+        in_force_at,
+        line: format!(
+            "- {}{who}: {}{}",
+            decision.name(),
+            decision.text,
+            doc.unwrap_or_default()
+        ),
+    }
+}
+
 /// The lines of [`amendments`], in its order.
 pub(crate) fn amendment_items(
     store: &Store,
@@ -5778,35 +5812,7 @@ pub(crate) fn amendment_items(
         });
     }
     for decision in &settled {
-        let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
-        // An owner decision says so: a role must not read it as its own.
-        let who = if decision.kind == DecisionKind::Owner {
-            " (owner)"
-        } else {
-            ""
-        };
-        let by = match decision.kind {
-            DecisionKind::Owner | DecisionKind::OwnerSession => "owner".to_string(),
-            _ => decision
-                .decided_by
-                .clone()
-                .unwrap_or_else(|| "a role".to_string()),
-        };
-        let in_force_at = match decision.kind {
-            DecisionKind::Team => decision.ratified_at.unwrap_or(decision.at),
-            _ => decision.at,
-        };
-        items.push(Amendment {
-            item: decision.name(),
-            by,
-            in_force_at,
-            line: format!(
-                "- {}{who}: {}{}",
-                decision.name(),
-                decision.text,
-                doc.unwrap_or_default()
-            ),
-        });
+        items.push(decision_amendment(decision));
     }
     for post in store.ticket_decision_posts(ticket)?.iter().rev() {
         items.push(Amendment {

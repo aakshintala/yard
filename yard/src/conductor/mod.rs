@@ -19,8 +19,8 @@ mod step;
 mod workflow_edit;
 
 pub use adopt::adopt;
-pub(crate) use drive::amendment_items;
 pub use drive::{Conductor, ConductorError, Config, Report, checks_queued, run_outcome};
+pub(crate) use drive::{amendment_items, decision_amendment};
 pub use event::Event;
 pub use measure::{Full, Measured, measure};
 pub use pipeline::Pipeline;

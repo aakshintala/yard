@@ -300,6 +300,40 @@ mod tests {
         assert!(deliver(&store, &fix, harness::Sent::Sent).is_empty());
     }
 
+    /// A decision on a ticket that comes into force and is withdrawn before
+    /// the deliverer's next poll was still in force while the job ran: it is
+    /// queued as it is recorded, not read back from what holds at the poll.
+    #[test]
+    fn a_decision_withdrawn_before_the_poll_is_still_sent_to_the_running_job() {
+        let (store, clock) = store();
+        let t = ticket(&store, "one", &[]).id;
+        let fix = running(&store, t, JobKind::Fix);
+        clock.advance(Duration::from_secs(1));
+        let first = store
+            .record_decision(
+                t,
+                DecisionKind::Role,
+                "Use the old crate.",
+                None,
+                Some("surveyor"),
+                None,
+            )
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        execute(
+            &store,
+            "UPDATE decisions SET retracted_at = ?1 WHERE ticket_id = ?2 AND n = ?3",
+            [store.now().0, t.0, first.n],
+        );
+        queue_ticket_sends(&store).unwrap();
+        let sent = deliver(&store, &fix, harness::Sent::Sent);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].starts_with("[yard] decision D-1-1 by surveyor, while you work:\n"),
+            "{sent:?}"
+        );
+    }
+
     /// A team decision reaches a running job only once it is ratified; a
     /// `held` answer is a delivery at the run's end.
     #[test]

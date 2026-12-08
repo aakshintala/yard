@@ -530,7 +530,7 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        Ok(Decision {
+        let decision = Decision {
             ticket: Some(ticket),
             topic: None,
             n,
@@ -546,7 +546,9 @@ impl Store {
             retracted_at: None,
             reference: None,
             url: None,
-        })
+        };
+        self.send_decision_row(&decision)?;
+        Ok(decision)
     }
 
     /// A ticket's decisions, in the order they were made.

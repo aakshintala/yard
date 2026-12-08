@@ -444,6 +444,28 @@ impl Store {
         Ok(())
     }
 
+    /// Queue a decision recorded on a ticket that is in force as it is
+    /// recorded (a team decision awaiting ratification is not), for each
+    /// running model job of the ticket whose brief was built before it. Queued
+    /// as it is recorded, so one a later decision replaces before the next
+    /// poll is still sent. For the caller's transaction.
+    pub(super) fn send_decision_row(&self, decision: &super::Decision) -> Result<(), StoreError> {
+        let Some(ticket) = decision.ticket else {
+            return Ok(());
+        };
+        if !decision.settled() {
+            return Ok(());
+        }
+        let item = crate::conductor::decision_amendment(decision);
+        for job in self.running_ticket_jobs()? {
+            if job.ticket == ticket && item.in_force_at >= job.briefed_at {
+                let text = frame("decision", &item.item, &item.by, &item.line);
+                self.queue_send(&job.key, Some(ticket), None, &item.item, "decision", &text)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Queue `post` for each running activation whose subject it is in, or
     /// whose session recorded the decision it replaces, then queue the
     /// activations it starts. A post sent to a running activation does not
