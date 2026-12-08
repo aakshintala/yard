@@ -3,11 +3,13 @@
 //! holding its `get` and the types of the fields the app draws.
 
 // The reads. A new read adds one line here.
+pub mod direct;
 pub mod nav;
 pub mod needs_you;
 pub mod picture;
 pub mod system;
 pub mod thread;
+pub mod topics;
 
 use std::sync::RwLock;
 use std::time::Duration;
@@ -41,6 +43,7 @@ pub struct Bytes {
 pub enum Method {
     Post,
     Delete,
+    /// `POST` with a JSON body, as the console's thread writes take it.
     Json,
 }
 

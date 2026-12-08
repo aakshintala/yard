@@ -256,6 +256,10 @@ pub enum GitCall {
     Bundle {
         repo: String,
         outgoing: Outgoing,
+        /// Carry the commit whole even when the base branch holds it: a
+        /// `yard park bundle` hands it to a clone that may lack it.
+        #[serde(default)]
+        whole: bool,
     },
 }
 

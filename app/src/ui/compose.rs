@@ -1,0 +1,1038 @@
+//! The box that starts a thread (console-api.md, Amendment 2026-12-07 (17)): the text, and the
+//! roles and the channel it names. `@` opens a panel of roles and `#` a panel of channels; a pick
+//! writes the name into the text. There is no role control and no chip: what a message is
+//! addressed to is written in it.
+//!
+//! A pick counts while its name is still whole in the text. The box follows each edit, so a pick
+//! moves with the text around it and is lost when its name is deleted or changed. A name typed
+//! after Escape, or pasted, is plain text: the text is never read again for names.
+
+use std::ops::Range;
+
+use rune::{El, Key, KeyEvent, TextEdit, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, TextArea};
+use serde::{Deserialize, Serialize};
+
+use crate::client::nav::Nav;
+use crate::client::topics::{NewThread, To};
+
+/// What a pick names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Named {
+    /// A role tagged: `@<name>`.
+    Tag(String),
+    /// A role copied in: `cc @<name>`.
+    Copy(String),
+    /// A channel: `#<slug>`, `None` for General (`#general`).
+    Channel(Option<String>),
+}
+
+impl Named {
+    /// The name as the text holds it.
+    fn token(&self) -> String {
+        match self {
+            Named::Tag(role) | Named::Copy(role) => format!("@{role}"),
+            Named::Channel(Some(slug)) => format!("#{slug}"),
+            Named::Channel(None) => "#general".into(),
+        }
+    }
+
+    fn role(&self) -> Option<&str> {
+        match self {
+            Named::Tag(role) | Named::Copy(role) => Some(role),
+            Named::Channel(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Pick {
+    named: Named,
+    /// The byte where its token starts.
+    at: usize,
+}
+
+impl Pick {
+    fn span(&self) -> Range<usize> {
+        self.at..self.at + self.named.token().len()
+    }
+}
+
+/// An open panel: the `@` or `#` that opened it, where it stands, and the row marked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Panel {
+    pub sign: char,
+    pub at: usize,
+    pub marked: usize,
+    /// Something was pasted after the sign: a name written so is plain text, not a pick.
+    pub pasted: bool,
+}
+
+/// A draft as it is kept between visits and launches: its text and what was picked in it, with
+/// where each name stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    text: String,
+    picks: Vec<Pick>,
+}
+
+/// One row of a panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub named: Named,
+    /// What the row reads.
+    pub shown: String,
+}
+
+/// The roles and channels the panels list, from the nav.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Names {
+    pub roles: Vec<String>,
+    /// Current channels: pieces of work, then streams, each `(slug, name)`.
+    pub channels: Vec<(String, String)>,
+    /// Hidden channels and finished pieces of work, listed only once letters are typed.
+    pub hidden: Vec<(String, String)>,
+}
+
+impl Names {
+    pub fn of(nav: &Nav) -> Names {
+        let mut roles: Vec<String> = nav.direct.iter().map(|d| d.role.clone()).collect();
+        for role in nav.roles.keys() {
+            if !roles.contains(role) {
+                roles.push(role.clone());
+            }
+        }
+        let mut channels = Vec::new();
+        let mut hidden = Vec::new();
+        for kind in ["work", "stream"] {
+            for w in nav.works.iter().filter(|w| w.kind == kind) {
+                let pair = (w.slug.clone(), w.name.clone());
+                match w.hidden {
+                    true => hidden.push(pair),
+                    false => channels.push(pair),
+                }
+            }
+        }
+        Names {
+            roles,
+            channels,
+            hidden,
+        }
+    }
+}
+
+/// A role or channel name continues with these: a name followed by one of them has changed.
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '-' || c == '_'
+}
+
+#[derive(Clone)]
+pub struct Draft {
+    pub edit: TextEdit,
+    /// The text after the last edit the box followed.
+    last: String,
+    picks: Vec<Pick>,
+    pub panel: Option<Panel>,
+}
+
+impl Draft {
+    /// An empty box.
+    pub fn new() -> Draft {
+        Draft {
+            edit: TextEdit::new(String::new()),
+            last: String::new(),
+            picks: Vec::new(),
+            panel: None,
+        }
+    }
+
+    /// A box with `named` already picked: a channel's `#<slug>` or a role page's `@<role>`.
+    pub fn picked(named: Named) -> Draft {
+        let token = format!("{} ", named.token());
+        let mut d = Draft::new();
+        d.edit = TextEdit::new(token.clone());
+        d.edit.anchor = token.len();
+        d.edit.focus = token.len();
+        d.last = token;
+        d.picks.push(Pick { named, at: 0 });
+        d
+    }
+
+    /// What the draft keeps: its text and the picks whose names are whole in it.
+    pub fn saved(&self) -> Saved {
+        Saved {
+            text: self.edit.text.clone(),
+            picks: self.live().into_iter().cloned().collect(),
+        }
+    }
+
+    /// A box holding `saved`, the caret at its end. A pick whose name is no longer whole where
+    /// it was kept is dropped.
+    pub fn restored(saved: Saved) -> Draft {
+        let mut d = Draft::new();
+        d.edit = TextEdit::new(saved.text.clone());
+        d.edit.anchor = saved.text.len();
+        d.edit.focus = saved.text.len();
+        d.last = saved.text;
+        d.picks = saved.picks;
+        d.picks = d.live().into_iter().cloned().collect();
+        d
+    }
+
+    pub fn text(&self) -> &str {
+        &self.edit.text
+    }
+
+    /// Nothing is written but the names picked: Send has no message to send.
+    pub fn blank(&self) -> bool {
+        let mut t = self.edit.text.clone();
+        let mut spans: Vec<Range<usize>> = self
+            .live()
+            .into_iter()
+            .map(|p| {
+                let mut span = p.span();
+                if matches!(p.named, Named::Copy(_)) && t[..span.start].ends_with("cc ") {
+                    span.start -= 3;
+                }
+                span
+            })
+            .collect();
+        spans.sort_by_key(|s| std::cmp::Reverse(s.start));
+        for span in spans {
+            t.replace_range(span, "");
+        }
+        t.trim().is_empty()
+    }
+
+    /// Whether `p`'s name is whole where it stands: spelled as picked, and not run on.
+    fn whole(&self, p: &Pick) -> bool {
+        let t = &self.edit.text;
+        let span = p.span();
+        t.get(span.clone()) == Some(p.named.token().as_str())
+            && !t[span.end..].chars().next().is_some_and(word)
+    }
+
+    /// The picks whose names are still whole in the text, in the order they stand.
+    fn live(&self) -> Vec<&Pick> {
+        let mut out: Vec<&Pick> = self.picks.iter().filter(|p| self.whole(p)).collect();
+        out.sort_by_key(|p| p.at);
+        out
+    }
+
+    /// What the picks name, in order.
+    pub fn named(&self) -> Vec<Named> {
+        self.live().into_iter().map(|p| p.named.clone()).collect()
+    }
+
+    /// Follows an edit of the text: moves the picks and the panel with the text around them,
+    /// drops what the edit touched, and opens, narrows, picks from or closes the panel.
+    /// `new_thread` lets `#` open the channels.
+    pub fn changed(&mut self, names: &Names, new_thread: bool) {
+        let now = self.edit.text.clone();
+        if now == self.last {
+            return self.follow_caret();
+        }
+        let old = std::mem::replace(&mut self.last, now.clone());
+        let (start, old_end, new_end) = diff(&old, &now);
+        self.shift(start, old_end, new_end);
+        // A name changed is unpicked for good: spelling it back does not bring the pick back.
+        let kept: Vec<Pick> = self
+            .picks
+            .iter()
+            .filter(|p| self.whole(p))
+            .cloned()
+            .collect();
+        self.picks = kept;
+        let inserted = &now[start..new_end];
+        if self.panel.is_none() && old_end == start && (inserted == "@" || inserted == "#") {
+            let sign = inserted.chars().next().unwrap_or('@');
+            if sign == '@' || new_thread {
+                self.panel = Some(Panel {
+                    sign,
+                    at: start,
+                    marked: 0,
+                    pasted: false,
+                });
+            }
+            return;
+        }
+        self.follow_caret();
+        if inserted.chars().count() > 1
+            && let Some(panel) = &mut self.panel
+        {
+            panel.pasted = true;
+        }
+        // A whole name typed and then a space picks it. A pasted one does not.
+        let typed_space = inserted == " " && old_end == start;
+        let (Some(at), Some(query)) = (
+            self.panel.as_ref().map(|p| p.at),
+            self.query().map(str::to_owned),
+        ) else {
+            return;
+        };
+        if let Some(name) = query.strip_suffix(' ')
+            && typed_space
+            && self.panel.as_ref().is_some_and(|p| !p.pasted)
+            && !name.is_empty()
+            && !name.contains(char::is_whitespace)
+            && let Some(c) = self
+                .choices(names)
+                .into_iter()
+                .find(|c| c.named.token()[1..].eq_ignore_ascii_case(name))
+        {
+            let caret = self.edit.focus;
+            self.panel = None;
+            self.put(c.named, at..caret);
+        } else if query.contains(char::is_whitespace) {
+            self.panel = None;
+        }
+    }
+
+    /// Closes the panel when the caret has left its name, or the sign that opened it is gone.
+    fn follow_caret(&mut self) {
+        if self.query().is_none() {
+            self.panel = None;
+        }
+    }
+
+    /// What is typed after the panel's sign, up to the caret; `None` when the panel is closed
+    /// or the caret is not after its sign.
+    fn query(&self) -> Option<&str> {
+        let p = self.panel.as_ref()?;
+        let t = &self.edit.text;
+        if !t[p.at..].starts_with(p.sign) {
+            return None;
+        }
+        t.get(p.at + 1..self.edit.focus)
+    }
+
+    /// Moves the picks and the panel for an edit that replaced `start..old_end` of the old text
+    /// with `start..new_end` of the new one. A pick or panel the edit touched is dropped.
+    fn shift(&mut self, start: usize, old_end: usize, new_end: usize) {
+        let moved = |at: usize, end: usize| -> Option<usize> {
+            if end <= start {
+                Some(at)
+            } else if at >= old_end {
+                Some(at + new_end - old_end)
+            } else {
+                None
+            }
+        };
+        self.picks = std::mem::take(&mut self.picks)
+            .into_iter()
+            .filter_map(|mut p| {
+                let span = p.span();
+                p.at = moved(span.start, span.end)?;
+                Some(p)
+            })
+            .collect();
+        if let Some(panel) = &mut self.panel {
+            // The panel's sign is one byte; text typed after it is its query, not an edit of it.
+            match moved(panel.at, panel.at + 1) {
+                Some(at) => panel.at = at,
+                None => self.panel = None,
+            }
+        }
+    }
+
+    /// Replaces `range` of the text with `with` and puts the caret after it.
+    fn splice(&mut self, range: Range<usize>, with: &str) {
+        let mut t = self.edit.text.clone();
+        let caret = self.edit.focus;
+        t.replace_range(range.clone(), with);
+        let new_end = range.start + with.len();
+        let caret = if caret >= range.end {
+            caret + new_end - range.end
+        } else if caret > range.start {
+            new_end
+        } else {
+            caret
+        };
+        self.shift(range.start, range.end, new_end);
+        self.edit.replace_text(t.clone());
+        self.edit.anchor = caret;
+        self.edit.focus = caret;
+        self.last = t;
+    }
+
+    /// Writes `named` and a space over `range`, and records the pick. A role is tagged or copied,
+    /// never both, and a thread is in one channel: an earlier pick of the same role, or of any
+    /// channel, is removed with its text.
+    fn put(&mut self, named: Named, range: Range<usize>) {
+        let token = named.token();
+        let (prefix, offset) = match named {
+            Named::Copy(_) => ("cc ", 3),
+            _ => ("", 0),
+        };
+        self.splice(range.clone(), &format!("{prefix}{token} "));
+        self.picks.push(Pick {
+            named: named.clone(),
+            at: range.start + offset,
+        });
+        let replaced: Vec<Pick> = self
+            .live()
+            .into_iter()
+            .filter(|p| p.at != range.start + offset)
+            .filter(|p| match (&p.named, &named) {
+                (Named::Channel(_), Named::Channel(_)) => true,
+                (a, b) => a.role().is_some() && a.role() == b.role() && a != b,
+            })
+            .cloned()
+            .collect();
+        for old in replaced.into_iter().rev() {
+            self.remove(&old);
+        }
+    }
+
+    /// Removes a pick and its text: its name, the `cc ` before a copied one, and one space after.
+    fn remove(&mut self, pick: &Pick) {
+        let t = &self.edit.text;
+        let mut span = pick.span();
+        if matches!(pick.named, Named::Copy(_)) && t[..span.start].ends_with("cc ") {
+            span.start -= 3;
+        }
+        if t[span.end..].starts_with(' ') {
+            span.end += 1;
+        }
+        self.picks.retain(|p| p != pick);
+        self.splice(span, "");
+    }
+
+    /// The panel's rows: roles for `@`; for `#`, current channels then General, and once letters
+    /// are typed the hidden ones after them. Letters narrow it.
+    pub fn choices(&self, names: &Names) -> Vec<Choice> {
+        let (Some(panel), Some(query)) = (&self.panel, self.query()) else {
+            return Vec::new();
+        };
+        let q = query.trim_end().to_lowercase();
+        let starts = |s: &str| s.to_lowercase().starts_with(&q);
+        if panel.sign == '@' {
+            return names
+                .roles
+                .iter()
+                .filter(|r| starts(r))
+                .map(|r| Choice {
+                    named: Named::Tag(r.clone()),
+                    shown: super::home::name(r),
+                })
+                .collect();
+        }
+        let channel = |(slug, name): &(String, String)| Choice {
+            named: Named::Channel(Some(slug.clone())),
+            shown: name.clone(),
+        };
+        let mut out: Vec<Choice> = names
+            .channels
+            .iter()
+            .filter(|(s, n)| starts(s) || starts(n))
+            .map(channel)
+            .collect();
+        if starts("general") {
+            out.push(Choice {
+                named: Named::Channel(None),
+                shown: "General".into(),
+            });
+        }
+        if !q.is_empty() {
+            out.extend(
+                names
+                    .hidden
+                    .iter()
+                    .filter(|(s, n)| starts(s) || starts(n))
+                    .map(channel),
+            );
+        }
+        out
+    }
+
+    /// Picks `named` from the open panel: writes it over the sign and what was typed after it,
+    /// and closes the panel.
+    pub fn pick(&mut self, named: Named) {
+        let Some(panel) = self.panel.take() else {
+            return;
+        };
+        let end = self.edit.focus.max(panel.at + 1);
+        self.put(named, panel.at..end);
+    }
+
+    /// A key while the panel is open: Escape closes it, Enter picks the marked row, Up and Down
+    /// move the mark. Returns whether the key was the panel's.
+    pub fn key(&mut self, names: &Names, ev: &KeyEvent) -> bool {
+        let rows = self.choices(names);
+        let Some(panel) = self.panel.as_mut() else {
+            return false;
+        };
+        let n = rows.len();
+        match ev.key {
+            Key::Escape => self.panel = None,
+            Key::Down if n > 0 => panel.marked = (panel.marked + 1) % n,
+            Key::Up if n > 0 => panel.marked = (panel.marked + n - 1) % n,
+            Key::Enter => match rows.get(panel.marked.min(n.saturating_sub(1))) {
+                Some(c) => self.pick(c.named.clone()),
+                None => self.panel = None,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// The new thread the text and its picks give ("Where a new thread goes").
+    pub fn new_thread(&self) -> NewThread {
+        let mut channel = None;
+        let mut tags: Vec<String> = Vec::new();
+        let mut cc: Vec<String> = Vec::new();
+        for named in self.named() {
+            match named {
+                Named::Channel(c) => channel = Some(c),
+                Named::Tag(r) if !tags.contains(&r) => tags.push(r),
+                Named::Copy(r) if !cc.contains(&r) => cc.push(r),
+                _ => {}
+            }
+        }
+        cc.retain(|r| !tags.contains(r));
+        let text = self.edit.text.trim().to_owned();
+        match channel {
+            Some(Some(slug)) => NewThread {
+                text,
+                work: Some(slug),
+                to: None,
+                tags,
+                cc,
+            },
+            _ => {
+                let to = match tags.len() {
+                    0 => None,
+                    1 => Some(To::One(tags.remove(0))),
+                    _ => Some(To::Many(std::mem::take(&mut tags))),
+                };
+                NewThread {
+                    text,
+                    work: None,
+                    to,
+                    tags,
+                    cc,
+                }
+            }
+        }
+    }
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Draft::new()
+    }
+}
+
+/// Where `new` differs from `old`: the common start, and the end of the changed part in each.
+fn diff(old: &str, new: &str) -> (usize, usize, usize) {
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let room = old.len().min(new.len()) - start;
+    let mut tail = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
+        tail -= 1;
+    }
+    (start, old.len() - tail, new.len() - tail)
+}
+
+/// The box's empty text, which says what it can name.
+pub const PLACEHOLDER: &str = "Message, # a channel, or @ a role";
+
+/// The panel above the box: one row per choice, the marked one shaded. A role's row ends in
+/// "Copy", which copies the role in.
+pub fn panel<S: 'static>(
+    draft: &Draft,
+    names: &Names,
+    pick: fn(&mut S, Named),
+    k: &Kit,
+) -> Option<El> {
+    let panel = draft.panel.as_ref()?;
+    let rows = draft.choices(names);
+    let mut out = col()
+        .key("compose-panel")
+        // A pick leaves the caret in the box, so typing goes on after it.
+        .preserve_focus_on_press(true)
+        .w_full()
+        .py(4.0)
+        .radius(10.0)
+        .fill(k.c.bg_deep)
+        .border(1.0, k.c.border_muted);
+    if rows.is_empty() {
+        let none = if panel.sign == '@' {
+            "No role by that name"
+        } else {
+            "No channel by that name"
+        };
+        return Some(
+            out.child(
+                text(none)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .px(12.0)
+                    .py(6.0),
+            ),
+        );
+    }
+    let marked = panel.marked.min(rows.len() - 1);
+    for (i, c) in rows.into_iter().enumerate() {
+        let token = c.named.token();
+        let named = c.named.clone();
+        let mut line = row()
+            .key(format!("choice-{}", &token[1..]))
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .role("button")
+            .label(c.shown.clone())
+            .on_press(move |st: &mut S| pick(st, named.clone()))
+            .child(
+                text(c.shown)
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .truncate(),
+            );
+        if i == marked {
+            line = line.fill(k.c.bg_base);
+        }
+        if let Named::Tag(role) = &c.named {
+            let copy = Named::Copy(role.clone());
+            line = line.child(
+                Button::new("Copy")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut S| pick(st, copy.clone()))
+                    .build(k)
+                    .key(format!("copy-{role}")),
+            );
+        }
+        out = out.child(line);
+    }
+    Some(out)
+}
+
+/// The text box and Send.
+#[allow(clippy::too_many_arguments)]
+pub fn view<S: 'static>(
+    draft: &Draft,
+    sending: bool,
+    checking: bool,
+    edit: fn(&mut S) -> &mut TextEdit,
+    changed: fn(&mut S),
+    key: fn(&mut S, &KeyEvent) -> bool,
+    send: fn(&mut S),
+    k: &Kit,
+) -> El {
+    let empty = draft.blank();
+    row()
+        .key("compose")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(el_grow(
+            TextArea::new(&draft.edit)
+                .placeholder(PLACEHOLDER)
+                .label("New thread")
+                .width(None)
+                .auto_grow(1, 8)
+                .read_only(sending)
+                .on_edit(edit)
+                .on_change(move |st: &mut S, _| changed(st))
+                .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
+                .on_submit(move |st: &mut S, _| send(st))
+                .build(k)
+                .key("compose-text"),
+        ))
+        .child(
+            Button::new(match (sending, checking) {
+                (true, _) => "Sending",
+                (_, true) => "Checking",
+                _ => "Send",
+            })
+            .variant(ButtonVariant::Contrast)
+            .disabled(sending || checking || empty)
+            .on_press(move |st: &mut S| send(st))
+            .build(k)
+            .key("compose-send"),
+        )
+}
+
+fn el_grow(e: El) -> El {
+    rune::el().grow(1.0).min_w(0.0).child(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names() -> Names {
+        Names {
+            roles: vec!["surveyor".into(), "switchyard".into(), "flywheel".into()],
+            channels: vec![
+                ("eval".into(), "Evaluation".into()),
+                ("general".into(), "A work called general".into()),
+            ],
+            hidden: vec![("old-work".into(), "Old work".into())],
+        }
+    }
+
+    /// Types `s` at the caret, one character at a time, as the box sees it.
+    fn typed(d: &mut Draft, s: &str, new_thread: bool) {
+        for c in s.chars() {
+            d.edit.insert(&c.to_string());
+            d.changed(&names(), new_thread);
+        }
+    }
+
+    fn pasted(d: &mut Draft, s: &str) {
+        d.edit.insert(s);
+        d.changed(&names(), true);
+    }
+
+    fn backspace(d: &mut Draft, n: usize) {
+        for _ in 0..n {
+            let at = d.edit.focus;
+            let prev = d.edit.text[..at].chars().next_back().unwrap().len_utf8();
+            let mut t = d.edit.text.clone();
+            t.replace_range(at - prev..at, "");
+            d.edit.replace_text(t);
+            d.edit.anchor = at - prev;
+            d.edit.focus = at - prev;
+            d.changed(&names(), true);
+        }
+    }
+
+    fn esc(d: &mut Draft) -> bool {
+        d.key(
+            &names(),
+            &KeyEvent {
+                key: Key::Escape,
+                mods: Default::default(),
+            },
+        )
+    }
+
+    fn enter(d: &mut Draft) -> bool {
+        d.key(
+            &names(),
+            &KeyEvent {
+                key: Key::Enter,
+                mods: Default::default(),
+            },
+        )
+    }
+
+    #[test]
+    fn at_opens_the_panel_and_letters_narrow_it() {
+        let mut d = Draft::new();
+        typed(&mut d, "hi @", false);
+        assert!(d.panel.is_some());
+        assert_eq!(d.choices(&names()).len(), 3);
+        typed(&mut d, "s", false);
+        let shown: Vec<String> = d.choices(&names()).into_iter().map(|c| c.shown).collect();
+        assert_eq!(shown, ["Surveyor", "Switchyard"]);
+        d.pick(Named::Tag("surveyor".into()));
+        assert_eq!(d.text(), "hi @surveyor ");
+        assert!(d.panel.is_none());
+        assert_eq!(d.named(), [Named::Tag("surveyor".into())]);
+    }
+
+    #[test]
+    fn enter_picks_the_marked_row_and_escape_picks_nothing() {
+        let mut d = Draft::new();
+        typed(&mut d, "@sw", false);
+        assert!(enter(&mut d));
+        assert_eq!(d.text(), "@switchyard ");
+        assert_eq!(d.named(), [Named::Tag("switchyard".into())]);
+
+        let mut d = Draft::new();
+        typed(&mut d, "@", false);
+        assert!(esc(&mut d));
+        assert!(d.panel.is_none());
+        typed(&mut d, "surveyor hi", false);
+        assert!(d.named().is_empty(), "typed after Escape is plain text");
+        assert!(!esc(&mut d), "Escape with no panel is the box's");
+    }
+
+    #[test]
+    fn a_whole_name_and_a_space_is_a_pick() {
+        let mut d = Draft::new();
+        typed(&mut d, "@flywheel please", false);
+        assert_eq!(d.named(), [Named::Tag("flywheel".into())]);
+        assert_eq!(d.text(), "@flywheel please");
+        // A space straight after the sign closes the panel and picks nothing.
+        let mut d = Draft::new();
+        typed(&mut d, "@ surveyor ", false);
+        assert!(d.named().is_empty() && d.panel.is_none());
+    }
+
+    #[test]
+    fn a_pasted_name_tags_nobody() {
+        let mut d = Draft::new();
+        pasted(&mut d, "ask @surveyor ");
+        assert!(d.panel.is_none());
+        assert!(d.new_thread().to.is_none());
+    }
+
+    #[test]
+    fn deleting_or_changing_a_picked_name_unpicks_it() {
+        let mut d = Draft::new();
+        typed(&mut d, "@surveyor ", false);
+        backspace(&mut d, 2);
+        assert_eq!(d.text(), "@surveyo");
+        assert!(d.named().is_empty());
+
+        let mut d = Draft::new();
+        typed(&mut d, "@surveyor ", false);
+        backspace(&mut d, 1);
+        typed(&mut d, "x", false);
+        assert_eq!(d.text(), "@surveyorx");
+        assert!(d.named().is_empty(), "a name run on is changed");
+    }
+
+    #[test]
+    fn a_pick_kept_through_edits_elsewhere_still_counts() {
+        let mut d = Draft::new();
+        typed(&mut d, "@surveyor ", false);
+        typed(&mut d, "please look", false);
+        // An edit before the name moves it.
+        d.edit.anchor = 0;
+        d.edit.focus = 0;
+        pasted(&mut d, "Hello, ");
+        assert_eq!(d.text(), "Hello, @surveyor please look");
+        assert_eq!(d.named(), [Named::Tag("surveyor".into())]);
+    }
+
+    #[test]
+    fn two_roles_are_named_by_two_ats() {
+        let mut d = Draft::new();
+        typed(&mut d, "@surveyor @flywheel ", false);
+        assert_eq!(
+            d.named(),
+            [Named::Tag("surveyor".into()), Named::Tag("flywheel".into())]
+        );
+    }
+
+    #[test]
+    fn copy_writes_cc_and_a_role_is_tagged_or_copied_never_both() {
+        let mut d = Draft::new();
+        typed(&mut d, "@", false);
+        d.pick(Named::Copy("flywheel".into()));
+        assert_eq!(d.text(), "cc @flywheel ");
+        assert_eq!(d.named(), [Named::Copy("flywheel".into())]);
+        typed(&mut d, "@", false);
+        d.pick(Named::Tag("flywheel".into()));
+        assert_eq!(d.text(), "@flywheel ");
+        assert_eq!(d.named(), [Named::Tag("flywheel".into())]);
+        typed(&mut d, "@", false);
+        d.pick(Named::Copy("flywheel".into()));
+        assert_eq!(d.text(), "cc @flywheel ");
+        assert_eq!(d.new_thread().cc, ["flywheel"]);
+        assert!(d.new_thread().tags.is_empty());
+    }
+
+    #[test]
+    fn hash_opens_channels_only_in_a_new_thread() {
+        let mut d = Draft::new();
+        typed(&mut d, "#", false);
+        assert!(d.panel.is_none());
+        let mut d = Draft::new();
+        typed(&mut d, "#", true);
+        let shown: Vec<String> = d.choices(&names()).into_iter().map(|c| c.shown).collect();
+        assert_eq!(shown, ["Evaluation", "A work called general", "General"]);
+        typed(&mut d, "o", true);
+        let shown: Vec<String> = d.choices(&names()).into_iter().map(|c| c.shown).collect();
+        assert_eq!(
+            shown,
+            ["Old work"],
+            "a hidden channel once letters are typed"
+        );
+    }
+
+    #[test]
+    fn a_second_channel_replaces_the_first() {
+        let mut d = Draft::picked(Named::Channel(Some("eval".into())));
+        typed(&mut d, "hi #", true);
+        d.pick(Named::Channel(None));
+        assert_eq!(d.text(), "hi #general ");
+        assert_eq!(d.named(), [Named::Channel(None)]);
+    }
+
+    #[test]
+    fn a_box_started_in_a_place_holds_its_pick() {
+        let d = Draft::picked(Named::Channel(Some("eval".into())));
+        assert_eq!(d.text(), "#eval ");
+        assert_eq!(d.edit.focus, 6);
+        let d = Draft::picked(Named::Tag("surveyor".into()));
+        assert_eq!(d.text(), "@surveyor ");
+        let mut d = Draft::picked(Named::Tag("surveyor".into()));
+        backspace(&mut d, 3);
+        assert!(d.named().is_empty(), "deleting the picked name unpicks it");
+    }
+
+    // "Where a new thread goes": one test per row.
+
+    #[test]
+    fn a_piece_of_work_sends_work_tags_and_cc_and_no_to() {
+        let mut d = Draft::picked(Named::Channel(Some("eval".into())));
+        typed(&mut d, "@surveyor @", true);
+        d.pick(Named::Copy("flywheel".into()));
+        typed(&mut d, "look", true);
+        let n = d.new_thread();
+        assert_eq!(n.work.as_deref(), Some("eval"));
+        assert_eq!(
+            (n.to, n.tags, n.cc),
+            (None, vec!["surveyor".into()], vec!["flywheel".into()])
+        );
+        assert_eq!(n.text, "#eval @surveyor cc @flywheel look");
+        // The pick, not the text, gives the piece of work: one whose slug is `general`.
+        let mut d = Draft::new();
+        typed(&mut d, "#", true);
+        d.pick(Named::Channel(Some("general".into())));
+        assert_eq!(d.new_thread().work.as_deref(), Some("general"));
+    }
+
+    #[test]
+    fn general_or_no_channel_and_no_tagged_role_sends_only_cc() {
+        for start in [Draft::picked(Named::Channel(None)), Draft::new()] {
+            let mut d = start;
+            typed(&mut d, "hi @", true);
+            d.pick(Named::Copy("flywheel".into()));
+            let n = d.new_thread();
+            assert_eq!((n.work, n.to), (None, None));
+            assert!(n.tags.is_empty());
+            assert_eq!(n.cc, ["flywheel"]);
+        }
+        let mut d = Draft::new();
+        typed(&mut d, "hi", true);
+        assert_eq!(
+            d.new_thread(),
+            NewThread {
+                text: "hi".into(),
+                ..NewThread::default()
+            }
+        );
+    }
+
+    #[test]
+    fn general_or_no_channel_and_one_tagged_role_is_direct() {
+        for start in [Draft::picked(Named::Channel(None)), Draft::new()] {
+            let mut d = start;
+            typed(&mut d, "@surveyor hi", true);
+            let n = d.new_thread();
+            assert_eq!(n.work, None);
+            assert_eq!(n.to, Some(To::One("surveyor".into())));
+            assert!(n.tags.is_empty() && n.cc.is_empty());
+        }
+    }
+
+    #[test]
+    fn one_tagged_role_and_copies_sends_to_and_cc() {
+        let mut d = Draft::picked(Named::Tag("surveyor".into()));
+        typed(&mut d, "@", true);
+        d.pick(Named::Copy("flywheel".into()));
+        let n = d.new_thread();
+        assert_eq!(n.to, Some(To::One("surveyor".into())));
+        assert_eq!(n.cc, ["flywheel"]);
+        assert!(n.tags.is_empty() && n.work.is_none());
+    }
+
+    #[test]
+    fn several_tagged_roles_send_to_as_a_list() {
+        let mut d = Draft::picked(Named::Channel(None));
+        typed(&mut d, "@surveyor @flywheel @surveyor ", true);
+        let n = d.new_thread();
+        assert_eq!(
+            n.to,
+            Some(To::Many(vec!["surveyor".into(), "flywheel".into()]))
+        );
+        assert!(n.tags.is_empty() && n.work.is_none());
+    }
+
+    #[test]
+    fn a_name_run_on_and_then_cut_back_stays_unpicked() {
+        let mut d = Draft::new();
+        typed(&mut d, "@surveyor ", false);
+        backspace(&mut d, 1);
+        typed(&mut d, "x", false);
+        assert!(d.named().is_empty());
+        backspace(&mut d, 1);
+        assert_eq!(d.text(), "@surveyor");
+        assert!(d.named().is_empty(), "the pick does not come back");
+        assert!(d.new_thread().to.is_none());
+    }
+
+    #[test]
+    fn a_name_pasted_after_the_sign_with_the_panel_open_is_plain_text() {
+        let mut d = Draft::new();
+        typed(&mut d, "@", false);
+        assert!(d.panel.is_some());
+        pasted(&mut d, "surveyor ");
+        assert_eq!(d.text(), "@surveyor ");
+        assert!(d.panel.is_none() && d.named().is_empty());
+        assert!(d.new_thread().to.is_none());
+        // Typing the rest after a pasted start is no pick either.
+        let mut d = Draft::new();
+        typed(&mut d, "@", false);
+        pasted(&mut d, "surveyor");
+        typed(&mut d, " ", false);
+        assert!(d.named().is_empty());
+    }
+
+    #[test]
+    fn a_box_holding_only_its_picks_has_no_message() {
+        let d = Draft::picked(Named::Channel(Some("eval".into())));
+        assert!(d.blank());
+        let mut d = Draft::picked(Named::Tag("surveyor".into()));
+        assert!(d.blank());
+        typed(&mut d, "@", true);
+        d.pick(Named::Copy("flywheel".into()));
+        assert!(d.blank(), "a copied role is a name too");
+        typed(&mut d, "hi", true);
+        assert!(!d.blank());
+        // A name that is only typed is text.
+        let mut d = Draft::new();
+        pasted(&mut d, "@surveyor");
+        assert!(!d.blank());
+    }
+
+    #[test]
+    fn a_saved_draft_comes_back_with_its_picks_and_a_pasted_one_does_not() {
+        let mut d = Draft::picked(Named::Channel(Some("eval".into())));
+        typed(&mut d, "@surveyor @", true);
+        d.pick(Named::Copy("flywheel".into()));
+        typed(&mut d, "look", true);
+        let json = serde_json::to_string(&d.saved()).unwrap();
+        let back = Draft::restored(serde_json::from_str(&json).unwrap());
+        assert_eq!(back.text(), d.text());
+        assert_eq!(back.new_thread(), d.new_thread());
+        assert_eq!(back.new_thread().work.as_deref(), Some("eval"));
+
+        let mut pasted_in = Draft::new();
+        pasted(&mut pasted_in, "#eval @surveyor hi");
+        let back = Draft::restored(pasted_in.saved());
+        assert_eq!(back.text(), "#eval @surveyor hi");
+        let n = back.new_thread();
+        assert!(n.work.is_none() && n.to.is_none());
+    }
+
+    #[test]
+    fn diff_finds_the_changed_part() {
+        assert_eq!(diff("abc", "abXc"), (2, 2, 3));
+        assert_eq!(diff("aaa", "aa"), (2, 3, 2));
+        assert_eq!(diff("é", "è"), (0, 2, 2));
+    }
+}

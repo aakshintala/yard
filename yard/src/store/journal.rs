@@ -105,8 +105,13 @@ impl Store {
         let tx = self.transaction()?;
         let row = self.activation(activation)?;
         let subject = row.subject()?;
-        let session = session_of(row.ticket, subject.kind, subject.id)
-            .unwrap_or_else(|| format!("activation:{activation}"));
+        // The session's own key (R15); a row from before sessions has the
+        // key its subject would have.
+        let session = match row.session_id {
+            Some(session) => self.role_session(session)?.key,
+            None => session_of(row.ticket, subject.kind, subject.id)
+                .unwrap_or_else(|| format!("activation:{activation}")),
+        };
         let topic = match subject.kind {
             SubjectKind::Topic => subject.id,
             _ => None,

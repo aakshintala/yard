@@ -34,6 +34,7 @@ macro_rules! screens {
 }
 
 screens! {
+    Channel: channel,
     Field: field,
     Home: home,
     Needs: needs,
@@ -43,6 +44,7 @@ screens! {
     Thread: thread,
 }
 
+pub mod compose;
 pub mod mark;
 
 /// The app's identifier: where its settings are kept.
@@ -268,6 +270,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             st.due = Some(now + home::EVERY);
             changed |= home::tick(st);
             changed |= thread::tick(st);
+            changed |= channel::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}

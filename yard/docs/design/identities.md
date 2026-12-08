@@ -40,6 +40,7 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `ticket mark` | | yes | yes | yes | yes | | | |
 | `note` (parks.md) | | yes | yes | yes | yes | | | |
 | `park move` | yes, with passkey | yes | yes | yes | yes | | | |
+| `park bundle` (parks.md 3b) | | the owner's park | the park's taker | the park's taker | the park's taker | | | |
 | `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | yes | yes | yes | | | |
 | `unpark --model` (models.md) | | yes | yes | yes | yes | | | |
 | `job cancel` | | yes | yes | yes | yes | | | |
