@@ -121,6 +121,13 @@ pub struct CostDay {
     /// how many of those activations wrote none (section 9, journal use).
     pub journal_lines: i64,
     pub journal_none: i64,
+    /// `yard search` and `yard query` runs by the role that day, how many
+    /// of them returned no rows, and its runs of `yard session show`
+    /// (section 9, lookups that found nothing).
+    pub searches: i64,
+    pub queries: i64,
+    pub lookups_empty: i64,
+    pub session_shows: i64,
     /// The long session's recorded day, if any.
     pub session: Option<SessionDay>,
 }
@@ -434,6 +441,10 @@ impl Store {
                     misses_by_others: 0,
                     journal_lines: 0,
                     journal_none: 0,
+                    searches: 0,
+                    queries: 0,
+                    lookups_empty: 0,
+                    session_shows: 0,
                     session: self.session_day(role, day)?,
                 });
             }
@@ -537,6 +548,24 @@ impl Store {
             if let Some(at) = find(&mut out, &role, &day) {
                 out[at].journal_lines = row.get(2)?;
                 out[at].journal_none = row.get(3)?;
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT role, date(at / 1000, 'unixepoch') AS day,
+                    SUM(kind = 'search'), SUM(kind = 'query'),
+                    SUM(kind IN ('search', 'query') AND rows = 0), SUM(kind = 'session_show')
+             FROM lookups
+             WHERE date(at / 1000, 'unixepoch') >= ?1
+             GROUP BY role, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].searches = row.get(2)?;
+                out[at].queries = row.get(3)?;
+                out[at].lookups_empty = row.get(4)?;
+                out[at].session_shows = row.get(5)?;
             }
         }
         Ok(out)
