@@ -2423,3 +2423,45 @@ A long post shows its first 2,000 bytes and "Show more" (Amendment 2026-12-05 (2
 - Each control is a button that carries `aria-expanded`: `false` on the one that opens, `true` on "Show less".
 
 A card from `yardd` keeps "Show the detail" and "Hide the detail" (Amendment 14, "The detail"): its detail is a fold that holds a command and log names, not text cut short, and this section does not change it.
+
+## Amendment 2026-12-08 (21): the phone's bars float over the content
+
+Under 900px the console drew its controls as full-width strips: a header across the top of home, a bar across the top of each channel and thread, and a bottom bar along the foot. Settings was a gear at the top of home, so it could not be reached from inside a channel, and home's header and search row took the top of the screen even after the owner scrolled. A prototype tried on an iPhone settled the layout below. From 900px nothing changes.
+
+| Item | Rule |
+|---|---|
+| Floating controls | Under 900px the bottom bar, the box and the controls at the top of a channel and a thread float over the content. Each is a panel with fully rounded ends, set 12px in from the screen's sides, with a soft shadow. Its fill is the page's colour at about 70% opacity, with the content behind it blurred. The content scrolls under the panels, and its first and last lines can be scrolled clear of them. When the device asks for reduced transparency, the fill is solid. Posts, rows and cards stay solid |
+| The bottom bar | Home, System, New thread and Settings, each an icon over its label and at least 44px tall. The current tab has a tinted pill behind it. System's icon is a pulse line with a green dot while the system runs. While it is paused, the label reads "Paused". The bar shows on every screen under 900px: home, a channel, a role's page, a thread, search, System and Settings. Its bottom edge sits the larger of 10px and the bottom safe-area inset less 10px above the screen's foot, so it is close to the home indicator but clear of the screen's rounded corners |
+| Home's top | "Yard", large and left-aligned, then the search row (Amendment 11). There is no bar above them and no status line; the system's state is on System's tab. Once the search row has scrolled under the top of the screen, two floating controls appear there: a pill on the left with Yard's mark and "Yard", and a round search button on the right that opens search as the search row does. Neither shows while the search row is in view |
+| Home's rows | Each row is one line. Needs you with its count, then "Channels" and a row per channel, then "Direct" and a row per role holding its mark and name. A row holds no description and no activity line. Counts and bold follow Amendment 5. System is not a row: it is in the bar |
+| A channel's top | A round Back button, a pill holding "# <name>" over one line of "<n> open, <n> need(s) you", a round search button that opens search with In set to the channel (Amendment 11), and a round ⋯. A role's page is the same, with the role's name and no "#". Back goes to home |
+| A thread's top | A round Back button, the title in a pill on one line cut with an ellipsis, and a round ⋯. These are Amendment 19's controls below 900px, drawn as floating controls. Back goes to the channel or role's page the thread was opened from, or else to the thread's own channel |
+| Back | Back goes to the place this table names, not back through the browser's history. The page adds no swipe of its own: the browser's or the system's back swipe works as it already does |
+| The box | In a channel and a thread the box is a one-line pill, 44px tall, floating above the bottom bar. On focus it opens and grows as Amendment 2 rules, and Send shows while it is open or holds text |
+| Channel entries | The reply line's marks are every member's mark, the owner's included, in order of the member's name |
+| Times | A time follows the device's 12-hour or 24-hour setting, in figures of one width |
+| The top inset | The top controls sit the top safe-area inset below the screen's top edge, applied once |
+| What it replaces | Under 900px: the opening section's "the tabs in a bottom bar", and its `HH:MM` for times. Amendment 5's "Header" status line and its "Bottom bar" row. In Amendment 10's "The Archived list" row, "The bottom bar holds Home, System and the new-thread button". Amendment 13's gear at the top of home; Settings is reached from the bar. Amendment 5's "the marks of up to three roles that replied, latest first". From 900px each of these stands |
+
+Rejected: full-width bars at the top and foot. They are the simplest to build and mark the screen's edges plainly. But every screen reads as boxed in, and the list cannot use the space beside the controls. Rejected: a large title that shrinks into a thin centred bar on scroll, as iOS draws it by default. It moves the title from left to centre and still spans the width. Rejected: a fixed band holding the title and the search row. It is always in reach, and it costs about 110px of every screen. Rejected: Apple's Liquid Glass. Rune, the app's toolkit, has no iOS backend for the system's materials and cannot place a native view inside its own drawing. The blur here is drawn by the page, and the app can draw the same. Rejected: no bottom bar in a channel or a thread, to leave the foot to the box. Then Home, System and Settings are only reachable by going back, and with the box floating above the bar both fit. Rejected: Settings as a gear at the top of home. It cannot be reached from a channel or a thread, and the bar has room.
+
+### Tickets
+
+### 62. The phone's floating bars
+
+Depends on: tickets 30, 31, 42 and 47.
+
+Done when:
+- [ ] At 390px the bottom bar holds Home, System, New thread and Settings, each with its icon and label and at least 44px tall. It shows on home, a channel, a role's page, a thread, search, System and Settings (rendered tests of each screen).
+- [ ] The bar, the box and the top controls of a channel and a thread are panels set 12px from the sides, with rounded ends, a shadow and a blurred translucent fill. Content scrolled under them shows through the blur. With reduced transparency asked for, the fill is solid (rendered tests in both).
+- [ ] The first and last entries of a channel, home and a thread can each be scrolled clear of the panels (tests at 390px).
+- [ ] Home opens with "Yard" and the search row and no bar above them. The Yard pill and the round search button show only once the search row has scrolled under the top. The button opens search with the box in focus (tests at the top, part-scrolled and scrolled past).
+- [ ] Home's rows are one line each, with no System row, no status line, no gear and no pen (test).
+- [ ] A channel's top holds Back, the name and its open and needs-you line, search and ⋯. Its search opens with In set to that channel. Back goes to home (tests).
+- [ ] A thread's top holds Back, the title cut to one line and ⋯. Back goes to the place the thread was opened from (tests from a channel, a role's page and Needs you).
+- [ ] The box is one line above the bar and opens on focus (test).
+- [ ] An entry's reply line shows every member's mark in order of name (test).
+- [ ] A time reads 9:08 PM with the device set to 12-hour and 21:08 with it set to 24-hour (test).
+- [ ] System's tab reads "Paused" while the system is paused (test).
+- [ ] At 1280px every screen renders as before (existing tests pass unchanged).
+- [ ] `console/shots.sh` takes home at the top and scrolled, a channel and a thread at 390px in light and dark.
