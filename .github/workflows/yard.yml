@@ -11,7 +11,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: yard
@@ -57,20 +57,31 @@ jobs:
       # test that relies on a file mode stopping its user goes in one of them,
       # or its module joins this filter. Then give the build back to this
       # job's user so the cache step can save it.
+      # Only the test binary runs as root: sudo drops cargo's environment, and
+      # cargo as root rebuilt every crate. So cargo, as this job's user, names
+      # the lib test binary `cargo test` built, and sudo is handed what cargo
+      # gives a test run, plus the built `yard` so no test runs cargo as root.
       - if: steps.scope.outputs.docs_only != 'true'
         run: |
           me="$(id -un)"
+          lib="$(cargo test --lib --no-run --message-format=json \
+            | jq -r 'select(.profile.test and .target.name == "yard") | .executable')"
           status=0
-          sudo -E env "PATH=$PATH" cargo test --lib -- cli::doctor:: ports::job_runner::live:: || status=$?
+          sudo env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
+            "YARD_TEST_BINARY=$PWD/target/debug/yard" \
+            "$lib" cli::doctor:: ports::job_runner::live:: || status=$?
           sudo chown -R "$me" target
           exit "$status"
       # tests/lane_uid.rs (identities.md ticket 5) needs a lane user, a
       # socket group this job's user is in, and a user only in that group.
       # Make them, then run it from a fresh login of this user, so the new
-      # group is live; the run above skipped it.
+      # group is live; the run above skipped it. As above, cargo names the
+      # test binary `cargo test` built and only that runs under sudo.
       - if: steps.scope.outputs.docs_only != 'true'
         run: |
           me="$(id -un)"
+          lane_uid="$(cargo test --test lane_uid --no-run --message-format=json \
+            | jq -r 'select(.profile.test and .target.name == "lane_uid") | .executable')"
           sudo groupadd yard-test-clients
           sudo useradd --no-create-home --shell /usr/sbin/nologin --gid yard-test-clients yard-test-client
           sudo useradd --no-create-home --shell /usr/sbin/nologin --user-group yard-test-lane
@@ -78,14 +89,14 @@ jobs:
           YARD_TEST_LANE_USER=yard-test-lane \
           YARD_TEST_SOCKET_USER=yard-test-client \
           YARD_TEST_SOCKET_GROUP=yard-test-clients \
-            sudo -E -u "$me" env "PATH=$PATH" cargo test --test lane_uid -- --nocapture
+            sudo -E -u "$me" env "PATH=$PATH" "$lane_uid" --nocapture
 
   # Lanes run their local check on macOS; this catches a test that passes on
   # Linux and fails there. Formatting and the console check do not depend on
   # the platform, so `check` alone runs them.
   check-macos:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: yard
