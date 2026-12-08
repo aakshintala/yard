@@ -183,8 +183,7 @@ fn refused(
             let table = table_name.to_ascii_lowercase();
             let db = context.database_name;
             // The views of the guarded tables, which the connection defined.
-            let view = GUARDED.iter().any(|(_, view)| table == *view)
-                || hidden.contains(&table);
+            let view = GUARDED.iter().any(|(_, view)| table == *view) || hidden.contains(&table);
             if view && db.is_none_or(|db| db == "temp") {
                 return None;
             }
