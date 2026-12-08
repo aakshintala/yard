@@ -11,8 +11,13 @@
      text; "Show less" brings the opening control fully into view and focuses it, scrolling only when it is not in view;
    - at 390px and 1280px a thread's bar is one row (Back or the place, a 120-byte title cut to one line, six members'
      marks, ⋯) with no rule or outlined control and a shadow only once scrolled; pressing the title shows the whole title
-     until pressed again, Escape or a scroll; the marks name every member; ⋯ opens the thread's actions; a post's Reply is hidden under 900px and shows on focus
-     from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
+     until pressed again, Escape or a scroll; the marks name every member; ⋯ opens the thread's actions; a post's bar is hidden under 900px and shows on focus
+     from 900px, and a focused post opens its sheet under 900px and its menu from 900px by the menu key and by Shift+F10;
+   - a post's actions, with a real pointer, keys and touch: at 1280px the bar on hover and focus, with the tint; a right click
+     opens the menu at the pointer, inside the window at each corner; ⋯, the menu key and Shift+F10 open it under ⋯; Quote
+     only with a selection; Escape, a click outside and scrolling close it; the arrows, Enter, Q, R and Ctrl+C work it; no
+     dialog opens; a post's address opens the thread at the post, marked for 2 seconds; a post or thread not there is handled;
+     at 390px a long press opens the same rows as compact rows;
    - at 390px text selected in a post shows Quote below the selection, and at 1280px above it; a selection over two posts
      shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too;
    - at 2400px and 1280px a thread's header, posts, day lines, event lines, owed question and box share one column, at
@@ -554,18 +559,22 @@ wait("the thread", () => D().getElementById("post-14") && D().querySelector("#th
 });
 function after() {
   {
-    const p = D().getElementById("post-14"), r = p.querySelector(".reply");
-    const look = () => ({ display: getComputedStyle(r).display, opacity: getComputedStyle(r).opacity });
+    const p = D().getElementById("post-14"), bar = p.querySelector(".pbar");
+    const look = () => ({ display: getComputedStyle(bar).display, visibility: getComputedStyle(bar).visibility });
     out.reply = { before: look() };
     p.focus();
     out.reply.focused = look();
     out.reply.postFocused = D().activeElement === p;
+    // Under 900px the keys open the sheet; from 900px the post's menu, and no dialog.
+    const menu = () => { const m = D().getElementById("pmenu"); return { open: !m.hidden, acts: [...m.querySelectorAll('[role="menuitem"] .ml')].map(b => b.textContent.trim()) }; };
+    const acts = () => ({ ...(${w} < 900 ? sheet() : menu()), dialog: D().getElementById("sheet").open });
+    const shut = () => { if (!D().getElementById("pmenu").hidden) key("Escape"); D().getElementById("sheet").close(); };
     out.keys = {};
     key("ContextMenu");
-    out.keys.menu = sheet(); D().getElementById("sheet").close();
+    out.keys.menu = acts(); shut();
     p.focus(); key("F10", { shiftKey: true });
-    out.keys.shiftF10 = sheet();
-    [...D().querySelectorAll("#sheet button")].find(b => b.textContent.trim() === "Reply").click();
+    out.keys.shiftF10 = acts();
+    [...D().querySelectorAll("#sheet button, #pmenu button")].find(b => b.textContent.trim().startsWith("Reply")).click();
     wait("the quoted post", () => /Replying to/.test(D().querySelector("#thread .ctop").textContent), () => {
       out.quoted = D().querySelector("#thread .ctop .quoting").textContent.trim();
       out.box = D().activeElement && D().activeElement.id;
@@ -612,9 +621,9 @@ wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) &
           const p = D().getElementById("post-15");
           p.scrollIntoView({ block: "center" });
           pick(text(15), text(15)); p.focus(); key("ContextMenu");
-          const s = D().getElementById("sheet");
-          out.menu = { open: s.open, acts: [...s.querySelectorAll("button")].map(b => b.textContent.trim()) };
-          const q = [...s.querySelectorAll("button")].find(b => b.textContent.trim() === "Quote");
+          const s = D().getElementById("pmenu");
+          out.menu = { open: !s.hidden, dialog: D().getElementById("sheet").open, acts: [...s.querySelectorAll('[role="menuitem"] .ml')].map(b => b.textContent.trim()) };
+          const q = s.querySelector("[data-quote]");
           if (!q) return done();
           q.click();
           wait("the second quote", () => ta.value !== out.quoted.value, () => { out.second = { value: ta.value, box: D().activeElement === ta, replying: D().querySelector("#thread .ctop").textContent.trim() }; done(); });
@@ -998,10 +1007,13 @@ function olderPage(d) {
       }
       assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Mute,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);
       if (w < 900) assert.ok(v.dots.lead[0] === "Identities" && v.dots.link === "#w/identities" && v.dots.lead[1] === names, at + "the sheet starts with the place, as a link, and the members" + show);
-      if (w < 900) assert.ok(v.reply.before.display === "none" && v.reply.focused.display === "none", at + "a post has no visible Reply" + show);
-      else assert.ok(v.reply.before.opacity === "0" && v.reply.focused.opacity === "1" && v.reply.focused.display !== "none", at + "Reply shows when the post has focus, not before" + show);
+      if (w < 900) assert.ok(v.reply.before.display === "none" && v.reply.focused.display === "none", at + "a post has no bar" + show);
+      else assert.ok(v.reply.before.visibility === "hidden" && v.reply.focused.visibility === "visible" && v.reply.focused.display !== "none", at + "the bar shows when the post has focus, not before" + show);
       assert.ok(v.reply.postFocused, at + "a post takes focus" + show);
-      for (const k of ["menu", "shiftF10"]) assert.ok(v.keys[k].open && v.keys[k].acts.join() === "Reply,Copy text,Cancel", at + k + " opens Reply and Copy text" + show);
+      for (const k of ["menu", "shiftF10"]) {
+        if (w < 900) assert.ok(v.keys[k].open && v.keys[k].acts.join() === "Reply,Copy text,Copy link,Cancel", at + k + " opens the sheet" + show);
+        else assert.ok(v.keys[k].open && !v.keys[k].dialog && v.keys[k].acts.join() === "Reply,Copy text,Copy link", at + k + " opens the menu, not a dialog" + show);
+      }
       assert.match(v.quoted, /^Replying to Design: /, at + "Reply quotes the post" + show);
       assert.equal(v.box, "reply-text", at + "and puts the cursor in the box" + show);
     }
@@ -1090,7 +1102,7 @@ function olderPage(d) {
       assert.match(v.quoted.value, /^> [^\n]+\n\n$/, at + "the text is a > line and an empty line" + show);
       assert.ok(v.quoted.box && /^Replying to Design: /.test(v.quoted.replying) && v.quoted.selection === "" && v.quoted.hidden, at + "the box has focus, the reply answers the post, the selection is cleared" + show);
       if (w >= 900) {
-        assert.ok(v.menu.open && v.menu.acts.join() === "Quote,Reply,Copy text,Cancel", at + "the menu key offers Quote" + show);
+        assert.ok(v.menu.open && !v.menu.dialog && v.menu.acts.join() === "Quote,Reply,Copy text,Copy link", at + "the menu key offers Quote" + show);
         assert.ok(v.second.value.startsWith(v.quoted.value) && /\n\n> [^\n]+\n\n$/.test(v.second.value) && v.second.box && /^Replying to Flywheel: /.test(v.second.replying), at + "a second quote goes after the first and the reply answers it" + show);
       }
     }
@@ -1169,7 +1181,7 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, the posts staying put; a post that arrives while it has focus leaves its text, cursor and selection as they were");
     console.log("ok   headless Chrome: at 2400px a thread's header, posts, day lines, owed question and box share one centred 1,000px column, and at 1280px the pane less 28px a side; an event line starts at the posts' text");
     console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold Attach, the text and Send with no role control or chip, and @ opens the roles above the box");
-    console.log("ok   headless Chrome: at 390px and 1280px the bar is one row (Back or the place, a 120-byte title cut to one line, six members' marks, ⋯) with no rule or outlined control and a shadow only once scrolled; the title shows the whole title until pressed again, Escape or a scroll; the marks name every member on focus and list them on a press; ⋯ opens the thread's actions; a focused post opens Reply and Copy text by the menu key and Shift+F10");
+    console.log("ok   headless Chrome: at 390px and 1280px the bar is one row (Back or the place, a 120-byte title cut to one line, six members' marks, ⋯) with no rule or outlined control and a shadow only once scrolled; the title shows the whole title until pressed again, Escape or a scroll; the marks name every member on focus and list them on a press; ⋯ opens the thread's actions; a focused post opens its sheet at 390px and its menu at 1280px by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
     console.log("ok   headless Chrome: scrolled up in a thread and a Direct page at 390px and 1280px, a row added at the top, the bottom row removed or a row above growing leaves the first row on screen in place");
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");
@@ -1217,6 +1229,212 @@ function olderPage(d) {
         ws.close();
       } finally { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await Promise.race([gone, new Promise(r => setTimeout(r, 5000))]); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
       console.log("ok   headless Chrome: real Tab reaches Show more / the excerpt's control, and real Enter and Space open and close it");
+    }
+    // A post's actions (Amendment 2026-12-07 (20), D-389-1): a real pointer, real keys and a real long press, over the DevTools protocol.
+    {
+      const { spawn } = require("node:child_process");
+      const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-acts-"));
+      const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
+      try {
+        const portFile = path.join(prof, "DevToolsActivePort");
+        for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise(r => setTimeout(r, 100));
+        assert.ok(fs.existsSync(portFile), "Chrome offered a DevTools port");
+        const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
+        const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+        const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
+        await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
+        let n = 0; const waiting = new Map();
+        ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } };
+        const send = (method, params = {}) => new Promise(res => { const id = ++n; waiting.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
+        const ev = async expr => { const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }); if (r.result.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails)); return r.result.result.value; };
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        const until = async (expr, what) => { for (let i = 0; i < 100; i++) { if (await ev(expr)) return; await sleep(50); } assert.fail("timed out waiting for " + what); };
+        const settle = () => ev(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+        const MODS = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
+        const press = async (key, code, { text, mods = [], vk } = {}) => {
+          const modifiers = mods.reduce((a, m) => a | MODS[m], 0);
+          await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, modifiers, ...(text ? { text } : {}), ...(vk ? { windowsVirtualKeyCode: vk } : {}) });
+          await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers, ...(vk ? { windowsVirtualKeyCode: vk } : {}) });
+        };
+        const mouse = (type, x, y, button = "none") => send("Input.dispatchMouseEvent", { type, x, y, button, clickCount: button === "none" ? 0 : 1, buttons: button === "right" ? 2 : button === "left" ? 1 : 0 });
+        const click = async (x, y, button = "left") => { await mouse("mouseMoved", x, y); await mouse("mousePressed", x, y, button); await mouse("mouseReleased", x, y, button); };
+        const rect = sel => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        const menu = () => ev(`(() => { const m = document.getElementById("pmenu"), r = m.getBoundingClientRect(); return { open: !m.hidden, left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+          rows: [...m.querySelectorAll('[role="menuitem"]')].map(b => [b.querySelector(".ml").textContent, (b.querySelector("kbd") || {}).textContent || "", !!b.querySelector("svg")]),
+          focus: document.activeElement && document.activeElement.closest && document.activeElement.closest("#pmenu") ? document.activeElement.querySelector(".ml").textContent : null,
+          active: document.activeElement && document.activeElement.id, dialog: document.getElementById("sheet").open }; })()`);
+        const open = async (hash, w, h = 800, mobile = false) => {
+          await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile });
+          await send("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: mobile ? 1 : 0 });
+          await send("Page.navigate", { url: "about:blank" });
+          await until(`location.href === "about:blank"`, "a blank page");
+          await send("Page.navigate", { url: `${base}/index.html?fixtures=1${hash}` });
+          await until(`!!document.getElementById("thread") && (!!document.querySelector("#posts .post") || /Could not load/.test(document.getElementById("thread").textContent))`, "the thread " + hash);
+          // The clipboard is the page's to write; the test reads what was written. Every dialog opened is counted.
+          await ev(`window.copied = []; Object.defineProperty(navigator.clipboard, "writeText", { value: t => { copied.push(t); return Promise.resolve(); } });
+            window.dialogs = 0; const sm = HTMLDialogElement.prototype.showModal; HTMLDialogElement.prototype.showModal = function () { dialogs++; return sm.call(this); }; true`);
+        };
+        await send("Page.enable");
+
+        // 1280px: the bar on hover and on focus.
+        await open("#needs/topic/10", 1280);
+        await ev(`document.getElementById("post-14").scrollIntoView({ block: "center" }); true`);
+        await settle();
+        let p = await rect("#post-14");
+        await mouse("mouseMoved", p.left + 200, p.y);
+        const bar = sel => ev(`(() => { const p = document.querySelector(${JSON.stringify(sel)}), b = p.querySelector(".pbar"), r = b.getBoundingClientRect(), pr = p.getBoundingClientRect();
+          return { shown: getComputedStyle(b).visibility === "visible" && r.width > 0, overTop: pr.top - r.top, rightGap: pr.right - r.right, tint: getComputedStyle(p).backgroundColor,
+            buttons: [...b.querySelectorAll("button")].map(x => [x.getAttribute("aria-label"), x.title, !!x.querySelector("svg"), x.getBoundingClientRect().width > 0]) }; })()`);
+        let b = await bar("#post-14");
+        assert.ok(b.shown, "1280px: hovering a post shows its bar " + JSON.stringify(b));
+        assert.ok(Math.abs(b.overTop - 14) <= 1 && Math.abs(b.rightGap) <= 1, "1280px: the bar is at the post's top right, over its top edge by 14px " + JSON.stringify(b));
+        assert.deepEqual(b.buttons, ["Reply", "Copy text", "Copy link", "More actions"].map(l => [l, l, true, true]), "1280px: Reply, Copy text, Copy link and ⋯, each an icon with a tooltip and an accessible name");
+        assert.notEqual(b.tint, "rgba(0, 0, 0, 0)", "1280px: the hovered post takes a tint");
+        assert.equal((await bar("#post-12")).shown, false, "1280px: another post's bar stays hidden");
+        await mouse("mouseMoved", 60, 780);
+        assert.equal((await bar("#post-14")).shown, false, "1280px: the bar goes with the pointer");
+        assert.equal((await bar("#post-14")).tint, "rgba(0, 0, 0, 0)", "1280px: and the tint");
+        await ev(`document.getElementById("post-14").focus(); true`);
+        b = await bar("#post-14");
+        assert.ok(b.shown && b.tint !== "rgba(0, 0, 0, 0)", "1280px: focusing a post shows its bar and tint " + JSON.stringify(b));
+
+        // A right click opens the menu at the pointer; the arrows, Home and End move through it; Enter acts.
+        p = await rect("#post-14");
+        await click(p.left + 240, p.y, "right");
+        let m = await menu();
+        assert.ok(m.open && !m.dialog, "1280px: a right click opens the menu, not a dialog " + JSON.stringify(m));
+        assert.ok(Math.abs(m.left - (p.left + 240)) <= 1 && Math.abs(m.top - p.y) <= 1, "1280px: at the pointer " + JSON.stringify([m, p]));
+        assert.deepEqual(m.rows, [["Reply", "R", true], ["Copy text", "Ctrl+C", true], ["Copy link", "", true]], "1280px: with nothing selected, no Quote; each row an icon, a label and its key");
+        assert.equal(m.focus, "Reply", "the first row has focus");
+        const seq = [];
+        for (const [k, c] of [["ArrowDown", "ArrowDown"], ["ArrowDown", "ArrowDown"], ["ArrowDown", "ArrowDown"], ["ArrowUp", "ArrowUp"], ["End", "End"], ["Home", "Home"]]) { await press(k, c); seq.push((await menu()).focus); }
+        assert.deepEqual(seq, ["Copy text", "Copy link", "Reply", "Copy link", "Copy link", "Reply"], "the arrows move through the menu and wrap; Home and End go to its ends");
+        await press("End", "End"); await press("Enter", "Enter", { text: "\r" });
+        await until(`copied.length === 1`, "Copy link by Enter");
+        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#needs/topic/10/post/14`, "Enter on Copy link copies the post's address");
+        m = await menu();
+        assert.ok(!m.open && m.active === "post-14", "the menu closes and focus goes back to the post " + JSON.stringify(m));
+        // Escape, a click outside and scrolling the thread close it.
+        await click(p.left + 240, p.y, "right");
+        await press("Escape", "Escape");
+        m = await menu();
+        assert.ok(!m.open && m.active === "post-14", "Escape closes it and gives focus back " + JSON.stringify(m));
+        assert.equal(await ev(`location.hash`), "#needs/topic/10", "Escape leaves the thread open");
+        await click(p.left + 240, p.y, "right");
+        const other = await rect("#post-12 .who");
+        await click(other.left + 4, other.y);
+        assert.equal((await menu()).open, false, "a click outside closes it");
+        await click(p.left + 240, p.y, "right");
+        assert.equal((await menu()).open, true);
+        await send("Input.dispatchMouseEvent", { type: "mouseWheel", x: p.left + 240, y: p.y, deltaX: 0, deltaY: -240 });
+        await until(`document.getElementById("pmenu").hidden`, "scrolling to close the menu");
+        // ⋯ opens it under ⋯, and closes it again; the menu key and Shift+F10 on a focused post open it there too.
+        await ev(`document.getElementById("post-14").scrollIntoView({ block: "center" }); true`);
+        await settle();
+        p = await rect("#post-14");
+        await mouse("mouseMoved", p.left + 200, p.y);
+        const dots = await rect("#post-14 [data-pmenu]");
+        await click(dots.x, dots.y);
+        m = await menu();
+        assert.ok(m.open && !m.dialog && m.top >= dots.bottom && Math.abs(m.right - dots.right) <= 1, "1280px: ⋯ opens the menu under it " + JSON.stringify([m, dots]));
+        assert.equal(await ev(`document.querySelector("#post-14 [data-pmenu]").getAttribute("aria-expanded")`), "true");
+        await click(dots.x, dots.y);
+        assert.equal((await menu()).open, false, "⋯ again closes it");
+        for (const [label, k, c, opts] of [["the menu key", "ContextMenu", "ContextMenu", { vk: 93 }], ["Shift+F10", "F10", "F10", { mods: ["shift"], vk: 121 }]]) {
+          await ev(`document.getElementById("post-14").focus(); true`);
+          const d = await rect("#post-14 [data-pmenu]");
+          await press(k, c, opts);
+          m = await menu();
+          assert.ok(m.open && !m.dialog && m.top >= d.bottom && Math.abs(m.right - d.right) <= 1 && m.focus === "Reply", `1280px: ${label} opens the menu under ⋯ ` + JSON.stringify([m, d]));
+          await press("Escape", "Escape");
+        }
+        // Q, R and Ctrl+C act in the menu (D-389-1); with the menu closed Ctrl+C on a focused post copies nothing of the page's.
+        await ev(`document.getElementById("post-14").focus(); true`);
+        await press("c", "KeyC", { mods: ["ctrl"], vk: 67 });
+        assert.equal(await ev(`copied.length`), 1, "Ctrl+C with the menu closed is not the menu's");
+        await press("ContextMenu", "ContextMenu", { vk: 93 });
+        await press("c", "KeyC", { mods: ["ctrl"], vk: 67 });
+        await until(`copied.length === 2`, "Ctrl+C in the menu");
+        assert.equal(await ev(`copied[1]`), await ev(`document.querySelector("#post-14 .text").innerText.trim().length > 0 && copied[1]`), "Ctrl+C copies the post's text");
+        assert.equal((await menu()).open, false);
+        await ev(`document.getElementById("post-14").focus(); true`);
+        await press("q", "KeyQ", { text: "q" });
+        assert.equal(await ev(`document.getElementById("reply-text").value`), "", "Q with the menu closed does nothing");
+        // A selection in the post: a right click on it offers Quote first, and Q quotes it.
+        const sel = await ev(`(() => { const t = document.createTreeWalker(document.querySelector("#post-14 .text"), NodeFilter.SHOW_TEXT); let n; while ((n = t.nextNode())) if (n.data.trim().length > 12) break;
+          const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 12); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, text: String(s) }; })()`);
+        await click(sel.x, sel.y, "right");
+        m = await menu();
+        assert.deepEqual(m.rows.map(r => r[0] + " " + r[1]), ["Quote Q", "Reply R", "Copy text Ctrl+C", "Copy link "], "a right click on selected text offers Quote first " + JSON.stringify(m));
+        await press("q", "KeyQ", { text: "q" });
+        await until(`/^> /.test(document.getElementById("reply-text").value)`, "Q to quote");
+        assert.equal(await ev(`document.getElementById("reply-text").value`), `> ${sel.text}\n\n`, "Q writes the selection into the box as a quote");
+        assert.equal((await menu()).open, false);
+        await ev(`(() => { const t = document.getElementById("reply-text"); t.value = ""; t.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+        await ev(`document.getElementById("post-14").focus(); true`);
+        await press("ContextMenu", "ContextMenu", { vk: 93 });
+        await press("r", "KeyR", { text: "r" });
+        await until(`/Replying to Design/.test(document.querySelector("#thread .ctop").textContent)`, "R to reply");
+        m = await menu();
+        assert.ok(!m.open && m.active === "reply-text", "R replies to the post and puts the cursor in the box " + JSON.stringify(m));
+        // At each corner of the window the menu stays inside it.
+        for (const [x, y] of [[2, 2], [1278, 2], [2, 798], [1278, 798]]) {
+          await ev(`document.getElementById("post-14").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: ${x}, clientY: ${y}, button: 2 })); true`);
+          m = await menu();
+          assert.ok(m.open && m.left >= 8 && m.top >= 8 && m.right <= 1272 && m.bottom <= 792, `a right click at ${x},${y}: the menu is inside the window ` + JSON.stringify(m));
+          await press("Escape", "Escape");
+        }
+        assert.equal(await ev(`dialogs`), 0, "no dialog opened from 900px");
+        // Copy link from the bar, then the address opened: the thread at the post, marked for 2 seconds.
+        await ev(`(() => { const b = document.getElementById("posts"); b.scrollTop += document.getElementById("post-12").getBoundingClientRect().top - b.getBoundingClientRect().top - 100; return true; })()`);   // a tall post: its top on screen
+        await settle();
+        p = await rect("#post-12");
+        await mouse("mouseMoved", p.left + 200, p.top + 40);
+        const cl = await rect("#post-12 [data-copylink]");
+        await click(cl.x, cl.y);
+        await until(`copied.length === 3`, "Copy link from the bar");
+        const link = await ev(`copied[2]`);
+        assert.equal(link, `${base}/index.html?fixtures=1#needs/topic/10/post/12`);
+        await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+        await send("Page.navigate", { url: "about:blank" });
+        await until(`location.href === "about:blank"`, "a blank page");
+        await send("Page.navigate", { url: link });
+        await until(`!!document.querySelector("#post-12.marked")`, "the post marked");
+        const at12 = await ev(`(() => { const p = document.getElementById("post-12").getBoundingClientRect(), b = document.getElementById("posts").getBoundingClientRect(); return p.top >= b.top && p.top < b.top + 100 && document.getElementById("posts").scrollTop < document.getElementById("posts").scrollHeight - b.height - 1; })()`);
+        assert.ok(at12, "opening the address scrolls the thread to the post, a post taller than the thread at its top, and not to the newest");
+        assert.equal(await ev(`document.querySelectorAll("#posts .marked").length`), 1, "only that post is marked");
+        await until(`!document.querySelector("#post-12.marked")`, "the mark to go");
+        // A post the thread does not hold, and a thread not found (D-389-1).
+        await open("#needs/topic/10/post/9999", 1280);
+        await until(`document.getElementById("toast").textContent === "That post is not in this thread."`, "the toast");
+        assert.ok(await ev(`document.getElementById("posts").scrollTop === 0 && !document.querySelector("#posts .marked")`), "the thread opens at its top, with no mark");
+        await open("#needs/topic/424242", 1280);
+        await until(`/Could not load/.test(document.getElementById("thread").textContent)`, "the thread not found");
+        const notFound = await ev(`document.getElementById("thread").innerText`);
+        await open("#needs/topic/424242/post/3", 1280);
+        await until(`/Could not load/.test(document.getElementById("thread").textContent)`, "the post's thread not found");
+        assert.equal(await ev(`document.getElementById("thread").innerText`), notFound, "a post's address in a thread not found shows what the thread's own address does");
+
+        // 390px: no bar; a long press opens the sheet with the same rows, as compact rows with their icons.
+        await open("#needs/topic/10", 390, 800, true);
+        await ev(`document.getElementById("post-12").scrollIntoView({ block: "start" }); true`);
+        await settle();
+        assert.equal(await ev(`getComputedStyle(document.querySelector("#post-12 .pbar")).display`), "none", "390px: a post has no bar");
+        p = await rect("#post-12 .who");
+        await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.left + 4, y: p.y }] });
+        await until(`document.getElementById("sheet").open`, "the long press's sheet");
+        await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        const rows = await ev(`[...document.querySelectorAll("#sheet .list-acts > button")].map(b => { const r = b.getBoundingClientRect(), c = getComputedStyle(b); return { text: b.textContent.trim(), cls: b.className, icon: !!b.querySelector("svg"), h: r.height, bg: c.backgroundColor, radius: c.borderTopLeftRadius }; })`);
+        assert.deepEqual(rows.map(r => r.text), ["Reply", "Copy text", "Copy link", "Cancel"], "390px: the sheet's rows " + JSON.stringify(rows));
+        for (const r of rows.slice(0, 3)) assert.ok(r.cls === "srow" && r.icon && r.h >= 44 && r.h <= 52 && r.bg === "rgba(0, 0, 0, 0)" && r.radius === "0px", "390px: a compact row with its icon, not a full-width button " + JSON.stringify(r));
+        assert.equal((await menu()).open, false, "390px: no menu beside the post");
+        // With text of the post selected, the long press's sheet has Quote too: the same rows as the menu.
+        await ev(`document.getElementById("sheet").close(); true`);
+        await until(`!document.getElementById("sheet").open`, "the sheet closed");
+        assert.equal(await ev(`(() => { const w = document.createTreeWalker(document.querySelector("#post-12 .body, #post-12"), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) if (n.data.trim().length > 8) break; const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 6); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return postRows("12").map(x => x[1]).join(); })()`), "Quote,Reply,Copy text,Copy link", "390px: selected text in a post adds Quote to its rows");
+        ws.close();
+      } finally { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await Promise.race([gone, new Promise(r => setTimeout(r, 5000))]); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+      console.log("ok   headless Chrome: at 1280px hovering or focusing a post shows its bar (Reply, Copy text, Copy link, ⋯) and tint; a right click opens the menu at the pointer, inside the window at each corner; ⋯, the menu key and Shift+F10 open it under ⋯; Quote only with a selection; Escape, a click outside and scrolling close it; the arrows, Enter, Q, R and Ctrl+C work it, and no dialog opens; Copy link's address opens the thread at the post, marked for 2 seconds; a missing post or thread is handled; at 390px a long press opens the same rows as compact rows");
     }
   } catch (e) { failed = e; }
   near.close(); far.close();

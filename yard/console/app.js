@@ -16,7 +16,10 @@ const state = {
   shown: new Set(),            // topics whose summary is shown
   full: null,                  // the id of the open thread whose whole title shows under its bar
   unfolded: new Set(),         // answered questions unfolded with Show, and folds (a long post, a code excerpt) opened, by key; a poll keeps them, leaving the thread clears them
-  everyone: new Set()          // topics whose header lists every member, not only the active ones
+  everyone: new Set(),         // topics whose header lists every member, not only the active ones
+  menu: null,                  // the post whose menu is open from 900px: { pid, keyed: when a key opened it }
+  jump: null,                  // a post's address being opened: { topic, post }, until the thread is drawn
+  marked: null                 // the post a post's address opened, marked for 2 seconds: { id, until }
 };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -815,7 +818,8 @@ function standAfter(key, snap, was) {
   }
   syncNewButton();
 }
-document.addEventListener("scroll", () => {   // the owner scrolled down to the newest post: the button has done its work
+document.addEventListener("scroll", e => {   // the owner scrolled down to the newest post: the button has done its work
+  if (state.menu && !(e && e.target && e.target.closest && e.target.closest("#pmenu"))) closeMenu(false);   // scrolling the thread closes a post's menu
   if (state.full != null) showFull(false);   // scrolling closes the whole title
   syncBar();
   if (quoting) placeQuote();   // Quote follows its selection
@@ -828,7 +832,7 @@ function syncLock() {
   document.body.classList.toggle("open", !!state.open);
   $("#nav").inert = covered; $("#list").inert = covered;
 }
-window.addEventListener("resize", () => { syncLock(); fitBox(); });
+window.addEventListener("resize", () => { closeMenu(false); syncLock(); fitBox(); });
 /* The reply box grows with its text from two lines to eight, then scrolls, in a thread, a new thread and Direct
    (Amendment 2026-12-05 (2)): app.css holds the two bounds as its min and max height. The posts above stay scrolled to
    where they were as it grows. Called whenever the box's text changes or the box is drawn. */
@@ -902,9 +906,10 @@ function questionHtml(p, t, ctx) {
   const note = a && a.note ? mdHtml(a.note, ctx.ids, "qnote") : "";
   const aria = `Question for ${toOwner ? "you" : esc(addressee)}${answered ? ", answered" : ""}`;
   const toggle = open => `<button type="button" class="qshow" data-unfold="${esc(p.id)}" aria-expanded="${open}">${open ? "Hide" : "Show"}</button>`;
+  const hit = a && a.opt && state.marked && String(state.marked.id) === String(a.ans.id) && Date.now() < state.marked.until ? " marked" : "";   // a link to the answer post marks this card
   if (answered && !state.unfolded.has(p.id)) {
     const chip = a && a.opt ? `<span class="qchip">${esc(a.opt.key)}. ${esc(a.opt.label)}</span>` : "";
-    return `<section class="question done folded" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}><div class="qrow"><span class="qtick" role="img" aria-label="Answered"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg></span><p class="head">${headHtml(headOf(p))}</p>${chip}${toggle(false)}</div>${note}</section>`;
+    return `<section class="question done folded${hit}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}><div class="qrow"><span class="qtick" role="img" aria-label="Answered"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg></span><p class="head">${headHtml(headOf(p))}</p>${chip}${toggle(false)}</div>${note}</section>`;
   }
   const ans = a && a.ans;
   const label = ans ? `${ans.sender === "owner" ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : answered ? "Answered" : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
@@ -918,7 +923,7 @@ function questionHtml(p, t, ctx) {
   const answer = latest ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
     : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
-  return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
+  return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}${hit}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
     <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
 }
@@ -970,14 +975,26 @@ function toggleFold(b) {
 /* How far to scroll (px, + is down) to bring the box r fully between top and bottom, by the least amount; 0 when it is
    already there. A box taller than the area is brought to its top. */
 const scrollToShow = (r, top, bottom) => r.top < top ? r.top - top : r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : 0;
-/* A Direct post of an archived thread takes no reply. The control shows from 900px on a hovered or focused post; under
-   it a post has none, and a long press, the menu key or Shift+F10 on a focused post opens Reply and Copy text
-   (Amendment 2026-12-07 (16)). */
 /* A thread's root carries no Reply, in the button, the menu or the sheet: replying to the thread is the box itself. In a
    Direct conversation the first post is a message like any other, and every message keeps Reply (D-363-1). */
 const rootId = t => t && t.id != null && !(Array.isArray(t.members) && isDirect(t)) ? t.id : null;
 const isRoot = (p, t) => p.id === rootId(t);
-const replyButton = (p, ctx) => p.state === "closed" || isRoot(p, ctx && ctx.thread) ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(when(p.at))}">Reply</button>`;
+/* A post's actions (Amendment 2026-12-07 (20), "A post's actions"). From 900px a bar shows at the post's top right while it
+   is hovered or has focus: Reply, Copy text, Copy link and ⋯, which opens the post's menu. Under 900px the bar is hidden;
+   a long press opens the same rows as a sheet. A post of an archived thread, and a Direct post of one, takes no reply. */
+const canReply = (p, t) => !!t && t.state !== "closed" && p.state !== "closed" && !isRoot(p, t);
+const ICON = {
+  reply: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5 3 10l5 5M3.5 10H12a5 5 0 0 1 5 5v1"/></svg>`,
+  copy: `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 4.5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h.5"/></svg>`,
+  link: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5L9.8 5.2M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1.2-1.2"/></svg>`,
+  quote: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4v12M8 7h8M8 10.5h8M8 14h5"/></svg>`,
+  dots: `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="15.5" cy="10" r="1.5"/></svg>`
+};
+const barButton = (icon, label, attrs) => `<button type="button" class="pb" ${attrs} aria-label="${label}" title="${label}">${ICON[icon]}</button>`;
+function postBar(p, ctx) {
+  const id = esc(p.id), open = !!state.menu && String(state.menu.pid) === String(p.id);
+  return `<div class="pbar" role="toolbar" aria-label="Actions on this post">${canReply(p, ctx && ctx.thread) ? barButton("reply", "Reply", `data-replyto="${id}"`) : ""}${barButton("copy", "Copy text", `data-copy="${id}"`)}${barButton("link", "Copy link", `data-copylink="${id}"`)}${barButton("dots", "More actions", `data-pmenu="${id}" aria-haspopup="menu" aria-expanded="${open}"`)}</div>`;
+}
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
 /* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to, a role's explicit quote.id names its quote; a role's bare reply_to names what it answers and draws nothing.
    Nor when the quoted post (quote.id where the post has one, else reply_to) is the thread's root or the post drawn
@@ -1063,8 +1080,11 @@ function postHtml(p, ctx, prev) {
   else if (own) text = mdHtml(p.text, ctx.ids, "text");
   else text = longText(p.text, ctx.ids, `p${p.id}`);
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
-  return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for ${isRoot(p, ctx.thread) ? "" : "Reply and "}Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
-    ${who}${quote}${text}${filesHtml(p)}${card ? `</div>${card}<div class="after">` : ""}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
+  const acts = `${canReply(p, ctx.thread) ? "Reply, " : ""}Copy text and Copy link`;
+  const marked = state.marked && state.marked.id === p.id && Date.now() < state.marked.until;
+  const menuOn = state.menu && String(state.menu.pid) === String(p.id);
+  return `<article class="post${cont ? " cont" : ""}${marked ? " marked" : ""}${menuOn ? " menu-on" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for ${acts}">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
+    ${who}${quote}${text}${filesHtml(p)}${card ? `</div>${card}<div class="after">` : ""}${askButton(p)}</div>${postBar(p, ctx)}</article>`;
 }
 /* A post's files (Amendment 2026-12-06 (12)): images in a row that wraps, under the text, each in a box sized from its
    width and height before it loads, loaded as it nears the screen, opened at full size by a press; any other file a row
@@ -1475,6 +1495,7 @@ function renderOpen(full) {
       restoreFocus(key, [col]);
       standAfter(skey, topicSnap(v), was);
       syncBar();
+      jumpTo();
       return;
     }
     const typing = [...document.querySelectorAll("#thread textarea")].some(x => x === document.activeElement);
@@ -1484,6 +1505,7 @@ function renderOpen(full) {
     fitBox();
     if (v) standAfter(skey, topicSnap(v), was);
     syncBar();
+    jumpTo();
     return;
   }
   const regions = [col], key = focusKey(regions);
@@ -1506,6 +1528,8 @@ function parseRoute(hash) {
   const [kind, ...id] = rest;
   let open = null;
   if (KINDS.includes(kind) && id.length && id[0]) { try { open = { kind, id: decodeURIComponent(id.join("/")) }; } catch { /* a bad escape: nothing open */ } }
+  // A post's address: the thread's, with /post/<id> after it (Amendment 2026-12-07 (20), "Copy link").
+  if (open && kind === "topic" && id.length === 3 && id[1] === "post" && /^\d+$/.test(id[2])) { try { open = { kind, id: decodeURIComponent(id[0]), post: Number(id[2]) }; } catch { open = null; } }
   if (open && open.kind === "new" && !["thread", "work", "stream"].includes(open.id)) open = null;
   return { view, open };
 }
@@ -1516,6 +1540,8 @@ function navigate(view, open) {
   if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
 }
 function applyRoute({ view, open }) {
+  closeMenu(false);
+  state.jump = null;   // set at the end: the first drawing below opens the thread at its newest post
   const viewChanged = view !== state.view;
   if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; resetListOlder(); }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
@@ -1537,6 +1563,7 @@ function applyRoute({ view, open }) {
   }
   if (viewChanged || !same) { render(); refresh(); }
   if (!open && pane()) renderPane();
+  if (open && open.kind === "topic" && open.post != null) { state.jump = { topic: String(open.id), post: open.post }; jumpTo(); }
 }
 /* A new open item starts with nothing quoted or answered and no panel open; its box keeps its draft and the draft's picks.
    A new thread starts where it was opened (startNew). */
@@ -1770,9 +1797,9 @@ function openSheet(html, onConfirm, confirmLabel, plain, check) {
   if (!s.open) s.showModal();   // a sheet opened from another sheet (More, then Move) takes its place
 }
 /* A sheet of actions, each one press: More on a thread's header and a long press on a row. */
-function actionSheet(title, buttons, lead = "") {
+function actionSheet(title, buttons, lead = "", cls = "") {
   const s = $("#sheet");
-  $("#sheet-body").innerHTML = `${lead}<h3 id="sheet-title">${esc(title)}</h3><div class="acts list-acts">${buttons}<button type="button" class="new" data-sheet="cancel">Cancel</button></div>`;
+  $("#sheet-body").innerHTML = `${lead}<h3 id="sheet-title">${esc(title)}</h3><div class="acts list-acts${cls}">${buttons}<button type="button" class="new" data-sheet="cancel">Cancel</button></div>`;
   s._ok = null; s._check = null;
   if (!s.open) s.showModal();
 }
@@ -1996,25 +2023,153 @@ function rowSheet(id) {
   if (!t || t.state !== "open") return;
   actionSheet(t.title, muteLabel(t) + doneButton(t.id));
 }
-/* A post's menu: a long press under 900px, and the menu key or Shift+F10 on a focused post at every width. Reply selects
-   the post as the Reply control does; Copy text copies what the post says. */
+/* A post's menu (Amendment 2026-12-07 (20), "A post's actions"). From 900px it is a menu beside the post: at the pointer
+   for a right click, under the bar's ⋯ for ⋯, the menu key or Shift+F10, kept inside the window. Under 900px a long press,
+   the menu key or Shift+F10 open the same rows as a sheet of compact rows. Rows: Quote, only when text in the post is
+   selected, at every width, Reply, Copy text, Copy link. */
 const postIn = id => { const t = state.open && state.open.kind === "topic" ? data[`topics/${state.open.id}`] : null; return t ? { t, p: t.posts.find(p => String(p.id) === String(id)) } : null; };
-function postSheet(id) {
+const MAC = () => /Mac|iPhone|iPad/.test((typeof navigator !== "undefined" && (navigator.platform || navigator.userAgent)) || "");
+/* The rows of a post's menu, in order: [what, label, key, data attribute], or null for a post that has none. */
+function postRows(id) {
   const o = postIn(id);
-  if (!o || !o.p || o.p.kind === "event" || o.p.kind === "closed") return false;
-  const reply = o.t.state === "open" && !isRoot(o.p, o.t) ? `<button type="button" class="new" data-replyto="${esc(o.p.id)}">Reply</button>` : "";
-  // From 900px, text selected in this post is offered as Quote too (Amendment 2026-12-07 (17)).
-  const q = wide() ? selectedQuote() : null;
+  if (!o || !o.p || o.p.kind === "event" || o.p.kind === "closed") return null;
+  const q = selectedQuote();
   sheetQuote = q && String(q.pid) === String(o.p.id) ? q : null;
-  const quote = sheetQuote ? `<button type="button" class="new" data-quote="sheet">Quote</button>` : "";
-  actionSheet(`${nameOf(o.p.sender)}, ${when(o.p.at)}`, `${quote}${reply}<button type="button" class="new" data-copy="${esc(o.p.id)}">Copy text</button>`);
+  const pid = esc(o.p.id);
+  return [sheetQuote ? ["quote", "Quote", "Q", `data-quote="sheet"`] : null,
+    canReply(o.p, o.t) ? ["reply", "Reply", "R", `data-replyto="${pid}"`] : null,
+    ["copy", "Copy text", MAC() ? "⌘C" : "Ctrl+C", `data-copy="${pid}"`],
+    ["link", "Copy link", "", `data-copylink="${pid}"`]].filter(Boolean);
+}
+function postSheet(id) {
+  const rows = postRows(id), o = rows && postIn(id);
+  if (!rows) return false;
+  closeMenu(false);
+  actionSheet(`${nameOf(o.p.sender)}, ${when(o.p.at)}`, rows.map(([icon, label, , attrs]) => `<button type="button" class="srow" ${attrs}>${ICON[icon]}<span>${label}</span></button>`).join(""), "", " rows");
   return true;
+}
+const menuEl = () => $("#pmenu");
+const menuOpen = () => !!state.menu;
+/* Where the menu goes: at the pointer { x, y }, or under the ⋯ whose box is `under`, its right edge at the ⋯'s; above it
+   when there is no room below. Always 8px inside the window. */
+function placeMenu(at, w, h, vw, vh) {
+  let left, top;
+  if (at.under) {
+    left = at.under.right - w;
+    top = at.under.bottom + 4 + h <= vh - 8 ? at.under.bottom + 4 : at.under.top - 4 - h;
+  } else {
+    left = at.x + w <= vw - 8 ? at.x : at.x - w;
+    top = at.y + h <= vh - 8 ? at.y : at.y - h;
+  }
+  return { left: Math.round(Math.max(8, Math.min(left, vw - w - 8))), top: Math.round(Math.max(8, Math.min(top, vh - h - 8))) };
+}
+/* Opens the post's menu from 900px. `at`: { x, y } for a right click; else under the post's ⋯. `keyed`: a key opened it,
+   so the contextmenu event the same key sends does not move it. */
+function openMenu(id, at, keyed) {
+  const rows = postRows(id), m = menuEl();
+  if (!rows || !m) return false;
+  if ($("#sheet").open) $("#sheet").close();
+  const was = state.menu;
+  state.menu = { pid: String(id), keyed: keyed ? Date.now() : 0, back: was && String(was.pid) === String(id) ? was.back : document.activeElement !== document.body ? document.activeElement : null };
+  m.innerHTML = rows.map(([icon, label, key, attrs]) => `<button type="button" role="menuitem" tabindex="-1" class="mrow" ${attrs}>${ICON[icon]}<span class="ml">${label}</span>${key ? `<kbd>${key}</kbd>` : ""}</button>`).join("");
+  m.dataset.pid = String(id);
+  m.hidden = false;
+  syncMenuPost(was);
+  const dots = document.querySelector(`#post-${id} [data-pmenu]`), r = at || (dots && dots.getBoundingClientRect ? { under: dots.getBoundingClientRect() } : { x: 8, y: 8 });
+  const pos = placeMenu(r, m.offsetWidth || 200, m.offsetHeight || 180, window.innerWidth || 1280, window.innerHeight || 800);
+  m.style.left = `${pos.left}px`; m.style.top = `${pos.top}px`;
+  const first = m.querySelector('[role="menuitem"]');
+  if (first) first.focus({ preventScroll: true });
+  return true;
+}
+/* The post whose menu is open keeps its bar and tint, and its ⋯ says so; a redraw keeps both (postHtml). */
+function syncMenuPost(was) {
+  const set = (id, on) => {
+    const post = id == null ? null : document.querySelector(`#post-${id}`);
+    if (post && post.classList) post.classList.toggle("menu-on", on);
+    const dots = post && post.querySelector ? post.querySelector("[data-pmenu]") : null;
+    if (dots && dots.setAttribute) dots.setAttribute("aria-expanded", String(on));
+  };
+  if (was && (!state.menu || was.pid !== state.menu.pid)) set(was.pid, false);
+  if (state.menu) set(state.menu.pid, true);
+}
+/* Closes the menu; `refocus`: give focus back to where it was when the menu opened (Escape, a row that copies). */
+function closeMenu(refocus) {
+  const was = state.menu, m = menuEl();
+  if (!was) return;
+  state.menu = null;
+  if (m) { m.hidden = true; m.innerHTML = ""; }
+  syncMenuPost(was);
+  if (!refocus) return;
+  const back = was.back && was.back.isConnected !== false && was.back.focus ? was.back : document.querySelector(`#post-${was.pid}`);
+  if (back && back.focus) back.focus({ preventScroll: true });
+}
+/* The keys of an open menu: the arrows, Home and End move through it, Enter and Space act, Escape and Tab close it, and
+   Q, R and ⌘C (Ctrl+C) do what their row does (D-389-1). They do nothing while the menu is closed. */
+function menuKey(e) {
+  const m = menuEl(), items = m && m.querySelectorAll ? [...m.querySelectorAll('[role="menuitem"]')] : [];
+  const k = e.key, at = items.indexOf(document.activeElement);
+  const press = sel => { const b = m.querySelector(sel); if (b) { e.preventDefault(); b.click(); } };
+  if (k === "Escape") { e.preventDefault(); closeMenu(true); return; }
+  if (k === "Tab") { closeMenu(false); return; }
+  if (k === "ArrowDown" || k === "ArrowUp" || k === "Home" || k === "End") {
+    e.preventDefault();
+    if (!items.length) return;
+    const i = k === "Home" ? 0 : k === "End" ? items.length - 1 : (at + (k === "ArrowDown" ? 1 : at < 0 ? 0 : -1) + items.length) % items.length;
+    items[i].focus({ preventScroll: true });
+    return;
+  }
+  if (k === "Enter" || k === " ") { if (at >= 0) { e.preventDefault(); items[at].click(); } return; }
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (k === "c" || k === "C")) { press("[data-copy]"); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (k === "q" || k === "Q") press("[data-quote]");
+  else if (k === "r" || k === "R") press("[data-replyto]");
 }
 async function copyPost(id) {
   const o = postIn(id);
   if (!o || !o.p) return;
   try { await navigator.clipboard.writeText(String(o.p.text || headOf(o.p))); toast("Copied"); }
   catch (e) { toast("Could not copy"); }
+}
+/* A post's address: the thread's address with /post/<id> after it. Opening it opens the thread at the post (jumpTo). */
+const postLink = (t, id) => `${String(location.href).split("#")[0]}#${routeOf(state.view, { kind: "topic", id: String(t.id) })}/post/${encodeURIComponent(id)}`;
+async function copyLink(id) {
+  const o = postIn(id);
+  if (!o || !o.p) return;
+  try { await navigator.clipboard.writeText(postLink(o.t, o.p.id)); toast("Link copied"); }
+  catch (e) { toast("Could not copy"); }
+}
+/* Opening a post's address: once the thread is drawn, it is scrolled to the post, which is marked for 2 seconds. A post
+   the thread does not hold opens the thread at its top, with no mark, and says so (D-389-1). A thread not found shows
+   what any thread's address that is not found shows. */
+const MARK_MS = 2000;
+function jumpTo() {
+  const j = state.jump, o = state.open, t = j && o && o.kind === "topic" && String(o.id) === j.topic ? data[`topics/${o.id}`] : null;
+  if (!t || String(t.id) !== j.topic) return;
+  const posts = standPosts();
+  if (!posts) return;
+  state.jump = null;
+  const p = t.posts.find(x => Number(x.id) === j.post);
+  if (!p) {
+    if (canMeasure()) scrollBox(posts).scrollTop = 0;
+    stand.behind = false; syncNewButton();
+    toast("That post is not in this thread.");
+    return;
+  }
+  const el = document.querySelector(`#post-${p.id}`) || document.querySelector(`[data-answer="${p.id}"]`);
+  // Centred; a post taller than most of the thread's height opens at its top, so its start is what shows.
+  const tall = el && canMeasure() && el.getBoundingClientRect && el.getBoundingClientRect().height > (scrollBox(posts) === document.scrollingElement ? window.innerHeight : scrollBox(posts).clientHeight) * 0.8;
+  if (el && el.scrollIntoView) el.scrollIntoView({ block: tall ? "start" : "center" });
+  state.marked = { id: p.id, until: Date.now() + MARK_MS };
+  if (el && el.classList) el.classList.toggle("marked", true);
+  clearTimeout(jumpTo.h);
+  jumpTo.h = setTimeout(() => {
+    const m = state.marked;
+    state.marked = null;
+    const e = m && (document.querySelector(`#post-${m.id}`) || document.querySelector(`[data-answer="${m.id}"]`));
+    if (e && e.classList) e.classList.toggle("marked", false);
+    if (el && el.classList) el.classList.toggle("marked", false);
+  }, MARK_MS);
 }
 const rowTopic = id => [data[listSource()], listOlder.name === listSource() ? listOlder : null, data[`topics/${id}`]].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
 /* A title is one line of 1 to 120 bytes after trimming, as yardd takes it. */
@@ -2199,8 +2354,13 @@ function quoteInto(q) {
   if (box.setSelectionRange) box.setSelectionRange(box.value.length, box.value.length);
 }
 document.addEventListener("selectionchange", () => { if (!$("#sheet").open) placeQuote(); });
-/* A press on Quote must not move the selection or the focus before its click. */
-document.addEventListener("mousedown", e => { if (e.target && e.target.closest && e.target.closest("#quote")) e.preventDefault(); });
+/* A press on Quote, or on a post's bar, must not move the selection or the focus before its click: Quote in the menu ⋯
+   opens needs the selection. A press outside an open post's menu closes it; ⋯ itself opens and closes it on its click. */
+document.addEventListener("mousedown", e => {
+  const t = e.target && e.target.closest ? e.target : null;
+  if (t && t.closest("#quote, .pbar button")) e.preventDefault();
+  if (state.menu && !(t && t.closest("#pmenu, [data-pmenu]"))) closeMenu(false);
+});
 
 /* ---------- writes from the composer ---------- */
 const slugOf = name => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -2404,9 +2564,11 @@ document.addEventListener("click", async e => {
     navigate(state.view, { kind: "new", id: "thread" }); return;
   }
   if (d.fulltitle !== undefined) { showFull(state.full !== openTopicId()); return; }
-  if (d.quote) { const q = d.quote === "sheet" ? sheetQuote : quoting; if ($("#sheet").open) $("#sheet").close(); quoteInto(q); return; }
-  if (d.replyto) { if ($("#sheet").open) $("#sheet").close(); state.sel = Number(d.replyto); renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta) ta.focus(); return; }
-  if (d.copy) { if ($("#sheet").open) $("#sheet").close(); copyPost(Number(d.copy)); return; }
+  if (d.quote) { const q = d.quote === "sheet" ? sheetQuote : quoting; if ($("#sheet").open) $("#sheet").close(); closeMenu(false); quoteInto(q); return; }
+  if (d.replyto) { if ($("#sheet").open) $("#sheet").close(); closeMenu(false); state.sel = Number(d.replyto); renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta) ta.focus(); return; }
+  if (d.copy) { if ($("#sheet").open) $("#sheet").close(); closeMenu(true); copyPost(Number(d.copy)); return; }
+  if (d.copylink) { if ($("#sheet").open) $("#sheet").close(); closeMenu(true); copyLink(Number(d.copylink)); return; }
+  if (d.pmenu) { if (state.menu && state.menu.pid === d.pmenu) closeMenu(true); else openMenu(d.pmenu); return; }
   if (d.sel) { const id = Number(d.sel); state.sel = state.sel === id ? null : id; renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta && state.sel != null) ta.focus(); return; }
   if (d.unsel !== undefined) { state.sel = null; renderOpen(false); syncComposer(); return; }
   if (d.pick) { const on = state.pick && state.pick.key === d.pick; state.pick = on ? null : { post: Number(d.q), key: d.pick }; renderOpen(false); syncComposer(); return; }
@@ -2585,7 +2747,7 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
    dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
    does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
 const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
-  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["g then t", "Open a ticket by its number"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: Reply and Copy text; with text selected in it, Quote"], ["?", "This list"]];
+  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["g then t", "Open a ticket by its number"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: its menu, Reply, Copy text and Copy link; with text selected in it, Quote"], ["Q, R, ⌘C or Ctrl + C", "In a post's menu: Quote, Reply, Copy text"], ["?", "This list"]];
 const G_VIEWS = { n: "needs", g: "general", s: "system" };
 function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, ticketBox }) {
   if (e.key === "Enter" && ticketBox) return e.isComposing || e.keyCode === 229 ? null : "goticket";
@@ -2605,28 +2767,36 @@ function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, 
   if (typing || sheet || e.metaKey || e.ctrlKey || e.altKey) return null;
   if (g && G_VIEWS[e.key]) return `view:${G_VIEWS[e.key]}`;
   if (g && e.key === "t") return "ticket";
-  return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: "reply", "?": "help" }[e.key] || null;
+  return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: post ? null : "reply", "?": "help" }[e.key] || null;
 }
 const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !["radio", "checkbox", "button"].includes(el.type)) || el.isContentEditable);
 /* The id of the post that has focus itself, or null: a control inside a post keeps its own keys. */
 const focusedPost = a => a && a.dataset && a.dataset.pid && a.classList && a.classList.contains("post") ? a.dataset.pid : null;
-/* The menu key also sends a contextmenu event to the focused post: the post's menu is already open, so the browser's is not. */
+/* From 900px a right click anywhere on a post opens its menu at the pointer, in place of the browser's; with text of the
+   post selected the menu offers Quote. The menu key also sends a contextmenu event to the focused post: its menu is
+   already open, under ⋯, and stays there. Under 900px only that event is taken: it opens the post's sheet. */
 document.addEventListener("contextmenu", e => {
-  if (focusedPost(e.target) && e.target === document.activeElement && postIn(e.target.dataset.pid)) { e.preventDefault(); postSheet(e.target.dataset.pid); return; }
-  // From 900px a right click on text selected in a post offers Quote, in the post's menu, in place of the browser's.
-  const q = wide() ? selectedQuote() : null, post = q && e.target && elOf(e.target) && elOf(e.target).closest("#posts .post");
-  if (post && String(post.dataset.pid) === String(q.pid) && postSheet(q.pid)) e.preventDefault();
+  const el = elOf(e.target), post = el && el.closest && el.closest("#posts .post");
+  if (wide()) {
+    if (!post || !postIn(post.dataset.pid) || el.closest("input, textarea, select")) return;
+    const m = state.menu;
+    if (m && m.pid === String(post.dataset.pid) && Date.now() - m.keyed < 600) { e.preventDefault(); return; }
+    if (openMenu(post.dataset.pid, { x: e.clientX, y: e.clientY })) e.preventDefault();
+    return;
+  }
+  if (focusedPost(e.target) && e.target === document.activeElement && postIn(e.target.dataset.pid)) { e.preventDefault(); postSheet(e.target.dataset.pid); }
 });
 let gAt = 0;
 document.addEventListener("keydown", e => {
   const a = document.activeElement;
   // The marks open the member list on Enter and Space: the page presses them itself, so the key is one the page can test.
   if ((e.key === "Enter" || e.key === " ") && a && a.matches && a.matches("button[data-people]") && !e.repeat) { e.preventDefault(); peopleSheet(a.dataset.people); return; }
+  if (state.menu) { menuKey(e); return; }   // an open post's menu takes every key (D-389-1)
   const post = focusedPost(a);
   const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel, ticketBox: !!a && a.id === "gt-num" });
   gAt = 0;
   if (!act) return;
-  if (act === "postmenu") { if (postSheet(post)) e.preventDefault(); return; }
+  if (act === "postmenu") { if (wide() ? openMenu(post, null, true) : postSheet(post)) e.preventDefault(); return; }
   if (act === "g") { gAt = Date.now(); return; }
   if (act.startsWith("panel")) { e.preventDefault(); panelKey(act); return; }
   if (act === "send") { e.preventDefault(); const b = $("#thread [data-send]"); if (b) b.click(); return; }

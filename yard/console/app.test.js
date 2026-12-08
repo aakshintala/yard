@@ -827,6 +827,14 @@ test("a recommendation starting with the key and a full stop is drawn without it
   assert.doesNotMatch(none, /recommends this/);
 });
 
+test("a marked answer post marks its folded question card, and a redraw keeps it", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  page.run(`state.marked = { id: 35, until: Date.now() + 2000 }; renderOpen(false)`);
+  assert.match(postOf(page.el("#posts").innerHTML, 34), /<section class="question done folded marked"[^>]*data-answer="35"/);
+  page.run(`state.marked = null; renderOpen(false)`);
+  assert.doesNotMatch(postOf(page.el("#posts").innerHTML, 34), /folded marked/);
+});
+
 test("an answered card folds to a tick, the question, the chosen option's chip and Show; its answer post is not drawn and its note shows under the row", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML, q = postOf(html, 34);
@@ -962,8 +970,8 @@ test("a question inside a thread is answered by its own id", async () => {
 test("Reply on a post quotes it, and the reply carries reply_to", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/10", posts);
-  assert.match(page.el("#thread").innerHTML, /<button type="button" class="reply" data-sel="12" aria-pressed="false" aria-label="Reply to Design, [A-Za-z0-9: ]+">Reply<\/button>/);
-  await page.click({ dataset: { sel: "12" } });
+  assert.match(page.el("#thread").innerHTML, /<button type="button" class="pb" data-replyto="12" aria-label="Reply" title="Reply"><svg/);
+  await page.click({ dataset: { replyto: "12" } });
   assert.match(page.el(".ctop").innerHTML, /Replying to Design: The touch only stops an agent/);
   box(page, 10, "Why not both?");
   await page.click({ dataset: { send: "10" }, disabled: false });
@@ -1109,6 +1117,9 @@ test("keys: g then n, g or s switch view; the removed tabs' keys are gone", asyn
   assert.notEqual(act("r", true), "view:roles");
   assert.equal(act("j", false), "next");
   assert.equal(act("?", false), "help");
+  assert.equal(page.run(`keyAction({ key: "r" }, { typing: false, composer: false, sheet: false, g: false, touch: false, post: true })`), null, "D-389-1: r on a focused post does nothing");
+  assert.equal(act("r", false), "reply", "r off a post still writes in the open thread");
+  assert.match(fs.readFileSync(path.join(__dirname, "app.css"), "utf8"), /\.post\.marked, \.question\.marked \{/, "a folded question card takes the mark too");
   page.go("needs/topic/10"); await settle();
   page.key("Escape");
   assert.equal(page.ctx.location.hash, "needs");
@@ -2724,7 +2735,7 @@ test("a role's thread reply shows no quote line; the owner's Reply does, unless 
   const dm = id => page.run(`(() => { const t = ${JSON.stringify(d)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
   assert.deepEqual(quoted(dm(82)), ['<div class="quote">Design: Opening</div>'], "in Direct the first message is quoted like any other");
   assert.deepEqual(quoted(dm(83)), []);
-  assert.match(dm(80), /class="reply" data-sel="80"/, "in Direct the first message keeps Reply");
+  assert.match(dm(80), /class="pb" data-replyto="80"/, "in Direct the first message keeps Reply");
 });
 
 test("the fixtures draw a quote row only for a reply to an earlier post that is not the root", async () => {
@@ -2743,9 +2754,9 @@ test("the fixtures draw a quote row only for a reply to an earlier post that is 
 test("a thread's root has no Reply, in the button or the menu; every other post keeps it", async () => {
   const page = await at("#needs/topic/10");
   const html = page.el("#thread").innerHTML;
-  assert.doesNotMatch(html, /data-sel="10"/, "the root has no Reply button");
-  assert.match(html, /id="post-10"[^>]*aria-label="You, [^"]*\. Menu key for Copy text"/);
-  for (const id of [12, 13, 14, 15, 16]) assert.match(html, new RegExp(`class="reply" data-sel="${id}"`), `post ${id} keeps Reply`);
+  assert.doesNotMatch(html, /data-replyto="10"/, "the root has no Reply button");
+  assert.match(html, /id="post-10"[^>]*aria-label="You, [^"]*\. Menu key for Copy text and Copy link"/);
+  for (const id of [12, 13, 14, 15, 16]) assert.match(html, new RegExp(`class="pb" data-replyto="${id}"`), `post ${id} keeps Reply`);
   assert.ok(page.run(`postSheet(10)`));
   assert.doesNotMatch(page.el("#sheet-body").innerHTML, /data-replyto/, "the root's menu has no Reply");
   assert.match(page.el("#sheet-body").innerHTML, /data-copy="10"/, "the root's menu keeps Copy text");
@@ -3498,7 +3509,9 @@ async function menuAt(hash, posts, wide, clock, now = null) {
   await settle();
   return { page, copied };
 }
-const sheetActions = page => [...page.el("#sheet-body").innerHTML.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1]);
+const sheetActions = page => [...page.el("#sheet-body").innerHTML.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, ""));
+/* The rows of a post's menu from 900px, each its label and its key; null while it is closed. */
+const menuRows = page => !page.run("state.menu") || page.el("#pmenu").hidden ? null : [...page.el("#pmenu").innerHTML.matchAll(/<button [^>]*role="menuitem"[^>]*>[\s\S]*?<span class="ml">([^<]*)<\/span>(?:<kbd>([^<]*)<\/kbd>)?<\/button>/g)].map(m => m[2] ? `${m[1]} ${m[2]}` : m[1]);
 const focusPost = (page, id) => { page.document.activeElement = { dataset: { pid: String(id), sender: "design" }, classList: { contains: c => c === "post" } }; };
 
 test("the bar is one row: the place, the title on one line, the members and ⋯; the title shows the whole title under the bar until pressed again, Escape or a scroll", async () => {
@@ -3559,11 +3572,11 @@ test("the first block holds the ticket and continuation lines when the thread ha
   assert.doesNotMatch(page.run(`threadPosts(data["topics/10"])`), /id="thread-intro"/, "a thread with none has no first block");
 });
 
-test("under 900px a post has no Reply control and a long press opens Reply and Copy text; a reply made so carries reply_to and quotes the post", async () => {
+test("under 900px a post has no bar and a long press opens Reply, Copy text and Copy link as compact rows; a reply made so carries reply_to and quotes the post", async () => {
   const [wideCss, phone] = phoneCss();
-  assert.match(phone, /\.post \.reply \{ display: none; \}/, "no Reply control under 900px");
-  assert.match(wideCss, /\.post:hover \.reply, \.post:focus-within \.reply, \.post \.reply\[aria-pressed="true"\] \{ opacity: 1; \}/, "from 900px it shows on hover and focus");
-  assert.match(wideCss, /\.post \.reply \{ opacity: 0; \}/);
+  assert.match(phone, /\.pbar \{ display: none; \}/, "no bar under 900px");
+  assert.match(wideCss, /\.post:hover > \.pbar, \.post:focus-within > \.pbar, \.post\.menu-on > \.pbar \{ visibility: visible; \}/, "from 900px it shows on hover and focus");
+  assert.match(wideCss, /\n\.pbar \{[^}]*visibility: hidden;/);
   const posts = [];
   const clock = fakeClock();
   const { page, copied } = await menuAt("#needs/topic/10", posts, false, clock);
@@ -3583,10 +3596,19 @@ test("under 900px a post has no Reply control and a long press opens Reply and C
   clock.advance(1);
   assert.equal(page.el("#sheet").open, true, "a press held still for half a second opens the post's menu");
   assert.ok(page.fire("touchend", { target: onPost }).prevented, "the lifted finger does nothing else");
-  assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Cancel"]);
-  assert.match(page.el("#sheet-body").innerHTML, /<h3 id="sheet-title">Design, [^<]+<\/h3>/);
+  assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Copy link", "Cancel"]);
+  const body = page.el("#sheet-body").innerHTML;
+  assert.match(body, /<h3 id="sheet-title">Design, [^<]+<\/h3>/);
+  assert.match(body, /<div class="acts list-acts rows">/, "the rows are compact rows");
+  for (const [attr, label] of [["data-replyto", "Reply"], ["data-copy", "Copy text"], ["data-copylink", "Copy link"]])
+    assert.match(body, new RegExp(`<button type="button" class="srow" ${attr}="12"><svg[^>]*aria-hidden="true">[\\s\\S]*?</svg><span>${label}</span></button>`), `${label}: a row with its icon`);
+  assert.equal(page.run("state.menu"), null, "no menu beside the post under 900px");
   await page.click({ dataset: { copy: "12" } }); await settle();
   assert.deepEqual(copied, [page.run(`data["topics/10"].posts.find(p => p.id === 12).text`)], "Copy text copies the post's text");
+  assert.equal(page.el("#sheet").open, false);
+  press(onPost); clock.advance(600); page.fire("touchend", { target: onPost });
+  await page.click({ dataset: { copylink: "12" } }); await settle();
+  assert.equal(copied[1], "https://yard.example/#needs/topic/10/post/12", "Copy link copies the post's address");
   assert.equal(page.el("#sheet").open, false);
   press(onPost); clock.advance(600); page.fire("touchend", { target: onPost });
   await page.click({ dataset: { replyto: "12" } });
@@ -3597,25 +3619,40 @@ test("under 900px a post has no Reply control and a long press opens Reply and C
   assert.deepEqual(posts, [["api/topics/10/reply", { text: "Why not both?", reply_to: 12, tags: [], cc: [] }, false]]);
 });
 
-test("at 390px and at 1280px a focused post opens Reply and Copy text by the menu key and by Shift+F10", async () => {
+test("a focused post's menu key and Shift+F10 open its sheet at 390px and its menu under ⋯ at 1280px, with Reply, Copy text and Copy link", async () => {
   for (const wide of [false, true]) {
     const posts = [], at = wide ? "1280px" : "390px";
     const { page } = await menuAt("#needs/topic/10", posts, wide);
     assert.match(page.el("#thread").innerHTML, /<article class="post[^"]*" id="post-14" data-sender="[a-z]+" data-pid="14" tabindex="0" aria-label="[^"]+">/, `${at}: a post takes focus`);
-    if (wide) assert.match(page.el("#thread").innerHTML, /data-sel="14"[^>]*>Reply<\/button>/, `${at}: the post carries its Reply control`);
+    const bar = page.el("#thread").innerHTML.match(/id="post-14"[\s\S]*?<div class="pbar" role="toolbar" aria-label="Actions on this post">((?:<button [^>]*>[\s\S]*?<\/button>)+)<\/div><\/article>/);
+    assert.ok(bar, `${at}: the post carries its bar`);
+    assert.deepEqual([...bar[1].matchAll(/aria-label="([^"]+)" title="([^"]+)"/g)].map(m => m[1] === m[2] && m[1]), ["Reply", "Copy text", "Copy link", "More actions"], `${at}: each with its accessible name and tooltip`);
+    assert.match(bar[1], /data-pmenu="\d+" aria-haspopup="menu" aria-expanded="false"/);
     for (const [label, key, mods] of [["the menu key", "ContextMenu", {}], ["Shift+F10", "F10", { shiftKey: true }]]) {
       focusPost(page, 14);
       const e = page.key(key, mods);
-      assert.ok(e.prevented && page.el("#sheet").open, `${at}: ${label} opens the menu`);
-      assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Cancel"], `${at}: ${label}`);
-      page.el("#sheet").close();
+      if (wide) {
+        assert.ok(e.prevented && !page.el("#sheet").open, `${at}: ${label} opens no dialog`);
+        assert.deepEqual(menuRows(page), ["Reply R", "Copy text Ctrl+C", "Copy link"], `${at}: ${label} opens the menu`);
+        assert.equal(page.run("state.menu.pid"), "14");
+        assert.ok(page.fire("contextmenu", { target: Object.assign(inPost(14), { dataset: { pid: "14" } }), clientX: 900, clientY: 700 }).prevented, `${at}: the contextmenu the key also sends is the page's`);
+        assert.equal(page.run("state.menu.pid"), "14");
+        page.key("Escape");
+        assert.equal(menuRows(page), null, `${at}: Escape closes it`);
+        assert.equal(page.run("state.open && state.open.id"), "10", `${at}: and only it`);
+      } else {
+        assert.ok(e.prevented && page.el("#sheet").open, `${at}: ${label} opens the sheet`);
+        assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Copy link", "Cancel"], `${at}: ${label}`);
+        page.el("#sheet").close();
+      }
     }
     focusPost(page, 14);
-    assert.ok(!page.key("F10").prevented && !page.el("#sheet").open, `${at}: F10 alone does nothing`);
+    assert.ok(!page.key("F10").prevented && !page.el("#sheet").open && menuRows(page) === null, `${at}: F10 alone does nothing`);
     page.document.activeElement = { tagName: "TEXTAREA", id: "reply-text", dataset: {}, classList: { contains: () => false } };
-    assert.ok(!page.key("ContextMenu").prevented && !page.el("#sheet").open, `${at}: the menu key in the box is the box's`);
+    assert.ok(!page.key("ContextMenu").prevented && !page.el("#sheet").open && menuRows(page) === null, `${at}: the menu key in the box is the box's`);
     focusPost(page, 14); page.key("ContextMenu");
     await page.click({ dataset: { replyto: "14" } });
+    assert.equal(menuRows(page), null, `${at}: Reply closes the menu`);
     assert.match(page.el(".ctop").innerHTML, /Replying to /, `${at}: the reply quotes the post`);
     box(page, 10, "Agreed.");
     await page.click({ dataset: { send: "10" }, disabled: false });
@@ -3891,35 +3928,135 @@ test("a quote past 2,000 bytes as written is cut to at most 2,000 ending > …: 
   assert.equal(cut("short\n" + "日".repeat(1000)), "> short\n> …");
 });
 
-test("from 900px the menu key and a right click on selected text offer Quote; under 900px the menu stays Reply and Copy text", async () => {
+test("from 900px a right click anywhere on a post opens its menu at the pointer, with Quote only while text of the post is selected; the sheet has the same rows (Quote too)", async () => {
   for (const wide of [true, false]) {
     const at = wide ? "1280px" : "390px";
     const { page } = await menuAt("#needs/topic/10", [], wide);
     const ta = box(page, 10, "");
     select(page, "Written up as a design change.", 14);
     focusPost(page, 14);
-    assert.ok(page.key("ContextMenu").prevented && page.el("#sheet").open, `${at}: the menu key opens the post's menu`);
-    assert.deepEqual(sheetActions(page), wide ? ["Quote", "Reply", "Copy text", "Cancel"] : ["Reply", "Copy text", "Cancel"], at);
-    page.el("#sheet").close();
-    if (!wide) continue;
+    assert.ok(page.key("ContextMenu").prevented, `${at}: the menu key opens the post's menu`);
+    if (!wide) { assert.deepEqual(sheetActions(page), ["Quote", "Reply", "Copy text", "Copy link", "Cancel"], at); page.el("#sheet").close(); continue; }
+    assert.deepEqual(menuRows(page), ["Quote Q", "Reply R", "Copy text Ctrl+C", "Copy link"], at);
+    page.key("Escape");
     // Shift+F10 is the menu key's twin; the Quote it offers writes the selection.
     select(page, "Written up as a design change.", 14);
     focusPost(page, 14); page.key("F10", { shiftKey: true });
     await page.click({ dataset: { quote: "sheet" } });
-    assert.equal(page.el("#sheet").open, false);
+    assert.equal(menuRows(page), null, "Quote closes the menu");
     assert.equal(ta.value, "> Written up as a design change.\n\n");
     assert.equal(page.run("state.sel"), 14);
-    // A right click on the selected text, with focus elsewhere.
+    // A right click on the selected text, with focus elsewhere: the menu at the pointer.
     select(page, "Fine by me.", 15);
     page.document.activeElement = null;
-    assert.ok(page.fire("contextmenu", { target: inPost(15) }).prevented, "the right click is the page's");
-    assert.deepEqual(sheetActions(page), ["Quote", "Reply", "Copy text", "Cancel"]);
-    page.el("#sheet").close();
-    // Over another post, or with nothing selected, the browser keeps its own menu.
-    assert.ok(!page.fire("contextmenu", { target: inPost(12) }).prevented, "a right click on another post");
+    const m = page.el("#pmenu");
+    Object.assign(m, { offsetWidth: 200, offsetHeight: 160 });
+    Object.assign(page.ctx.window, { innerWidth: 1280, innerHeight: 800 });
+    assert.ok(page.fire("contextmenu", { target: inPost(15), clientX: 300, clientY: 200 }).prevented, "the right click is the page's");
+    assert.deepEqual(menuRows(page), ["Quote Q", "Reply R", "Copy text Ctrl+C", "Copy link"]);
+    assert.deepEqual([m.style.left, m.style.top], ["300px", "200px"], "at the pointer");
+    assert.ok(!page.el("#sheet").open, "no dialog");
+    // Over another post, or with nothing selected, the menu has no Quote.
+    assert.ok(page.fire("contextmenu", { target: inPost(12), clientX: 1250, clientY: 780 }).prevented, "a right click on another post");
+    assert.deepEqual(menuRows(page), ["Reply R", "Copy text Ctrl+C", "Copy link"]);
+    assert.deepEqual([m.style.left, m.style.top], ["1050px", "620px"], "kept inside the window");
     select(page, "", 15);
-    assert.ok(!page.fire("contextmenu", { target: inPost(15) }).prevented, "a right click with nothing selected");
+    assert.ok(page.fire("contextmenu", { target: inPost(15), clientX: 10, clientY: 10 }).prevented, "a right click with nothing selected");
+    assert.deepEqual(menuRows(page), ["Reply R", "Copy text Ctrl+C", "Copy link"]);
+    // Outside a post the browser keeps its own menu; a press outside closes the post's.
+    assert.ok(!page.fire("contextmenu", { target: inPost(null), clientX: 10, clientY: 10 }).prevented, "a right click outside a post");
+    page.fire("mousedown", { target: { closest: () => null } });
+    assert.equal(menuRows(page), null, "a click outside closes it");
+    page.fire("contextmenu", { target: inPost(12), clientX: 10, clientY: 10 });
+    page.fire("scroll", { target: page.document });
+    assert.equal(menuRows(page), null, "scrolling the thread closes it");
   }
+});
+
+test("a post's menu is placed at the pointer or under ⋯, and kept 8px inside the window at each corner", async () => {
+  const page = await at("#needs");
+  const place = (a, w = 200, h = 160) => JSON.parse(page.run(`JSON.stringify(placeMenu(${JSON.stringify(a)}, ${w}, ${h}, 1280, 800))`));
+  assert.deepEqual(place({ x: 300, y: 200 }), { left: 300, top: 200 }, "at the pointer");
+  assert.deepEqual(place({ x: 2, y: 3 }), { left: 8, top: 8 }, "top left");
+  assert.deepEqual(place({ x: 1275, y: 4 }), { left: 1072, top: 8 }, "top right: it opens to the pointer's left");
+  assert.deepEqual(place({ x: 3, y: 790 }), { left: 8, top: 630 }, "bottom left: it opens above the pointer");
+  assert.deepEqual(place({ x: 1279, y: 799 }), { left: 1072, top: 632 }, "bottom right");
+  assert.deepEqual(place({ x: 600, y: 400 }, 1400, 900), { left: 8, top: 8 }, "a menu larger than the window starts at its top left");
+  const dots = { top: 100, bottom: 128, left: 900, right: 930 };
+  assert.deepEqual(place({ under: dots }), { left: 730, top: 132 }, "under ⋯, its right edge at ⋯'s");
+  assert.deepEqual(place({ under: { ...dots, top: 700, bottom: 728 } }), { left: 730, top: 536 }, "above ⋯ when there is no room under it");
+});
+
+test("Q, R and ⌘C act only while a post's menu is open (D-389-1)", async () => {
+  const { page, copied } = await menuAt("#needs/topic/10", [], true);
+  strict(page, "#pmenu");
+  box(page, 10, "");
+  const clicks = sel => page.el(sel).clicked || 0;
+  // The menu closed: a focused post takes none of them.
+  focusPost(page, 14);
+  for (const [k, mods] of [["q", {}], ["c", { metaKey: true }], ["c", { ctrlKey: true }]]) assert.ok(!page.key(k, mods).prevented, `${k} with the menu closed`);
+  assert.equal(clicks("[data-copy]") + clicks("[data-quote]"), 0);
+  assert.deepEqual(copied, [], "⌘C with the menu closed is the browser's");
+  // The menu open: each does what its row does.
+  for (const [k, mods, sel] of [["r", {}, "[data-replyto]"], ["R", {}, "[data-replyto]"], ["c", { metaKey: true }, "[data-copy]"], ["c", { ctrlKey: true }, "[data-copy]"]]) {
+    focusPost(page, 14); page.key("ContextMenu");
+    const was = clicks(sel);
+    assert.ok(page.key(k, mods).prevented, `${k} in the menu`);
+    assert.equal(clicks(sel), was + 1, `${k} presses ${sel}`);
+    page.key("Escape");
+  }
+  focusPost(page, 14); page.key("ContextMenu");
+  assert.ok(!page.key("q").prevented, "Q with no Quote row does nothing");
+  assert.equal(clicks("[data-quote]"), 0);
+  page.key("Escape");
+  select(page, "Written up as a design change.", 14);
+  focusPost(page, 14); page.key("ContextMenu");
+  assert.ok(page.key("q").prevented);
+  assert.equal(clicks("[data-quote]"), 1, "Q presses Quote");
+  // While the menu is open no other key reaches the page: j does not move through the list, Escape leaves the thread open.
+  page.key("Escape");
+  assert.equal(page.run("state.open && state.open.id"), "10");
+});
+
+test("Copy link copies the thread's address with /post/<id>; opening that address opens the thread at the post, marked for 2 seconds", async () => {
+  const { page, copied } = await menuAt("#w/identities/topic/10", [], true);
+  await page.click({ dataset: { copylink: "14" } }); await settle();
+  assert.deepEqual(copied, ["https://yard.example/#w/identities/topic/10/post/14"]);
+  assert.equal(page.run("JSON.stringify(parseRoute('#w/identities/topic/10/post/14'))"), JSON.stringify({ view: "w/identities", open: { kind: "topic", id: "10", post: 14 } }));
+  assert.equal(page.run("routeOf('w/identities', parseRoute('#w/identities/topic/10/post/14').open)"), "w/identities/topic/10", "the thread is the same thread");
+  const clock = fakeClock();
+  const opened = boot({ fixtures: false, fetch: live([]), hash: "#needs/topic/10/post/14", wide: true, globals: { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout } });
+  let went = null;
+  opened.el("#post-14").scrollIntoView = o => { went = o; };
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(went)), { block: "center" }, "the thread is scrolled to the post");
+  assert.equal(opened.run("state.marked && state.marked.id"), 14);
+  opened.run("renderOpen(false)");
+  assert.match(opened.el("#posts").innerHTML, /<article class="post marked" id="post-14"/, "the post is marked, and a redraw keeps the mark");
+  clock.advance(1999);
+  assert.equal(opened.run("state.marked && state.marked.id"), 14, "still marked before 2 seconds");
+  clock.advance(1);
+  assert.equal(opened.run("state.marked"), null, "unmarked at 2 seconds");
+  opened.run("renderOpen(false)");
+  assert.doesNotMatch(opened.el("#posts").innerHTML, /class="post marked"/);
+  // The address of another post while the thread is open goes to that post.
+  opened.go("needs/topic/10/post/12");
+  assert.equal(opened.run("state.marked && state.marked.id"), 12);
+});
+
+test("a post's address whose post the thread does not hold opens the thread at its top with no mark and says so; a thread not found shows what its own address does (D-389-1)", async () => {
+  const page = boot({ fixtures: false, fetch: live([]), hash: "#needs/topic/10/post/9999", wide: true });
+  await settle();
+  assert.equal(page.run("state.open && state.open.id"), "10", "the thread opens");
+  assert.equal(page.el("#toast").textContent, "That post is not in this thread.");
+  assert.equal(page.run("state.marked"), null, "no mark");
+  assert.equal(page.run("state.jump"), null);
+  const gone = boot({ fixtures: false, fetch: live([]), hash: "#needs/topic/424242/post/3", wide: true });
+  const plain = boot({ fixtures: false, fetch: live([]), hash: "#needs/topic/424242", wide: true });
+  await settle();
+  assert.match(plain.el("#thread").innerHTML, /Could not load: HTTP 404/);
+  assert.equal(gone.el("#thread").innerHTML, plain.el("#thread").innerHTML, "the same page as the thread's own address");
+  assert.notEqual(gone.el("#toast").textContent, "That post is not in this thread.");
 });
 
 /* ---------- review round 3 ---------- */
