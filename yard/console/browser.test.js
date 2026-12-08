@@ -371,7 +371,7 @@ wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) &
 });
 </script>`;
 /* Text cut short, at width w (D-362-1): in thread 75, post 76 is a long post whose rest is three lines, post 78 a
-   question whose code excerpt shows 3 of 30 lines, and post 79, the newest, a long post whose rest is taller than the
+   question whose code excerpt shows 3 of 12 lines, and post 79, the newest, a long post whose rest is taller than the
    screen. Posts follow the first two, so closing them cannot meet the end of the thread, where the browser itself would
    pull the thread down. For each:
    closed, its opening control follows the first part and the rest is hidden; Enter on it is left to the button, and
@@ -527,7 +527,7 @@ function olderPage(d) {
       const d = JSON.parse(body), base = d.posts.find(p => p.id === 76), lines = (n, w) => Array.from({ length: n }, (_, i) => `line ${i} ` + "x".repeat(w)).join("\n");
       base.text = lines(41, 40) + "\n\nThe end, in three lines.\nSecond.\nThird."; base.headline = "line 0";
       d.posts.push({ ...base, id: 78, at: base.at + 120000, kind: "question", to: "owner", text: "Push this?", headline: "Push this?",
-          question: { context: [], options: [], recommendation: "Push it.", diffs: [{ path: ".github/workflows/a.yml", text: lines(30, 20).replace(/^/gm, "+") + "\n", shown: 3 }] } },
+          question: { context: [], options: [], recommendation: "Push it.", diffs: [{ path: ".github/workflows/a.yml", text: lines(12, 20).replace(/^/gm, "+") + "\n", shown: 3 }] } },
         { ...base, id: 79, at: base.at + 180000, text: lines(100, 40) });
       d.last_id = 79;
       body = JSON.stringify(d);
@@ -685,7 +685,7 @@ function olderPage(d) {
       assert.ok(m && m[1], `${w}px: the fold harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), show = " " + m[1];
       assert.ok(!v.error, `${w}px: ` + v.error + show);
-      for (const [id, what, label] of [[79, "a long post taller than the screen", "Show more"], [76, "a long post that fits", "Show more"], [78, "a code excerpt", "27 more lines"]]) {
+      for (const [id, what, label] of [[79, "a long post taller than the screen", "Show more"], [76, "a long post that fits", "Show more"], [78, "a code excerpt", "9 more lines"]]) {
         const x = v[id], at = `${what} at ${w}px: `;
         assert.deepEqual(x.closed.more, { tag: "BUTTON", type: "button", tab: 0, disabled: false, expanded: "false", label }, at + "closed, a button that Tab reaches, aria-expanded false" + show);
         assert.ok(x.closed.moreShown && !x.closed.restShown && !x.closed.lessShown && x.closed.afterFirstPart, at + "closed, the control follows the first part and the rest is hidden" + show);
