@@ -3023,15 +3023,13 @@ pub fn execute_store_on(
                 (None, None) => return Err(CliError::Usage("give --text or --text-file".into())),
             };
             if *kind == PostKind::Question {
-                QuestionBody::parse(&body)
-                    .and_then(|question| question.check_options())
-                    .map_err(|error| {
-                        CliError::Usage(format!(
-                            "a question's body is a JSON object with topic, keep_list, title, \
+                QuestionBody::parse_new(&body).map_err(|error| {
+                    CliError::Usage(format!(
+                        "a question's body is a JSON object with topic, keep_list, title, \
                              context, options (key, label, recommended, and body, the option's \
                              prose as paragraphs) and recommendation: {error}"
-                        ))
-                    })?;
+                    ))
+                })?;
             }
             let asked = (reach.is_some()
                 || repo.is_some()

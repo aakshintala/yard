@@ -5414,7 +5414,11 @@ fn a_question_option_takes_body_or_for_and_against_and_is_refused_with_neither_o
     for (bad, says) in [
         (base(), "option B needs body"),
         (with(json!({"for": ["Quick."]})), "option B needs body"),
-        (with(json!({"body": []})), "option B needs body"),
+        (with(json!({"body": []})), "option B has an empty body"),
+        (
+            with(json!({"body": [], "for": ["Quick."], "against": ["Costly."]})),
+            "option B has an empty body",
+        ),
         (
             with(json!({"body": ["Prose."], "for": [], "against": []})),
             "option B has both body and for/against",

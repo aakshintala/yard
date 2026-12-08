@@ -831,11 +831,19 @@ const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0
 function answerOf(p, ctx) {
   const ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
   if (!ans) return null;
-  const text = String(ans.text || ""), m = /^\s*([A-Za-z0-9]+)\s*[.,]/.exec(text);
-  const opt = m ? p.question.options.find(o => o.key === m[1]) || null : null;
+  const text = String(ans.text || "");
+  // The option whose key opens the text, longest key first; a key is any string yard post took.
+  let opt = null, m = null;
+  for (const o of [...p.question.options].sort((a, b) => String(b.key).length - String(a.key).length)) {
+    const k = String(o.key), at = text.length - text.trimStart().length;
+    if (!k || !text.startsWith(k, at)) continue;
+    const d = /^\s*([.,])/.exec(text.slice(at + k.length));
+    if (d) { opt = o; m = { len: at + k.length + d[0].length, mark: d[1] }; break; }
+  }
   if (!opt) return { ans, opt: null, note: "" };
-  let rest = text.slice(m[0].length).replace(/^[ \t]+/, "");
-  if (firstLine(rest).trim() === String(opt.label).trim()) rest = rest.slice(firstLine(rest).length);
+  let rest = text.slice(m.len).replace(/^[ \t]+/, "");
+  // Only the console's own "<key>. <label>" carries the label; after a comma the words are the writer's.
+  if (m.mark === "." && firstLine(rest).trim() === String(opt.label).trim()) rest = rest.slice(firstLine(rest).length);
   return { ans, opt, note: rest.trim() };
 }
 /* The answer posts a thread does not draw: each matched an option and shows on its question's card. */
@@ -868,7 +876,7 @@ function questionHtml(p, t, ctx) {
   const toggle = open => `<button type="button" class="qshow" data-unfold="${esc(p.id)}" aria-expanded="${open}">${open ? "Hide" : "Show"}</button>`;
   if (answered && !state.unfolded.has(p.id)) {
     const chip = a && a.opt ? `<span class="qchip">${esc(a.opt.key)}. ${esc(a.opt.label)}</span>` : "";
-    return `<section class="question done folded" aria-label="${aria}"><div class="qrow"><span class="qtick" role="img" aria-label="Answered"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg></span><p class="head">${headHtml(headOf(p))}</p>${chip}${toggle(false)}</div>${note}</section>`;
+    return `<section class="question done folded" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}><div class="qrow"><span class="qtick" role="img" aria-label="Answered"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg></span><p class="head">${headHtml(headOf(p))}</p>${chip}${toggle(false)}</div>${note}</section>`;
   }
   const ans = a && a.ans;
   const label = ans ? `${ans.sender === "owner" ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : answered ? "Answered" : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
@@ -882,7 +890,7 @@ function questionHtml(p, t, ctx) {
   const answer = latest ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
     : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
-  return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}" aria-label="${aria}">
+  return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
     <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${wholeChange(q.diffs || [])}${answer}</section>`;
 }
@@ -2105,7 +2113,7 @@ document.addEventListener("click", async e => {
   if (d.newest !== undefined) { toNewest(); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.jump) { e.preventDefault(); const p = $(`#${d.jump}`); if (p) p.scrollIntoView({ block: "start" }); return; }
-  if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
+  if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`) || $(`[data-answer="${d.post}"]`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.done) { await done(d.done); return; }

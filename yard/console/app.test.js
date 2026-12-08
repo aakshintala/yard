@@ -828,7 +828,7 @@ test("a recommendation starting with the key and a full stop is drawn without it
 test("an answered card folds to a tick, the question, the chosen option's chip and Show; its answer post is not drawn and its note shows under the row", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML, q = postOf(html, 34);
-  assert.match(q, /<section class="question done folded" aria-label="Question for switchyard, answered"><div class="qrow"><span class="qtick" role="img" aria-label="Answered">[^]*?<\/span><p class="head">Move the queue now, or after the third box worker\?<\/p><span class="qchip">A\. Move now with 2 workers<\/span><button type="button" class="qshow" data-unfold="34" aria-expanded="false">Show<\/button><\/div><div class="qnote md"><p>The box's disk is fast enough that 2 workers keep up with a normal day\.<\/p>/);
+  assert.match(q, /<section class="question done folded" aria-label="Question for switchyard, answered" data-answer="35"><div class="qrow"><span class="qtick" role="img" aria-label="Answered">[^]*?<\/span><p class="head">Move the queue now, or after the third box worker\?<\/p><span class="qchip">A\. Move now with 2 workers<\/span><button type="button" class="qshow" data-unfold="34" aria-expanded="false">Show<\/button><\/div><div class="qnote md"><p>The box's disk is fast enough that 2 workers keep up with a normal day\.<\/p>/);
   assert.doesNotMatch(q, /class="opt|class="ctx|data-pick/, "one row");
   assert.doesNotMatch(html, /id="post-35"/, "the answer's own post is not drawn");
   // Show unfolds the whole card and becomes Hide; Hide folds it again.
@@ -3838,4 +3838,28 @@ test("a finished (hidden) channel is in the # panel only once letters are typed,
   assert.equal(ta.value, "#old-thing ");
   typeIn(page, ta, "x");
   assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), ["old-thing"]);
+});
+
+test("an answer keyed with a hyphen matches; \"<key>, <label>\" keeps the label as the note; a reference to a hidden answer reaches its card", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const opts = { recommendation: "", options: [{ key: "ship-now", label: "Ship", recommended: true, body: ["P."] }, { key: "A", label: "Keep", recommended: false, body: ["Q."] }] };
+  const ans = text => ({ id: 8, at: 2, sender: "owner", kind: "answer", text, headline: null, tags: [], cc: [], reply_to: 7, answered: null, question: null, to: null });
+  const dash = card(page, qpost(opts, { answered: 8 }), [ans("ship-now. Ship")]);
+  assert.match(dash, /<span class="qchip">ship-now\. Ship<\/span>/);
+  assert.doesNotMatch(dash, /qnote/);
+  const keep = card(page, qpost(opts, { answered: 8 }), [ans("A, Keep")]);
+  assert.match(keep, /<span class="qchip">A\. Keep<\/span>[^]*<div class="qnote md"><p>Keep<\/p>/, "after a comma the words are the writer's");
+  assert.doesNotMatch(card(page, qpost(opts, { answered: 8 }), [ans("A. Keep")]), /qnote/, "the console's own form carries the label");
+  assert.match(keep, /data-answer="8"/, "the card stands for the hidden answer's post");
+});
+
+test("a reference to an answer whose post is folded away scrolls to its question card", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  let went = null;
+  const asked = "[data-answer=\"35\"]", real = page.document.querySelector;
+  page.document.querySelector = s => s === "#post-35" ? null : s === asked ? { scrollIntoView: o => { went = o; } } : real(s);
+  await page.click({ dataset: { post: "35" }, getAttribute: () => "#post-35" });
+  assert.deepEqual(JSON.parse(JSON.stringify(went)), { block: "center" });
 });

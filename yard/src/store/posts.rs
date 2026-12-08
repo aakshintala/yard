@@ -197,6 +197,28 @@ impl QuestionBody {
         serde_json::from_value(value).map_err(|error| error.to_string())
     }
 
+    /// The body of a new question post: [`QuestionBody::parse`], then each
+    /// option's `body`, if given, holds a paragraph (an empty list is not
+    /// an absent one), then [`QuestionBody::check_options`].
+    pub fn parse_new(body: &str) -> Result<QuestionBody, String> {
+        let question = QuestionBody::parse(body)?;
+        let value: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+        let raw = value["options"].as_array().into_iter().flatten();
+        for (option, raw) in question.options.iter().zip(raw) {
+            if raw
+                .get("body")
+                .is_some_and(|body| body == &serde_json::json!([]))
+            {
+                return Err(format!(
+                    "option {} has an empty body: write at least one paragraph, or leave body out",
+                    option.key
+                ));
+            }
+        }
+        question.check_options()?;
+        Ok(question)
+    }
+
     /// Whether a new question's options are each written in one form: a
     /// `body` of at least one paragraph, or both `for` and `against`, never
     /// both forms. Stored questions are read whatever they hold.
