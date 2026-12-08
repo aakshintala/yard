@@ -107,5 +107,6 @@
   "rounds": 0,
   "findings": [],
   "round_causes": [],
-  "labels": []
+  "labels": [],
+  "waiting": null
 }

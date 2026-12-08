@@ -220,7 +220,7 @@ pub fn ask(role: &str) -> String {
 }
 
 /// A card: what `yardd` puts in front of the owner.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Card {
     /// What happened, as a sentence: the headline.
     pub first: String,

@@ -2320,13 +2320,28 @@ test("System shows fix rounds by cause over the last 7 days, and says so with no
   assert.match(html, /<td>spec gap<\/td><td>2\.0<\/td><td>50%<\/td>/);
   assert.match(html, /<td>implementation<\/td><td>0\.7<\/td><td>17%<\/td>/);
   assert.match(html, /Over 3 tickets merged\./);
-  page.run(`data["rounds?days=7"] = { tickets: 0, per_ticket: [], by_cause: [], description_notes: [], park_moves: [], parks: [], waits: [], waits_from: 0, unassisted: { count: 0, total: 0 } }`);
+  page.run(`data["rounds?days=7"] = { tickets: 0, per_ticket: [], by_cause: [], description_notes: [], park_moves: [], parks: [], waits: [], waits_from: 0, unassisted: { count: 0, total: 0 }, held: [], unseen_secs: 0, held_from: 0 }`);
   assert.match(page.run("systemHtml(data.system)"), /No fix rounds in the last 7 days\./);
   // Fix rounds that were sent no finding (CI fixes) have no cause, but they ran.
-  page.run(`data["rounds?days=7"] = { tickets: 1, per_ticket: [{ rounds: "0", tickets: 0 }, { rounds: "1", tickets: 1 }], by_cause: [], description_notes: [], park_moves: [], parks: [], waits: [], waits_from: 0, unassisted: { count: 0, total: 0 } }`);
+  page.run(`data["rounds?days=7"] = { tickets: 1, per_ticket: [{ rounds: "0", tickets: 0 }, { rounds: "1", tickets: 1 }], by_cause: [], description_notes: [], park_moves: [], parks: [], waits: [], waits_from: 0, unassisted: { count: 0, total: 0 }, held: [], unseen_secs: 0, held_from: 0 }`);
   const ci = page.run("systemHtml(data.system)");
   assert.doesNotMatch(ci, /No fix rounds/);
   assert.match(ci, /1 ticket needed fix rounds in the last 7 days; none was sent a finding/);
+});
+
+test("System shows where waiting went over the last 7 days, largest first, with the time not recorded", async () => {
+  const now = 90400000 + 7 * 864e5;
+  const page = boot({ fixtures: false, fetch: live([]), hash: "#system", wide: true, now });
+  await settle();
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /<h3>Where waiting went, last 7 days<\/h3><table><thead><tr><th>Reason<\/th><th>Tickets<\/th><th>Total<\/th><th>Median<\/th><th>90th percentile<\/th><th>Most at once<\/th><th>Holding a lane<\/th><\/tr><\/thead>/);
+  assert.match(html, /<tbody><tr><td>lane cap on box<\/td><td>1<\/td><td>167\.3 h<\/td>.*<tr><td>job cap on box<\/td><td>1<\/td><td>15 min<\/td><td>15 min<\/td><td>15 min<\/td><td>1<\/td><td>15 min<\/td><\/tr><tr><td>Not recorded<\/td><td><\/td><td>0 min<\/td>/);
+  assert.match(html, /<a href="#parks" data-jump="parks">the parks report<\/a>/);
+  assert.match(html, /<div id="parks"><h3>Merged with no help/);
+  // An empty window says so; a record that starts inside the window says since when.
+  page.run(`data["rounds?days=7"] = { ...data["rounds?days=7"], held: [], unseen_secs: 3600, held_from: ${now - 864e5} }`);
+  const empty = page.run("systemHtml(data.system)");
+  assert.match(empty, /<h3>Where waiting went, last 7 days \(since [^)]+\)<\/h3><p>No ticket waited in this window\. Not recorded: 1\.0 h\.<\/p>/);
 });
 
 test("System shows unassisted merges, parks by reason and wait conditions over the last 7 days", async () => {

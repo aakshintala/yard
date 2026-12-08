@@ -1401,6 +1401,7 @@ function systemHtml(d) {
   if (misses.length) cards.push(`<div><h3>Misses marked, last 7 days</h3><table><thead><tr><th>Role</th><th>By the role</th><th>By others</th></tr></thead><tbody>${misses.map(m => `<tr><td>${esc(nameOf(m.role))}</td><td>${m.by_role}</td><td>${m.by_others}</td></tr>`).join("")}</tbody></table></div>`);
   const rounds = data[ROUNDS];
   if (rounds) cards.push(`<div><h3>Fix rounds by cause, last 7 days</h3>${rounds.by_cause.length ? `<table><thead><tr><th>Cause</th><th>Rounds</th><th>Share</th></tr></thead><tbody>${rounds.by_cause.map(c => `<tr><td>${esc(causeWords(c.cause))}</td><td>${Number(c.rounds).toFixed(1)}</td><td>${Number(c.share)}%</td></tr>`).join("")}</tbody></table>` : `<p>${noCauses(rounds)}</p>`}<p class="note">Over ${plural(rounds.tickets, "ticket", "tickets")} merged.</p></div>`);
+  if (rounds) cards.push(heldCard(rounds));
   if (rounds) cards.push(parksCard(rounds));
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
@@ -1449,13 +1450,24 @@ const noCauses = r => {
 const causeWords = c => String(c).replace(/_/g, " ");
 /* Whole seconds as minutes under an hour, else hours to one place. */
 const secsWords = s => s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+/* Where waiting went over the last 7 days (worker.md section 6b): each reason and host's time, largest first, then the
+   time no run of yardd recorded. Parked, held and blocked tickets are not in it: the parks report beside it has them. */
+function heldCard(r) {
+  const since = r.held_from > Date.now() - 7 * 864e5 ? ` (since ${day(r.held_from)})` : "";
+  const unseen = secsWords(Number(r.unseen_secs));
+  const rows = r.held.map(h => `<tr><td>${esc(causeWords(h.reason))}${h.host ? ` on ${esc(h.host)}` : ""}</td><td>${Number(h.tickets)}</td><td>${secsWords(Number(h.total_secs))}</td><td>${secsWords(Number(h.median_secs))}</td><td>${secsWords(Number(h.p90_secs))}</td><td>${Number(h.peak_tickets)}</td><td>${secsWords(Number(h.lane_secs))}</td></tr>`).join("");
+  const table = r.held.length
+    ? `<table><thead><tr><th>Reason</th><th>Tickets</th><th>Total</th><th>Median</th><th>90th percentile</th><th>Most at once</th><th>Holding a lane</th></tr></thead><tbody>${rows}<tr><td>Not recorded</td><td></td><td>${unseen}</td><td></td><td></td><td></td><td></td></tr></tbody></table>`
+    : `<p>No ticket waited in this window. Not recorded: ${unseen}.</p>`;
+  return `<div><h3>Where waiting went, last 7 days${since}</h3>${table}<p class="note">Parked, held and blocked tickets are in <a href="#parks" data-jump="parks">the parks report</a>.</p></div>`;
+}
 /* Unassisted merges, parks by reason and wait conditions over the last 7 days (parks.md section 5). */
 function parksCard(r) {
   const u = r.unassisted;
   const since = r.waits_from > Date.now() - 7 * 864e5 ? ` (since ${day(r.waits_from)})` : "";
   const parks = r.parks.length ? `<table><thead><tr><th>Reason</th><th>Parks</th><th>Median</th><th>90th percentile</th><th>Repeated</th></tr></thead><tbody>${r.parks.map(p => `<tr><td>${esc(causeWords(p.reason))}</td><td>${Number(p.count)}</td><td>${secsWords(Number(p.median_secs))}</td><td>${secsWords(Number(p.p90_secs))}</td><td>${Number(p.repeat_share)}%</td></tr>`).join("")}</tbody></table>` : "<p>None.</p>";
   const waits = r.waits.length ? `<table><thead><tr><th>Condition</th><th>Opened</th><th>Time open</th><th>Most tickets</th></tr></thead><tbody>${r.waits.map(w => `<tr><td>${esc(w.condition)}</td><td>${Number(w.opened)}</td><td>${secsWords(Number(w.open_secs))}</td><td>${Number(w.peak_tickets)}</td></tr>`).join("")}</tbody></table>` : "<p>None.</p>";
-  return `<div><h3>Merged with no help, last 7 days: ${Number(u.count)} of ${Number(u.total)}</h3><p class="note">No park and no hand between claim and merge.</p><h3>Parks, last 7 days</h3>${parks}<h3>Wait conditions, last 7 days${since}</h3>${waits}</div>`;
+  return `<div id="parks"><h3>Merged with no help, last 7 days: ${Number(u.count)} of ${Number(u.total)}</h3><p class="note">No park and no hand between claim and merge.</p><h3>Parks, last 7 days</h3>${parks}<h3>Wait conditions, last 7 days${since}</h3>${waits}</div>`;
 }
 /* Each finding's first line, then its cause, the round it was found in and the round it closed in. */
 function findingRow(f) {
@@ -1975,6 +1987,7 @@ document.addEventListener("click", async e => {
   if (d.back !== undefined) { navigate(state.view, null); return; }
   if (d.newest !== undefined) { toNewest(); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
+  if (d.jump) { e.preventDefault(); const p = $(`#${d.jump}`); if (p) p.scrollIntoView({ block: "start" }); return; }
   if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
