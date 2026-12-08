@@ -12029,6 +12029,45 @@ mod workflow_edit {
         assert_eq!(record.iter().filter(|name| *name == "parked").count(), 1);
     }
 
+    /// A branch that merged a base whose workflow changed holds those lines
+    /// at its head and not on its remote branch: the push compares against
+    /// the base, finds no change of the branch's own, and pushes.
+    #[test]
+    fn a_workflow_change_that_came_from_merging_the_base_is_pushed_not_parked() {
+        let remote = Arc::new(Mutex::new(Some(sha("c0"))));
+        let world = world(remote);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        // The head equals the base's file; the remote branch has the older one.
+        let older = CI.replace("cargo test", "cargo test --lib");
+        world.git.set_workflow_files(&[file(CI, Some(&older))]);
+
+        assert_eq!(world.run(ticket), done());
+        assert_eq!(world.git.pushed(), [sha("c1")]);
+        let record = world.record(ticket);
+        assert!(!record.contains(&"push.held".to_string()), "{record:?}");
+        assert!(!record.contains(&"parked".to_string()), "{record:?}");
+    }
+
+    /// The same branch, after it edits the workflow on top of the merged
+    /// base, parks: the edit is its own.
+    #[test]
+    fn a_workflow_edit_on_top_of_a_merged_base_still_parks() {
+        let remote = Arc::new(Mutex::new(Some(sha("c0"))));
+        let world = world(remote);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let edited = CI.replace("cargo test", "cargo test --all");
+        // The remote branch holds the merged base's file.
+        world.git.set_workflow_files(&[file(&edited, Some(CI))]);
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.step, Step::Push);
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert_eq!(world.git.pushed(), Vec::<CommitSha>::new());
+        assert_eq!(held(&world, ticket)["paths"], serde_json::json!([PATH]));
+    }
+
     #[test]
     fn a_permissions_change_waits_for_the_owners_approving_answer() {
         let remote = Arc::new(Mutex::new(Some(sha("c1"))));
