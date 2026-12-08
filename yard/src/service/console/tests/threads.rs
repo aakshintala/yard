@@ -110,7 +110,10 @@ fn question(title: &str) -> String {
         "keep_list": false,
         "title": title,
         "context": ["One fact."],
-        "options": [{"key": "A", "label": "Yes", "recommended": true, "for": ["Quick."], "against": ["None."]}],
+        "options": [
+            {"key": "A", "label": "Yes", "recommended": true, "for": ["Quick."], "against": ["None."]},
+            {"key": "B", "label": "No", "recommended": false, "body": ["Slower, and nothing breaks."]},
+        ],
         "recommendation": "A.",
     })
     .to_string()

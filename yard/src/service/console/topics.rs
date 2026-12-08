@@ -583,13 +583,20 @@ fn question_of(post: &Post) -> Option<QuestionBody> {
 fn question_json(question: &QuestionBody) -> Value {
     let mut value = json!({
         "context": question.context,
-        "options": question.options.iter().map(|option| json!({
-            "key": option.key,
-            "label": option.label,
-            "recommended": option.recommended,
-            "for": option.for_,
-            "against": option.against,
-        })).collect::<Vec<_>>(),
+        "options": question.options.iter().map(|option| {
+            let mut value = json!({
+                "key": option.key,
+                "label": option.label,
+                "recommended": option.recommended,
+                "for": option.for_.clone().unwrap_or_default(),
+                "against": option.against.clone().unwrap_or_default(),
+            });
+            // An option written in prose (console-api.md Amendment 20).
+            if !option.body.is_empty() {
+                value["body"] = json!(option.body);
+            }
+            value
+        }).collect::<Vec<_>>(),
         "recommendation": question.recommendation,
     });
     // Only a workflow-permissions question carries its diffs
