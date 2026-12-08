@@ -4,6 +4,7 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod activations;
+pub mod alerts;
 mod archive;
 mod brief_facts;
 pub mod cards;
@@ -53,6 +54,7 @@ mod tokens;
 mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
+mod waits;
 mod workflow_edits;
 mod workflow_question;
 mod works;
@@ -86,7 +88,9 @@ pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
-pub use experiment::{CostDay, Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
+pub use experiment::{
+    CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
+};
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
@@ -147,6 +151,7 @@ pub use tickets::{
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
+pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting};
 pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work, WorkKind};
 
@@ -378,6 +383,10 @@ pub struct Store {
     /// A job end, and events, waiting for the next write fenced by its
     /// ticket's claim.
     ending: std::cell::RefCell<runs::Pending>,
+    /// Whether the job runner that starts activations is up, as the
+    /// dispatcher last said: an alert to a role it cannot start is not
+    /// reachable through an activation ([`Store::set_runner_up`]).
+    runner_up: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -509,6 +518,7 @@ impl Store {
             conn,
             clock,
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: ParkRouting::default(),
             hints: Default::default(),
             redactor: None,
@@ -1094,6 +1104,7 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -1420,6 +1431,7 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,

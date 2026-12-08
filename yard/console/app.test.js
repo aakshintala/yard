@@ -1268,6 +1268,88 @@ test("empty lists say what is true in one line, and an empty piece of work offer
   assert.match(dm.el("#thread").innerHTML, /Nothing between you and design yet\./);
 });
 
+/* A live yardd's "All threads" (state=any): newest last post first, 20 to a page below `before`, as yardd pages it. */
+function allThreads(threads) {
+  const base = live([]), row = fixture("threads.json").topics[0];
+  const pageOf = before => {
+    const rows = threads.filter(t => !before || t.last_id < Number(before)).sort((a, b) => b.last_id - a.last_id), pg = rows.slice(0, 20);
+    return { topics: pg.map(t => ({ ...row, id: t.id, title: `thread ${t.id}`, last_id: t.last_id, last_at: t.last_id * 1000, owes: [], unread: false, state: t.state || "open" })), next_before: rows.length > 20 ? pg[19].last_id : null };
+  };
+  return async (u, o) => {
+    const m = /api\/topics\?all=1&state=any(?:&before=(\d+))?$/.exec(String(u));
+    return m ? { ok: true, status: 200, text: async () => JSON.stringify(pageOf(m[1])) } : base(u, o);
+  };
+}
+const listedIds = page => [...page.el("#list").innerHTML.matchAll(/data-row="(\d+)"/g)].map(m => Number(m[1]));
+const listOlderCursor = page => (/data-list-older="(\d+)"/.exec(page.el("#list").innerHTML) || [])[1];
+
+test("All threads ends with Show older while next_before is set: 45 threads show 20, then 40, then 45, and the button goes", async () => {
+  const threads = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, last_id: 100 + ((i * 7) % 45), state: i % 3 ? "open" : "closed" }));
+  const page = boot({ fixtures: false, wide: true, hash: "#all", fetch: allThreads(threads) });
+  await settle();
+  assert.equal(listedIds(page).length, 20);
+  for (const want of [40, 45]) {
+    const cursor = listOlderCursor(page);
+    assert.ok(cursor, `Show older is offered before ${want}`);
+    await page.click({ dataset: { listOlder: cursor } });
+    assert.equal(listedIds(page).length, want);
+    assert.equal(new Set(listedIds(page)).size, want, "no thread twice");
+  }
+  assert.doesNotMatch(page.el("#list").innerHTML, /data-list-older/, "the last page has no Show older");
+  page.go("#needs"); await settle();
+  page.go("#all"); await settle();
+  assert.equal(listedIds(page).length, 20, "leaving the view lets the older pages go");
+});
+
+test("All threads: a poll while older pages are shown neither drops nor repeats a thread", async () => {
+  const threads = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, last_id: 100 + i }));
+  const page = boot({ fixtures: false, wide: true, hash: "#all", fetch: allThreads(threads) });
+  await settle();
+  await page.click({ dataset: { listOlder: listOlderCursor(page) } });
+  const before = listedIds(page);
+  assert.equal(before.length, 40);
+  // A thread on the older page gets a post and a new thread starts: both go to the top, and two threads leave the first page.
+  threads.find(t => t.id === 10).last_id = 500;
+  threads.push({ id: 46, last_id: 501 });
+  await page.run("refresh()"); await settle();
+  const after = listedIds(page);
+  assert.equal(new Set(after).size, after.length, "no thread twice: " + after);
+  for (const id of before.concat([46])) assert.ok(after.includes(id), `thread ${id} is still shown`);
+  // Nothing changes: a second poll leaves the same rows.
+  await page.run("refresh()"); await settle();
+  assert.deepEqual(listedIds(page).sort((a, b) => a - b), after.sort((a, b) => a - b));
+});
+
+test("All threads: Show older that lands after a poll moved the first page drops no thread", async () => {
+  const threads = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, last_id: i + 1 }));
+  let release, held = false;
+  const gate = new Promise(r => { release = r; });
+  const serve = allThreads(threads);
+  const page = boot({ fixtures: false, wide: true, hash: "#all", fetch: async (u, o) => {
+    if (held && /state=any&before=26$/.test(String(u))) { const r = await serve(u, o); await gate; return r; }   // the page for the old cursor, answered late
+    return serve(u, o);
+  } });
+  await settle();
+  assert.equal(listOlderCursor(page), "26");
+  held = true;
+  const pressed = page.click({ dataset: { listOlder: "26" } });
+  await tick();
+  threads.find(t => t.id === 1).last_id = 100; threads.find(t => t.id === 2).last_id = 101;   // the first page now ends at 28
+  await page.run("refresh()"); await settle();
+  assert.equal(page.run('data["topics?all=1&state=any"].next_before'), 28);
+  release(); await pressed;
+  const shown = listedIds(page);
+  assert.equal(new Set(shown).size, shown.length, "no thread twice: " + shown);
+  for (const id of [26, 27]) assert.ok(shown.includes(id), `thread ${id}, which left the first page, is shown`);
+  assert.ok(shown.length >= 40, "every thread down to the oldest held is shown: " + shown.length);
+});
+
+test("only thread lists read with state=closed or state=any page; the others draw no Show older", async () => {
+  const page = await at("#needs");
+  for (const [name, paged] of [["topics?all=1&state=any", true], ["topics?work=x&state=closed", true], ["topics?state=open", false], ["topics?general=1", false], ["topics?state=closed&ticket=t-1", false]])
+    assert.equal(page.run(`pagedList(${JSON.stringify(name)})`), paged, name);
+});
+
 test("All threads says finished pieces of work are included and that a thread you're not in is read-only until you write", async () => {
   const page = await at("#all");
   assert.match(page.el("#list").innerHTML, /finished pieces of work included\. A thread you're not in is read-only until you write in it\./);
@@ -2236,13 +2318,28 @@ test("System shows fix rounds by cause over the last 7 days, and says so with no
   assert.match(html, /<td>spec gap<\/td><td>2\.0<\/td><td>50%<\/td>/);
   assert.match(html, /<td>implementation<\/td><td>0\.7<\/td><td>17%<\/td>/);
   assert.match(html, /Over 3 tickets merged\./);
-  page.run(`data["rounds?days=7"] = { tickets: 0, per_ticket: [], by_cause: [], description_notes: [], park_moves: [], parks: [], waits: [], waits_from: 0, unassisted: { count: 0, total: 0 } }`);
+  page.run(`data["rounds?days=7"] = { tickets: 0, per_ticket: [], by_cause: [], description_notes: [], park_moves: [], parks: [], waits: [], waits_from: 0, unassisted: { count: 0, total: 0 }, held: [], unseen_secs: 0, held_from: 0 }`);
   assert.match(page.run("systemHtml(data.system)"), /No fix rounds in the last 7 days\./);
   // Fix rounds that were sent no finding (CI fixes) have no cause, but they ran.
-  page.run(`data["rounds?days=7"] = { tickets: 1, per_ticket: [{ rounds: "0", tickets: 0 }, { rounds: "1", tickets: 1 }], by_cause: [], description_notes: [], park_moves: [], parks: [], waits: [], waits_from: 0, unassisted: { count: 0, total: 0 } }`);
+  page.run(`data["rounds?days=7"] = { tickets: 1, per_ticket: [{ rounds: "0", tickets: 0 }, { rounds: "1", tickets: 1 }], by_cause: [], description_notes: [], park_moves: [], parks: [], waits: [], waits_from: 0, unassisted: { count: 0, total: 0 }, held: [], unseen_secs: 0, held_from: 0 }`);
   const ci = page.run("systemHtml(data.system)");
   assert.doesNotMatch(ci, /No fix rounds/);
   assert.match(ci, /1 ticket needed fix rounds in the last 7 days; none was sent a finding/);
+});
+
+test("System shows where waiting went over the last 7 days, largest first, with the time not recorded", async () => {
+  const now = 90400000 + 7 * 864e5;
+  const page = boot({ fixtures: false, fetch: live([]), hash: "#system", wide: true, now });
+  await settle();
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /<h3>Where waiting went, last 7 days<\/h3><table><thead><tr><th>Reason<\/th><th>Tickets<\/th><th>Total<\/th><th>Median<\/th><th>90th percentile<\/th><th>Most at once<\/th><th>Holding a lane<\/th><\/tr><\/thead>/);
+  assert.match(html, /<tbody><tr><td>lane cap on box<\/td><td>1<\/td><td>167\.3 h<\/td>.*<tr><td>job cap on box<\/td><td>1<\/td><td>15 min<\/td><td>15 min<\/td><td>15 min<\/td><td>1<\/td><td>15 min<\/td><\/tr><tr><td>Not recorded<\/td><td><\/td><td>0 min<\/td>/);
+  assert.match(html, /<a href="#parks" data-jump="parks">the parks report<\/a>/);
+  assert.match(html, /<div id="parks"><h3>Merged with no help/);
+  // An empty window says so; a record that starts inside the window says since when.
+  page.run(`data["rounds?days=7"] = { ...data["rounds?days=7"], held: [], unseen_secs: 3600, held_from: ${now - 864e5} }`);
+  const empty = page.run("systemHtml(data.system)");
+  assert.match(empty, /<h3>Where waiting went, last 7 days \(since [^)]+\)<\/h3><p>No ticket waited in this window\. Not recorded: 1\.0 h\.<\/p>/);
 });
 
 test("System shows unassisted merges, parks by reason and wait conditions over the last 7 days", async () => {

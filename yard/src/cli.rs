@@ -625,6 +625,11 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
+    /// An alert from yardd that a role acts on (console-api.md Amendment 15).
+    Alert {
+        #[command(subcommand)]
+        command: AlertCommand,
+    },
     /// The review worker's switch (identities.md ticket 6). yardd only.
     Review {
         #[command(subcommand)]
@@ -691,6 +696,14 @@ pub enum Command {
         #[arg(long)]
         #[serde(default)]
         socket: bool,
+    },
+    /// Where waiting went over the last `--days` days
+    /// (`docs/design/worker.md`, section 6b): each reason and host's time,
+    /// most first, and the time no run of yardd recorded.
+    Waits {
+        /// Days of the window, from 1 to 90.
+        #[arg(long, default_value_t = 7)]
+        days: u32,
     },
     /// The pipelines a ticket's steps follow (`docs/design/pipeline.md`).
     Pipeline {
@@ -906,6 +919,26 @@ pub enum ReviewCommand {
     /// runs jobs as its own children, or while the store holds any
     /// `worker:review` token or record. It is never turned off. Admin only.
     TrustOn,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertCommand {
+    /// Hand yardd's alert to the owner: their card opens with your words,
+    /// and you join its thread, so their reply reaches you. Only for the
+    /// host, GitHub, queued-check, token-cap and failed-activation alerts,
+    /// while the cause is open and the owner does not have it yet.
+    Hand {
+        /// The alert yardd posted to a role.
+        post: i64,
+        /// Why the owner should have it, one line: what you need of them.
+        #[arg(long)]
+        why: String,
+        /// The role handing it on. Checked against the caller's token: it must be the caller's own
+        /// name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1633,6 +1666,15 @@ pub enum ActivationCommand {
         /// How many days back, today included. Default: 7.
         #[arg(long, default_value_t = 7)]
         days: u32,
+        /// Print the ruling-quality figures instead (roles.md section 9):
+        /// review rounds after the role's answers and unparks, its decisions
+        /// replaced or corrected within 7 days, and those the owner replaced.
+        #[arg(long)]
+        quality: bool,
+        /// With --quality, only this UTC day (`YYYY-MM-DD`), in place of
+        /// --days.
+        #[arg(long, requires = "quality")]
+        day: Option<String>,
     },
 }
 
@@ -1691,6 +1733,45 @@ fn cost_line(day: &crate::store::CostDay) -> String {
     )
 }
 
+/// One day of `yard activation cost --quality`: a heading line, then each
+/// figure with the ids it counted.
+fn quality_lines(day: &crate::store::QualityDay) -> String {
+    let ids = |ids: &[String]| match ids {
+        [] => String::new(),
+        ids => format!(": {}", ids.join(" ")),
+    };
+    let median = day
+        .rounds_median
+        .map_or("-".to_string(), |median| format!("{median}"));
+    let counted: Vec<String> = day
+        .rounds
+        .iter()
+        .map(|ruling| format!("{} ({})", ruling.id, ruling.rounds))
+        .collect();
+    let open = match day.rounds_open.as_slice() {
+        [] => String::new(),
+        open => format!("; open: {}", open.join(" ")),
+    };
+    format!(
+        "{} {}\n\
+         \x20 review rounds after a ruling, median {median} of {}{}{open}\n\
+         \x20 replaced by another role or the owner within 7 days {}{}\n\
+         \x20 replaced by itself (corrections) {}{}\n\
+         \x20 replaced by the owner {}{}\n\
+         \x20 (decision posts only: a D- ruling has no replace path, so none is counted)",
+        day.role,
+        day.day,
+        counted.len(),
+        ids(&counted),
+        day.replaced.len(),
+        ids(&day.replaced),
+        day.corrected.len(),
+        ids(&day.corrected),
+        day.overridden.len(),
+        ids(&day.overridden),
+    )
+}
+
 /// One line of `yard activation list`.
 fn activation_line(row: &crate::store::Activation) -> String {
     let state = match row.end_reason {
@@ -1731,11 +1812,29 @@ fn activation_command(
                 .join("\n");
             return Output::new(rows, text);
         }
-        ActivationCommand::Cost { role, days } => {
+        ActivationCommand::Cost {
+            role,
+            days,
+            quality,
+            day,
+        } => {
             let roles = match role {
                 Some(role) => vec![role.as_str()],
                 None => config.role_names(),
             };
+            if *quality {
+                let window = match day {
+                    Some(day) => vec![day.clone()],
+                    None => store.last_days(*days)?,
+                };
+                let rows = store.quality_days(&roles, &config.role_names(), &window)?;
+                let text = rows
+                    .iter()
+                    .map(quality_lines)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Output::new(rows, text);
+            }
             let rows = store.cost_days(&roles, *days)?;
             let text = rows.iter().map(cost_line).collect::<Vec<_>>().join("\n");
             return Output::new(rows, text);
@@ -2830,6 +2929,7 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command),
+        Command::Waits { days } => waits(store, *days),
         Command::Check {
             command: CheckCommand::Forget { ticket },
         } => {
@@ -3091,6 +3191,16 @@ pub fn execute_store_on(
             let post = store.close_topic(*id, by, text.as_deref())?;
             let text = post.id.to_string();
             Output::new(post, text)
+        }
+        Command::Alert {
+            command: AlertCommand::Hand { post, why, by },
+        } => {
+            let by = by
+                .as_deref()
+                .ok_or_else(|| CliError::Usage("--by names the role handing it on".into()))?;
+            let card = store.hand_alert(*post, by, why)?;
+            let text = card.id.to_string();
+            Output::new(card, text)
         }
         Command::Work {
             command:
@@ -3876,6 +3986,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Host {
             command: HostCommand::Forget { by, .. },
+        }
+        | Command::Alert {
+            command: AlertCommand::Hand { by, .. },
         }
         | Command::Lane {
             command: LaneCommand::Stop { by, .. },
@@ -4889,7 +5002,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
-        Wait::Held(wait) => format!("yardd held the call, for {}s", wait.as_secs()),
+        Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
         Wait::NoTools(host) => {
             format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
@@ -5043,6 +5156,11 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     for hold in &holds {
         text += &format!("\nheld {}", hold_line(hold));
     }
+    // Why it waits now (worker.md section 6b).
+    let waiting = store.open_wait(id)?;
+    if let Some(waiting) = &waiting {
+        text += &format!("\n{}", waiting.line());
+    }
     let spent = Spent::of(&store.jobs(id)?);
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
@@ -5075,6 +5193,55 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     value["spent"] = json!(spent);
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
+    value["waiting"] = waiting.map_or(Value::Null, |waiting| waiting.json());
+    Output::new(value, text)
+}
+
+/// `yard waits`: `held[]` over the last `days` days, as `GET /api/rounds`
+/// gives it, with `unseen_secs` and `held_from`. A window longer than the
+/// record says since when it counts.
+fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
+    if !(1..=90).contains(&days) {
+        return Err(CliError::Usage(format!(
+            "--days is {days}: it is from 1 to 90"
+        )));
+    }
+    let since = Timestamp(store.now().0 - i64::from(days) * 24 * 60 * 60 * 1000);
+    let report = store.held_report(since)?;
+    let hours = |secs: i64| format!("{:.1}h", secs as f64 / 3600.0);
+    let mut text = format!("where waiting went, last {days} days");
+    if report.held_from > since {
+        text += &format!(
+            " (since {})",
+            &crate::store::format_at(report.held_from)[..10]
+        );
+    }
+    if report.held.is_empty() {
+        text += "\nno waits recorded";
+    }
+    for line in &report.held {
+        let on = line
+            .host
+            .as_ref()
+            .map_or(String::new(), |host| format!(" on {host}"));
+        text += &format!(
+            "\n{}{on}: {} over {} tickets, median {}, p90 {}, at most {} at once, {} holding a lane",
+            line.reason,
+            hours(line.total_secs),
+            line.tickets,
+            hours(line.median_secs),
+            hours(line.p90_secs),
+            line.peak_tickets,
+            hours(line.lane_secs),
+        );
+    }
+    text += &format!("\nnot recorded: {}", hours(report.unseen_secs));
+    let value = json!({
+        "days": days,
+        "held": report.held,
+        "unseen_secs": report.unseen_secs,
+        "held_from": report.held_from.0,
+    });
     Output::new(value, text)
 }
 
@@ -5208,6 +5375,92 @@ mod tests {
                 (*id, quote)
             })
             .collect()
+    }
+
+    /// worker.md 6b: `yard ticket show` gives the ticket's open wait row,
+    /// in its text and as `waiting` in its JSON; null with none open.
+    #[test]
+    fn ticket_show_gives_why_the_ticket_waits_now() {
+        let world = World::new("show-waiting");
+        let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+        world.store.start_yardd_run().unwrap();
+        world.store.yardd_ticked().unwrap();
+        let waiting = crate::store::Waiting::new(crate::store::Reason::LaneCap)
+            .on("lane-host")
+            .cause("unplaced")
+            .detail("lanes are full");
+        world.store.wait_set(id, &waiting).unwrap();
+
+        let shown = world.yard(&["ticket", "show", &id.to_string()]).unwrap();
+        assert!(
+            shown
+                .text
+                .contains("\nwaiting: lane_cap on lane-host since 1970-01-01T00:00Z"),
+            "{}",
+            shown.text
+        );
+        assert_eq!(
+            world.value(&["ticket", "show", &id.to_string(), "--json"])["waiting"],
+            json!({
+                "reason": "lane_cap",
+                "host": "lane-host",
+                "cause": "unplaced",
+                "detail": "lanes are full",
+                "since": 1_000,
+            })
+        );
+
+        world.store.wait_end(id).unwrap();
+        let shown = world.yard(&["ticket", "show", &id.to_string()]).unwrap();
+        assert!(!shown.text.contains("waiting:"), "{}", shown.text);
+        assert_eq!(
+            world.value(&["ticket", "show", &id.to_string(), "--json"])["waiting"],
+            Value::Null
+        );
+    }
+
+    /// `yard waits`: each reason and host's time, the time not recorded,
+    /// and since when it counts when the window is longer than the record.
+    #[test]
+    fn yard_waits_says_where_waiting_went() {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        let world = World::new("waits");
+        world.clock.advance(DAY * 10);
+        let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+        world.store.start_yardd_run().unwrap();
+        world.store.yardd_ticked().unwrap();
+        let shown = world.yard(&["waits"]).unwrap().text;
+        assert!(shown.contains("\nno waits recorded"), "{shown}");
+
+        let job_cap = crate::store::Waiting::new(crate::store::Reason::JobCap)
+            .on("lane-host")
+            .cause("placed")
+            .holding(true);
+        world.store.wait_set(id, &job_cap).unwrap();
+        world.clock.advance(Duration::from_secs(1800));
+        let shown = world.yard(&["waits", "--days", "1"]).unwrap().text;
+        assert_eq!(
+            shown,
+            "where waiting went, last 1 days (since 1970-01-11)\n\
+             job_cap on lane-host: 0.5h over 1 tickets, median 0.5h, p90 0.5h, \
+             at most 1 at once, 0.5h holding a lane\n\
+             not recorded: 0.0h"
+        );
+        let value = world.value(&["waits", "--days", "1", "--json"]);
+        assert_eq!(value["held"][0]["reason"], "job_cap");
+        assert_eq!(value["held"][0]["total_secs"], 1800);
+        assert_eq!(value["unseen_secs"], 0);
+        assert_eq!(value["held_from"], world.store.now().0 - 1_800_000);
+
+        // A week back takes in no run before this one: it counts from it.
+        let shown = world.yard(&["waits"]).unwrap().text;
+        assert!(
+            shown.starts_with("where waiting went, last 7 days (since 1970-01-11)"),
+            "{shown}"
+        );
+        for days in ["0", "91"] {
+            assert!(world.yard(&["waits", "--days", days]).is_err(), "{days}");
+        }
     }
 
     /// A temp directory with a config file and its database, the fakes, and
@@ -10146,6 +10399,59 @@ esac
             yard(&["work", "list"]).unwrap(),
             "console\twork\tcurrent\t2\t-\tConsole\nflakes\tstream\tcurrent\t0\tflywheel\tFlaky tests"
         );
+    }
+
+    #[test]
+    fn alert_hand_gives_the_owner_the_card_with_the_roles_words() {
+        use crate::store::alerts::{AlertKind, Raise};
+        let world = World::new("alert-hand");
+        world.store.waiter_opened("switchyard", None).unwrap();
+        let alert = world
+            .store
+            .raise_alert(Raise {
+                kind: AlertKind::Host,
+                key: "host box".to_string(),
+                card: crate::store::cards::host_card(
+                    "box",
+                    false,
+                    crate::types::Timestamp(1),
+                    crate::types::Timestamp(2),
+                    1,
+                    "switchyard",
+                ),
+                ticket: None,
+                subject: None,
+                away: None,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(alert.addressee, "switchyard");
+        let id = alert.id.to_string();
+        let card = world
+            .yard(&[
+                "alert",
+                "hand",
+                &id,
+                "--why",
+                "it needs hands",
+                "--by",
+                "switchyard",
+            ])
+            .unwrap();
+        let card = world.store.post(card.text.parse().unwrap()).unwrap();
+        assert_eq!(card.addressee, "owner");
+        assert!(
+            card.body.contains("Switchyard: it needs hands"),
+            "{}",
+            card.body
+        );
+        let again = world
+            .yard(&["alert", "hand", &id, "--why", "again", "--by", "switchyard"])
+            .unwrap_err();
+        assert!(again.to_string().contains("already has"), "{again}");
+        // `--why` is required by the parser.
+        let args = ["yard", "--config", "c", "alert", "hand", "1"];
+        assert!(Cli::try_parse_from(args).is_err());
     }
 
     #[test]
