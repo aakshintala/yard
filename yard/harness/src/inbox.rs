@@ -144,14 +144,17 @@ impl Inbox {
         }
     }
 
-    /// The stream showed the model was given `text`.
-    pub(crate) fn given(&self, text: &str) {
+    /// The stream showed the model was given `text`. True when that
+    /// confirmed a message sent to the run, as against the run's own prompt.
+    pub(crate) fn given(&self, text: &str) -> bool {
         let mut state = self.lock();
         let at = state.written.iter().position(|m| m.text == text);
-        if let Some(at) = at {
-            let mut message = state.written.remove(at);
-            message.answer(Sent::Sent);
-        }
+        let Some(at) = at else {
+            return false;
+        };
+        let mut message = state.written.remove(at);
+        message.answer(Sent::Sent);
+        true
     }
 
     /// A turn ended. True while a written message is unread: the channel
