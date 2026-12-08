@@ -115,7 +115,6 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         host: "lane-host".to_string(),
         token_file,
         yard: yard_binary(),
-        delegate: dir.join("bin/delegate"),
         state: dir.join("worker-jobs"),
         check_tmp: dir.join("tmp"),
         // Roots yard.toml does not name: git runs in the worker.
@@ -398,12 +397,13 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     let config = WorkerConfig::parse(example, Path::new("/etc/yard")).unwrap();
     assert_eq!(config.state, PathBuf::from("/etc/yard/worker-jobs"));
     assert_eq!(config.token_file, PathBuf::from("/etc/yard/worker.token"));
-    assert_eq!(config.delegate, PathBuf::from("delegate"));
-    // A path that names a directory, as `./delegate` does, is read against
-    // the file; only a bare name is looked up on PATH.
-    let beside = example.replacen("delegate = \"delegate\"", "delegate = \"./delegate\"", 1);
-    let config = WorkerConfig::parse(&beside, Path::new("/etc/yard")).unwrap();
-    assert_eq!(config.delegate, PathBuf::from("/etc/yard/./delegate"));
+    // `delegate` left yard: a worker.toml that still names one is refused.
+    let delegate = format!("{example}\ndelegate = \"delegate\"\n");
+    let error = WorkerConfig::parse(&delegate, Path::new("/etc/yard")).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `delegate`"),
+        "{error}"
+    );
     // The review worker's socket is read against the file too, so a worker
     // started from another directory asks the right one.
     let socketed = format!("{example}\nreview = true\nsocket = \"yardd.sock\"\n");
@@ -439,7 +439,6 @@ yardd = "127.0.0.1:7879"
 host = "lane-host"
 token_file = "worker.token"
 yard = "/usr/local/bin/yard"
-delegate = "delegate"
 state = "worker-jobs"
 check_tmp = "tmp"
 clones = "clones"
@@ -543,7 +542,6 @@ fn the_macs_documented_worker_toml_registers_with_an_issued_token_and_takes_only
     // The paths a test host has, not the Mac's.
     let local = worker_config(&dir, &addr, ISSUED);
     mac.yard = local.yard;
-    mac.delegate = local.delegate;
     mac.runner = local.runner;
     mac.disks = local.disks;
     mac.bare = local.bare;
@@ -861,13 +859,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
          echo $? > push.rc",
         shim = shim.display()
     );
-    let mut lane = Lane::open_at(
-        "lane-token",
-        &check,
-        FAKE_DELEGATE,
-        false,
-        Some(url.clone()),
-    );
+    let mut lane = Lane::open_at("lane-token", &check, FAKE_CLAUDE, false, Some(url.clone()));
     let held = lane
         .store
         .claim(lane.ticket, "run@lane-host", Duration::from_secs(3600))
@@ -1021,7 +1013,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let mut lane = Lane::open_at(
         "lane-token-error",
         "touch ran",
-        FAKE_DELEGATE,
+        FAKE_CLAUDE,
         false,
         Some("http://127.0.0.1:1".to_string()),
     );
@@ -1547,31 +1539,29 @@ impl Drop for Serving {
     }
 }
 
-/// A fake `delegate`. `run` prints a job id by the prompt it is given: a
-/// verify prompt is `job-v` and is copied to `verify-prompt.md` in the
-/// worktree, a review `job-r`, a question pass `job-q`, a fix `job-f`, and
-/// anything else is a build, `job-1`, which writes `widget.txt` into the
-/// `--cwd` worktree. `watch` prints a finished record for the id.
-const FAKE_DELEGATE: &str = r#"#!/bin/sh
-case "$1" in
-run)
-  if grep -q yard-verify "$7"; then cp "$7" "$5/../verify-prompt.md"; echo job-v
-  elif grep -q yard-review "$7"; then echo job-r
-  elif grep -q yard-questions "$7"; then echo job-q
-  elif grep -q 'Fix review findings' "$7"; then echo job-f
-  else echo built > "$5/widget.txt"; echo job-1; fi ;;
-watch)
-  case "$2" in
-  job-q) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
-  job-r) text='```yard-review\n{\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\n```\nSTATUS: DONE' ;;
-  job-f) text='[1] refuted: the fix report says plain is the spec\n[2] refuted: the fix report says plain is the spec\nSTATUS: DONE' ;;
-  job-v) text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
-  *) text='Built.\n\nSTATUS: DONE' ;;
-  esac
-  printf '%s\n' "{\"status\":\"DONE\",\"result\":{\"status\":\"DONE\",\"text\":\"$text\"}}" ;;
-*) exit 2 ;;
+/// A stand-in `claude` harness. It answers by the prompt, the first line
+/// on its standard input: a verify prompt is copied to `verify-prompt.md`
+/// beside the worktree it runs in and gets a verify block, a review a
+/// finding, a question pass no questions, a fix its replies, and anything
+/// else is a build, which writes `widget.txt` into the worktree, then runs
+/// [`BUILD_GATE`], and is done.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+prompt=$(head -n 1)
+case "$prompt" in
+*yard-verify*) printf '%s' "$prompt" > ../verify-prompt.md
+  text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
+*yard-review*) text='```yard-review\n{\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\n```\nSTATUS: DONE' ;;
+*yard-questions*) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
+*'Fix review findings'*) text='[1] refuted: the fix report says plain is the spec\n[2] refuted: the fix report says plain is the spec\nSTATUS: DONE' ;;
+*) echo built > widget.txt
+  : BUILD_GATE
+  text='Built.\n\nSTATUS: DONE' ;;
 esac
+printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\"result\":\"$text\"}"
 "#;
+
+/// The line of [`FAKE_CLAUDE`] a build runs before it is done.
+const BUILD_GATE: &str = ": BUILD_GATE";
 
 fn git(dir: &Path, args: &[&str]) {
     let status = std::process::Command::new("git")
@@ -1653,31 +1643,25 @@ struct Lane {
 impl Lane {
     /// A lane whose repo's check is `check`.
     fn new(name: &str, check: &str) -> Lane {
-        Lane::open(name, check, FAKE_DELEGATE, false)
+        Lane::open(name, check, FAKE_CLAUDE, false)
     }
 
-    /// A lane whose `delegate` is the script `delegate`. With `relayed`, the
+    /// A lane whose harness, `claude`, is the script `harness`. With `relayed`, the
     /// worker reaches yardd through a [`Relay`] and reconnects as `run`
     /// does; without, it connects once.
-    fn open(name: &str, check: &str, delegate_text: &str, relayed: bool) -> Lane {
-        Lane::open_at(name, check, delegate_text, relayed, None)
+    fn open(name: &str, check: &str, harness: &str, relayed: bool) -> Lane {
+        Lane::open_at(name, check, harness, relayed, None)
     }
 
     /// [`Lane::open`], with the worker told yardd's network API is at `url`.
-    fn open_at(
-        name: &str,
-        check: &str,
-        delegate_text: &str,
-        relayed: bool,
-        url: Option<String>,
-    ) -> Lane {
+    fn open_at(name: &str, check: &str, harness: &str, relayed: bool, url: Option<String>) -> Lane {
         let dir = temp_dir(name);
         seed_repo(&dir);
-        let delegate = dir.join("bin/delegate");
-        fs::create_dir_all(delegate.parent().unwrap()).unwrap();
-        fs::write(&delegate, delegate_text).unwrap();
+        let claude = dir.join("bin/claude");
+        fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        fs::write(&claude, harness).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        fs::set_permissions(&delegate, mode).unwrap();
+        fs::set_permissions(&claude, mode).unwrap();
 
         // yardd's listener, and a worker on the same host.
         let shared = Arc::new(Shared::new(1));
@@ -1686,7 +1670,7 @@ impl Lane {
         let addr = tcp.local_addr().unwrap().to_string();
         let mut config = yard_config(&dir, &addr);
         config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        config.jobs.delegate = delegate.clone();
+        config.harness.get_mut("claude").unwrap().program = claude.display().to_string();
         config.repos.get_mut("example/widgets").unwrap().check = check.to_string();
         let workers = shared.workers.clone();
         let listener = Listener {
@@ -2227,7 +2211,7 @@ fn a_result_error_from_the_worker_ends_the_wait_and_a_running_job_does_not() {
         id,
         error: CallError {
             kind: "failed".to_string(),
-            message: "delegate watch exploded".to_string(),
+            message: "the harness exploded".to_string(),
             wait_secs: None,
         },
     });
@@ -2235,7 +2219,7 @@ fn a_result_error_from_the_worker_ends_the_wait_and_a_running_job_does_not() {
         .wait_for(&job, Duration::from_millis(50))
         .unwrap_err();
     assert!(
-        error.to_string().contains("delegate watch exploded"),
+        error.to_string().contains("the harness exploded"),
         "{error}"
     );
     assert!(broken.result(&job).is_err());
@@ -3130,6 +3114,14 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     config
         .models
         .insert((JobKind::Build, Tier::Normal), vec![model]);
+    config.harness.table.insert(
+        "claude".to_string(),
+        crate::config::Harness {
+            program: "claude".to_string(),
+            models: vec!["example/".to_string()],
+            carries_env: true,
+        },
+    );
     let runner = RemoteJobRunner {
         lane_token: no_lane_token(),
         workers,
@@ -3645,12 +3637,11 @@ fn capacity_follows_registered_and_a_reread_sends_the_new_ceiling() {
     let file = dir.join("worker.toml");
     let text = |lanes: u32| {
         format!(
-            "yardd = {:?}\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\ndelegate = {:?}\n\
+            "yardd = {:?}\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
              state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\nworktrees = {:?}\nlanes = {lanes}\n",
             config.yardd,
             config.token_file,
             config.yard,
-            config.delegate,
             config.state,
             config.check_tmp,
             config.clones,
@@ -3714,11 +3705,10 @@ fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capac
         &file,
         format!(
             "yardd = \"unused\"\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
-             delegate = {:?}\nstate = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
+             state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
              worktrees = {:?}\nlanes = 3\nbuilds = 0\n",
             config.token_file,
             config.yard,
-            config.delegate,
             config.state,
             config.check_tmp,
             config.clones,
@@ -4401,69 +4391,6 @@ fn forget_waits_for_a_registration_in_progress_and_then_refuses_because_the_work
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A bounded `yard supervise` run: `command` must exit within `bound`.
-fn run_bounded(mut command: std::process::Command, bound: Duration) -> std::process::ExitStatus {
-    let mut child = command.spawn().unwrap();
-    let until = Instant::now() + bound;
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        if Instant::now() >= until {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("{command:?} did not exit within {bound:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-#[test]
-fn a_model_jobs_supervisor_whose_watch_fails_still_cancels_the_job_once_the_lease_ends() {
-    let dir = temp_dir("supervise-watch-fails");
-    let job = dir.join("job");
-    fs::create_dir_all(&job).unwrap();
-    fs::write(job.join("kind"), "build").unwrap();
-    fs::write(job.join("findings"), "[]").unwrap();
-    fs::write(job.join("prompt.md"), "work").unwrap();
-    let lease = dir.join("lease");
-    fs::write(&lease, (now_ms() + 3_600_000).to_string()).unwrap();
-    let cancelled = dir.join("cancelled");
-    // `delegate run` prints the job id and ends well. Its `watch` fails, and
-    // the lease ends meanwhile.
-    let delegate = dir.join("delegate");
-    fs::write(
-        &delegate,
-        format!(
-            "#!/bin/sh
-case \"$1\" in
-run) echo job-1 ;;
-\
-             watch) echo 1 > {lease:?}; exit 2 ;;
-cancel) touch {cancelled:?} ;;
-esac
-"
-        ),
-    )
-    .unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(&delegate, mode).unwrap();
-    let mut supervise = std::process::Command::new(yard_binary());
-    supervise
-        .arg("supervise")
-        .arg("--dir")
-        .arg(&job)
-        .arg("--lease")
-        .arg(&lease)
-        .arg("--")
-        .arg(&delegate)
-        .arg("run");
-    assert!(run_bounded(supervise, Duration::from_secs(60)).success());
-    assert!(cancelled.exists(), "the job was left running");
-    assert_eq!(fs::read_to_string(job.join("exit")).unwrap().trim(), "lost");
-    let _ = fs::remove_dir_all(&dir);
-}
-
 #[test]
 fn a_check_s_base_run_named_in_registered_stop_is_stopped_with_its_check() {
     let dir = temp_dir("base-stop");
@@ -4545,26 +4472,25 @@ fn a_stop_that_fails_ends_the_connection_before_any_call_is_served() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// [`FAKE_DELEGATE`] whose build, `job-1`, runs until `go` exists or the
-/// directory it is in is gone. A `cancel` ends it too.
-fn gated_delegate(go: &Path) -> String {
+/// [`FAKE_CLAUDE`] whose build runs until `go` exists or the directory it
+/// is in is gone. It writes its pid to `go.pid` as it reaches the gate;
+/// stopped by a TERM, it writes `go.cancelled` and ends.
+fn gated_harness(go: &Path) -> String {
     let cancelled = go.with_extension("cancelled");
+    let pid = go.with_extension("pid");
     let dir = go.parent().unwrap();
-    let gate = format!(
-        "[ \"$2\" = job-1 ] && [ -d {dir:?} ] && [ ! -f {go:?} ] && [ ! -f {cancelled:?} ]"
-    );
-    FAKE_DELEGATE.replacen(
-        "watch)\n",
+    FAKE_CLAUDE.replacen(
+        BUILD_GATE,
         &format!(
-            "cancel)\n  touch {cancelled:?} ;;\n\
-             status)\n  if {gate}; then echo \"$2: RUNNING\"; else echo \"$2: DONE\"; fi ;;\n\
-             watch)\n  if {gate}; then sleep 0.2; exit 1; fi\n"
+            "trap 'touch {cancelled:?}; exit 143' TERM\n  \
+             echo $$ > {pid:?}.tmp && mv {pid:?}.tmp {pid:?}\n  \
+             while [ -d {dir:?} ] && [ ! -f {go:?} ]; do sleep 0.05; done"
         ),
         1,
     )
 }
 
-/// The `go` of a [`gated_delegate`], in a directory of its own. Dropping it
+/// The `go` of a [`gated_harness`], in a directory of its own. Dropping it
 /// removes the directory, which opens the gate too: a test that fails part
 /// way leaves no build running behind it.
 struct Gate {
@@ -4582,8 +4508,8 @@ impl Gate {
         self.dir.join("go")
     }
 
-    fn delegate(&self) -> String {
-        gated_delegate(&self.go())
+    fn harness(&self) -> String {
+        gated_harness(&self.go())
     }
 
     /// Let the build end.
@@ -4591,9 +4517,24 @@ impl Gate {
         fs::write(self.go(), "").unwrap();
     }
 
-    /// Whether the build's `delegate` job got a `cancel`.
+    /// Whether the build's harness was stopped while the gate was shut: it
+    /// caught the TERM, or, as a stop that ran past its wait kills with no
+    /// TERM to catch, it reached the gate and is gone.
     fn cancelled(&self) -> bool {
-        self.go().with_extension("cancelled").exists()
+        if self.go().with_extension("cancelled").exists() {
+            return true;
+        }
+        let Ok(pid) = fs::read_to_string(self.go().with_extension("pid")) else {
+            return false;
+        };
+        let Ok(pid) = pid.trim().parse::<libc::pid_t>() else {
+            return false;
+        };
+        // SAFETY: kill takes plain integers and touches no memory; signal 0
+        // only asks whether the pid exists.
+        let gone = unsafe { libc::kill(pid, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        gone && !self.go().exists()
     }
 }
 
@@ -4652,7 +4593,7 @@ fn count(lane: &Lane, name: &str) -> usize {
 #[test]
 fn a_worker_killed_mid_build_and_restarted_leaves_the_build_recorded_once() {
     let gate = Gate::new("kill-worker-go");
-    let lane = Lane::open("kill-worker", "test -f widget.txt", &gate.delegate(), false);
+    let lane = Lane::open("kill-worker", "test -f widget.txt", &gate.harness(), false);
     let (workers, config) = (lane.shared.workers.clone(), lane.worker.config.clone());
     let store = Store::open(&lane.config.database, Arc::new(SystemClock)).unwrap();
     let ticket = lane.ticket;
@@ -4676,8 +4617,8 @@ fn a_worker_killed_mid_build_and_restarted_leaves_the_build_recorded_once() {
     let restarted = Arc::new(Worker::new(config).unwrap());
     let serving = restarted.clone();
     std::thread::spawn(move || serving.connect_once());
-    // Whether or not `delegate run` has ended, the build runs: the restarted
-    // worker waits on it to send `finished`.
+    // The build runs on under its supervisor: the restarted worker waits on
+    // it to send `finished`.
     wait_until("the restarted worker to wait on the build", || {
         runner_for(&restarted.config)
             .lock_watching()
@@ -4699,12 +4640,7 @@ fn a_worker_killed_mid_build_and_restarted_leaves_the_build_recorded_once() {
 #[test]
 fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
     let gate = Gate::new("restart-yardd-go");
-    let lane = Lane::open(
-        "restart-yardd",
-        "test -f widget.txt",
-        &gate.delegate(),
-        true,
-    );
+    let lane = Lane::open("restart-yardd", "test -f widget.txt", &gate.harness(), true);
     pass_dying_in_build(&lane);
     assert_eq!(count(&lane, "build.done"), 0, "{:?}", lane.names());
 
@@ -4840,7 +4776,7 @@ fn a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim() {
     let mut lane = Lane::open(
         "partition-claim",
         "test -f widget.txt",
-        &gate.delegate(),
+        &gate.harness(),
         true,
     );
     // A claim lease of 2 s: `wait_for` slices of 1 s, each taken as a whole
@@ -4967,7 +4903,7 @@ fn pass_dying_in_build(lane: &Lane) {
 /// build end.
 fn lane_with_a_dead_worker(name: &str) -> (Lane, Gate) {
     let gate = Gate::new(&format!("{name}-go"));
-    let lane = Lane::open(name, "test -f widget.txt", &gate.delegate(), false);
+    let lane = Lane::open(name, "test -f widget.txt", &gate.harness(), false);
     pass_dying_in_build(&lane);
     let connection = lane.shared.workers.get("lane-host").unwrap();
     lane.shared.workers.remove(&connection);
@@ -5084,12 +5020,12 @@ fn a_forgotten_worker_that_connects_again_runs_nothing_and_loses_the_worktree() 
         .unwrap();
     assert!(worktree.exists());
     let build = builds(&lane).pop().unwrap();
-    // A build spends all but its first moments past `delegate run`, held by
-    // its supervisor until the `delegate` job ends.
+    // The build's harness has written the widget and waits at the gate.
     let dir = lane.state.join(&build);
-    wait_until("the build's `delegate run` to end", || {
-        fs::read_to_string(dir.join("exit")).is_ok_and(|exit| exit.trim() == "0")
+    wait_until("the build's harness to reach the gate", || {
+        worktree.join("widget.txt").exists()
     });
+    assert!(!dir.join("exit").exists());
     let lock = fs::read_to_string(dir.join("lock")).unwrap();
     assert!(
         crate::ports::job_runner::live::alive(lock.trim()) && !gate.cancelled(),
@@ -5112,10 +5048,7 @@ fn a_forgotten_worker_that_connects_again_runs_nothing_and_loses_the_worktree() 
             .join(lane.ticket.to_string())
             .exists()
     );
-    assert!(
-        gate.cancelled(),
-        "the build's `delegate` job was not cancelled"
-    );
+    assert!(gate.cancelled(), "the build's harness was not stopped");
     // Nothing of the ticket starts there again.
     gate.open();
     let mut order = check_order(&worktree);
@@ -5842,11 +5775,10 @@ fn a_confined_runner_starts_only_with_the_token_unreadable_and_the_lease_unwrita
         &file,
         format!(
             "yardd = \"unused\"\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
-             delegate = {:?}\nstate = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
+             state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
              worktrees = {:?}\nrunner = {:?}\nlease = {:?}\n",
             config.token_file,
             config.yard,
-            config.delegate,
             config.state,
             config.check_tmp,
             config.clones,
@@ -5945,12 +5877,11 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
         &file,
         format!(
             "yardd = {:?}\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
-             delegate = {:?}\nstate = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
+             state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
              worktrees = {:?}\nrunner = {:?}\nlease = {:?}\n",
             config.yardd,
             config.token_file,
             config.yard,
-            config.delegate,
             config.state,
             config.check_tmp,
             config.clones,
@@ -6068,11 +5999,21 @@ fn connected_pinned(
     std::thread::JoinHandle<()>,
 ) {
     fs::create_dir_all(dir.join("bin")).unwrap();
-    fs::write(dir.join("bin/delegate"), "#!/bin/sh\n").unwrap();
     let tools = dir.join("tools");
     connected_with(dir, 7200, move |worker| {
         worker.config.tools = Some(tools);
     })
+}
+
+/// Point the link `link` at `version` named as a version was before
+/// `delegate` left yard, with a `delegate` hash after its commit: one that
+/// cannot be made again. Returns that name.
+fn delegate_named(link: &Path, version: &str) -> String {
+    let old = format!("{version}-11111111");
+    let target = fs::read_link(link).unwrap().with_file_name(&old);
+    fs::remove_file(link).unwrap();
+    std::os::unix::fs::symlink(target, link).unwrap();
+    old
 }
 
 /// Send deploy `n` of `sha` and wait for its answer.
@@ -6242,9 +6183,10 @@ fn a_resume_whose_version_is_gone_gets_it_again_or_fails_naming_it() {
         assert!(!error.message.contains(runner::TOOLS_GONE), "{error:?}");
     }
 
-    // The delegate changed since: v1 cannot be made again.
+    // The job the resume continues names v1 as it was named with a
+    // `delegate` hash: that version cannot be made again.
     fs::remove_dir_all(tools.dir(&v1)).unwrap();
-    fs::write(dir.join("bin/delegate"), "#!/bin/sh\n# newer\n").unwrap();
+    delegate_named(&from_dir.join("tools"), &v1);
     match launched(&mut yardd, 2, "t-1-build-1000-3", resume(&dir)) {
         Message::Error { error, .. } => {
             assert!(error.message.contains(&v1), "{error:?}");
@@ -6258,8 +6200,8 @@ fn a_resume_whose_version_is_gone_gets_it_again_or_fails_naming_it() {
     yardd.drop_connection();
 }
 
-/// A running job whose version is removed, with the host's `delegate`
-/// changed since so it cannot be made again, is failed with the version
+/// A running job whose version is removed, named with a `delegate` hash so
+/// it cannot be made again, is failed with the version
 /// named in its log, not left on a dangling link (found at a deploy's GC).
 #[test]
 fn a_running_job_whose_version_is_gone_for_good_is_failed_naming_it() {
@@ -6275,7 +6217,7 @@ fn a_running_job_whose_version_is_gone_for_good_is_failed_naming_it() {
 
     let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
     fs::remove_dir_all(tools.dir(&v1)).unwrap();
-    fs::write(dir.join("bin/delegate"), "#!/bin/sh\n# newer\n").unwrap();
+    delegate_named(&worker.config.state.join(key).join("tools"), &v1);
     // The next deploy's GC finds the job's version gone. It runs before the
     // deploy is answered, so the job's end may come first: keep both.
     yardd.send(&Message::Tools {
@@ -6618,8 +6560,11 @@ fn a_new_job_whose_current_version_is_gone_gets_it_again_or_fails_naming_it() {
     fs::write(lane.join("a.go"), "").unwrap();
     finished(&mut yardd, &["t-1-check-1000-1"]);
 
+    // `current` names v1 as it was named with a `delegate` hash: that
+    // version cannot be made again.
     fs::remove_dir_all(tools.dir(&v1)).unwrap();
-    fs::write(dir.join("bin/delegate"), "#!/bin/sh\n# newer\n").unwrap();
+    let deploys = worker.config.tools.as_ref().unwrap().join(".deploys/1");
+    delegate_named(&deploys, &v1);
     match launched(&mut yardd, 2, "t-1-check-1000-2", pinned_check(&lane, "b")) {
         Message::Error { error, .. } => {
             assert!(error.message.contains(&v1), "{error:?}");
@@ -6760,76 +6705,35 @@ fn a_host_with_no_skills_table_reports_its_model_jobs_skills_unpinned() {
     assert_eq!(unpinned(&config, "t-1-build-1000-1"), ["two"]);
 }
 
-/// A `delegate`-backed model job whose `delegate run` ended well has written
-/// `exit` while its supervisor still holds the `delegate` job: it runs. When
-/// its tools version is gone for good the worker's `fail` must stop it, not
-/// take the exit file for the job's end, and the reason is where a model job's
-/// failure is read from: the log of a job that failed before `delegate` ran
-/// it, and the timeout marker whose note the job's result appends.
+/// A model job whose `exit` is written has ended, whatever its lock says:
+/// its supervisor held the harness itself and holds nothing after. The
+/// worker's `fail` leaves it as it ended.
 #[test]
-fn a_running_delegate_job_with_its_exit_written_is_stopped_and_fails_naming_the_version() {
+fn a_model_job_with_its_exit_written_has_ended_and_fail_leaves_it() {
     use crate::ports::job_runner::live::process_start;
-    use std::os::unix::fs::PermissionsExt;
-    let dir = temp_dir("tools-fail-delegate-held");
-    fs::create_dir_all(dir.join("bin")).unwrap();
-    // The host's `delegate`: `cancel` is noted, and the job is cancelled.
-    let cancelled = dir.join("cancelled");
-    fs::write(
-        dir.join("bin/delegate"),
-        format!(
-            "#!/bin/sh\ncase \"$1\" in cancel) echo \"$2\" > {cancelled:?} ;; \
-             status) echo \"$2: cancelled\" ;; esac\n"
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(dir.join("bin/delegate"), fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = temp_dir("tools-fail-model-ended");
     let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
     let state = &runner.config.state;
-    // A model job: its `delegate run` printed the job's id and exited 0, and
-    // its supervisor (this process stands in) holds it.
-    let job = |key: &str, lock: String| {
-        let at = state.join(key);
-        fs::create_dir_all(&at).unwrap();
-        fs::write(at.join("kind"), "build").unwrap();
-        fs::write(at.join("stdout"), "dj-1\n").unwrap();
-        fs::write(at.join("exit"), "0").unwrap();
-        fs::write(at.join("lock"), lock).unwrap();
-        at
-    };
+    let at = state.join("t-1-build-1000-1");
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("kind"), "build").unwrap();
+    fs::write(at.join("exit"), "0").unwrap();
     let me = std::process::id();
-    let held = format!("{me} {}", process_start(me).unwrap());
-    let running = job("t-1-build-1000-1", held);
-    // The same job after its supervisor is gone: it has ended.
-    let ended = job("t-1-build-1000-2", "999999999".to_string());
-
-    let entry = |key: &str| runner.jobs().into_iter().find(|j| j.key == key).unwrap();
-    assert_eq!(entry("t-1-build-1000-1").state, JobDirState::Running);
-    assert_eq!(entry("t-1-build-1000-2").state, JobDirState::Ended);
-
-    let note = "tools version v1 is gone and could not be installed again: the delegate changed";
-    runner.fail("t-1-build-1000-2", note).unwrap();
-    assert!(!cancelled.exists(), "an ended job was stopped");
-    assert!(!ended.join("timeout").exists());
-
+    fs::write(
+        at.join("lock"),
+        format!("{me} {}", process_start(me).unwrap()),
+    )
+    .unwrap();
+    let entry = runner
+        .jobs()
+        .into_iter()
+        .find(|j| j.key == "t-1-build-1000-1")
+        .unwrap();
+    assert_eq!(entry.state, JobDirState::Ended);
+    let note = "tools version v1 is gone and could not be installed again";
     runner.fail("t-1-build-1000-1", note).unwrap();
-    assert_eq!(
-        fs::read_to_string(&cancelled).unwrap().trim(),
-        "dj-1",
-        "the running delegate job was not cancelled"
-    );
-    // The reason is where a model job's failure reads it from.
-    let stderr = fs::read_to_string(running.join("stderr")).unwrap();
-    assert!(stderr.contains(note), "{stderr}");
-    let marker = fs::read_to_string(running.join("timeout")).unwrap();
-    assert!(marker.contains("v1"), "{marker}");
-    // What the job's end hands yardd: failed, with a log that names it.
-    let ended = runner.ended("t-1-build-1000-1").unwrap().unwrap();
-    assert_eq!(ended.state, crate::ports::job_runner::JobState::Failed);
-    let log = fs::read_to_string(running.join(&ended.log)).unwrap();
-    assert!(
-        log.contains("v1") && log.contains(TOOLS_GONE_AGAIN),
-        "{log}"
-    );
+    assert!(!at.join("timeout").exists());
+    assert!(!at.join("stderr").exists());
 }
 
 /// A check whose shell has ended is still being waited on: that wait starts
@@ -6918,7 +6822,6 @@ fn a_harness_left_out_of_the_skills_table_is_recorded_unpinned() {
     order.harness = Some(crate::ports::job_runner::live::HarnessOrder {
         name: "omitted".to_string(),
         program: "p".to_string(),
-        builtin: false,
         model: "m".to_string(),
         effort: None,
         idle_secs: 1,
@@ -7771,7 +7674,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
 /// the pick passes its entries over, and a start sends no launch.
 #[test]
 fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
-    use crate::config::{Harness, Via};
+    use crate::config::Harness;
     use crate::ports::job_runner::live::Model;
     use crate::ports::job_runner::remote::Connection;
     use crate::ports::job_runner::{JobKind, JobSpec};
@@ -7842,7 +7745,6 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         Harness {
             program: "claude".to_string(),
             models: vec!["example/".to_string()],
-            via: Via::Builtin,
             carries_env: true,
         },
     );

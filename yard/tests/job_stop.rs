@@ -13,7 +13,7 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
-    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
 };
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
@@ -241,68 +241,93 @@ fn a_stopped_job_that_ended_well_still_parks() {
     assert!(!built);
 }
 
-/// A fake `delegate`: job 1, the question pass, is done with no questions;
-/// every later job never ends until cancelled, and its `run` backdates the
-/// job dir's lock, so the job is past its timeout as soon as it starts.
-/// `cancel` appends its caller's command line to `cancelled-by`.
-const FAKE_DELEGATE: &str = r#"#!/bin/sh
+/// A stand-in `claude` harness: run 1, the question pass, is done with no
+/// questions; every later run never ends and gives no output, until it is
+/// stopped or its directory is gone.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
 bin=$(dirname "$0")
-case "$1" in
-run)
-    n=$(cat "$bin/count" 2>/dev/null || echo 0)
-    n=$((n + 1))
-    echo "$n" > "$bin/count"
-    while [ $# -gt 0 ]; do
-        if [ "$1" = --prompt-file ]; then prompt=$2; fi
-        shift
-    done
-    if [ "$n" -gt 1 ]; then touch -t 200001010000 "$(dirname "$prompt")/lock"; fi
-    echo "job-$n"
-    ;;
-watch)
-    if [ "$2" = job-1 ]; then cat "$bin/questions.json"; exit 0; fi
-    if [ -f "$bin/$2.cancelled" ]; then echo '{"status":"CANCELLED"}'; exit 0; fi
-    echo '{"status":"RUNNING"}'
-    exit 1
-    ;;
-status)
-    if [ "$2" = job-1 ]; then echo "$2: DONE"
-    elif [ -f "$bin/$2.cancelled" ]; then echo "$2: CANCELLED"
-    else echo "$2: RUNNING"; fi
-    ;;
-cancel)
-    ps -o args= -p "$PPID" >> "$bin/cancelled-by"
-    : > "$bin/$2.cancelled"
-    ;;
-*) exit 2 ;;
-esac
+n=$(( $(cat "$bin/count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$bin/count"
+head -n 1 > /dev/null
+if [ "$n" -eq 1 ]; then cat "$bin/questions.jsonl"; exit 0; fi
+while [ -d "$bin" ]; do sleep 0.05; done
 "#;
 
-/// #181, the ticket's test: a build whose `delegate` job never ends parks
-/// with `job_failed` once past `job_timeout_secs`, through the live runner,
-/// and its supervisor is what cancels it: the runner's own fallback cancels
-/// too, so the test reads who called `delegate cancel`.
+/// A runner that starts every job in `worktree`, whatever its spec says.
+struct InWorktree<'a> {
+    runner: &'a dyn JobRunner,
+    worktree: std::path::PathBuf,
+}
+
+impl InWorktree<'_> {
+    fn spec(&self, spec: &JobSpec) -> JobSpec {
+        JobSpec {
+            worktree: self.worktree.clone(),
+            ..spec.clone()
+        }
+    }
+}
+
+impl JobRunner for InWorktree<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.runner.pick(spec)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.runner.start(key, &self.spec(spec))
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.runner.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.runner.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.runner.wait(job)
+    }
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.runner.wait_for(job, timeout)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.runner.result(job)
+    }
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.runner.can_resume(job)
+    }
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.runner.resume(key, from, &self.spec(spec), prompt)
+    }
+}
+
+/// #181, the ticket's test: a build whose harness never ends parks with
+/// `job_failed` once past `job_timeout_secs`, through the live runner, and
+/// its supervisor ends.
 #[test]
 fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     use std::collections::HashMap;
     use std::os::unix::fs::PermissionsExt;
-    use yard::ports::job_runner::live::{LiveConfig, LiveJobRunner, Model};
+    use yard::config::Harness;
+    use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner, Model};
 
     let world = World::new("timeout");
     let root = world.passes.with_extension("root");
     let _ = std::fs::remove_dir_all(&root);
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let delegate = bin.join("delegate");
-    std::fs::write(&delegate, FAKE_DELEGATE).unwrap();
-    std::fs::set_permissions(&delegate, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, FAKE_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
-    let record = serde_json::json!({
-        "status": "DONE",
-        "result": {"status": "DONE", "text": text,
-                   "usage": {"inputTokens": 1, "outputTokens": 1}},
+    let result = serde_json::json!({
+        "type": "result", "is_error": false, "session_id": "s-1", "result": text,
+        "usage": {"input_tokens": 1, "output_tokens": 1},
     });
-    std::fs::write(bin.join("questions.json"), record.to_string()).unwrap();
+    std::fs::write(bin.join("questions.jsonl"), format!("{result}\n")).unwrap();
     let model = Model {
         harness: None,
         model: "example/builder".to_string(),
@@ -316,6 +341,22 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
             models.insert((kind, tier), vec![model.clone()]);
         }
     }
+    let harness = Harnesses {
+        table: [(
+            "claude".to_string(),
+            Harness {
+                program: claude.display().to_string(),
+                models: vec!["example/".to_string()],
+                carries_env: true,
+            },
+        )]
+        .into(),
+        // Past the timeout: the job's limit is what stops it.
+        idle_secs: 3600,
+        tool_idle_secs: 3600,
+        refuse: Vec::new(),
+        session_log: Default::default(),
+    };
     let jobs = LiveJobRunner::new(LiveConfig {
         lease: None,
         credential_config: None,
@@ -325,7 +366,6 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         own_uid_sends: false,
         send_dir: None,
         yard: env!("CARGO_BIN_EXE_yard").into(),
-        delegate,
         path: None,
         state: root.join("state"),
         briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
@@ -340,30 +380,35 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
-        job_timeout: Some(Duration::from_secs(60)),
-        harness: Default::default(),
+        job_timeout: Some(Duration::from_secs(2)),
+        harness,
     });
+    // The fake git's worktree is a relative path nothing made; the harness
+    // is started in it, so the jobs run in a real dir instead.
+    let worktree = root.join("worktree");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let jobs = InWorktree {
+        runner: &jobs,
+        worktree,
+    };
     let ticket = world.ticket();
 
     let outcome = world.run(ticket, &jobs);
 
     let build = world.store.jobs(ticket).unwrap();
     let build = build.iter().find(|job| job.kind == JobKind::Build).unwrap();
-    let lock = std::fs::read_to_string(root.join("state").join(&build.key).join("lock")).unwrap();
+    let dir = root.join("state").join(&build.key);
+    let lock = std::fs::read_to_string(dir.join("lock")).unwrap();
     let supervisor = lock.split_whitespace().next().unwrap().parse().unwrap();
     let gone = yard::ports::job_runner::live::wait_gone(supervisor, Duration::from_secs(60));
     assert!(gone.unwrap(), "the supervisor did not end");
-    let callers = std::fs::read_to_string(bin.join("cancelled-by")).unwrap_or_default();
+    let marker = std::fs::read_to_string(dir.join("timeout")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&root);
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
     assert_eq!(park.reason, ParkReason::JobFailed);
     assert_eq!(park.seen, "the build job failed");
-    let by_supervisor = callers.lines().any(|caller| caller.contains(" supervise "));
-    assert!(
-        by_supervisor,
-        "the supervisor did not cancel; cancels came from:\n{callers}"
-    );
+    assert!(!marker.is_empty(), "the job was not marked timed out");
 }
 
 #[test]

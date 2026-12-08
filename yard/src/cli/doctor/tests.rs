@@ -26,14 +26,17 @@ fn crate_briefs() -> PathBuf {
 }
 
 /// An install in `dir` that passes every check: the example config with
-/// its paths under `dir`, the crate's briefs, key files, a `delegate` on
-/// `[jobs] path`, and a clone with an origin and a commit identity.
+/// its paths under `dir`, the crate's briefs, key files, each harness's
+/// program on `[jobs] path`, and a clone with an origin and a commit
+/// identity.
 fn install(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let delegate = bin.join("delegate");
-    fs::write(&delegate, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&delegate, fs::Permissions::from_mode(0o755)).unwrap();
+    for (program, version) in [("claude", "2.1.337 (Claude Code)"), ("fiber", "0.0.0")] {
+        let file = bin.join(program);
+        fs::write(&file, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     fs::create_dir_all(dir.join("keys")).unwrap();
     // Not keys: the doctor only opens them.
     fs::write(dir.join("keys/agents.pem"), "agents").unwrap();
@@ -102,7 +105,8 @@ fn a_complete_install_passes_every_check() {
         "[jobs] state",
         "[jobs] briefs questions.md",
         "[github.agents] key_path",
-        "[jobs] delegate",
+        "[harness.claude] claude",
+        "[harness.fiber] fiber",
         "clone example/widgets",
         "example/widgets check: test",
         "example/widgets check_tests: cd",
@@ -121,7 +125,7 @@ fn the_doctor_names_each_missing_piece_and_exits_one() {
     let dir = temp_dir("broken");
     let path = install(&dir);
     fs::remove_file(dir.join("keys/reviewer.pem")).unwrap();
-    fs::remove_file(dir.join("bin/delegate")).unwrap();
+    fs::remove_file(dir.join("bin/claude")).unwrap();
     git(
         &dir.join("clones/example/widgets"),
         &["config", "user.email", ""],
@@ -132,7 +136,7 @@ fn the_doctor_names_each_missing_piece_and_exits_one() {
         problems(&checks),
         [
             "[github.reviewer] key_path",
-            "[jobs] delegate",
+            "[harness.claude] claude",
             "clone example/widgets"
         ]
     );
@@ -329,19 +333,19 @@ fn a_check_with_shell_keywords_passes() {
 }
 
 #[test]
-fn a_delegate_this_user_cannot_execute_fails() {
+fn a_harness_program_this_user_cannot_execute_fails() {
     let dir = temp_dir("noexec");
     let path = install(&dir);
     // Group may execute it, its owner (this user) may not.
-    let delegate = dir.join("bin/delegate");
-    fs::set_permissions(&delegate, fs::Permissions::from_mode(0o670)).unwrap();
+    let claude = dir.join("bin/claude");
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o670)).unwrap();
     if unsafe { libc::geteuid() } == 0 {
         // Root executes anything with an execute bit: nothing to see here.
         let _ = fs::remove_dir_all(&dir);
         return;
     }
     let config = Config::load(&path).unwrap();
-    assert_eq!(problems(&all_checks(&config)), ["[jobs] delegate"]);
+    assert_eq!(problems(&all_checks(&config)), ["[harness.claude] claude"]);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -388,19 +392,22 @@ fn an_existing_database_yardd_cannot_write_fails_the_start_checks() {
 }
 
 #[test]
-fn a_builtin_is_not_a_delegate() {
+fn a_shell_builtin_is_not_a_harness_program() {
     let dir = temp_dir("builtin");
     let path = install(&dir);
     let bin = dir.join("bin");
     let text = fs::read_to_string(&path)
         .unwrap()
-        .replacen("delegate = \"delegate\"", "delegate = \"true\"", 1)
+        .replacen("program = \"claude\"", "program = \"true\"", 1)
         .replacen(":/usr/bin:/bin", "", 1);
     fs::write(&path, text).unwrap();
     let config = Config::load(&path).unwrap();
     assert_eq!(config.jobs.path.as_deref(), Some(bin.to_str().unwrap()));
     let checks = all_checks(&config);
-    assert!(problems(&checks).contains(&"[jobs] delegate"), "{checks:?}");
+    assert!(
+        problems(&checks).contains(&"[harness.claude] true"),
+        "{checks:?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -447,51 +454,29 @@ fn a_key_credential_is_checked_by_asking_yardd() {
     assert!(note.contains("systemd loads the key"), "{note}");
 }
 
-/// Each harness is listed with its program and the version it reports; a
-/// builtin harness's program must be on the jobs' `PATH`, a delegate one's
-/// is only noted.
+/// Each harness is listed with its program and the version it reports, and
+/// its program must be on the jobs' `PATH`: `yard supervise` starts it.
 #[test]
 fn each_harness_is_listed_with_its_program_and_version() {
     let dir = temp_dir("harness");
     let path = install(&dir);
     let claude = dir.join("bin/claude");
-    fs::write(&claude, "#!/bin/sh\necho '2.1.337 (Claude Code)'\n").unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
     let config = Config::load(&path).unwrap();
     let checks = all_checks(&config);
     assert_eq!(failures(&checks), None);
     let found = checks
         .iter()
-        .find(|check| check.name == "[harness.claude] claude via delegate")
+        .find(|check| check.name == "[harness.claude] claude")
         .unwrap();
     assert_eq!(
         found.note.as_deref(),
         Some(format!("{}: version 2.1.337 (Claude Code)", claude.display()).as_str())
     );
-    let missing = checks
-        .iter()
-        .find(|check| check.name == "[harness.example-agent] example-agent via delegate")
-        .unwrap();
-    assert!(
-        missing
-            .note
-            .as_deref()
-            .unwrap()
-            .contains("not found on PATH")
-    );
+    assert!(!checks.iter().any(|check| check.name.contains("delegate")));
 
-    let text = fs::read_to_string(&path).unwrap();
-    fs::write(
-        &path,
-        text.replacen("via = \"delegate\"", "via = \"builtin\"", 1),
-    )
-    .unwrap();
     fs::remove_file(&claude).unwrap();
     let config = Config::load(&path).unwrap();
-    assert_eq!(
-        problems(&all_checks(&config)),
-        ["[harness.claude] claude via builtin"]
-    );
+    assert_eq!(problems(&all_checks(&config)), ["[harness.claude] claude"]);
     let _ = fs::remove_dir_all(&dir);
 }
 
