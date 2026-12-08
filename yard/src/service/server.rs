@@ -332,8 +332,17 @@ impl Server {
             && let Some(activation) = token.activation_id
         {
             let store = Store::open_configured(&self.config, self.clock.clone())?;
-            if store.activation(activation)?.subject == "improve"
+            let row = store.activation(activation)?;
+            if row.subject == "improve"
                 && let Some(refusal) = crate::improve::refusal(&store, &name, command)
+            {
+                return Err(CliError::Service(refusal));
+            }
+            // A `standup` activation's token permits a reply in its topic,
+            // and the chair's the ledger, the summary and the close.
+            if row.subject != "improve"
+                && let Some(standup) = row.standup
+                && let Some(refusal) = crate::standup::refusal(&store, &name, standup, command)
             {
                 return Err(CliError::Service(refusal));
             }
@@ -1631,6 +1640,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Query { .. }
         | Command::Activation { .. }
         | Command::Improve { .. }
+        | Command::Ledger { .. }
         | Command::Job { .. }
         | Command::Tools { .. }
         | Command::Host { .. }
@@ -1791,6 +1801,11 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Role {
             command:
                 crate::cli::RoleCommand::Mark { by, .. } | crate::cli::RoleCommand::Picture { by, .. },
+        }
+        | Command::Ledger {
+            command:
+                crate::cli::LedgerCommand::Measure { by, .. }
+                | crate::cli::LedgerCommand::Outcome { by, .. },
         }
         | Command::File {
             command:

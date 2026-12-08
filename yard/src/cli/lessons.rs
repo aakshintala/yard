@@ -8,7 +8,9 @@ use serde_json::json;
 
 use super::{CliError, Output, escape, word};
 use crate::config::Config;
-use crate::store::{Lesson, LessonKind, NewLesson, RoleSession, SessionDay, Store, Subject};
+use crate::store::{
+    Lesson, LessonKind, NewLesson, ProposedLesson, RoleSession, SessionDay, Store, Subject,
+};
 use crate::types::Timestamp;
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -199,6 +201,56 @@ pub(super) fn lesson_command(
     store: &Store,
     config: &Config,
 ) -> Result<Output, CliError> {
+    // From an `improve` run a lesson command is a proposal: it changes no
+    // lesson until the stand-up closes, or the run ends when no stand-up
+    // runs (roles.md section 4).
+    if let Some(activation) = store.improve_proposer()? {
+        let proposed = match command {
+            LessonCommand::Add {
+                role,
+                kind,
+                scope,
+                evidence,
+                text,
+                replaces,
+            } => Some(ProposedLesson::Add(NewLesson {
+                role: role.clone(),
+                kind: *kind,
+                scopes: scope.clone(),
+                evidence: evidence.clone(),
+                text: text.clone(),
+                replaces: *replaces,
+            })),
+            LessonCommand::Rescope {
+                id,
+                scope,
+                evidence,
+            } => Some(ProposedLesson::Rescope {
+                id: *id,
+                scopes: scope.clone(),
+                evidence: evidence.clone(),
+            }),
+            LessonCommand::Retire { id, why, evidence } => Some(ProposedLesson::Retire {
+                id: *id,
+                why: why.clone(),
+                evidence: evidence.clone(),
+            }),
+            LessonCommand::List { .. } => None,
+        };
+        if let Some(proposed) = proposed {
+            let change = store.propose_lesson_change(activation, &proposed)?;
+            let when = match store.standups_on() {
+                true => "applies at the stand-up's close unless an objection stands",
+                false => "applies when this run ends",
+            };
+            let text = format!(
+                "{} proposed: {}; it {when}",
+                change.name(),
+                change.describe()
+            );
+            return Output::new(change, text);
+        }
+    }
     let lesson = match command {
         LessonCommand::Add {
             role,

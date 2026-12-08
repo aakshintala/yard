@@ -996,6 +996,18 @@ impl Store {
         if let Some(ticket) = new.ticket {
             self.ticket(ticket)?;
         }
+        // A reply in a stand-up's topic, and its first line when it objects
+        // or withdraws (roles.md section 4).
+        let standup = match (new.kind, new.reply_to) {
+            (PostKind::Reply, Some(id)) => match self.topic_root(id) {
+                Ok(root) => self.standup_of_topic(root.id)?,
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        let standup_word = standup.and_then(|_| super::standup::standup_line(&new.body));
+        // The chair's summary of a stand-up.
+        let summary = self.check_summary(new)?;
         let given = work.is_some();
         let work = match work {
             Some(slug) => Some(self.work(slug)?),
@@ -1024,6 +1036,24 @@ impl Store {
             (PostKind::Answer, Some(id)) => {
                 let (addressee, root) = self.answer_rules(new, id)?;
                 (addressee, Some(root))
+            }
+            (PostKind::Reply, Some(id)) if let Some(standup) = standup => {
+                let root = self.topic_root(id)?;
+                self.refuse_closed(root.id)?;
+                self.may_write(&root, &new.sender)?;
+                if let Some(said) = &standup_word {
+                    let said = said.clone().map_err(StoreError::Board)?;
+                    self.check_standup_word(standup, &new.sender, said, quiet)?;
+                }
+                let derived = match quiet {
+                    true => {
+                        self.check_quiet_in(&root, id, &new.sender)?;
+                        "all".to_string()
+                    }
+                    false => self.addressee_in(&root, &new.sender, tags)?,
+                };
+                check_given(new.addressee.as_deref(), &derived, root.id)?;
+                (derived, Some(root.id))
             }
             (PostKind::Reply, Some(id))
                 if let Some(said) = super::major::verdict_line(&new.body) =>
@@ -1122,6 +1152,12 @@ impl Store {
         let post = self.file_doc_ticket(post)?;
         if let Some(verdict) = verdict {
             self.record_verdict(&post, verdict)?;
+        }
+        if let (Some(standup), Some(Ok(said))) = (standup, &standup_word) {
+            self.record_standup_word(standup, &post, *said)?;
+        }
+        if let Some(standup) = summary {
+            self.record_summary(standup, post.id)?;
         }
         if let Some(root) = topic {
             let root = self.post(root)?;
@@ -1597,7 +1633,12 @@ impl Store {
         if root.kind == PostKind::Park && !yardd {
             return Err(StoreError::ParkClosedByHand(root.id));
         }
-        self.check_may_close(&root, by)?;
+        // A stand-up is closed by its chair (roles.md section 4).
+        let standup = self.standup_of_topic(root.id)?;
+        match standup {
+            Some(_) => self.check_standup_close(by)?,
+            None => self.check_may_close(&root, by)?,
+        }
         self.check_alert_close(&root, by)?;
         let addressee = self
             .addressee_in(&root, by, &[])
@@ -1620,6 +1661,11 @@ impl Store {
             detail: None,
         })?;
         self.detach_closed(root.id)?;
+        // The close applies the unobjected changes and drops the rest, in
+        // this transaction.
+        if let Some(standup) = standup {
+            self.close_standup(standup)?;
+        }
         self.alert_closed(&root, by, text)?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
@@ -1643,6 +1689,12 @@ impl Store {
         let root = &topic.root;
         if topic.open {
             return Err(StoreError::TopicOpen(root.id));
+        }
+        // A closed stand-up applied or dropped its changes: it stays closed.
+        if self.standup_of_topic(root.id)?.is_some() {
+            return Err(StoreError::Board(
+                "a stand-up is not reopened: its close applied or dropped its changes".into(),
+            ));
         }
         let body = match by {
             OWNER => OWNER_REOPENED.to_string(),

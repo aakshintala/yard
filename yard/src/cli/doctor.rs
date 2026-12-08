@@ -82,6 +82,7 @@ pub fn brief_files() -> Vec<String> {
             crate::brief::PREAMBLE_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
+            crate::standup::BRIEF_FILE,
         ]
         .map(str::to_string),
     );
