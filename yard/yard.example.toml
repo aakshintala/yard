@@ -413,6 +413,7 @@ worker_token_days = 30
 # lessons_matched_max_bytes = 8000
 # subject_max_bytes = 28000
 # decisions_max_bytes = 6000
+# headlines_max_bytes = 3000
 # journal_max_bytes = 4000
 # journal_session_max_bytes = 2000
 # factory_max_bytes = 4000

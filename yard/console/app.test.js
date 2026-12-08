@@ -1268,6 +1268,88 @@ test("empty lists say what is true in one line, and an empty piece of work offer
   assert.match(dm.el("#thread").innerHTML, /Nothing between you and design yet\./);
 });
 
+/* A live yardd's "All threads" (state=any): newest last post first, 20 to a page below `before`, as yardd pages it. */
+function allThreads(threads) {
+  const base = live([]), row = fixture("threads.json").topics[0];
+  const pageOf = before => {
+    const rows = threads.filter(t => !before || t.last_id < Number(before)).sort((a, b) => b.last_id - a.last_id), pg = rows.slice(0, 20);
+    return { topics: pg.map(t => ({ ...row, id: t.id, title: `thread ${t.id}`, last_id: t.last_id, last_at: t.last_id * 1000, owes: [], unread: false, state: t.state || "open" })), next_before: rows.length > 20 ? pg[19].last_id : null };
+  };
+  return async (u, o) => {
+    const m = /api\/topics\?all=1&state=any(?:&before=(\d+))?$/.exec(String(u));
+    return m ? { ok: true, status: 200, text: async () => JSON.stringify(pageOf(m[1])) } : base(u, o);
+  };
+}
+const listedIds = page => [...page.el("#list").innerHTML.matchAll(/data-row="(\d+)"/g)].map(m => Number(m[1]));
+const listOlderCursor = page => (/data-list-older="(\d+)"/.exec(page.el("#list").innerHTML) || [])[1];
+
+test("All threads ends with Show older while next_before is set: 45 threads show 20, then 40, then 45, and the button goes", async () => {
+  const threads = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, last_id: 100 + ((i * 7) % 45), state: i % 3 ? "open" : "closed" }));
+  const page = boot({ fixtures: false, wide: true, hash: "#all", fetch: allThreads(threads) });
+  await settle();
+  assert.equal(listedIds(page).length, 20);
+  for (const want of [40, 45]) {
+    const cursor = listOlderCursor(page);
+    assert.ok(cursor, `Show older is offered before ${want}`);
+    await page.click({ dataset: { listOlder: cursor } });
+    assert.equal(listedIds(page).length, want);
+    assert.equal(new Set(listedIds(page)).size, want, "no thread twice");
+  }
+  assert.doesNotMatch(page.el("#list").innerHTML, /data-list-older/, "the last page has no Show older");
+  page.go("#needs"); await settle();
+  page.go("#all"); await settle();
+  assert.equal(listedIds(page).length, 20, "leaving the view lets the older pages go");
+});
+
+test("All threads: a poll while older pages are shown neither drops nor repeats a thread", async () => {
+  const threads = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, last_id: 100 + i }));
+  const page = boot({ fixtures: false, wide: true, hash: "#all", fetch: allThreads(threads) });
+  await settle();
+  await page.click({ dataset: { listOlder: listOlderCursor(page) } });
+  const before = listedIds(page);
+  assert.equal(before.length, 40);
+  // A thread on the older page gets a post and a new thread starts: both go to the top, and two threads leave the first page.
+  threads.find(t => t.id === 10).last_id = 500;
+  threads.push({ id: 46, last_id: 501 });
+  await page.run("refresh()"); await settle();
+  const after = listedIds(page);
+  assert.equal(new Set(after).size, after.length, "no thread twice: " + after);
+  for (const id of before.concat([46])) assert.ok(after.includes(id), `thread ${id} is still shown`);
+  // Nothing changes: a second poll leaves the same rows.
+  await page.run("refresh()"); await settle();
+  assert.deepEqual(listedIds(page).sort((a, b) => a - b), after.sort((a, b) => a - b));
+});
+
+test("All threads: Show older that lands after a poll moved the first page drops no thread", async () => {
+  const threads = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, last_id: i + 1 }));
+  let release, held = false;
+  const gate = new Promise(r => { release = r; });
+  const serve = allThreads(threads);
+  const page = boot({ fixtures: false, wide: true, hash: "#all", fetch: async (u, o) => {
+    if (held && /state=any&before=26$/.test(String(u))) { const r = await serve(u, o); await gate; return r; }   // the page for the old cursor, answered late
+    return serve(u, o);
+  } });
+  await settle();
+  assert.equal(listOlderCursor(page), "26");
+  held = true;
+  const pressed = page.click({ dataset: { listOlder: "26" } });
+  await tick();
+  threads.find(t => t.id === 1).last_id = 100; threads.find(t => t.id === 2).last_id = 101;   // the first page now ends at 28
+  await page.run("refresh()"); await settle();
+  assert.equal(page.run('data["topics?all=1&state=any"].next_before'), 28);
+  release(); await pressed;
+  const shown = listedIds(page);
+  assert.equal(new Set(shown).size, shown.length, "no thread twice: " + shown);
+  for (const id of [26, 27]) assert.ok(shown.includes(id), `thread ${id}, which left the first page, is shown`);
+  assert.ok(shown.length >= 40, "every thread down to the oldest held is shown: " + shown.length);
+});
+
+test("only thread lists read with state=closed or state=any page; the others draw no Show older", async () => {
+  const page = await at("#needs");
+  for (const [name, paged] of [["topics?all=1&state=any", true], ["topics?work=x&state=closed", true], ["topics?state=open", false], ["topics?general=1", false], ["topics?state=closed&ticket=t-1", false]])
+    assert.equal(page.run(`pagedList(${JSON.stringify(name)})`), paged, name);
+});
+
 test("All threads says finished pieces of work are included and that a thread you're not in is read-only until you write", async () => {
   const page = await at("#all");
   assert.match(page.el("#list").innerHTML, /finished pieces of work included\. A thread you're not in is read-only until you write in it\./);
@@ -1532,10 +1614,24 @@ test("a question not put to the owner is not an owner card, and is labelled with
   assert.match(html, /<section class="question" /, "no yellow edge: the owner does not owe it");
 });
 
-test("Direct lists the threads with the role as rows, and writing there starts a thread with it", async () => {
+test("Direct with an open thread and no standing topic replies in the newest open thread", async () => {
   const posts = [];
   const page = await liveAt("#dm/coordinator", posts);
   assert.match(page.el("#dm-posts").innerHTML, /data-open="topic" data-id="90"/);
+  box(page, "dm.coordinator", "hello");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text: "hello", reply_to: null, tags: [], cc: [] }, false]);
+  // Of several open threads, the one started last; a closed thread started later is passed over.
+  page.run(`const t0 = data["direct/coordinator"].topics[0]; data["direct/coordinator"] = { ...data["direct/coordinator"], topics: [{ ...t0, id: 120, state: "closed" }, { ...t0, id: 95 }, t0] }`);
+  box(page, "dm.coordinator", "again");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/95/reply", { text: "again", reply_to: null, tags: [], cc: [] }, false]);
+});
+
+test("Direct with no open thread starts a note with the role", async () => {
+  const posts = [];
+  const page = await liveAt("#dm/coordinator", posts);
+  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.map(t => ({ ...t, state: "closed" })) }`);
   box(page, "dm.coordinator", "hello");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
   assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: null, to: "coordinator", tags: [], cc: [], continues: null }, false]);
@@ -1547,6 +1643,26 @@ test("a Direct poll redraws the rows and leaves the composer alone", async () =>
   page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.concat([{ ...data["direct/coordinator"].topics[0], id: 99, title: "Newest" }]) }; renderPane()`);
   assert.equal(writes(), 0);
   assert.match(page.el("#dm-posts").innerHTML, /Newest/);
+});
+
+test("Direct with only closed threads on its newest page replies in an open thread on an older page, loaded or not", async () => {
+  const posts = [], base = live(posts), t0 = fixture("direct/coordinator.json").topics[0];
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const mk = (id, state) => ({ ...t0, id, state });
+  const mount = () => boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) =>
+    /direct\/coordinator\?before=90$/.test(u) ? reply({ role: "coordinator", topics: [mk(40, "closed"), mk(41, "open")], next_before: 30 })
+      : /direct\/coordinator\?before=30$/.test(u) ? reply({ role: "coordinator", topics: [mk(10, "open")], next_before: null })
+      : /direct\/coordinator$/.test(u) ? reply({ role: "coordinator", topics: [mk(95, "closed"), mk(96, "closed")], next_before: 90 }) : base(u, o) });
+  let page = mount(); await settle();
+  box(page, "dm.coordinator", "hello");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page not loaded");
+  page = mount(); await settle();
+  await page.click({ dataset: { dmOlder: "90" } });
+  page.run(`dmOlder.topics = dmOlder.topics.map(t => ({ ...t, state: "open" }))`);
+  box(page, "dm.coordinator", "again");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page loaded");
 });
 
 test("Direct shows Show older when a page has next_before, and prepends what it fetches", async () => {
