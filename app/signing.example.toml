@@ -1,0 +1,28 @@
+# An example of the install script's settings file (yard/docs/design/app.md, Install).
+# Copy it to ~/.config/yard/app/signing.toml and replace every value: install.py
+# refuses a file that still holds any value written here.
+#
+#     python3 app/install.py mac      # or: iphone
+#
+# Another path is given with --settings <file> or YARD_APP_SIGNING.
+
+# The ten-character Team ID of the paid membership (developer.apple.com, Membership).
+team = "TEAMID0000"
+# The app's identifier, registered with Push Notifications and Associated Domains.
+bundle_id = "com.example.yard"
+# The console's host, as the device reaches it on the tailnet.
+console_host = "yard.example.ts.net"
+# The signing certificate's name, needed only when the keychain holds more than one
+# that the profile allows.
+# identity = "Apple Development: Example Name (EXAMPLE000)"
+
+[mac]
+# The Mac's development profile; a relative path is read from this file's directory.
+profile = "example-mac.provisionprofile"
+
+[iphone]
+# The iPhone's development profile; a relative path is read from this file's directory.
+profile = "example-iphone.mobileprovision"
+# The iPhone to install on, as `xcrun devicectl list devices` names it; needed only
+# when more than one is paired.
+# device = "00000000-0000000000000000"

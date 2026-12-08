@@ -5,7 +5,7 @@ use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::picture::Picture;
-use super::{Screen, State};
+use super::{Device, Screen, State};
 
 pub struct Settings;
 
@@ -43,7 +43,7 @@ fn open_picture(st: &mut State) {
     super::push(st, Screen::Picture(Picture::new(hash)));
 }
 
-pub fn view(_: &Settings, k: &Kit, back: bool) -> El {
+pub fn view(_: &Settings, k: &Kit, back: bool, _device: &Device) -> El {
     col()
         .key("settings")
         .w_full()

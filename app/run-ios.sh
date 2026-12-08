@@ -22,6 +22,9 @@ if [ -z "$UDID" ]; then
 fi
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
 cargo build --target "$TARGET"
+# The commit About shows, as install.py writes it.
+COMMIT=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+[ -z "$(git status --porcelain -- . 2>/dev/null)" ] || COMMIT="$COMMIT with changes"
 APP=target/ios/Yard.app
 rm -rf "$APP"
 mkdir -p "$APP"
@@ -39,6 +42,7 @@ cat > "$APP/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
+  <key>YardCommit</key><string>$COMMIT</string>
   <key>LSRequiresIPhoneOS</key><true/>
   <key>MinimumOSVersion</key><string>15.0</string>
   <key>CADisableMinimumFrameDurationOnPhone</key><true/>
