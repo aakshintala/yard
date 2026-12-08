@@ -4429,14 +4429,17 @@ fn a_stop_that_fails_ends_the_connection_before_any_call_is_served() {
 }
 
 /// [`FAKE_CLAUDE`] whose build runs until `go` exists or the directory it
-/// is in is gone. Stopped, it writes `go.cancelled` and ends.
+/// is in is gone. It writes its pid to `go.pid` as it reaches the gate;
+/// stopped by a TERM, it writes `go.cancelled` and ends.
 fn gated_harness(go: &Path) -> String {
     let cancelled = go.with_extension("cancelled");
+    let pid = go.with_extension("pid");
     let dir = go.parent().unwrap();
     FAKE_CLAUDE.replacen(
         BUILD_GATE,
         &format!(
             "trap 'touch {cancelled:?}; exit 143' TERM\n  \
+             echo $$ > {pid:?}.tmp && mv {pid:?}.tmp {pid:?}\n  \
              while [ -d {dir:?} ] && [ ! -f {go:?} ]; do sleep 0.05; done"
         ),
         1,
@@ -4470,9 +4473,24 @@ impl Gate {
         fs::write(self.go(), "").unwrap();
     }
 
-    /// Whether the build's harness was stopped.
+    /// Whether the build's harness was stopped while the gate was shut: it
+    /// caught the TERM, or, as a stop that ran past its wait kills with no
+    /// TERM to catch, it reached the gate and is gone.
     fn cancelled(&self) -> bool {
-        self.go().with_extension("cancelled").exists()
+        if self.go().with_extension("cancelled").exists() {
+            return true;
+        }
+        let Ok(pid) = fs::read_to_string(self.go().with_extension("pid")) else {
+            return false;
+        };
+        let Ok(pid) = pid.trim().parse::<libc::pid_t>() else {
+            return false;
+        };
+        // SAFETY: kill takes plain integers and touches no memory; signal 0
+        // only asks whether the pid exists.
+        let gone = unsafe { libc::kill(pid, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        gone && !self.go().exists()
     }
 }
 
