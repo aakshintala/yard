@@ -77,7 +77,7 @@ fn answer(mut stream: TcpStream) {
 /// name: it asks for credentials, and writes what the retried request sends
 /// to `seen`.
 const PROXY: &str = r#"
-import socketserver, ssl, sys
+import os, socketserver, ssl, sys
 cert, key, seen, ready = sys.argv[1:5]
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(cert, key)
@@ -104,7 +104,10 @@ class Handler(socketserver.StreamRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 server = Server(("127.0.0.1", 0), Handler)
-open(ready, "w").write(str(server.server_address[1]))
+# Write the port whole: the test reads `ready` as soon as it exists.
+with open(ready + ".tmp", "w") as f:
+    f.write(str(server.server_address[1]))
+os.replace(ready + ".tmp", ready)
 server.serve_forever()
 "#;
 
