@@ -68,6 +68,21 @@ const look = () => {
 f.addEventListener("load", look);
 </script>`;
 
+/* At 390px "Show more" on a channel's entry is the topmost thing at its centre: the swipe layer under the entry does not cover it. */
+const showMoreHarness = `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:390px;height:900px;border:0" src="index.html?fixtures=1#w/identities"></iframe>
+<pre id="result"></pre><script>
+let tries = 0;
+const look = () => {
+  const d = document.getElementById("f").contentDocument, b = d && d.querySelector('.showmore[data-whole="85"]');
+  if (!b && ++tries < 100) return setTimeout(look, 50);
+  b.scrollIntoView({ block: "center" });
+  const r = b.getBoundingClientRect(), hit = d.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  document.getElementById("result").textContent = JSON.stringify({ hit: hit && (hit.closest(".showmore") ? "showmore" : hit.className || hit.tagName), swipe: !!d.querySelector('[data-row="85"] .swipe') });
+};
+setTimeout(look, 100);
+</script>`;
+
 /* The activity indicator as Chrome computes it: one thread with a role working, one where roles only hold the post. */
 const activityHarness = `<!doctype html><meta charset="utf-8"><body>
 <iframe id="a" style="width:390px;height:900px" src="index.html?fixtures=1#w/fiber-cutover/topic/30"></iframe>
@@ -101,7 +116,7 @@ const followHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><bod
 <pre id="result"></pre><script>
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
-const posts = () => D() && D().querySelector("#thread #posts, #thread #dm-posts");
+const posts = () => D() && D().querySelector("#thread #posts, #thread #chat-posts");
 const items = () => posts() ? [...posts().querySelectorAll('[id^="post-"], .trow')] : [];
 const newest = () => items()[items().length - 1];
 const pos = () => posts().scrollTop + D().scrollingElement.scrollTop;
@@ -138,17 +153,17 @@ const behind = (key, then) => settle(where, () => {
     wait(key + ": the newest post after pressing", () => atNewest() && !button().shown, () => { out[key].pressed = true; then(); });
   }));
 });
-/* A Direct page pages by when a thread started: "Show older", pressed while scrolled up, brings in threads whose newest
+/* A Direct page pages by when a thread started: "Load older threads", pressed while scrolled up (or the scroll to the top itself), brings in threads whose newest
    post is newer than any shown. No post arrived, so "New messages" stays hidden. The page is then unloaded: in fixtures
    mode every page of a Direct list is the same file, so a poll's re-read of the older pages would never reach the end. */
-const older = () => scrollTo("the top before Show older", 0, () => fetch("/follow-older?f=${f}").then(() => {
-  const n = items().length;
-  D().querySelector("[data-dm-older]").click();
+const older = () => scrollTo("the top before Show older", 0, () => { const n = items().length; fetch("/follow-older?f=${f}").then(() => {
+  const b = D().querySelector("[data-chat-older]");
+  if (b) b.click();   // else scrolling to the top has already asked for the page before
   wait("the older threads", () => items().length > n, () => {
     out.older = { button: button() };
     f.src = "about:blank"; done();
   });
-}));
+}); });
 wait("the thread at its newest post", () => items().length > 10 && atNewest(), () => {
   out.open = { atNewest: atNewest(), scrolled: pos() > 0, button: button() };
   grow("the post that follows", () => {
@@ -171,7 +186,7 @@ const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><bod
 <pre id="result"></pre><script>
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
-const posts = () => D() && D().querySelector("#thread #posts, #thread #dm-posts");
+const posts = () => D() && D().querySelector("#thread #posts, #thread #chat-posts");
 const items = () => posts() ? [...posts().querySelectorAll('[id^="post-"], .trow')] : [];
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
@@ -408,7 +423,7 @@ window.onerror = m => done("the harness threw: " + m);
 window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
 const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
   if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
-const items = () => [...D().querySelectorAll('#thread #posts [id^="post-"], #thread #dm-posts .trow')];
+const items = () => [...D().querySelectorAll('#thread #posts [id^="post-"], #thread #chat-posts .trow')];
 const put = (ta, text) => { ta.value = text; ta.setSelectionRange(text.length, text.length); ta.dispatchEvent(new (W().InputEvent)("input", { inputType: "insertText", bubbles: true })); };
 wait("the box and the posts", () => D().querySelector("#thread #reply-text") && items().length > 10, () => {
   const ta = D().querySelector("#thread #reply-text"), cs = W().getComputedStyle(ta);
@@ -682,7 +697,7 @@ function padded(kind, d, added) {
     return d;
   }
   const t = d.topics[d.topics.length - 1];
-  for (let i = 1; i <= 24 + added; i++) d.topics.push({ ...t, id: 2000 + i, title: `Thread ${i}`, last: longText(i), last_id: t.last_id + i, last_at: t.last_at + i * 60000 });
+  for (let i = 1; i <= 24 + added; i++) d.topics.push({ ...t, id: 2000 + i, title: `Thread ${i}`, last: longText(i), root_text: longText(i), last_id: t.last_id + i, last_at: t.last_at + i * 60000 });
   d.next_before = t.id;   // "Show older" is offered
   return d;
 }
@@ -693,7 +708,7 @@ function anchored(kind, d, done) {
   for (const s of done) {
     if (s === "top") rows.unshift(kind === "thread" ? { ...rows[0], id: rows[0].id - 1 } : { ...rows[0], id: 1, title: "Older than any" });
     if (s === "bottom") rows.pop();
-    if (s === "grow") rows[1] = kind === "thread" ? { ...rows[1], text: rows[1].text + "\n\n" + longText(40).repeat(6) } : { ...rows[1], title: "long ".repeat(200) };
+    if (s === "grow") rows[1] = kind === "thread" ? { ...rows[1], text: rows[1].text + "\n\n" + longText(40).repeat(6) } : { ...rows[1], title: "long ".repeat(200), root_text: "long ".repeat(200) };
   }
   return d;
 }
@@ -727,6 +742,7 @@ function olderPage(d) {
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
+    if (url.pathname === "/showmore.html") return res.writeHead(200, { "content-type": "text/html" }).end(showMoreHarness);
     if (url.pathname === "/fold.html") return res.writeHead(200, { "content-type": "text/html" }).end(foldHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
     const file = path.join(__dirname, path.normalize(url.pathname).replace(/^(\.\.[\\/])+/, ""));
@@ -805,6 +821,14 @@ function olderPage(d) {
     assert.equal(r.card.md, false, "the detail is not drawn as Markdown");
     assert.ok(r.card.opened.length === 1 && r.card.opened[0].scroll > r.card.opened[0].client && r.card.opened[0].right <= 390,
       "the detail's long line scrolls inside the 390px post: " + JSON.stringify(r.card.opened));
+    // At 390px a tap on "Show more" reaches it, not the Mute button of the swipe layer under the entry.
+    {
+      const o = await dump(`${base}/showmore.html`), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m, "the Show more harness wrote a result");
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+      assert.ok(v.swipe, "the entry has its swipe layer: " + m[1]);
+      assert.equal(v.hit, "showmore", "the centre of Show more hits Show more: " + m[1]);
+    }
     // The activity indicator: a filled, pulsing dot while a role works and a still ring while roles only hold the post;
     // with reduced motion the working dot is filled and does not pulse, the holding one is still a ring.
     const indicators = async flags => {
