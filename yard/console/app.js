@@ -14,7 +14,7 @@ const state = {
   panel: null,                 // the open panel above the box: { kind: "role" | "chan", at: where its @ or # stands, mark: the marked row }
   ask: null, continues: null,  // ask: { role, quote } a card's Ask <role> starts a thread with
   shown: new Set(),            // topics whose summary is shown
-  everyone: new Set()          // topics whose header lists every member, not only the active ones
+  full: null                   // the id of the open thread whose whole title shows under its bar
 };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -754,6 +754,23 @@ function toNewest() {
 }
 function syncNewButton() { const b = document.querySelector("#thread [data-newest]"); if (b) b.hidden = !stand.behind; }
 const newButton = () => `<button type="button" class="newmsg" data-newest hidden>New messages</button>`;
+/* The bar's shadow shows once the thread is scrolled from its top (Amendment 2026-12-07 (19)). */
+function syncBar() {
+  const head = document.querySelector("#thread > header.one"), posts = standPosts();
+  if (!head || !posts || !canMeasure()) return;
+  head.classList.toggle("scrolled", scrollBox(posts).scrollTop > 0);
+}
+const openTopicId = () => state.open && state.open.kind === "topic" ? String(state.open.id) : null;
+/* The whole title, wrapped, in a panel under the bar: the bar is redrawn, keeping focus on its title. */
+function showFull(on) {
+  state.full = on ? openTopicId() : null;
+  const t = data[`topics/${openTopicId()}`], head = document.querySelector("#thread > header.one");
+  if (!t || !head) return;
+  const key = focusKey([head]);
+  head.outerHTML = threadHead(t, BACK);
+  restoreFocus(key, [$("#thread")]);
+  syncBar();
+}
 /* The first post (or Direct row) on screen, by its id and where its top sits: a redraw that adds, drops or grows a row above
    it moves the offset, so the owner's place is kept by putting this row back where it was, as the list does (holdRow). */
 const standItems = posts => [...posts.querySelectorAll('[id^="post-"], .trow')];
@@ -789,6 +806,8 @@ function standAfter(key, snap, was) {
   syncNewButton();
 }
 document.addEventListener("scroll", () => {   // the owner scrolled down to the newest post: the button has done its work
+  if (state.full != null) showFull(false);   // scrolling closes the whole title
+  syncBar();
   if (quoting) placeQuote();   // Quote follows its selection
   const posts = standPosts();
   if (stand.behind && posts && canMeasure() && newestInView(posts)) { stand.behind = false; syncNewButton(); }
@@ -990,39 +1009,30 @@ function summaryHtml(t) {
   const n = t.posts.filter(p => p.id <= s.upto).length;
   return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : ""}</p></div>`;
 }
-/* A thread's active members: who owes, who is reading, and who wrote a post that is not an event in the last 7 days. */
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-function activeMembers(t) {
-  const since = Date.now() - WEEK_MS, reading = t.reading.map(r => r.role);
-  const wrote = new Set(t.posts.filter(p => p.kind !== "event" && p.at >= since).map(p => p.sender));
-  return t.members.filter(m => t.owes.includes(m) || reading.includes(m) || wrote.has(m));
+/* The place a thread's bar names (Amendment 2026-12-07 (19), D-382-1): its piece of work; a Direct thread, the owner
+   and one role, names that role and links to their Direct conversation; any other thread with no work is General's. */
+function placeLink(t) {
+  const role = !t.work && isDirect(t) ? t.members.find(m => m !== "owner") : null;
+  const [href, name] = t.work ? [`#w/${t.work}`, placeOf(t)] : role ? [`#dm/${role}`, nameOf(role)] : ["#general", "General"];
+  return `<a class="place" href="${esc(href)}" data-place>${esc(name)}</a>`;
 }
-/* "You, design and 2 more": the active members by name, the owner among them by the same rule, the rest behind a control that names them all. */
-function membersHtml(t) {
-  const mine = t.members.includes("owner"), active = activeMembers(t);
-  const shown = (state.everyone.has(t.id) ? t.members : active).slice().sort((a, b) => (b === "owner") - (a === "owner")), more = t.members.length - shown.length;
-  const names = shown.map(m => m === "owner" ? "You" : m).map(esc);
-  if (names.length) names[0] = cap(names[0]);
-  const rest = more ? `<button type="button" class="linkish" data-everyone="${esc(t.id)}" aria-label="Show the ${more} other members">${names.length ? "and " : ""}${more} more</button>` : "";
-  const list = more ? (names.length ? `${names.join(", ")} ${rest}` : rest) : andList(names);
-  return `${list}${mine ? "" : ". You're not in this thread"}`;
+/* The members, the owner first, then in the thread's own order. */
+const membersOf = t => t.members.slice().sort((a, b) => (b === "owner") - (a === "owner"));
+const MARKS_SHOWN = 5;   // a thread of more shows the first five marks; the count and the names hold every member
+/* The members as overlapping marks and their count. Hovering or focusing names every member; pressing lists them. */
+function peopleButton(t) {
+  const ms = membersOf(t), names = andList(ms.map(nameOf));
+  return `<button type="button" class="people" data-people="${esc(t.id)}" aria-haspopup="dialog" aria-label="${ms.length} ${ms.length === 1 ? "member" : "members"}: ${esc(names)}">
+    <span class="marks" aria-hidden="true">${ms.slice(0, MARKS_SHOWN).map(m => mark(m, true)).join("")}</span><span class="n" aria-hidden="true">${ms.length}</span><span class="tip" role="tooltip" aria-hidden="true">${esc(names)}</span></button>`;
 }
-function whereHtml(t) {
-  const next = t.state !== "open" || !t.owes.length ? "" : t.owes.length === 1 && t.owes[0] === "owner" ? " You're next."
-    : ` ${cap(andList(t.owes.map(o => o === "owner" ? "you" : o)))} ${t.owes.length > 1 ? "are" : "is"} next.`;
-  const ticket = t.ticket ? ` About <a href="#${esc(state.view)}/t/${esc(t.ticket)}">${esc(t.ticket)}</a>.` : "";
-  const links = (t.continues ? `<p class="where">Continues <a href="#${esc(state.view)}/topic/${esc(t.continues.id)}">${esc(t.continues.title)}</a>.</p>` : "")
-    + t.continued_in.map(c => `<p class="where">Continued in <a href="#${esc(state.view)}/topic/${esc(c.id)}">${esc(c.title)}</a>.</p>`).join("");
-  return `<p class="where">${esc(placeOf(t))}. ${membersHtml(t)}.${next}${ticket}</p>${links}`;
-}
-/* The header is one row at every width (Amendment 2026-12-07 (16)): Back under 900px, the title on one line cut with an
-   ellipsis, and the controls, which from 900px sit in the header and under it are in More's sheet. Pressing the title
-   goes to the thread's first block, which holds the whole title and the members. */
+/* The thread's bar is one quiet row (Amendment 2026-12-07 (19)): from 900px the place, the title, the members and ⋯;
+   under it Back, the title and ⋯, with the place and the members first in ⋯'s sheet. The title is cut to one line;
+   pressing it shows the whole title, wrapped, in a panel under the bar. */
 function threadHead(t, back) {
-  const open = t.state === "open";
-  return `<header class="one"><div><h2>${back}<button type="button" class="ttl" id="thread-title" data-totop title="${esc(t.title)}">${esc(t.title)}</button></h2></div>
-    <span class="tools">${open ? `<button type="button" class="sum" data-rename="${esc(t.id)}">Rename</button><button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a channel">Move</button>` : ""}${open ? muteButton(t) + archiveButton(t) : ""}</span>
-    <button type="button" class="sum more" data-more="${esc(t.id)}" aria-haspopup="dialog">More</button></header>`;
+  const full = state.full === String(t.id);
+  return `<header class="one"><div><h2>${back}${placeLink(t)}<span class="sep" aria-hidden="true"> / </span><button type="button" class="ttl" id="thread-title" data-fulltitle aria-expanded="${full}" aria-controls="thread-full" title="${esc(t.title)}">${esc(t.title)}</button></h2></div>
+    ${peopleButton(t)}<button type="button" class="ico dots" data-more="${esc(t.id)}" aria-haspopup="dialog" aria-label="Thread actions" title="Thread actions"><span aria-hidden="true">⋯</span></button>
+    <p class="fullpanel" id="thread-full"${full ? "" : " hidden"}>${esc(t.title)}</p></header>`;
 }
 /* Who the next post would start, and who is reading now. */
 function startsLine(reading, tags, cc) {
@@ -1279,8 +1289,14 @@ function parkBar(t) {
   return `<div class="archbar"><p>${esc(t.ticket)} is stopped. Let it continue: it runs again from where it stopped, with your note if you give one. Hand to a role: the stop and this thread go to the role you pick, with your reason.</p>
     <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Hand to a role</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Let it continue</button></span></div>`;
 }
-/* The thread's first block: the whole title, wrapped, and where it is and who is in it. It scrolls away as the owner reads down. */
-const threadIntro = t => `<div class="intro" id="thread-intro"><p class="fulltitle">${esc(t.title)}</p>${whereHtml(t)}</div>`;
+/* The thread's first block: "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them
+   (Amendment 2026-12-07 (19)). The title, the place and the members are the bar's. */
+function threadIntro(t) {
+  const lines = (t.ticket ? `<p class="where">About <a href="#${esc(state.view)}/t/${esc(t.ticket)}">${esc(t.ticket)}</a>.</p>` : "")
+    + (t.continues ? `<p class="where">Continues <a href="#${esc(state.view)}/topic/${esc(t.continues.id)}">${esc(t.continues.title)}</a>.</p>` : "")
+    + (t.continued_in || []).map(c => `<p class="where">Continued in <a href="#${esc(state.view)}/topic/${esc(c.id)}">${esc(c.title)}</a>.</p>`).join("");
+  return lines ? `<div class="intro" id="thread-intro">${lines}</div>` : "";
+}
 /* The first block, the summary when shown, the posts with their day lines, then the activity line after the last post. */
 const threadPosts = t => threadIntro(t) + summaryHtml(t) + postsHtml(threadCtx(t)) + activityFoot(t.activity);
 function topicView(t) {
@@ -1342,6 +1358,7 @@ function renderOpen(full) {
       syncComposer();
       restoreFocus(key, [col]);
       standAfter(skey, topicSnap(v), was);
+      syncBar();
       return;
     }
     const typing = [...document.querySelectorAll("#thread textarea")].some(x => x === document.activeElement);
@@ -1350,6 +1367,7 @@ function renderOpen(full) {
     col.innerHTML = v ? topicView(v) : `<header><div><h2>${BACK}Thread</h2></div></header>${failed(name)}`;
     fitBox();
     if (v) standAfter(skey, topicSnap(v), was);
+    syncBar();
     return;
   }
   const regions = [col], key = focusKey(regions);
@@ -1388,7 +1406,7 @@ function applyRoute({ view, open }) {
   if (viewChanged || !same) { stand.key = null; stand.behind = false; }
   if (!same) {
     const had = o;
-    state.open = open;
+    state.open = open; state.full = null;
     if (open && open.kind === "topic") delete told[open.id];   // a sign-in refused earlier is asked again when the thread is opened again
     if (!open || !had || had.kind !== open.kind || String(had.id) !== String(open.id)) resetComposer(open);
     older.length = 0; older.next = undefined; older.start = undefined;
@@ -1636,9 +1654,9 @@ function openSheet(html, onConfirm, confirmLabel, plain, check) {
   if (!s.open) s.showModal();   // a sheet opened from another sheet (More, then Move) takes its place
 }
 /* A sheet of actions, each one press: More on a thread's header and a long press on a row. */
-function actionSheet(title, buttons) {
+function actionSheet(title, buttons, lead = "") {
   const s = $("#sheet");
-  $("#sheet-body").innerHTML = `<h3 id="sheet-title">${esc(title)}</h3><div class="acts list-acts">${buttons}<button type="button" class="new" data-sheet="cancel">Cancel</button></div>`;
+  $("#sheet-body").innerHTML = `${lead}<h3 id="sheet-title">${esc(title)}</h3><div class="acts list-acts">${buttons}<button type="button" class="new" data-sheet="cancel">Cancel</button></div>`;
   s._ok = null; s._check = null;
   if (!s.open) s.showModal();
 }
@@ -1752,9 +1770,18 @@ function moreSheet(id) {
   if (!t) return;
   // No Summarise until yardd has its route (Console 17, t-120): a press would send a write nothing answers.
   const pic = `<button type="button" class="new" data-picture="sheet">Your picture</button>`;
+  // Under 900px the bar has no room for the place and the members: they are the sheet's first lines.
+  const lead = wide() ? "" : `<p class="where sheetplace">${placeLink(t)}</p><p class="where">${esc(andList(membersOf(t).map(nameOf)))}</p>`;
   actionSheet(t.title, t.state === "open"
     ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${muteLabel(t)}${doneButton(t.id)}${pic}`
-    : pic);
+    : pic, lead);
+}
+/* Pressing the bar's marks: every member, by mark and name. */
+function peopleSheet(id) {
+  const t = data[`topics/${id}`];
+  if (!t) return;
+  const ms = membersOf(t);
+  actionSheet(`${ms.length} ${ms.length === 1 ? "member" : "members"}`, `<ul class="peoplelist">${ms.map(m => `<li>${mark(m, true)}<span>${esc(nameOf(m))}</span></li>`).join("")}</ul>`);
 }
 /* A long press on a row: the two actions a swipe gives. */
 function rowSheet(id) {
@@ -2075,7 +2102,8 @@ document.addEventListener("click", async e => {
   if (d.rename) { renameSheet(d.rename); return; }
   if (d.archive) { archiveSheet(d.archive); return; }
   if (d.move) { moveSheet(d.move); return; }
-  if (d.everyone) { state.everyone.add(Number(d.everyone)); renderOpen(false); return; }
+  if (d.people) { peopleSheet(d.people); return; }
+  if (d.place !== undefined) { if ($("#sheet").open) $("#sheet").close(); return; }   // the link goes on to the place
   if (d.sum) {
     const t = data[`topics/${d.sum}`], id = Number(d.sum);
     if (state.shown.has(id)) state.shown.delete(id);
@@ -2098,7 +2126,7 @@ document.addEventListener("click", async e => {
     state.continues = t ? { id: t.id, title: t.title, work: t.work } : { id: Number(d.continue), title: "", work: null };
     navigate(state.view, { kind: "new", id: "thread" }); return;
   }
-  if (d.totop !== undefined) { const i = $("#thread-intro"); if (i) i.scrollIntoView({ block: "start" }); return; }
+  if (d.fulltitle !== undefined) { showFull(state.full !== openTopicId()); return; }
   if (d.quote) { const q = d.quote === "sheet" ? sheetQuote : quoting; if ($("#sheet").open) $("#sheet").close(); quoteInto(q); return; }
   if (d.replyto) { if ($("#sheet").open) $("#sheet").close(); state.sel = Number(d.replyto); renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta) ta.focus(); return; }
   if (d.copy) { if ($("#sheet").open) $("#sheet").close(); copyPost(Number(d.copy)); return; }
@@ -2324,6 +2352,7 @@ document.addEventListener("keydown", e => {
   if (act === "goticket") { e.preventDefault(); goTicket(); return; }
   if (act === "ticket") { e.preventDefault(); ticketBox(); return; }
   if (act === "clear") {
+    if (state.full != null) { showFull(false); return; }
     if (state.panel) { state.panel = null; syncComposer(); return; }
     if (state.open) navigate(state.view, null);
     return;

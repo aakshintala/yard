@@ -7,8 +7,9 @@
      post moves nothing and "New messages" shows and goes to the newest; scrolled up, a row added at the top, the bottom
      row removed, or a row above the screen growing leaves the first row on screen where it was;
    - at 390px a card's detail is closed under "Show the detail", in the fixed-width face, and scrolls inside the post;
-   - at 390px and 1280px a thread's header is one row with a 120-byte title cut to one line, the whole title is the posts'
-     first block and pressing the header's title scrolls to it; a post's Reply is hidden under 900px and shows on focus
+   - at 390px and 1280px a thread's bar is one row (Back or the place, a 120-byte title cut to one line, six members'
+     marks, ⋯) with no rule or outlined control and a shadow only once scrolled; pressing the title shows the whole title
+     until pressed again, Escape or a scroll; the marks name every member; ⋯ opens the thread's actions; a post's Reply is hidden under 900px and shows on focus
      from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
    - at 390px text selected in a post shows Quote below the selection, and at 1280px above it; a selection over two posts
      shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too;
@@ -242,7 +243,7 @@ wait("the thread", () => D().querySelector("#posts .question.owed") && D().query
   const st = d.createElement("style"); st.textContent = "::-webkit-scrollbar { width: 15px; height: 15px }"; d.head.appendChild(st);
   f.contentWindow.dispatchEvent(new Event("resize"));
   out.pane = edges(q("#thread"));
-  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one .tools")).right };
+  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one .dots")).right };
   out.post = edges(post);
   out.text = edges(post.querySelector(".who"));
   out.day = edges(q("#posts > .day"));
@@ -322,20 +323,61 @@ const R = e => e.getBoundingClientRect();
 const seen = e => e && e.checkVisibility() && R(e).width > 0;
 const key = (k, mods) => D().activeElement.dispatchEvent(new (W().KeyboardEvent)("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));
 const sheet = () => { const s = D().getElementById("sheet"); return { open: s.open, acts: [...s.querySelectorAll("button")].map(b => b.textContent.trim()) }; };
-wait("the thread", () => D().getElementById("post-14") && D().getElementById("thread-intro") && D().querySelector("#thread > header"), () => {
-  const head = D().querySelector("#thread > header"), ttl = D().getElementById("thread-title"), h = R(head), t = R(ttl);
-  const parts = [...head.querySelectorAll("button")].filter(seen).map(b => ({ text: b.textContent.trim(), top: R(b).top, bottom: R(b).bottom }));
-  out.header = { height: h.height, title: ttl.textContent, titleHeight: t.height, line: parseFloat(getComputedStyle(ttl).lineHeight) || parseFloat(getComputedStyle(ttl).fontSize) * 1.3,
-    cut: ttl.scrollWidth > ttl.clientWidth, ellipsis: getComputedStyle(ttl).textOverflow, oneRow: parts.every(p => p.top < t.bottom && p.bottom > t.top), parts: parts.map(p => p.text),
+wait("the thread", () => D().getElementById("post-14") && D().querySelector("#thread > header.one .people"), () => {
+  const head = D().querySelector("#thread > header"), ttl = D().getElementById("thread-title"), h = R(head), t = R(ttl), cs = e => W().getComputedStyle(e);
+  const parts = [...head.querySelectorAll(":scope > div a, :scope > div button, :scope > button")].filter(seen).map(b => ({ text: b.innerText.trim(), left: R(b).left, top: R(b).top, bottom: R(b).bottom, border: ["Top", "Right", "Bottom", "Left"].map(k => cs(b)["border" + k + "Width"]).join(" ") }));
+  out.header = { height: h.height, title: ttl.textContent, tip: ttl.title, titleHeight: t.height, line: parseFloat(cs(ttl).lineHeight) || parseFloat(cs(ttl).fontSize) * 1.3,
+    cut: ttl.scrollWidth > ttl.clientWidth, ellipsis: cs(ttl).textOverflow, oneRow: parts.every(p => p.top < t.bottom && p.bottom > t.top), parts: parts.map(p => p.text),
+    inOrder: parts.every((p, k) => k === 0 || p.left > parts[k - 1].left), borders: parts.map(p => p.border), rule: cs(head).borderBottomWidth,
     pageScroll: D().documentElement.scrollWidth <= D().documentElement.clientWidth };
-  const intro = D().getElementById("thread-intro"), posts = D().getElementById("posts");
-  out.intro = { first: posts.firstElementChild === intro, title: intro.querySelector(".fulltitle").textContent, lines: Math.round(R(intro.querySelector(".fulltitle")).height / parseFloat(getComputedStyle(intro.querySelector(".fulltitle")).lineHeight)),
-    members: intro.querySelector(".where").textContent };
-  const below = () => R(intro).top >= R(head).bottom - 1 && R(intro).top < R(head).bottom + 40;
-  out.intro.shownAtNewest = below();
-  ttl.click();
-  wait("the first block after pressing the title", below, () => {
-    out.toTop = true;
+  out.intro = !!D().getElementById("thread-intro");
+  // The whole title: pressing the title, then again; Escape; a scroll.
+  const panel = () => D().getElementById("thread-full"), open = () => !!panel() && seen(panel()), title = () => D().getElementById("thread-title");
+  const posts = D().getElementById("posts"), box = cs(posts).overflowY === "auto" && posts.scrollHeight > posts.clientHeight ? posts : D().scrollingElement;
+  title().click();
+  out.full = { shown: open(), text: panel().textContent, under: Math.abs(R(panel()).top - R(D().querySelector("#thread > header")).bottom) <= 1,
+    lines: Math.round(R(panel()).height / parseFloat(cs(panel()).lineHeight)), focus: D().activeElement === title() };
+  title().click();
+  out.full.again = !open();
+  title().click(); title().focus();
+  key("Escape");
+  out.full.escape = !open() && !!D().getElementById("posts");
+  title().click();
+  // Under virtual time headless Chrome runs no rendering steps, so a scroll fires no event by itself: each scroll below
+  // moves the real scroller and then sends the event the browser would.
+  const scrollTo = y => { box.scrollTop = y; (box === D().scrollingElement ? D() : box).dispatchEvent(new (W().Event)("scroll")); };
+  scrollTo(Math.max(0, box.scrollTop - 120));
+  wait("the scroll to close the whole title", () => !open(), () => {
+    out.full.scroll = true;
+    // The shadow: none at the top, one once scrolled.
+    scrollTo(0);
+    wait("the bar at the top", () => !D().querySelector("#thread > header").classList.contains("scrolled"), () => {
+      out.shadow = { top: cs(D().querySelector("#thread > header")).boxShadow };
+      scrollTo(300);
+      wait("the bar scrolled", () => D().querySelector("#thread > header").classList.contains("scrolled"), () => {
+        out.shadow.scrolled = cs(D().querySelector("#thread > header")).boxShadow;
+        // The marks, by keyboard: focus names every member; a press (Enter on a focused button) lists them.
+        const people = D().querySelector("#thread > header .people");
+        if (seen(people)) {
+          people.focus();
+          const tip = people.querySelector(".tip");
+          out.people = { focused: D().activeElement === people, tip: seen(tip) ? tip.textContent : null, label: people.getAttribute("aria-label") };
+          people.click();
+          out.people.list = [...D().querySelectorAll("#sheet .peoplelist li")].map(li => li.textContent.trim());
+          D().getElementById("sheet").close();
+        }
+        // ⋯: the thread's actions; under 900px the place and the members lead.
+        D().querySelector("#thread > header .dots").click();
+        const body = D().getElementById("sheet-body");
+        out.dots = { ...sheet(), lead: [...body.children].slice(0, 2).map(e => e.textContent.trim()), link: body.querySelector(".sheetplace a") && body.querySelector(".sheetplace a").getAttribute("href") };
+        D().getElementById("sheet").close();
+        after();
+      });
+    });
+  });
+});
+function after() {
+  {
     const p = D().getElementById("post-14"), r = p.querySelector(".reply");
     const look = () => ({ display: getComputedStyle(r).display, opacity: getComputedStyle(r).opacity });
     out.reply = { before: look() };
@@ -353,8 +395,8 @@ wait("the thread", () => D().getElementById("post-14") && D().getElementById("th
       out.box = D().activeElement && D().activeElement.id;
       done();
     });
-  });
-});
+  }
+}
 </script>`;
 /* Quoting a part of a post at width w (Amendment 2026-12-07 (17)). */
 const quoteHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
@@ -660,13 +702,26 @@ function olderPage(d) {
       assert.ok(!v.error, at + v.error + show);
       assert.equal(Buffer.byteLength(v.header.title), 120, at + "the title is 120 bytes" + show);
       assert.ok(v.header.cut && v.header.ellipsis === "ellipsis" && v.header.titleHeight <= v.header.line * 1.5, at + "the header's title is one line, cut with an ellipsis" + show);
-      assert.ok(v.header.oneRow && v.header.height < 90, at + "the header is one row" + show);
-      if (w < 900) assert.deepEqual(v.header.parts, ["Back", TITLE, "More"], at + "Back, the title and More" + show);
-      else assert.ok(v.header.parts[0] === TITLE && ["Rename", "Move"].every(x => v.header.parts.includes(x)) && !v.header.parts.includes("Summarise") && !v.header.parts.includes("More"), at + "the title and the controls" + show);
+      assert.ok(v.header.oneRow && v.header.height < 90 && v.header.inOrder, at + "the bar is one row, in order" + show);
+      if (w < 900) assert.deepEqual(v.header.parts, ["Back", TITLE, "⋯"], at + "Back, the title and ⋯" + show);
+      else assert.deepEqual(v.header.parts, ["Identities", TITLE, "6", "⋯"], at + "the place, the title, the members' count and ⋯" + show);
+      assert.equal(v.header.tip, TITLE, at + "the title is the bar's tooltip" + show);
       assert.ok(v.header.pageScroll, at + "the page does not scroll sideways" + show);
-      assert.ok(v.intro.first && v.intro.title === TITLE && /You, /.test(v.intro.members), at + "the whole title and the members are the first block of the posts" + show);
-      if (w < 900) assert.ok(v.intro.lines >= 2, at + "the whole title wraps" + show);
-      assert.ok(!v.intro.shownAtNewest && v.toTop, at + "the thread opens at its newest post, and pressing the title scrolls to the first block" + show);
+      assert.equal(v.header.rule, "0px", at + "no rule under the bar" + show);
+      assert.ok(v.header.borders.every(b => b === "0px 0px 0px 0px"), at + "no outlined control in the bar" + show);
+      assert.equal(v.intro, false, at + "a thread with no ticket or continuation has no first block" + show);
+      assert.ok(v.full.shown && v.full.text === TITLE && v.full.under, at + "pressing the title shows the whole title under the bar" + show);
+      if (w < 900) assert.ok(v.full.lines >= 2, at + "the whole title wraps" + show);
+      assert.ok(v.full.again && v.full.escape && v.full.scroll, at + "pressing it again, Escape and a scroll close it" + show);
+      assert.equal(v.shadow.top, "none", at + "no shadow at the top" + show);
+      assert.notEqual(v.shadow.scrolled, "none", at + "a shadow once scrolled" + show);
+      const names = "You, Surveyor, Design, Switchyard, Flywheel and Coordinator";
+      if (w >= 900) {
+        assert.ok(v.people.focused && v.people.tip === names && v.people.label === `6 members: ${names}`, at + "focusing the marks names every member" + show);
+        assert.deepEqual(v.people.list, names.replace(" and ", ", ").split(", "), at + "pressing them lists the members" + show);
+      }
+      assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Mute,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);
+      if (w < 900) assert.ok(v.dots.lead[0] === "Identities" && v.dots.link === "#w/identities" && v.dots.lead[1] === names, at + "the sheet starts with the place, as a link, and the members" + show);
       if (w < 900) assert.ok(v.reply.before.display === "none" && v.reply.focused.display === "none", at + "a post has no visible Reply" + show);
       else assert.ok(v.reply.before.opacity === "0" && v.reply.focused.opacity === "1" && v.reply.focused.display !== "none", at + "Reply shows when the post has focus, not before" + show);
       assert.ok(v.reply.postFocused, at + "a post takes focus" + show);
@@ -736,7 +791,7 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, the posts staying put; a post that arrives while it has focus leaves its text, cursor and selection as they were");
     console.log("ok   headless Chrome: at 2400px a thread's header, posts, day lines, owed question and box share one centred 1,000px column, and at 1280px the pane less 28px a side; an event line starts at the posts' text");
     console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold the text and Send with no role control or chip, and @ opens the roles above the box");
-    console.log("ok   headless Chrome: at 390px and 1280px the header is one row with a 120-byte title cut to one line, the title goes to the first block, and a focused post opens Reply and Copy text by the menu key and Shift+F10");
+    console.log("ok   headless Chrome: at 390px and 1280px the bar is one row (Back or the place, a 120-byte title cut to one line, six members' marks, ⋯) with no rule or outlined control and a shadow only once scrolled; the title shows the whole title until pressed again, Escape or a scroll; the marks name every member on focus and list them on a press; ⋯ opens the thread's actions; a focused post opens Reply and Copy text by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
     console.log("ok   headless Chrome: scrolled up in a thread and a Direct page at 390px and 1280px, a row added at the top, the bottom row removed or a row above growing leaves the first row on screen in place");
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");

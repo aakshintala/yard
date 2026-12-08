@@ -100,18 +100,35 @@ a { color: var(--owner); }
 .thread h2 { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 700; }
 .thread .where { color: var(--quiet); font-size: 14px; margin: 3px 0 0; }
 .thread > header > div { flex: 1 1 260px; min-width: 0; }
-.thread .tools { display: flex; gap: 8px; flex: none; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
-/* A thread's header is one row at every width (Amendment 2026-12-07 (16)): the title on one line, cut with an ellipsis;
-   the controls never wrap to a second row, and scroll sideways in a column too narrow for them. */
-.thread > header.one { flex-wrap: nowrap; align-items: center; padding-top: 12px; padding-bottom: 12px; }
+/* A thread's bar is one quiet row at every width (Amendment 2026-12-07 (19)): the place, the title on one line cut with
+   an ellipsis, the members' marks and ⋯. No rule under it and no outlined control; a soft shadow once the thread is
+   scrolled from its top (app.js sets .scrolled). */
+.thread > header.one { flex-wrap: nowrap; align-items: center; gap: 12px; padding-top: 10px; padding-bottom: 10px; border-bottom: 0; position: relative; z-index: 3; background: var(--sheet); }
+.thread > header.one.scrolled { box-shadow: 0 2px 8px rgba(0, 0, 0, .08); }
 .thread > header.one > div { flex: 1 1 0; min-width: 8em; }
-.thread > header.one h2 { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
-.thread > header.one .tools { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }   /* from the start, so every control scrolls into reach */
+.thread > header.one h2 { display: flex; align-items: center; min-width: 0; white-space: nowrap; font-size: 18px; }
+.place { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--quiet); font-weight: 400; text-decoration: none; }
+.place:hover { color: var(--ink); text-decoration: underline; }
+.sep { flex: none; color: var(--quiet); font-weight: 400; white-space: pre; }
 .ttl { flex: 1 1 auto; min-width: 0; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
-/* The thread's first block: the whole title, wrapped, and the members. It scrolls away with the posts. */
+.people { flex: none; position: relative; display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; border-radius: 8px; padding: 4px 6px; color: var(--quiet); font-size: 14px; font-variant-numeric: tabular-nums; }
+.people:hover { background: var(--ballast); color: var(--ink); }
+.people .marks { display: flex; }
+.people .mark { box-shadow: 0 0 0 2px var(--sheet); background-color: var(--sheet); }
+.people .mark:not(.glyph) { background-color: var(--role); }
+.people .mark + .mark { margin-left: -7px; }
+.people .tip { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 4; width: max-content; max-width: 320px; padding: 6px 10px; border-radius: 6px; background: var(--ink); color: var(--sheet); font-size: 13px; line-height: 1.35; text-align: left; white-space: normal; }
+.people:hover .tip, .people:focus-visible .tip { display: block; }
+.dots { flex: none; color: var(--ink); font-size: 20px; line-height: 1; }
+/* The whole title, wrapped, under the bar while its title is pressed. */
+.fullpanel { position: absolute; top: 100%; left: var(--col-pad, 16px); right: var(--col-pad, 16px); margin: 0; padding: 12px 16px; background: var(--sheet); border-radius: 0 0 10px 10px; box-shadow: 0 8px 16px rgba(0, 0, 0, .12); font-size: 18px; font-weight: 700; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
+.fullpanel[hidden] { display: none; }
+.peoplelist { list-style: none; margin: 0; padding: 0; }
+.peoplelist li { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.sheetplace { margin-top: 0; }
+/* The thread's first block: the ticket and the continuation lines. It scrolls away with the posts. */
 .intro { margin: 0 0 22px; }
-.fulltitle { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 700; overflow-wrap: anywhere; }
-.sum.more, .swipe, .rowmenu { display: none; }   /* phone only: More in a thread's header, and the actions a swipe uncovers on a row */
+.swipe, .rowmenu { display: none; }   /* phone only: the actions a swipe uncovers on a row */
 .back { display: none; background: none; border: 0; padding: 0 8px 0 0; font-size: 16px; color: var(--owner); font-weight: 700; }
 .sum { background: none; border: 1px solid var(--ink); border-radius: 8px; padding: 6px 12px; font-size: 14px; white-space: nowrap; }
 .posts { flex: 1; overflow: auto; padding: 22px 28px 8px; overflow-wrap: anywhere; }
@@ -361,13 +378,12 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .thread h2 { font-size: 19px; }
   .thread > header { flex-wrap: nowrap; align-items: center; }
   .thread > header > div { flex: 1 1 0; }
-  .thread > header .tools { display: none; }
+  .thread > header.one { position: sticky; }   /* pinned over the page, which scrolls under 900px */
   .thread > header.one > div { min-width: 0; }
-  .fulltitle { font-size: 19px; }
-  .intro { scroll-margin-top: 96px; }   /* below the pinned header */
+  .thread > header .place, .thread > header .sep, .thread > header .people { display: none; }   /* in ⋯'s sheet */
+  .thread > header.one h2 { font-size: 17px; }
   .post .reply { display: none; }
   .posts .post { -webkit-touch-callout: none; }
-  .sum.more { display: inline-flex; align-items: center; flex: none; }
   /* Every post reads at one size, the phone's reading size; code keeps the size it had (.88 of 15px). */
   .post .text, .post .head, .post .body { font-size: 17px; }
   .post .body .md code { font-size: 13.2px; }
