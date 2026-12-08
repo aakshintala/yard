@@ -40,6 +40,26 @@ const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/Ma
   .find(p => p && fs.existsSync(p));
 if (!chrome) { console.log("browser.test.js: no Chrome found, skipping"); process.exit(0); }
 
+/* The one wait these tests share, in the shape of yard's Rust tests' (src/test_wait.rs): wait for a named condition under
+   one generous bound, and fail naming it. YARD_TEST_WAIT_SECS raises the bound on a slow host. */
+const WAIT_MS = 1000 * (Number(process.env.YARD_TEST_WAIT_SECS) || 120);
+const waitFor = async (what, ok) => {
+  const end = Date.now() + WAIT_MS;
+  while (!(await ok())) {
+    if (Date.now() > end) assert.fail(`timed out after ${WAIT_MS / 1000}s waiting for ${what} (raise YARD_TEST_WAIT_SECS on a slow host)`);
+    await new Promise(r => setTimeout(r, 50));
+  }
+};
+/* The same wait inside a harness page, put in each as ${pageWait}: wait(label, ok, then) calls then once ok() holds,
+   or ends the page with an error naming label (through the page's done when it has one). A page runs on Chrome's virtual
+   clock, which a loaded host does not run down, so this bound is virtual time: 15 s, inside the 20 s budget every page
+   that waits is dumped with, so a timeout is reported rather than cut off. */
+const pageWait = `
+const wait = (label, ok, then, end = Date.now() + 15000) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (Date.now() > end) { const msg = "timed out waiting for " + label + (typeof out === "undefined" ? "" : " after " + JSON.stringify(out));
+    return typeof done === "function" ? done(msg) : (document.getElementById("result").textContent = JSON.stringify({ error: msg })); }
+  setTimeout(() => wait(label, ok, then, end), 50); };`;
+
 const serve = handler => new Promise(r => { const s = http.createServer(handler); s.listen(0, "127.0.0.1", () => r(s)); });
 const wide = "| " + Array.from({ length: 8 }, (_, i) => `column${i}_with_a_long_unbreakable_name`).join(" | ") + " |\n|" + "---|".repeat(8) + "\n| " + Array.from({ length: 8 }, (_, i) => `value${i}_that_does_not_wrap_at_all_here`).join(" | ") + " |";
 const longCode = "```\n" + "yard decision record --owner-said D-118-2 --text ".repeat(6) + "\n```";
@@ -47,11 +67,10 @@ const longCode = "```\n" + "yard decision record --owner-said D-118-2 --text ".r
 const harness = `<!doctype html><meta charset="utf-8"><body><iframe id="f" style="width:390px;height:900px;border:0" src="index.html?fixtures=1#needs/topic/10"></iframe>
 <pre id="result"></pre><script>
 const f = document.getElementById("f");
-let tries = 0;
+${pageWait}
 const look = () => {
   const d = f.contentDocument, thread = d && d.getElementById("thread");
   const post = d && d.getElementById("post-99"), card = d && d.getElementById("post-98");
-  if ((!post || !card) && ++tries < 100) return setTimeout(look, 50);
   const det = card.querySelector("details"), pre = det && det.querySelector("pre.detail");
   const closed = { open: det && det.open, summary: det && det.querySelector("summary").innerText.trim(), shown: pre && pre.checkVisibility(),
     body: card.querySelector(".body") && card.querySelector(".body").getBoundingClientRect().height };
@@ -65,22 +84,22 @@ const look = () => {
     loaders: d.querySelectorAll("#thread .md img, #thread .md iframe, #thread .md script, #thread .md link, #thread .md object, #thread .md embed, #thread .md svg, #thread .md source, #thread .md video, #thread .md audio").length
   });
 };
-f.addEventListener("load", look);
+f.addEventListener("load", () => wait("the wide post and the card", () => f.contentDocument.getElementById("post-99") && f.contentDocument.getElementById("post-98"), look));
 </script>`;
 
 /* At 390px "Show more" on a channel's entry is the topmost thing at its centre: the swipe layer under the entry does not cover it. */
 const showMoreHarness = `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:390px;height:900px;border:0" src="index.html?fixtures=1#w/identities"></iframe>
 <pre id="result"></pre><script>
-let tries = 0;
+${pageWait}
+const b85 = () => document.getElementById("f").contentDocument.querySelector('.showmore[data-whole="85"]');
 const look = () => {
-  const d = document.getElementById("f").contentDocument, b = d && d.querySelector('.showmore[data-whole="85"]');
-  if (!b && ++tries < 100) return setTimeout(look, 50);
+  const d = document.getElementById("f").contentDocument, b = b85();
   b.scrollIntoView({ block: "center" });
   const r = b.getBoundingClientRect(), hit = d.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
   document.getElementById("result").textContent = JSON.stringify({ hit: hit && (hit.closest(".showmore") ? "showmore" : hit.className || hit.tagName), swipe: !!d.querySelector('[data-row="85"] .swipe') });
 };
-setTimeout(look, 100);
+wait("Show more on the entry", b85, look);
 </script>`;
 
 /* The activity indicator as Chrome computes it: one thread with a role working, one where roles only hold the post. */
@@ -88,19 +107,18 @@ const activityHarness = `<!doctype html><meta charset="utf-8"><body>
 <iframe id="a" style="width:390px;height:900px" src="index.html?fixtures=1#w/fiber-cutover/topic/30"></iframe>
 <iframe id="b" style="width:390px;height:900px" src="index.html?fixtures=1#w/identities/topic/85"></iframe>
 <pre id="result"></pre><script>
-let tries = 0;
+${pageWait}
 const read = f => {
   const d = f.contentDocument, ind = d && d.querySelector("#activity .ind");
   if (!ind) return null;
   const s = getComputedStyle(ind);
   return { moving: ind.parentElement.classList.contains("moving"), animation: s.animationName, fill: s.backgroundColor, border: s.borderTopColor, borderWidth: s.borderTopWidth };
 };
-const look = () => {
-  const a = read(document.getElementById("a")), b = read(document.getElementById("b"));
-  if ((!a || !b) && ++tries < 100) return setTimeout(look, 50);
+const ab = () => [read(document.getElementById("a")), read(document.getElementById("b"))];
+wait("both activity indicators", () => ab().every(Boolean), () => {
+  const [a, b] = ab();
   document.getElementById("result").textContent = JSON.stringify({ working: a, holding: b });
-};
-setTimeout(look, 100);
+});
 </script>`;
 
 /* Where the thread stands: the page opens `hash` in an iframe `w` px wide. A post arrives (the fixture `f` grows by one
@@ -131,8 +149,7 @@ const button = () => { const b = D().querySelector("[data-newest]"); if (!b) ret
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
 window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
 const grow = (label, then) => { const n = items().length; fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait(label, () => items().length > n, then); }); };
 /* Waits until read() gives the same value on consecutive animation frames (the page's own correction and the browser's
@@ -191,8 +208,7 @@ const items = () => posts() ? [...posts().querySelectorAll('[id^="post-"], .trow
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
 window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
 const edge = () => { const p = posts().getBoundingClientRect(), head = D().querySelector("#thread > header"); return Math.max(p.top, head ? head.getBoundingClientRect().bottom : 0); };
 const first = () => { const t = edge(), all = items(), i = all.findIndex(e => e.getBoundingClientRect().bottom > t + 1);
@@ -234,8 +250,7 @@ const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const R = e => e.getBoundingClientRect();
 wait("the box and the roles", () => D().querySelector("#thread .composer textarea") && D().querySelector("#nav [data-go^='dm/']"), () => {
   const form = D().querySelector("#thread .composer"), ta = form.querySelector("textarea");
@@ -269,8 +284,7 @@ const f = document.createElement("iframe");
 f.style.cssText = "width:${w}px;height:900px;border:0"; f.src = "index.html?fixtures=1#${hash}";
 document.body.prepend(f);
 const D = () => f.contentDocument, W = () => f.contentWindow, R = e => e.getBoundingClientRect();
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const rows = () => [...D().querySelectorAll("#thread .composer .cfiles li")];
 const row = name => rows().find(li => li.querySelector(".fname").textContent === name);
 const seen = li => { const x = li.querySelector(".x"), n = li.querySelector(".fname"), why = li.querySelector(".fwhy"), form = R(D().querySelector("#thread .composer"));
@@ -338,8 +352,7 @@ const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const edges = e => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right }; };
 wait("the thread", () => D().querySelector("#posts .question.owed") && D().querySelector("#posts > .event") && D().querySelector("#thread .composer .row"), () => {
   const d = D(), q = s => d.querySelector(s), post = q("#posts > .post:not(:has(.question))");
@@ -376,8 +389,7 @@ const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const open = () => {
   const d = D(), card = d.querySelector("#posts .question:not(.folded)"), cr = card.getBoundingClientRect();
   out.options = [...card.querySelectorAll(".opt")].map(o => ({
@@ -421,8 +433,7 @@ const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
 window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const items = () => [...D().querySelectorAll('#thread #posts [id^="post-"], #thread #chat-posts .trow')];
 const put = (ta, text) => { ta.value = text; ta.setSelectionRange(text.length, text.length); ta.dispatchEvent(new (W().InputEvent)("input", { inputType: "insertText", bubbles: true })); };
 wait("the box and the posts", () => D().querySelector("#thread #reply-text") && items().length > 10, () => {
@@ -464,8 +475,7 @@ const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const R = e => e.getBoundingClientRect();
 const seen = e => e && e.checkVisibility() && R(e).width > 0;
 const key = (k, mods) => D().activeElement.dispatchEvent(new (W().KeyboardEvent)("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));
@@ -561,8 +571,7 @@ const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const R = e => e.getBoundingClientRect();
 const text = id => { const w = D().createTreeWalker(D().querySelector("#post-" + id + " .text"), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) if (n.data.trim().length > 12) return n; };
 const pick = (a, b) => { const r = D().createRange(); r.setStart(a, 0); r.setEnd(b, 12); const s = W().getSelection(); s.removeAllRanges(); s.addRange(r); return r; };
@@ -618,8 +627,7 @@ const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const R = e => e.getBoundingClientRect();
 const posts = () => D().querySelector("#thread #posts");
 const pos = () => posts().scrollTop + D().scrollingElement.scrollTop;
@@ -667,12 +675,11 @@ const pagingHarness = w => `<!doctype html><meta charset="utf-8"><body style="ma
 const f = document.getElementById("f"), D = () => f.contentDocument, out = { counts: [] };
 const rows = () => D().querySelectorAll("#list [data-row]").length, more = () => D().querySelector("#list [data-list-older]");
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
-const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
-  if (n > 300) return done("timed out waiting for " + label + " after " + JSON.stringify(out)); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+${pageWait}
 const press = (want, then) => { const b = more(); if (!b) return done("no Show older before " + want); b.click(); wait(want + " rows", () => rows() >= want, () => { out.counts.push(rows()); then(); }); };
 f.addEventListener("load", () => wait("the first page", () => rows() > 0 && more(), () => {
   out.counts.push(rows()); out.label = more().textContent.trim();
-  press(40, () => press(45, () => setTimeout(() => { out.counts.push(rows()); out.gone = !more(); done(); }, 300)));
+  press(40, () => press(45, () => wait("Show older to go", () => !more(), () => { out.counts.push(rows()); out.gone = true; done(); })));
 }));
 </script>`;
 /* The thread fixture padded to 45 threads for the paging harness: 33 more, each with its own newest post. */
@@ -781,7 +788,7 @@ function olderPage(d) {
   const base = `http://127.0.0.1:${near.address().port}`;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-"));
   const dump = (url, ...flags) => new Promise((resolve, reject) => execFile(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", ...flags, "--dump-dom", url],
-    { timeout: 60000, maxBuffer: 1 << 24 }, (e, out) => e ? reject(e) : resolve(out)));
+    { timeout: WAIT_MS, maxBuffer: 1 << 24 }, (e, out) => e ? reject(e) : resolve(out)));
   let failed = null;
   try {
     // Control: a raw <img> to the far origin is seen by the far server, so an empty log below means something.
@@ -792,10 +799,11 @@ function olderPage(d) {
     assert.ok(farLog.includes("/control.png"), "the control image reached the far server: the harness can see a request");
     farLog.length = 0; nearLog.length = 0;
 
-    const out = await dump(`${base}/harness.html`);
+    const out = await dump(`${base}/harness.html`, "--virtual-time-budget=20000");
     const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(out);
     assert.ok(m, "the harness wrote a result: " + out.slice(0, 300));
     const r = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+    assert.ok(!r.error, r.error);
     assert.ok(r.found, "the wide post is on the page");
 
     // No request leaves the origin, and the origin is asked only for the page's own files.
@@ -823,19 +831,21 @@ function olderPage(d) {
       "the detail's long line scrolls inside the 390px post: " + JSON.stringify(r.card.opened));
     // At 390px a tap on "Show more" reaches it, not the Mute button of the swipe layer under the entry.
     {
-      const o = await dump(`${base}/showmore.html`), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      const o = await dump(`${base}/showmore.html`, "--virtual-time-budget=20000"), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, "the Show more harness wrote a result");
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+      assert.ok(!v.error, v.error);
       assert.ok(v.swipe, "the entry has its swipe layer: " + m[1]);
       assert.equal(v.hit, "showmore", "the centre of Show more hits Show more: " + m[1]);
     }
     // The activity indicator: a filled, pulsing dot while a role works and a still ring while roles only hold the post;
     // with reduced motion the working dot is filled and does not pulse, the holding one is still a ring.
     const indicators = async flags => {
-      const o = await dump(`${base}/activity.html`, ...flags);
+      const o = await dump(`${base}/activity.html`, "--virtual-time-budget=20000", ...flags);
       const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, "the activity harness wrote a result");
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+      assert.ok(!v.error, v.error);
       assert.ok(v.working && v.holding, "both indicators are on the page: " + m[1]);
       return v;
     };
@@ -1126,8 +1136,7 @@ function olderPage(d) {
       const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
       try {
         const portFile = path.join(prof, "DevToolsActivePort");
-        for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise(r => setTimeout(r, 100));
-        assert.ok(fs.existsSync(portFile), "Chrome offered a DevTools port");
+        await waitFor("Chrome to offer a DevTools port", () => fs.existsSync(portFile));
         const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
@@ -1137,7 +1146,7 @@ function olderPage(d) {
         const send = (method, params = {}) => new Promise(res => { const id = ++n; waiting.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
         const ev = async expr => { const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true }); if (r.result.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails)); return r.result.result.value; };
         const press = async (key, code, text) => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code, ...(type === "keyDown" && text ? { text } : {}) }); };
-        const until = async (expr, what) => { for (let i = 0; i < 100; i++) { if (await ev(expr)) return; await new Promise(r => setTimeout(r, 50)); } assert.fail("timed out waiting for " + what); };
+        const until = (expr, what) => waitFor(what, () => ev(expr));
         await send("Page.enable");
         await send("Page.navigate", { url: `${base}/index.html?fixtures=1#needs/topic/75` });
         await until(`!!document.querySelector("#post-76 .fold") && !!document.querySelector("#post-78 .fold")`, "the posts");
@@ -1169,8 +1178,7 @@ function olderPage(d) {
       const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
       try {
         const portFile = path.join(prof, "DevToolsActivePort");
-        for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise(r => setTimeout(r, 100));
-        assert.ok(fs.existsSync(portFile), "Chrome offered a DevTools port");
+        await waitFor("Chrome to offer a DevTools port", () => fs.existsSync(portFile));
         const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
@@ -1179,8 +1187,7 @@ function olderPage(d) {
         ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } };
         const send = (method, params = {}) => new Promise(res => { const id = ++n; waiting.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
         const ev = async expr => { const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }); if (r.result.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails)); return r.result.result.value; };
-        const sleep = ms => new Promise(r => setTimeout(r, ms));
-        const until = async (expr, what) => { for (let i = 0; i < 100; i++) { if (await ev(expr)) return; await sleep(50); } assert.fail("timed out waiting for " + what); };
+        const until = (expr, what) => waitFor(what, () => ev(expr));
         const settle = () => ev(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
         const MODS = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
         const press = async (key, code, { text, mods = [], vk } = {}) => {

@@ -1,6 +1,10 @@
 //! yardd in-process: the dispatcher and the socket server over the fakes,
 //! with a clock the test moves.
 
+#[path = "../src/test_wait.rs"]
+mod test_wait;
+use test_wait::wait_until;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -3481,15 +3485,6 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     assert_eq!(world.tick(), []);
 }
 
-/// Poll `check` for up to five seconds.
-fn wait_until(what: &str, check: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !check() {
-        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[test]
 fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     let world = World::new("board-wait");
@@ -5476,9 +5471,7 @@ fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     // yardd answers once it has read the limit and closes: had it buffered
     // the rest, all 64 MiB would be written.
     let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    client.set_read_timeout(Some(test_wait::bound())).unwrap();
     // Count what yardd accepted: at most the limit plus the socket's
     // buffers, so it cannot hold more than that.
     let chunk = vec![b'x'; 64 * 1024];
@@ -5527,24 +5520,19 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
         .collect();
     // macOS's listen backlog is 128: until yardd accepts one of the idle
     // connections, the queue is full and the kernel refuses the next connect.
-    // Retry until yardd is accepting; the deadline only ends a hang. The idle
-    // ones live `timeout` from their accept, so this connect still
-    // lands over the cap.
-    let waited = std::time::Instant::now();
-    let over = loop {
+    // Retry until yardd is accepting. The idle ones live `timeout` from their
+    // accept, so this connect still lands over the cap.
+    let mut over = None;
+    wait_until("yardd to accept a connection over the cap", || {
         match std::os::unix::net::UnixStream::connect(&socket) {
-            Ok(stream) => break stream,
-            Err(e)
-                if e.kind() == std::io::ErrorKind::ConnectionRefused
-                    && waited.elapsed() < Duration::from_secs(60) =>
-            {
-                std::thread::sleep(Duration::from_millis(10))
-            }
+            Ok(stream) => over = Some(stream),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {}
             Err(e) => panic!("connecting over the cap: {e}"),
         }
-    };
-    over.set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+        over.is_some()
+    });
+    let over = over.unwrap();
+    over.set_read_timeout(Some(test_wait::bound())).unwrap();
     let mut line = String::new();
     std::io::BufRead::read_line(&mut std::io::BufReader::new(over), &mut line).unwrap();
     match serde_json::from_str::<Response>(&line).unwrap() {

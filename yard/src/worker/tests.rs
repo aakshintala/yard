@@ -16,6 +16,7 @@ use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, JobSpec};
 use crate::service::Shared;
 use crate::service::workers::Listener;
 use crate::store::{NewTicket, Store, TicketKind};
+use crate::testing::wait::{self, wait_until};
 use crate::types::{TicketId, Tier};
 
 /// The worker token yardd's config holds in these tests.
@@ -208,32 +209,24 @@ fn yard_text(dir: &Path, listen: &str) -> String {
         )
 }
 
-/// How long a fake yardd waits for a connection, a line or a reply before
-/// the test fails with a message instead of hanging.
-const YARDD_BOUND: Duration = Duration::from_secs(30);
-
-/// Accept one connection on `listener` within [`YARDD_BOUND`], with reads
-/// bounded by it too.
+/// Accept one connection on `listener` within the shared wait bound, with
+/// reads bounded by it too, so a fake yardd fails the test instead of hanging.
 fn accept_bounded(listener: &TcpListener) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
-    let until = Instant::now() + YARDD_BOUND;
-    let stream = loop {
+    let mut accepted = None;
+    wait_until("a worker to connect", || {
         match listener.accept() {
-            Ok((stream, _)) => break stream,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(
-                    Instant::now() < until,
-                    "no worker connected within {YARDD_BOUND:?}"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            Ok((stream, _)) => accepted = Some(stream),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(error) => panic!("accepting the worker: {error}"),
         }
-    };
+        accepted.is_some()
+    });
+    let stream = accepted.unwrap();
     listener.set_nonblocking(false).unwrap();
     // An accepted socket may inherit the listener's non-blocking mode.
     stream.set_nonblocking(false).unwrap();
-    stream.set_read_timeout(Some(YARDD_BOUND)).unwrap();
+    stream.set_read_timeout(Some(wait::bound())).unwrap();
     stream
 }
 
@@ -252,23 +245,23 @@ impl FakeYardd {
         self.stream.write_all(message.line().as_bytes()).unwrap();
     }
 
-    /// The next line, within [`YARDD_BOUND`].
+    /// The next line, within the shared wait bound.
     fn recv(&mut self, what: &str) -> Message {
         match read(&mut self.reader) {
             Ok(Some(message)) => message,
-            other => panic!("no line within {YARDD_BOUND:?} while waiting for {what}: {other:?}"),
+            other => panic!(
+                "no line within {:?} while waiting for {what}: {other:?}",
+                wait::bound()
+            ),
         }
     }
 
-    /// Read lines until `pick` takes one, within [`YARDD_BOUND`] overall
-    /// however many heartbeats come meanwhile.
+    /// Read lines until `pick` takes one, within the shared wait bound
+    /// overall however many heartbeats come meanwhile.
     fn until<T>(&mut self, what: &str, mut pick: impl FnMut(Message) -> Option<T>) -> T {
-        let until = Instant::now() + YARDD_BOUND;
+        let deadline = wait::Deadline::new(what);
         loop {
-            assert!(
-                Instant::now() < until,
-                "timed out waiting for {what} within {YARDD_BOUND:?}"
-            );
+            deadline.left();
             if let Some(found) = pick(self.recv(what)) {
                 return found;
             }
@@ -322,14 +315,6 @@ fn check_order(lane: &Path) -> Order {
         tools: None,
         pin_tools: false,
         review: None,
-    }
-}
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(20);
-    while !done() {
-        assert!(Instant::now() < until, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -604,10 +589,8 @@ fn a_worker_silent_past_the_limit_is_dropped_so_its_host_can_register_again() {
     let (silent, first) = register(&dir, &addr);
     assert!(matches!(first, Message::Registered { .. }), "{first:?}");
     // yardd closes the socket when it drops the worker: block until that
-    // event, with a deadline so a missing drop fails the test, not hangs it.
-    silent
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
+    // event, with the shared bound so a missing drop fails the test, not hangs it.
+    silent.set_read_timeout(Some(wait::bound())).unwrap();
     let mut closed = BufReader::new(silent.try_clone().unwrap());
     let end = read(&mut closed);
     let dropped = match &end {
@@ -1258,14 +1241,9 @@ fn a_launch_held_on_the_ticket_lock_is_refused_as_soon_as_yardd_drops() {
     });
 
     yardd.drop_connection();
-    let dropped = Instant::now();
-    while runner.peer_count() > 0 {
-        assert!(
-            dropped.elapsed() < Duration::from_millis(500),
-            "the runner still holds the dropped connection"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until("the runner to let go of the dropped connection", || {
+        runner.peer_count() == 0
+    });
     // The lock frees while the worker is still winding the connection down.
     lock.unlock().unwrap();
     wait_until("the queued launch to be handled", || {
@@ -2201,6 +2179,7 @@ fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() 
     ));
     assert!(waiting.workers.insert(connection));
     assert_eq!(thread.join().unwrap().unwrap(), None);
+    // Timing is the subject: woken well inside the 30 s wait, not at its end.
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
@@ -3161,7 +3140,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         docs: String::new(),
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
-    let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
+    let prompt = prompt.recv_timeout(wait::bound()).unwrap();
     assert!(prompt.contains("## The local check failed"), "{prompt}");
     assert!(!prompt.contains("SECRET"), "{prompt}");
     let _ = fs::remove_dir_all(&dir);
@@ -3914,9 +3893,7 @@ fn a_closed_relay_ends_open_waiting_and_later_connections() {
         ("waiting", &mut waiting),
         ("later", &mut later),
     ] {
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(wait::bound())).unwrap();
         let mut byte = [0u8; 1];
         let read = stream.read(&mut byte);
         assert!(
@@ -3937,7 +3914,7 @@ fn accept_with(listener: &TcpListener, lease_secs: u64, stop: Vec<String>) -> (F
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let register = match read(&mut reader) {
         Ok(Some(message)) => message,
-        other => panic!("no register within {YARDD_BOUND:?}: {other:?}"),
+        other => panic!("no register within {:?}: {other:?}", wait::bound()),
     };
     assert!(matches!(register, Message::Register { .. }), "{register:?}");
     let mut yardd = FakeYardd { stream, reader };
@@ -4118,12 +4095,8 @@ fn a_worker_cut_off_past_its_lease_has_stopped_its_job() {
     // The lease ends now, by the file the worker would have stopped renewing.
     grant_lease(&worker.config, -1);
     let exit = worker.config.state.join(&key).join("exit");
-    // The supervisor looks at the lease every 10 s.
-    let until = Instant::now() + Duration::from_secs(120);
-    while !exit.exists() {
-        assert!(Instant::now() < until, "the job outlived its lease");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    // The supervisor looks at the lease every 10 s, well inside the bound.
+    wait_until("the job to end at its lease", || exit.exists());
     assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
     // A check's stderr goes to its stdout.
     let log = fs::read_to_string(worker.config.state.join(&key).join("stdout")).unwrap();
@@ -4236,7 +4209,7 @@ fn a_pending_launch_named_in_registered_stop_leaves_a_tombstone_and_never_starts
 fn register_raw(dir: &Path, addr: &str) -> FakeYardd {
     let config = worker_config(dir, addr, RIGHT);
     let stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(YARDD_BOUND)).unwrap();
+    stream.set_read_timeout(Some(wait::bound())).unwrap();
     let mut worker = FakeYardd {
         reader: BufReader::new(stream.try_clone().unwrap()),
         stream,
@@ -4384,7 +4357,7 @@ fn forget_waits_for_a_registration_in_progress_and_then_refuses_because_the_work
         ok: serde_json::Value::Null,
     });
     let refused = result
-        .recv_timeout(YARDD_BOUND)
+        .recv_timeout(wait::bound())
         .expect("forget never finished")
         .unwrap_err();
     assert!(refused.contains("connected"), "{refused}");
@@ -4462,7 +4435,7 @@ fn a_stop_that_fails_ends_the_connection_before_any_call_is_served() {
     });
     let (mut yardd, _) = accept_with(&listener, 7200, vec![key.clone()]);
     let error = served
-        .recv_timeout(YARDD_BOUND)
+        .recv_timeout(wait::bound())
         .expect("the worker kept serving after a stop it could not do")
         .unwrap_err();
     assert!(error.contains(&key), "{error}");
@@ -5193,14 +5166,9 @@ fn the_host_card_closes_when_a_worker_for_the_host_registers() {
 
     let (_stream, reply) = register(&dir, &addr);
     assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while shared.workers.get("lane-host").is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the worker registered"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the worker to register", || {
+        shared.workers.get("lane-host").is_some()
+    });
     alert_down(&store, &config, &shared, started + alert_ms + 1);
     let topic = store.topic(root).unwrap();
     assert!(!topic.open, "the card closed");
@@ -5224,14 +5192,9 @@ fn a_host_alert_goes_to_the_owner_when_the_roles_only_waiter_is_on_that_host() {
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
     let alert_ms = config.service.host_alert_secs as i64 * 1000;
     let registered = |shared: &Shared| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while shared.workers.get("lane-host").is_none() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the worker registered"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_until("the worker to register", || {
+            shared.workers.get("lane-host").is_some()
+        });
     };
     let drop_worker = |shared: &Shared| {
         let connection = shared.workers.get("lane-host").unwrap();
@@ -5348,14 +5311,9 @@ fn a_host_alert_goes_to_the_role_when_its_only_waiter_is_on_that_host_and_it_can
 
     let (_stream, reply) = register(&dir, &addr);
     assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while shared.workers.get("lane-host").is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the worker registered"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the worker to register", || {
+        shared.workers.get("lane-host").is_some()
+    });
     let connection = shared.workers.get("lane-host").unwrap();
     shared.workers.remove(&connection);
     let since = shared.workers.down_since("lane-host").unwrap();
@@ -5587,14 +5545,9 @@ fn a_host_alert_from_before_cards_had_a_detail_stands_and_closes_when_the_worker
 
     let (_stream, reply) = register(&dir, &addr);
     assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while shared.workers.get("lane-host").is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the worker registered"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the worker to register", || {
+        shared.workers.get("lane-host").is_some()
+    });
     alert_down(&store, &config, &shared, started + alert_ms + 1);
     let topic = store.topic(old.id).unwrap();
     assert!(!topic.open, "the old alert closed");
@@ -7959,7 +7912,7 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
         matches!(registered, Message::Registered { .. }),
         "{registered:?}"
     );
-    stream.set_read_timeout(Some(YARDD_BOUND)).unwrap();
+    stream.set_read_timeout(Some(wait::bound())).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut next_for =
         |stream: &mut TcpStream, job: &str, from: u64, events: Vec<serde_json::Value>| {

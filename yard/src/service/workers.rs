@@ -688,6 +688,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::wait::{self, wait_until};
     use std::cell::Cell;
     use std::io::{Read, Write};
 
@@ -735,9 +736,7 @@ mod tests {
     /// line.
     fn register(addr: &str, host: &str, token: &str) -> String {
         let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(wait::bound())).unwrap();
         let message = Message::Register {
             host: host.to_string(),
             token: token.to_string(),
@@ -778,9 +777,7 @@ mod tests {
             scope: Default::default(),
         };
         let mut stream = TcpStream::connect(&addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(wait::bound())).unwrap();
         stream.write_all(message.line().as_bytes()).unwrap();
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
@@ -795,9 +792,7 @@ mod tests {
     /// yardd's answer line.
     fn register_review(addr: &str, token: &str) -> String {
         let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(wait::bound())).unwrap();
         let message = Message::Register {
             host: "review".to_string(),
             token: token.to_string(),
@@ -923,9 +918,7 @@ mod tests {
             scope: crate::worker::protocol::Scope { review: true },
         };
         let mut stream = TcpStream::connect(&addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(wait::bound())).unwrap();
         stream.write_all(register.line().as_bytes()).unwrap();
         let mut line = String::new();
         BufReader::new(stream.try_clone().unwrap())
@@ -933,11 +926,9 @@ mod tests {
             .unwrap();
         assert!(line.contains("registered"), "{line}");
         // The connection is inserted after the slots are held.
-        let until = Instant::now() + Duration::from_secs(10);
-        while shared.workers.get(REVIEW_WORKER).is_none() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(shared.workers.get(REVIEW_WORKER).is_some());
+        wait_until("the review worker to be in the table", || {
+            shared.workers.get(REVIEW_WORKER).is_some()
+        });
         let slots = shared.slots(REVIEW_WORKER);
         assert_eq!(slots.jobs_in_use(), 2);
         assert_eq!(slots.job_tickets(), std::collections::BTreeSet::from([id]));
@@ -969,9 +960,7 @@ mod tests {
         store.trust_reviews("admin").unwrap();
         let token = review_token(&dir, &addr);
         let mut stream = TcpStream::connect(&addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(wait::bound())).unwrap();
         let register = Message::Register {
             host: "review".to_string(),
             token,
@@ -1010,13 +999,9 @@ mod tests {
         assert!(!line.contains("heartbeat_ack"), "{line}");
         line.clear();
         assert_eq!(reader.read_line(&mut line).unwrap(), 0, "{line}");
-        for _ in 0..100 {
-            if shared.workers.get(REVIEW_WORKER).is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(shared.workers.get(REVIEW_WORKER).is_none());
+        wait_until("the revoked connection to leave the table", || {
+            shared.workers.get(REVIEW_WORKER).is_none()
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1154,7 +1139,7 @@ mod tests {
         drop(place);
         assert_eq!(open.load(Ordering::SeqCst), 0);
         // `stream` is still held here, yet the peer sees the end.
-        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.set_read_timeout(Some(wait::bound())).unwrap();
         let mut byte = [0_u8; 1];
         assert_eq!(peer.read(&mut byte).unwrap(), 0);
         drop(stream);

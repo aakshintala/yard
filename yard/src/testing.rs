@@ -167,3 +167,7 @@ mod tests {
         assert!(!path.exists());
     }
 }
+
+/// The one wait every test shares; see the file.
+#[path = "test_wait.rs"]
+pub(crate) mod wait;
