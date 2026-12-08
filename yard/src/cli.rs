@@ -36,6 +36,7 @@ use crate::types::{
 mod archive;
 pub mod check_perms;
 pub mod doctor;
+mod file;
 mod journal;
 mod lessons;
 mod search;
@@ -375,6 +376,18 @@ pub enum Command {
         /// writer in the topic is unanswered.
         #[arg(long)]
         quiet: bool,
+        /// A file to put on the post: an image or PDF, or UTF-8 text such as
+        /// HTML, SVG, Markdown, CSV or JSON. Repeat for each, at most 10.
+        /// Each is uploaded first; the post is written only if every one
+        /// was taken.
+        #[arg(long = "file")]
+        #[serde(default)]
+        files: Vec<PathBuf>,
+        /// Uploads to put on the post, by id: what `--file` becomes once its
+        /// files are sent.
+        #[arg(long = "file-id", hide = true)]
+        #[serde(default)]
+        file_ids: Vec<i64>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -483,6 +496,11 @@ pub enum Command {
     Role {
         #[command(subcommand)]
         command: RoleCommand,
+    },
+    /// A file on a post: get it, remove it, or purge the bytes no post uses.
+    File {
+        #[command(subcommand)]
+        command: FileCommand,
     },
     /// Block until a post for a name, or for `all`, has an id above `--after`,
     /// then print every such post in the `read` format. Prints nothing at the
@@ -1407,6 +1425,82 @@ pub enum WorkCommand {
     List,
 }
 
+/// `yard file` (console-api.md, Amendment 2026-12-06 (12)). `begin`,
+/// `chunk`, `end` and `read` are the messages a file travels in on the
+/// socket (contracts.md, Board): the client sends them for `yard post
+/// --file` and `yard file get`.
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileCommand {
+    /// Write a file's bytes to `--out`: a file of any post, or the caller's
+    /// own upload.
+    Get {
+        id: i64,
+        /// Where to write it.
+        #[arg(long)]
+        out: PathBuf,
+        /// Who reads it: the caller. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Remove a file from its post: the owner any, a role one on its own
+    /// post. It is no longer served; the bytes stay until `purge`.
+    Rm {
+        id: i64,
+        /// Who removes it: the caller. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// List the stored hashes no file uses, with their sizes; delete them
+    /// with `--yes`. An upload waiting for its post keeps its bytes. The
+    /// owner's.
+    Purge {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Begin an upload of `--size` bytes named `--name`: its id.
+    #[command(hide = true)]
+    Begin {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        size: u64,
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Add the bytes on stdin, base64, at `--offset` of an upload: at most
+    /// 512 KiB of bytes, in order.
+    #[command(hide = true)]
+    Chunk {
+        upload: i64,
+        #[arg(long)]
+        offset: u64,
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// End an upload whose bytes hash to `--hash` (SHA-256, hex): checked
+    /// as the console's upload is, it waits an hour for its post.
+    #[command(hide = true)]
+    End {
+        upload: i64,
+        #[arg(long)]
+        hash: String,
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Read `--length` bytes of a file from `--offset`, as base64.
+    #[command(hide = true)]
+    Read {
+        id: i64,
+        #[arg(long)]
+        offset: u64,
+        #[arg(long)]
+        length: u64,
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleCommand {
@@ -2139,8 +2233,50 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         };
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
+    let token = token(config.as_ref(), &env_token)?;
+    let mut ask = |command: Command, stdin: String| {
+        let request = Request {
+            command,
+            stdin,
+            token: token.clone(),
+        };
+        send(config.as_ref(), &request)
+    };
+    // A file goes in chunks and comes back in parts (D-318-1 part 1): the
+    // client reads and writes the local file, never yardd.
+    match &cli.command {
+        Command::File {
+            command: FileCommand::Get { id, out, by },
+        } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Post {
+            files, file_ids, ..
+        } if !files.is_empty() => {
+            if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
+                return Err(CliError::Usage(format!(
+                    "a post takes at most {} files",
+                    crate::store::FILES_PER_POST
+                )));
+            }
+            let mut command = cli.command.clone();
+            let mut ids = file_ids.clone();
+            for path in files {
+                ids.push(file::upload(path, None, &mut ask)?);
+            }
+            if let Command::Post {
+                files, file_ids, ..
+            } = &mut command
+            {
+                files.clear();
+                *file_ids = ids;
+            }
+            let mut request = request(&command)?;
+            request.token = token.clone();
+            return send(config.as_ref(), &request);
+        }
+        _ => {}
+    }
     let mut request = request(&cli.command)?;
-    request.token = token(config.as_ref(), &env_token)?;
+    request.token = token;
     let output = send(config.as_ref(), &request)?;
     match &cli.command {
         Command::Park {
@@ -2907,6 +3043,7 @@ pub fn execute_store_on(
             by,
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
+        Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
         Command::Search {
             words,
@@ -3019,7 +3156,15 @@ pub fn execute_store_on(
             key,
             headline,
             quiet,
+            files,
+            file_ids,
         } => {
+            if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
+                return Err(CliError::Usage(format!(
+                    "a post takes at most {} files",
+                    crate::store::FILES_PER_POST
+                )));
+            }
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
                 (None, Some(path)) => read_text(path, stdin)?,
@@ -3055,15 +3200,34 @@ pub fn execute_store_on(
                 reply_to: *reply_to,
                 body,
             };
-            let post = store.write_post(
-                &new,
-                tags,
-                cc,
-                headline.as_deref(),
-                (work.as_deref(), key.as_deref()),
-                asked.as_ref(),
-                *quiet,
-            )?;
+            // `--direct` stores the files here; through yardd the client
+            // uploaded them first and sends their ids.
+            let mut ids = file_ids.clone();
+            for path in files {
+                let bytes = std::fs::read(path)
+                    .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let row = store
+                    .add_file(&name, &bytes, from, &config.file_limits())
+                    .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
+                ids.push(row.id);
+            }
+            let post = store.joined(|| {
+                let post = store.write_post(
+                    &new,
+                    tags,
+                    cc,
+                    headline.as_deref(),
+                    (work.as_deref(), key.as_deref()),
+                    asked.as_ref(),
+                    *quiet,
+                )?;
+                store.attach_files(post.id, &ids, from)?;
+                Ok::<_, CliError>(post)
+            })?;
             let mut notes: Vec<String> = store
                 .post_activations(&post)
                 .into_iter()
@@ -3130,7 +3294,8 @@ pub fn execute_store_on(
                 let post = store.post(*id)?;
                 store.pick_up_as_caller(&[post.id])?;
                 let text = post.body.clone();
-                Output::raw(post, text)
+                let id = post.id;
+                file::with_files(store, Output::raw(post, text)?, &[id])
             }
             (None, Some(_), _) if by.is_some() => Err(CliError::Usage(BY_USAGE.into())),
             (None, None, None) if let Some(role) = by => {
@@ -3201,7 +3366,7 @@ pub fn execute_store_on(
                     .collect();
                 store.pick_up_as_caller(&ids)?;
                 let text = topic_lines(&topic);
-                Output::new(topic, text)
+                file::with_files(store, Output::new(topic, text)?, &ids)
             }
             (None, None, Some(name)) if *decisions => store.atomically(|| {
                 let answers = store.owner_answers(name)?;
@@ -3242,8 +3407,9 @@ pub fn execute_store_on(
                     kind: *kind,
                     open_questions: *open_questions,
                 })?;
-                store.pick_up_for(name, &posts.iter().map(|post| post.id).collect::<Vec<_>>())?;
-                Output::new(posts.clone(), post_lines(&posts))
+                let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
+                store.pick_up_for(name, &ids)?;
+                file::with_files(store, Output::new(posts.clone(), post_lines(&posts))?, &ids)
             }
             (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
         },
@@ -4087,6 +4253,15 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Role {
             command: RoleCommand::Mark { by, .. } | RoleCommand::Picture { by, .. },
+        }
+        | Command::File {
+            command:
+                FileCommand::Get { by, .. }
+                | FileCommand::Rm { by, .. }
+                | FileCommand::Begin { by, .. }
+                | FileCommand::Chunk { by, .. }
+                | FileCommand::End { by, .. }
+                | FileCommand::Read { by, .. },
         } => Some(by),
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -5437,6 +5612,73 @@ mod tests {
             .collect()
     }
 
+    /// Console 43: `post --file` stores the files and puts them on the post,
+    /// a refused one posts nothing, and the client's chunked upload and
+    /// `file get` carry the bytes whole.
+    #[test]
+    fn post_file_stores_reads_and_gets_its_files() {
+        let mut world = World::new("cli-files");
+        for host in world.config.hosts.values_mut() {
+            host.disks.push(crate::gauges::DiskFloor {
+                path: world.dir.to_path_buf(),
+                min_free_gb: 0,
+            });
+        }
+        let page = world.dir.join("page.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+        let bad = world.dir.join("bad.txt");
+        std::fs::write(&bad, b"a\0b").unwrap();
+        let post = |file: &Path| {
+            let file = file.to_str().unwrap();
+            let args = [
+                "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "x",
+                "--file", file,
+            ];
+            world.yard(&args)
+        };
+        let error = post(&bad).unwrap_err().to_string();
+        assert!(error.contains("bad.txt"), "{error}");
+        let none = world.yard(&["read", "--for", "owner"]).unwrap();
+        assert_eq!(none.value, json!([]));
+
+        let posted = post(&page).unwrap();
+        let read = world.yard(&["read", "--for", "owner"]).unwrap();
+        assert_eq!(read.value[0]["files"][0]["name"], json!("page.html"));
+        assert_eq!(read.value[0]["files"][0]["kind"], json!("html"));
+        let lines: Vec<&str> = read.text.lines().collect();
+        assert!(lines[1].starts_with("file\t"), "{}", read.text);
+        assert!(lines[1].ends_with("\thtml\t9\tpage.html"), "{}", read.text);
+
+        // The client's path: chunks up, parts down, through `execute`.
+        let mut ask = |command: Command, stdin: String| {
+            let mut command = command;
+            set_by(&mut command, "surveyor", true);
+            world.yard_command(&command, &stdin)
+        };
+        let big = world.dir.join("big.csv");
+        let bytes = b"a,b\n".repeat(300_000);
+        std::fs::write(&big, &bytes).unwrap();
+        let id = file::upload(&big, None, &mut ask).unwrap();
+        let out = world.dir.join("out.csv");
+        file::get(id, &out, None, &mut ask).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), bytes);
+        assert_eq!(posted.value["sender"], json!("surveyor"));
+
+        // Bytes cut after the row was made are an error, and the output
+        // keeps what it held.
+        let hash = world.store.file(id).unwrap().unwrap().hash;
+        let stored = world.store.files_dir().unwrap().join(hash);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stored)
+            .unwrap()
+            .set_len(1_000)
+            .unwrap();
+        let error = file::get(id, &out, None, &mut ask).unwrap_err().to_string();
+        assert!(error.contains("1000 bytes of the 1200000"), "{error}");
+        assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    }
+
     /// worker.md 6b: `yard ticket show` gives the ticket's open wait row,
     /// in its text and as `waiting` in its JSON; null with none open.
     #[test]
@@ -5572,6 +5814,17 @@ mod tests {
             let args = ["yard", "--config", "unused.toml"].iter().chain(args);
             let cli = Cli::try_parse_from(args).unwrap();
             execute(&cli.command, &env, &mut "".as_bytes())
+        }
+
+        fn yard_command(&self, command: &Command, stdin: &str) -> Result<Output, CliError> {
+            let env = Env {
+                store: &self.store,
+                config: &self.config,
+                github: &self.github,
+                jobs: &self.jobs,
+                git: &self.git,
+            };
+            execute(command, &env, &mut stdin.as_bytes())
         }
 
         /// `args` run from activation `id` of `role`, as yardd serves a
