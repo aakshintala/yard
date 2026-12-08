@@ -249,10 +249,30 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .expect("the render has pixels");
     let scale = w as f32 / screen[2];
     let mut out = String::new();
-    for e in rt.elements().into_iter().filter(|e| !e.exiting) {
+    let all = rt.elements();
+    // Under 1100 points the rail covers the main column: what is drawn before it and inside it
+    // is hidden, and the pixels at its places are the thread's, which differ with the host's
+    // text measure. Its words are left out; its keyed elements stay.
+    let covered = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some("rail"))
+        .map(|rail| {
+            let [rx, ry, rw, rh] = rail.rect;
+            let at = all.iter().position(|e| e.key.as_deref() == Some("rail")).unwrap();
+            (at, [rx, ry, rx + rw, ry + rh])
+        });
+    for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
+            continue;
+        }
+        if key.is_none()
+            && covered.is_some_and(|(at, [x0, y0, x1, y1])| {
+                let [x, y, w, h] = e.rect;
+                i < at && x >= x0 && y >= y0 && x + w <= x1 && y + h <= y1
+            })
+        {
             continue;
         }
         let [x, y, rw, rh] = e.rect.map(f32::round);
