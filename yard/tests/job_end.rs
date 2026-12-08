@@ -272,6 +272,7 @@ fn the_description_holds_the_check_repairs_four_fields() {
         failed: vec!["widgets::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        flaky: Vec::new(),
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The repair's row, seeded with all four fields.

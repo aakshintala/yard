@@ -616,15 +616,17 @@ impl LiveGitHub {
     }
 
     /// Add to `tests` each test the logs of run `run`'s first attempt's
-    /// failed jobs name. A log that cannot be had names none.
+    /// failed jobs name. A log that cannot be had names none. A job whose
+    /// log was read and names no test is named itself, as
+    /// `job:<workflow>/<job>`, so a rerun it passes still sights a flake.
     fn first_attempt_tests(
         &self,
         repo: &str,
-        run: i64,
+        run: &CiRun,
         tests: &mut Vec<String>,
     ) -> Result<(), PortError> {
         for job in self
-            .jobs(repo, run, 1)?
+            .jobs(repo, run.id, 1)?
             .iter()
             .filter(|job| failed_conclusion(&job.status, job.conclusion.as_deref()))
         {
@@ -636,11 +638,16 @@ impl LiveGitHub {
                 &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
                 None,
             )?;
-            if log.ok() {
-                for name in super::failed_tests(&log.body) {
-                    if !tests.contains(&name) {
-                        tests.push(name);
-                    }
+            if !log.ok() {
+                continue;
+            }
+            let mut names = super::failed_tests(&log.body);
+            if names.is_empty() && !job.name.is_empty() {
+                names.push(format!("job:{}/{}", run.name, job.name));
+            }
+            for name in names {
+                if !tests.contains(&name) {
+                    tests.push(name);
                 }
             }
         }
@@ -1338,6 +1345,9 @@ struct Job {
 #[derive(Deserialize)]
 struct CiRun {
     id: i64,
+    /// The workflow's name.
+    #[serde(default)]
+    name: String,
     run_attempt: u32,
     status: String,
     conclusion: Option<String>,
@@ -1716,7 +1726,7 @@ impl GitHub for LiveGitHub {
                 continue;
             }
             let id = run.id;
-            self.first_attempt_tests(repo, id, &mut tests)?;
+            self.first_attempt_tests(repo, &run, &mut tests)?;
             let mut attempt = run.run_attempt;
             if first_failed {
                 let answer = self.call(
@@ -1757,7 +1767,7 @@ impl GitHub for LiveGitHub {
         let mut found = Reruns::default();
         for run in self.ci_runs(repo, commit)? {
             if run.run_attempt > 1 {
-                self.first_attempt_tests(repo, run.id, &mut found.tests)?;
+                self.first_attempt_tests(repo, &run, &mut found.tests)?;
                 found.runs.push(RunAttempt {
                     run: run.id,
                     attempt: run.run_attempt,

@@ -1301,7 +1301,9 @@ fn a_review_for_a_repo_on_develop_names_origin_develop() {
 fn a_check_reads_its_failed_tests_with_the_repos_pattern() {
     let setup = Setup::new("failed-pattern");
     let runner = LiveJobRunner::new(LiveConfig {
-        failed_test_pattern: Some(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string()),
+        failed_test_pattern: Some(TestPatterns::One(
+            r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string(),
+        )),
         ..setup.config()
     });
     let dir = setup.root.join("state").join("t-3-check-1-1");
@@ -3015,6 +3017,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
             failed: vec!["widgets::a".to_string(), "widgets::b".to_string()],
             failed_on_base: vec!["widgets::b".to_string()],
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
         }
     );
 
@@ -3031,6 +3034,186 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let clone = setup.root.join("clones/example/widgets");
     let worktrees = run_git(&clone, &["worktree", "list"]);
     assert!(!worktrees.contains("checkout"), "{worktrees}");
+}
+
+/// A check script that fails `first` the first time it runs in this
+/// worktree and `again` every time after, printing its arguments.
+fn flaky_check(setup: &Setup, first: &[&str], again: &[&str]) -> String {
+    let fails = |tests: &[&str]| {
+        let lines: Vec<String> = tests
+            .iter()
+            .map(|test| format!("echo 'test {test} ... FAILED'\n"))
+            .collect();
+        let exit = if tests.is_empty() {
+            "exit 0"
+        } else {
+            "exit 101"
+        };
+        format!("{}{exit}\n", lines.concat())
+    };
+    setup.script(
+        "check.sh",
+        &format!(
+            "echo \"args: $*\"\n\
+             if [ ! -e .ran ]; then touch .ran\n{}fi\n{}",
+            fails(first),
+            fails(again)
+        ),
+    )
+}
+
+/// The rerun of a check: its stdout.
+fn rerun_log(setup: &Setup, key: &str) -> String {
+    fs::read_to_string(setup.root.join(format!("state/{key}-rerun/stdout"))).unwrap()
+}
+
+#[test]
+fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
+    let setup = Setup::new("check-rerun-pass");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = flaky_check(&setup, &["widgets::a", "widgets::b"], &[]);
+    config.check_tests = Some(format!("{} -- --exact", config.check));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: Vec::new(),
+            failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
+            flaky: vec!["widgets::a".to_string(), "widgets::b".to_string()],
+        }
+    );
+    let log = rerun_log(&setup, key);
+    assert!(
+        log.contains("args: -- --exact widgets::a widgets::b"),
+        "{log}"
+    );
+    assert!(!setup.root.join(format!("state/{key}-base")).exists());
+}
+
+#[test]
+fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
+    let setup = Setup::new("check-rerun-again");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = flaky_check(&setup, &["widgets::a", "widgets::b"], &["widgets::b"]);
+    config.check_tests = Some(format!("{} -- --exact", config.check));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check {
+        failed,
+        flaky,
+        exit,
+        ..
+    } = runner.result(&job).unwrap().output
+    else {
+        panic!("expected a check");
+    };
+    assert_eq!(failed, ["widgets::b"]);
+    assert_eq!(flaky, ["widgets::a"]);
+    assert_eq!(exit, "exit 101");
+    let base = setup.root.join(format!("state/{key}-base/stdout"));
+    let log = fs::read_to_string(base).unwrap();
+    assert!(log.contains("args: -- --exact widgets::b\n"), "{log}");
+}
+
+#[test]
+fn a_check_with_no_check_tests_reruns_whole_and_a_pass_names_what_it_read_flaky() {
+    // One check names its failed test; the other names none.
+    for (script, flaky) in [
+        (
+            "echo 'test widgets::a ... FAILED'; exit 101",
+            vec!["widgets::a".to_string()],
+        ),
+        ("exit 101", Vec::new()),
+    ] {
+        let setup = Setup::new("check-rerun-whole");
+        let lane = setup.repo();
+        let mut config = setup.config();
+        config.check = setup.script(
+            "check.sh",
+            &format!("echo \"args: $*\"\nif [ ! -e .ran ]; then touch .ran; {script}; fi\n"),
+        );
+        let runner = LiveJobRunner::new(config);
+        let key = "t-3-check-1-1";
+        let spec = JobSpec {
+            head: None,
+            token: None,
+            worktree: lane,
+            ..setup.spec(JobKind::Check)
+        };
+        let job = runner.start(key, &spec).unwrap();
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(JobState::Succeeded),
+            "{script}"
+        );
+        let JobOutput::Check {
+            failed,
+            flaky: named,
+            exit,
+            ..
+        } = runner.result(&job).unwrap().output
+        else {
+            panic!("expected a check");
+        };
+        assert!(failed.is_empty(), "{script}");
+        assert_eq!(named, flaky, "{script}");
+        assert_eq!(exit, "exit 101");
+        assert!(rerun_log(&setup, key).contains("args: \n"), "{script}");
+    }
+}
+
+/// A check whose first run and rerun both fail with no test named fails as
+/// it did, with its whole rerun on disk.
+#[test]
+fn a_check_that_fails_its_whole_rerun_too_fails() {
+    let setup = Setup::new("check-rerun-whole-fails");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "echo ran; exit 101".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(rerun_log(&setup, key).contains("ran"));
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert!(failed.is_empty() && flaky.is_empty());
 }
 
 /// A branch behind main's head is stale (D-241-1): the conductor merges main
@@ -3068,6 +3251,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3101,6 +3285,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
             failed: Vec::new(),
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3140,6 +3325,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
         }
     );
     assert!(!base.join("checkout").exists());
@@ -3177,6 +3363,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
         }
     );
 }
@@ -3242,6 +3429,7 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
         }
     );
 }
@@ -3350,6 +3538,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
         }
     );
     // The base run gets the names after check_tests' own arguments, on the tip.
@@ -3385,6 +3574,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3464,14 +3654,17 @@ fn a_check_that_times_out_after_naming_failing_tests_skips_the_base_and_says_it_
     );
     let exit = setup.root.join(format!("state/{key}/exit"));
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
-    // The conductor parks a timeout, so a base run would only delay it.
+    // The conductor parks a timeout, so a base run or a rerun would only
+    // delay it.
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
+    assert!(!setup.root.join(format!("state/{key}-rerun")).exists());
     assert_eq!(
         runner.result(&job).unwrap().output,
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "timeout".to_string(),
+            flaky: Vec::new(),
         }
     );
 }
@@ -3540,6 +3733,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
         }
     );
 }

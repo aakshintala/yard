@@ -762,6 +762,7 @@ mod tests {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
                 exit: "exit 1".to_string(),
+                flaky: Vec::new(),
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),

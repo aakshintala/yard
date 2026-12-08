@@ -1,13 +1,134 @@
 //! Tickets the conductor files on its own (a flaky test, a host that fails a
-//! test the base passes), each once per test name across every record.
+//! test the base passes), each once per test name across every record, and
+//! the flake record: every `flake.seen`, by test and host.
+
+use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension, ToSql, params};
 use serde_json::{Value, json};
 
-use super::{Held, NewTicket, Store, StoreError};
-use crate::types::TicketId;
+use super::{Held, NewTicket, Store, StoreError, TicketState};
+use crate::types::{TicketId, Timestamp};
+
+/// The title of a flake ticket, before the test's name as the parser prints
+/// it. One filed by hand is matched to its test only by this exact title.
+pub const FLAKY_TITLE: &str = "Flaky test: ";
+
+/// The events that file a ticket for a test, which its `test` field names.
+const FILINGS: [&str; 2] = ["flake.filed", "host.filed"];
+
+/// One test of `yard flake list`: its open flake ticket, its sightings in the
+/// window by host, and every sighting it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlakeLine {
+    pub test: String,
+    pub ticket: Option<TicketId>,
+    /// Each host that saw it in the window and how often, by host name.
+    pub hosts: Vec<(String, u64)>,
+    pub total: u64,
+}
+
+impl FlakeLine {
+    /// Its sightings in the window, every host's.
+    pub fn recent(&self) -> u64 {
+        self.hosts.iter().map(|(_, seen)| seen).sum()
+    }
+}
 
 impl Store {
+    /// The ticket filed for `test`, in any state: the newest a `flake.filed`
+    /// or `host.filed` names for it by its `test` field; else a ticket filed
+    /// by hand whose title is exactly [`FLAKY_TITLE`] and the name, an open
+    /// one before a closed one, the newest first.
+    pub fn flake_ticket(&self, test: &str) -> Result<Option<TicketId>, StoreError> {
+        let filed: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(payload, '$.ticket') FROM events
+                 WHERE name IN (?1, ?2) AND json_extract(payload, '$.test') = ?3
+                 ORDER BY seq DESC LIMIT 1",
+                params![FILINGS[0], FILINGS[1], test],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = filed.and_then(|id| id.parse::<TicketId>().ok()) {
+            return Ok(Some(id));
+        }
+        let open = super::text(&TicketState::Open)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM tickets WHERE title = ?1
+                 ORDER BY state = ?2 DESC, id DESC LIMIT 1",
+                params![format!("{FLAKY_TITLE}{test}"), open],
+                |row| row.get(0).map(TicketId),
+            )
+            .optional()?)
+    }
+
+    /// [`Store::flake_ticket`] when that ticket is open.
+    pub fn open_flake_ticket(&self, test: &str) -> Result<Option<TicketId>, StoreError> {
+        match self.flake_ticket(test)? {
+            Some(id) if self.ticket(id)?.state != TicketState::Closed => Ok(Some(id)),
+            _ => Ok(None),
+        }
+    }
+
+    /// How many `flake.seen` name `test`, on every record.
+    pub fn flake_sightings(&self, test: &str) -> Result<u64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM events
+             WHERE name = 'flake.seen' AND json_extract(payload, '$.test') = ?1",
+            [test],
+            |row| row.get::<_, i64>(0).map(|n| n.max(0) as u64),
+        )?)
+    }
+
+    /// Every test some `flake.seen` names: its open flake ticket, its
+    /// sightings since `since` per host, and its total, most sightings since
+    /// `since` first, then the most in all, then by name. A sighting from
+    /// before `flake.seen` carried a host was CI's.
+    pub fn flake_list(&self, since: Timestamp) -> Result<Vec<FlakeLine>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT json_extract(payload, '$.test'),
+                    COALESCE(json_extract(payload, '$.host'), 'ci'), at
+             FROM events WHERE name = 'flake.seen'",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tests: BTreeMap<String, (BTreeMap<String, u64>, u64)> = BTreeMap::new();
+        for (test, host, at) in rows {
+            let Some(test) = test else { continue };
+            let (hosts, total) = tests.entry(test).or_default();
+            *total += 1;
+            if at >= since.0 {
+                *hosts.entry(host).or_default() += 1;
+            }
+        }
+        let mut lines = Vec::new();
+        for (test, (hosts, total)) in tests {
+            lines.push(FlakeLine {
+                ticket: self.open_flake_ticket(&test)?,
+                test,
+                hosts: hosts.into_iter().collect(),
+                total,
+            });
+        }
+        lines.sort_by(|a, b| {
+            (b.recent(), b.total)
+                .cmp(&(a.recent(), a.total))
+                .then_with(|| a.test.cmp(&b.test))
+        });
+        Ok(lines)
+    }
+
     /// Whether any ticket's record has an event `name` whose payload's `test`
     /// is `test`.
     pub fn sighted(&self, name: &str, test: &str) -> Result<bool, StoreError> {
@@ -79,7 +200,9 @@ impl Store {
     /// `seen` already names in its payload's `test`: a repeat sighting. The
     /// earlier sightings are read inside the same transaction, before `then`
     /// is appended, so of two first sightings of one test the later one sees
-    /// the earlier and files.
+    /// the earlier and files. A test that already has a ticket
+    /// ([`Store::flake_ticket`]) is not filed again: a sighting of it opens
+    /// that ticket again when it was closed quiet (move.md, section 4a).
     pub fn file_seen_before(
         &self,
         held: Held<'_>,
@@ -91,7 +214,9 @@ impl Store {
         self.while_held(held, || {
             let mut repeats = Vec::new();
             for (test, ticket) in file {
-                if self.sighted(seen, test)? {
+                if let Some(known) = self.flake_ticket(test)? {
+                    self.reopen_quiet(known, super::commitments::YARDD)?;
+                } else if self.sighted(seen, test)? {
                     repeats.push((test.clone(), ticket.clone()));
                 }
             }
@@ -154,6 +279,106 @@ mod tests {
             .map(|e| e.name)
             .collect();
         assert_eq!(names, ["flake.filed", "wait_ci.done"]);
+    }
+
+    #[test]
+    fn a_flake_ticket_is_matched_by_its_filing_or_by_its_exact_hand_title() {
+        let (store, _) = store();
+        let lease = Duration::from_secs(60);
+        let one = ticket(&store, "one", &[]).id;
+        store.claim(one, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: one,
+            holder: "lane-a",
+            lease,
+        };
+        let filed = store
+            .file_once(
+                held,
+                "flake.filed",
+                &[("a".into(), new_ticket("Flaky: a", &[]))],
+                &[],
+            )
+            .unwrap();
+        let by_hand = ticket(&store, "Flaky test: b", &[]).id;
+        ticket(&store, "Flaky test: b and more", &[]);
+
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(filed[0]));
+        assert_eq!(store.flake_ticket("b").unwrap(), Some(by_hand));
+        assert_eq!(store.flake_ticket("b and").unwrap(), None);
+        assert_eq!(store.flake_ticket("c").unwrap(), None);
+    }
+
+    #[test]
+    fn a_sighting_of_a_test_with_a_ticket_files_none_and_opens_a_quiet_close() {
+        let (store, _) = store();
+        let lease = Duration::from_secs(60);
+        let one = ticket(&store, "one", &[]).id;
+        store.claim(one, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: one,
+            holder: "lane-a",
+            lease,
+        };
+        let by_hand = ticket(&store, "Flaky test: a", &[]).id;
+        let quiet = json!({"reason": crate::store::flakes::QUIET, "by": "yardd"});
+        store
+            .append_event(by_hand, "close.requested", &quiet)
+            .unwrap();
+        store.close_ticket(by_hand).unwrap();
+        let file = [("a".to_string(), new_ticket("Flaky test: a", &[]))];
+        let seen = |commit: &str| {
+            [(
+                "flake.seen".to_string(),
+                json!({"test": "a", "commit": commit}),
+            )]
+        };
+
+        for commit in ["c1", "c2"] {
+            let created = store
+                .file_seen_before(held, "flake.seen", "flake.filed", &file, &seen(commit))
+                .unwrap();
+            assert!(created.is_empty());
+        }
+
+        assert_eq!(store.ticket(by_hand).unwrap().state, TicketState::Open);
+        assert_eq!(store.flake_sightings("a").unwrap(), 2);
+        assert_eq!(store.open_flake_ticket("a").unwrap(), Some(by_hand));
+    }
+
+    #[test]
+    fn the_flake_list_counts_each_hosts_recent_sightings_most_first() {
+        let (store, clock) = store();
+        let one = ticket(&store, "one", &[]).id;
+        let seen = |test: &str, host: Option<&str>| {
+            let mut payload = json!({"test": test, "commit": "c1"});
+            if let Some(host) = host {
+                payload["host"] = json!(host);
+                payload["source"] = json!("local");
+            }
+            store.append_event(one, "flake.seen", &payload).unwrap();
+        };
+        seen("old", None);
+        let since = Timestamp(store.now().0 + 1);
+        clock.advance(Duration::from_secs(5));
+        seen("a", Some("box"));
+        seen("b", Some("box"));
+        seen("b", Some("mac"));
+        seen("b", None);
+        let hand = ticket(&store, "Flaky test: b", &[]).id;
+
+        let lines = store.flake_list(since).unwrap();
+
+        let tests: Vec<_> = lines.iter().map(|line| line.test.as_str()).collect();
+        assert_eq!(tests, ["b", "a", "old"]);
+        assert_eq!(lines[0].ticket, Some(hand));
+        assert_eq!(
+            lines[0].hosts,
+            [("box".into(), 1), ("ci".into(), 1), ("mac".into(), 1)]
+        );
+        assert_eq!((lines[0].total, lines[2].total), (3, 1));
+        assert!(lines[2].hosts.is_empty());
+        assert_eq!(lines[1].ticket, None);
     }
 
     #[test]

@@ -206,6 +206,7 @@ fn a_stopped_check_parks_and_starts_no_repair() {
         failed: vec!["widget::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        flaky: Vec::new(),
     };
 
     let outcome = world.run_stopping(ticket, JobKind::Check, JobState::Failed, output);

@@ -250,7 +250,8 @@ pub fn authorize(
         Command::Events { .. }
         | Command::Status { .. }
         | Command::Pipeline { .. }
-        | Command::Waits { .. } => Ok(()),
+        | Command::Waits { .. }
+        | Command::Flake { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),

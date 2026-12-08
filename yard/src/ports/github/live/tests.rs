@@ -1560,6 +1560,42 @@ fn rerun_failed_reruns_each_failed_first_attempt_once_and_names_the_failed_tests
 }
 
 #[test]
+fn a_failed_job_whose_log_names_no_test_is_named_by_its_workflow_and_job() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100&page=1",
+            200,
+            r#"{"total_count": 1, "workflow_runs": [{"id": 1, "name": "CI",
+                "run_attempt": 1, "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/1/attempts/1/jobs?per_page=100&page=1",
+            200,
+            r#"{"total_count": 2, "jobs": [
+                {"id": 11, "name": "lint", "status": "completed", "conclusion": "failure"},
+                {"id": 12, "name": "test", "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/11/logs",
+            200,
+            "error: unused\n",
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/12/logs",
+            200,
+            "test store::b ... FAILED\n",
+        ),
+        rerun_post(1, 201, "{}"),
+    ]);
+    let Rerun::Requested { tests, .. } = rerun_c1(&stub, "rerun-job-name") else {
+        panic!("expected a rerun");
+    };
+    assert_eq!(tests, ["job:CI/lint", "store::b"]);
+}
+
+#[test]
 fn a_failed_run_with_a_job_still_running_is_not_rerun_yet() {
     let stub = Stub::start(vec![
         installation(),

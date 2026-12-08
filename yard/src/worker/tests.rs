@@ -2277,6 +2277,7 @@ fn runner_with_files(
                             failed: Vec::new(),
                             failed_on_base: Vec::new(),
                             exit: String::new(),
+                            flaky: Vec::new(),
                         },
                         files: files
                             .iter()
@@ -3063,6 +3064,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             failed: vec!["x".to_string()],
                             failed_on_base: Vec::new(),
                             exit: String::new(),
+                            flaky: Vec::new(),
                         },
                         files: Vec::new(),
                     };

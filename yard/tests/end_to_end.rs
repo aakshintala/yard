@@ -4567,6 +4567,7 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
         failed: names(failed),
         failed_on_base: names(failed_on_base),
         exit: "exit 101".to_string(),
+        flaky: Vec::new(),
     }
 }
 
@@ -4613,12 +4614,123 @@ fn a_local_failure_the_base_shares_while_base_ci_is_red_parks_with_no_repair() {
     assert!(!world.record(ticket).contains(&"check.failed".to_string()));
 }
 
+/// A local check whose first run failed `failed` and `flaky`, and whose
+/// rerun passed `flaky`: succeeded when nothing failed again.
+fn rerun_check(failed: &[&str], flaky: &[&str]) -> (JobState, JobOutput) {
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    let state = match failed.is_empty() {
+        true => JobState::Succeeded,
+        false => JobState::Failed,
+    };
+    let output = JobOutput::Check {
+        failed: names(failed),
+        failed_on_base: Vec::new(),
+        exit: "exit 101".to_string(),
+        flaky: names(flaky),
+    };
+    (state, output)
+}
+
+/// The `flake.seen` payloads on `ticket`'s record.
+fn sightings(world: &World, ticket: TicketId) -> Vec<serde_json::Value> {
+    let events = world.store.events(ticket).unwrap();
+    let seen = events.into_iter().filter(|e| e.name == "flake.seen");
+    seen.map(|e| e.payload).collect()
+}
+
+#[test]
+fn a_local_test_that_passes_its_rerun_passes_the_check_and_its_second_sighting_files() {
+    let world = World::new();
+    let flaky = "widgets::holds_three";
+    for n in [1, 2] {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let (state, output) = rerun_check(&[], &[flaky]);
+        world.jobs.script(JobKind::Check, state, output);
+        assert_eq!(world.run(ticket), done());
+        let record = world.record(ticket);
+        let at = record.iter().position(|name| name == "build.done").unwrap();
+        let expected: &[&str] = match n {
+            1 => &["build.done", "flake.seen", "check.done"],
+            _ => &["build.done", "flake.filed", "flake.seen", "check.done"],
+        };
+        assert_eq!(record[at..at + expected.len()], *expected, "ticket {n}");
+        let seen = &sightings(&world, ticket)[0];
+        assert_eq!(seen["test"], flaky);
+        assert_eq!(seen["host"], "test-host");
+        assert_eq!(seen["source"], "local");
+        assert!(!record.contains(&"check.failed".to_string()));
+    }
+    let tickets = world.store.list_tickets().unwrap();
+    let filed: Vec<_> = tickets
+        .iter()
+        .filter(|t| t.title == format!("Flaky test: {flaky}"))
+        .collect();
+    assert_eq!(filed.len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
+
+#[test]
+fn a_whole_check_that_passes_its_rerun_is_sighted_as_the_repos_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (state, output) = rerun_check(&[], &[]);
+    world.jobs.script(JobKind::Check, state, output);
+
+    assert_eq!(world.run(ticket), done());
+
+    let seen = sightings(&world, ticket);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["test"], format!("check:{REPO}"));
+    assert_eq!(seen[0]["source"], "local");
+}
+
+#[test]
+fn a_known_flake_that_fails_its_rerun_goes_to_repair_naming_its_ticket() {
+    let world = World::new();
+    let known = "widgets::holds_three";
+    let earlier = world.ticket(TicketKind::Task, &[]);
+    let payload = serde_json::json!({"test": known, "commit": "c0"});
+    world
+        .store
+        .append_event(earlier, "flake.seen", &payload)
+        .unwrap();
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: format!("Flaky test: {known}"),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (state, output) = rerun_check(&[known], &["widgets::other"]);
+    world.jobs.script(JobKind::Check, state, output);
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"check.failed".to_string()), "{record:?}");
+    let builds = jobs_of(&world, JobKind::Build);
+    let repair = builds.iter().find(|job| job.repair.is_some()).unwrap();
+    assert_eq!(repair.repair.as_ref().unwrap().tests, [known]);
+    let note = format!("`{known}` has an open flake ticket, {flake}, seen flaky 1 times");
+    assert!(repair.brief.contains(&note), "{}", repair.brief);
+    // The test that passed its rerun is sighted all the same.
+    let seen = sightings(&world, ticket);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["test"], "widgets::other");
+}
+
 /// A check that failed naming `widgets::a`, which ended as `exit`.
 fn check_ended(exit: &str) -> JobOutput {
     JobOutput::Check {
         failed: vec!["widgets::a".to_string()],
         failed_on_base: Vec::new(),
         exit: exit.to_string(),
+        flaky: Vec::new(),
     }
 }
 

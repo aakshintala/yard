@@ -429,11 +429,22 @@ pub enum JobOutput {
     /// on the base commit too. Both empty when the log names none. `exit` is
     /// how the check ended, as its supervisor recorded it (see
     /// [`CheckEnd::of`]); empty from a worker that predates it.
+    ///
+    /// A check that failed as a run ([`CheckEnd::Failed`]) was run again
+    /// once on the same head before this result (D-424-1): its failed tests
+    /// with the repo's `check_tests`, or the whole check when it names none
+    /// or has no `check_tests`. `failed` holds only the tests that failed
+    /// again, and `flaky` those that passed on the rerun. A rerun that passed
+    /// leaves the job succeeded with `exit` still the first run's failure:
+    /// that is how a check that passed on its rerun is told from one that
+    /// passed at once.
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
         #[serde(default)]
         exit: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        flaky: Vec<String>,
     },
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
