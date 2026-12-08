@@ -71,6 +71,9 @@ shot thread "/console/index.html?fixtures=1#w/fiber-cutover/topic/30" 390 3200
 shot thread-light "/console/index.html?fixtures=1#needs/topic/10" 390 3200
 shot thread-dark "/console/index.html?fixtures=1#needs/topic/10" 390 3200 "" dark
 shot answered-dark "/console/index.html?fixtures=1#w/fiber-cutover/topic/30" 390 3200 "" dark
+# A channel as a chat (ticket 31): one entry per thread in started order with day lines, opened at the newest, light and dark.
+shot channel-light "/console/index.html?fixtures=1#w/identities" 390 844
+shot channel-dark "/console/index.html?fixtures=1#w/identities" 390 844 "" dark
 # Files on a post (console-api.md ticket 44): post 12 of topic 10 holds two images and a PDF's row, at 390px.
 shot files "/console/index.html?fixtures=1#needs/topic/10" 390 3200
 echo "shots.sh: wrote $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots to $out"
