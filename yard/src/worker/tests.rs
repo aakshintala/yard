@@ -990,7 +990,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     assert!(!env.contains("YARD_CONFIG="), "{env}");
     assert!(!env.contains(RIGHT), "{env}");
     // The conductor's git: the same URL and token.
-    let hook_env = fs::read_to_string(&seen).unwrap();
+    let hook_env = String::from_utf8_lossy(&fs::read(&seen).unwrap()).into_owned();
     assert!(
         hook_env.lines().any(|l| l == format!("YARD_TOKEN={token}")),
         "{hook_env}"
@@ -1927,7 +1927,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         assert!(!order.contains("yard_lane_w"), "{order}");
     }
     // The base checkout's git ran as the lane too, not with no token.
-    let hook_env = fs::read_to_string(&seen).unwrap();
+    let hook_env = String::from_utf8_lossy(&fs::read(&seen).unwrap()).into_owned();
     assert!(
         hook_env
             .lines()
