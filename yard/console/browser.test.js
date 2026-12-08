@@ -767,6 +767,49 @@ function olderPage(d) {
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");
     console.log("ok   headless Chrome: no request leaves the origin; the wide table and code scroll inside the post at 390px");
     console.log("ok   headless Chrome: at 390px a card's detail is closed under Show the detail, fixed-width, and scrolls inside the post");
+    // Real keys (D-362-1): Tab reaches each control, Enter and Space open and close it, sent as trusted key events over the DevTools protocol.
+    {
+      const { spawn } = require("node:child_process");
+      const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-keys-"));
+      const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
+      try {
+        const portFile = path.join(prof, "DevToolsActivePort");
+        for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise(r => setTimeout(r, 100));
+        assert.ok(fs.existsSync(portFile), "Chrome offered a DevTools port");
+        const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
+        const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+        const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
+        await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
+        let n = 0; const waiting = new Map();
+        ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } };
+        const send = (method, params = {}) => new Promise(res => { const id = ++n; waiting.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
+        const ev = async expr => { const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true }); if (r.result.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails)); return r.result.result.value; };
+        const press = async (key, code, text) => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code, ...(type === "keyDown" && text ? { text } : {}) }); };
+        const until = async (expr, what) => { for (let i = 0; i < 100; i++) { if (await ev(expr)) return; await new Promise(r => setTimeout(r, 50)); } assert.fail("timed out waiting for " + what); };
+        await send("Page.enable");
+        await send("Page.navigate", { url: `${base}/index.html?fixtures=1#needs/topic/75` });
+        await until(`!!document.querySelector("#post-76 .fold") && !!document.querySelector("#post-78 .fold")`, "the posts");
+        for (const id of [76, 78]) {
+          const q = `document.querySelector("#post-${id} .fold")`, more = `${q}.querySelector('[data-fold-to="open"]')`, less = `${q}.querySelector('[data-fold-to="close"]')`;
+          const state = `(() => { const m = ${more}, l = ${less}; return { active: document.activeElement === m ? "more" : document.activeElement === l ? "less" : "other", more: m.getAttribute("aria-expanded"), less: l.getAttribute("aria-expanded"), open: !${q}.querySelector(".foldrest").hidden }; })()`;
+          // Start from the post's own focus point and Tab forward until the control has focus.
+          await ev(`(() => { const p = document.getElementById("post-${id}"); p.scrollIntoView({ block: "center" }); const f = p.matches("[tabindex]") ? p : p.querySelector("[tabindex]"); (f || p).focus(); })()`);
+          let reached = false;
+          for (let i = 0; i < 40 && !reached; i++) { reached = (await ev(state)).active === "more"; if (!reached) await press("Tab", "Tab"); }
+          assert.ok(reached, `post ${id}: Tab reaches the closed control`);
+          for (const [name, k, c, t] of [["Enter", "Enter", "Enter", "\r"], ["Space", " ", "Space", " "]]) {
+            await press(k, c, t);
+            let s = await ev(state);
+            assert.ok(s.open && s.active === "less" && s.less === "true", `post ${id}: ${name} opens it and focus is on Show less ${JSON.stringify(s)}`);
+            await press(k, c, t);
+            s = await ev(state);
+            assert.ok(!s.open && s.active === "more" && s.more === "false", `post ${id}: ${name} on Show less folds it and focus is on Show more ${JSON.stringify(s)}`);
+          }
+        }
+        ws.close();
+      } finally { proc.kill(); fs.rmSync(prof, { recursive: true, force: true }); }
+      console.log("ok   headless Chrome: real Tab reaches Show more / the excerpt's control, and real Enter and Space open and close it");
+    }
   } catch (e) { failed = e; }
   near.close(); far.close();
   fs.rmSync(profile, { recursive: true, force: true });
