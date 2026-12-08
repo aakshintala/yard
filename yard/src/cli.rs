@@ -2127,7 +2127,13 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
-        return run_live(cli, &yard);
+        let output = run_live(cli, &yard)?;
+        return match &cli.command {
+            Command::Park {
+                command: ParkCommand::Bundle { out, .. },
+            } => write_bundle(output, out),
+            _ => Ok(output),
+        };
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let mut request = request(&cli.command)?;
@@ -2526,6 +2532,9 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
     Ok(match command {
         Command::Run { ticket, .. }
         | Command::Adopt { ticket, .. }
+        | Command::Park {
+            command: ParkCommand::Bundle { ticket, .. },
+        }
         | Command::Unpark { ticket, .. } => Some(store.ticket(*ticket)?.repo),
         _ => None,
     })

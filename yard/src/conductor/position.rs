@@ -229,6 +229,10 @@ pub struct Facts {
     /// branch) and whose check then passed, until the next unpark. GitHub's
     /// conflict read of that head is waited on, not parked on (D-244-1).
     pub ruled_check: Option<CommitSha>,
+    /// An unpark released a `workflow_edit` park a close's save opened, and
+    /// no park has followed: the save is pushed with no compare, since the
+    /// taker pushed the change to the saved ref (parks.md section 3b).
+    pub close_save_released: bool,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
@@ -830,6 +834,11 @@ impl Facts {
                     }
                     facts.answering = None;
                     facts.rerun_unchanged = false;
+                    // The fix a `workflow_edit` ruling started is no review
+                    // round: no review asked for it (parks.md section 3b).
+                    if facts.fix_owed != Some(ParkReason::WorkflowEdit) {
+                        facts.fixes += 1;
+                    }
                     facts.fix_owed = None;
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
@@ -838,7 +847,6 @@ impl Facts {
                     facts.check_failed = None;
                     facts.fix_unverified = true;
                     facts.unquoted.clear();
-                    facts.fixes += 1;
                 }
                 Event::FindingEvidence { job, finding, text } => {
                     match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {
@@ -954,6 +962,7 @@ impl Facts {
                         facts.answering = None;
                     }
                     facts.settle_owed();
+                    facts.close_save_released = false;
                     close_parked = facts.close_reason.is_some();
                     // So is one a blocked job ended: the repair's worktree
                     // is put back, and the unpark starts it anew.
@@ -1007,6 +1016,15 @@ impl Facts {
                     for (finding, cause) in causes {
                         facts.set_cause(*finding, *cause);
                     }
+                    // A close whose save holds a workflow change parked for
+                    // a holder of `workflows`: the close goes on, and its
+                    // save is tried again with no compare (parks.md 3b).
+                    let close_save = last_park == Some(ParkReason::WorkflowEdit)
+                        && park_step == Some(Step::AfterMerge);
+                    facts.close_save_released = close_save;
+                    if close_save {
+                        close_parked = false;
+                    }
                     // The close's job stays stopped and the next pass runs
                     // the ticket's step again; a later `ticket close` asks
                     // for the close anew.
@@ -1052,6 +1070,20 @@ impl Facts {
                         {
                             facts.merge_owed = true;
                             facts.owed_failure = failure;
+                            facts.answering = Some(ruling.clone());
+                        }
+                        // A ruling on a `workflow_edit` park with nothing
+                        // pushed sends the change back: one fix job, with
+                        // the ruling and the park's paths in its brief
+                        // (parks.md section 3b). A push the release found
+                        // recorded `push.done` before this, so the head is
+                        // pushed and nothing is owed.
+                        (Some(ruling), false)
+                            if last_park == Some(ParkReason::WorkflowEdit)
+                                && step == Some(Step::Push)
+                                && facts.pushed != facts.head =>
+                        {
+                            facts.fix_owed = Some(ParkReason::WorkflowEdit);
                             facts.answering = Some(ruling.clone());
                         }
                         // A ruling on a `surveyor` park releases the held
@@ -1222,6 +1254,10 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         // A ruling on a `merge_conflict` park: current main is merged first.
         // A PR closed since parks as any closed PR does.
         Position::Run(Step::MergeMain)
+    } else if facts.fix_owed == Some(ParkReason::WorkflowEdit) && state != Some(PrState::Closed) {
+        // A ruling sent a held workflow change back: its fix runs first,
+        // outside the round count (parks.md section 3b).
+        Position::Run(Step::Fix)
     } else {
         match next_step(shape, facts) {
             step if state == Some(PrState::Closed) => park(
