@@ -100,11 +100,11 @@ fn build_args(yard: &Path) -> Vec<std::ffi::OsString> {
     let profile_dir = yard.parent().unwrap();
     let mut target = profile_dir.parent().unwrap();
     let mut triple = None;
-    if !target.join("CACHEDIR.TAG").exists() {
-        if let Some(root) = target.parent().filter(|r| r.join("CACHEDIR.TAG").exists()) {
-            triple = target.file_name().map(|t| t.to_os_string());
-            target = root;
-        }
+    if !target.join("CACHEDIR.TAG").exists()
+        && let Some(root) = target.parent().filter(|r| r.join("CACHEDIR.TAG").exists())
+    {
+        triple = target.file_name().map(|t| t.to_os_string());
+        target = root;
     }
     let mut args: Vec<std::ffi::OsString> = ["build", "--bin", "yard", "--manifest-path"]
         .into_iter()

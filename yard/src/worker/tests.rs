@@ -57,9 +57,17 @@ pub(crate) fn temp_dir(name: &str) -> TempDir {
     TempDir(dir)
 }
 
+/// Names the built `yard` binary for a test process another test runs.
+pub(crate) const YARD_TEST_BINARY: &str = "YARD_TEST_BINARY";
+
 /// The `yard` binary, which runs the job supervisor, built if a filtered
-/// test run left it out.
+/// test run left it out. A test process run by another test, whose cargo may
+/// not work, is handed the binary its parent built in `YARD_TEST_BINARY` and
+/// builds nothing.
 pub(crate) fn yard_binary() -> PathBuf {
+    if let Some(built) = std::env::var_os(YARD_TEST_BINARY) {
+        return PathBuf::from(built);
+    }
     crate::testing::yard_binary()
 }
 
