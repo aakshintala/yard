@@ -3936,39 +3936,30 @@ fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen
 /// at all, as while the conductor is down.
 #[test]
 fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
-    let setup = Setup::new("job-timeout-unwatched");
-    setup.record("DONE", "Done.");
-    fs::write(setup.bin("claude.hold"), "").unwrap();
-    let mut config = setup.config();
-    config.job_timeout = Some(Duration::from_secs(10));
-    let runner = LiveJobRunner::new(config);
     // Nobody waits: the supervisor stops the held harness at the limit. The
     // limit counts from before the harness runs, so on a loaded host it can
     // pass before the stub writes its stdin, and that job proves nothing
-    // about stopping a running harness. Such a job is tried again under a
-    // new key, up to a few times; the checks below run only on a job whose
-    // harness started.
-    let started = || {
-        fs::read_dir(setup.bin("")).unwrap().any(|entry| {
-            entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".stdin")
-        })
-    };
+    // about stopping a running harness. Such a job is tried again in a fresh
+    // setup (so a late write of the first cannot count for the next), up to a
+    // few times; the checks below run only on a job whose harness started.
+    let key = "t-3-build-1-1";
     let mut tried = None;
-    for attempt in 1..=4 {
-        let key = format!("t-3-build-{attempt}-1");
-        let job = runner.start(&key, &setup.spec(JobKind::Build)).unwrap();
-        wait_for_file(&setup.job_dir(&key).join("exit"));
-        if started() {
-            tried = Some((key, job));
+    for _ in 0..4 {
+        let setup = Setup::new("job-timeout-unwatched");
+        setup.record("DONE", "Done.");
+        fs::write(setup.bin("claude.hold"), "").unwrap();
+        let mut config = setup.config();
+        config.job_timeout = Some(Duration::from_secs(10));
+        let runner = LiveJobRunner::new(config);
+        let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+        wait_for_file(&setup.job_dir(key).join("exit"));
+        if setup.bin("claude-1.stdin").exists() {
+            tried = Some((setup, runner, job));
             break;
         }
     }
-    let (key, job) = tried.expect("the harness never started before the limit in 4 tries");
-    let key = key.as_str();
+    let (setup, runner, job) =
+        tried.expect("the harness never started before the limit in 4 tries");
     assert!(setup.job_dir(key).join("timeout").exists());
     assert_eq!(
         fs::read_to_string(setup.job_dir(key).join("exit")).unwrap(),
