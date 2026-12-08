@@ -538,14 +538,18 @@ impl Store {
             let kind: String = row.get(5)?;
             *entry.cost_by_kind.entry(kind).or_insert(0.0) += cost - earlier;
         }
+        // Each compaction on the day it happened, as `restore` recorded it;
+        // an activation stopped `compacted` on the day it was stopped, since
+        // the compaction it did not record has no time of its own.
         let mut statement = self.conn.prepare(
-            "SELECT role, day, SUM(n), COUNT(DISTINCT session_id) FROM (
-                 SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
-                        (a.end_reason = 'compacted')
-                        + (SELECT count(*) FROM compactions c WHERE c.activation = a.id) AS n,
-                        a.session_id
+            "SELECT role, day, SUM(n) FROM (
+                 SELECT a.role, date(c.at / 1000, 'unixepoch') AS day, 1 AS n
+                 FROM compactions c JOIN activations a ON a.id = c.activation
+                 UNION ALL
+                 SELECT a.role, date(a.ended_at / 1000, 'unixepoch'), 1
                  FROM activations a
-                 WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1)
+                 WHERE a.state = 'ended' AND a.end_reason = 'compacted')
+             WHERE day >= ?1
              GROUP BY role, day",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -553,7 +557,20 @@ impl Store {
             let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
             if let Some(at) = find(&mut out, &role, &day) {
                 out[at].compactions = row.get(2)?;
-                out[at].sessions = row.get(3)?;
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+                    COUNT(DISTINCT a.session_id)
+             FROM activations a
+             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             GROUP BY a.role, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].sessions = row.get(2)?;
             }
         }
         let mut statement = self.conn.prepare(

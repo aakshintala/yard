@@ -322,6 +322,11 @@ pub fn restore(
     brief: &Brief,
     subject: Subject,
 ) -> Result<String, BriefError> {
+    // The self-improvement run has no subject: its brief as built now is
+    // what is put back.
+    if subject.kind == SubjectKind::Improve {
+        return Ok(brief.framed());
+    }
     let about = about(store, subject)?;
     let part = restore_subject(store, role, brief, subject, &about)?;
     let mut brief = brief.clone();
@@ -400,33 +405,42 @@ fn restore_subject(
         .filter(|post| Some(post.id) != root)
         .collect();
     let head = "### The newest posts on the subject\n".to_string();
-    let left_out = |n: usize| match (n, topic) {
-        (0, _) => String::new(),
-        (n, Some(topic)) => format!("{n} older posts left out; `yard read --topic {topic}`\n\n"),
-        (n, None) => format!("{n} older posts left out\n\n"),
+    let left_out = |n: usize, newest: Option<i64>| {
+        let older = match (n, topic) {
+            (0, _) => String::new(),
+            (n, Some(topic)) => {
+                format!("{n} older posts left out; `yard read --topic {topic}`\n\n")
+            }
+            (n, None) => format!("{n} older posts left out\n\n"),
+        };
+        // Posts are kept whole or not at all: a cut post could lose the
+        // words the session was answering.
+        match newest {
+            Some(id) => format!(
+                "The newest post, P-{id}, is larger than the budget and is left out; \
+                 `yard read --id {id}`\n\n{older}"
+            ),
+            None => older,
+        }
     };
     let mut kept: Vec<String> = Vec::new();
-    let mut used = head.len() + left_out(posts.len()).len();
+    let mut used = head.len() + left_out(posts.len(), posts.first().map(|post| post.id)).len();
     for post in &posts {
         let entry = post_entry(post, None);
         if used + entry.len() > budget {
-            // The newest is never only a summary's paraphrase: cut, it
-            // still names its post and opens with its words.
-            if kept.is_empty() {
-                let piece = cut_entry(&entry, budget.saturating_sub(used));
-                if !piece.is_empty() {
-                    kept.push(piece);
-                }
-            }
             break;
         }
         used += entry.len();
         kept.push(entry);
     }
+    let newest_left = posts
+        .first()
+        .map(|post| post.id)
+        .filter(|_| kept.is_empty() && !posts.is_empty());
     let mut text = heading("Subject") + &header;
-    if !kept.is_empty() {
+    if !kept.is_empty() || newest_left.is_some() {
         text += &head;
-        text += &left_out(posts.len() - kept.len());
+        text += &left_out(posts.len() - kept.len(), newest_left);
         kept.iter().rev().for_each(|entry| text += entry);
     }
     let text = format!("{}\n\n", text.trim_end());

@@ -2,6 +2,7 @@
 //! `delegate` binary; yard never embeds it.
 
 pub mod builtin;
+pub mod compactions;
 pub mod fake;
 pub mod live;
 pub mod reading;
@@ -669,6 +670,15 @@ pub trait JobRunner {
     /// runner can tell; `None` when it cannot. An activation's daily cap
     /// counts it before the job ends (roles.md section 3).
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let _ = job;
+        Ok(None)
+    }
+
+    /// How many times the harness has compacted the session of `job`, a
+    /// running one or one that ended, with a later turn showing it ran on:
+    /// the transcript is read, not the job's record. `None` when its runner
+    /// cannot tell (roles.md section 10).
+    fn compactions_confirmed(&self, job: &JobHandle) -> Result<Option<u32>, PortError> {
         let _ = job;
         Ok(None)
     }

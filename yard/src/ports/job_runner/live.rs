@@ -48,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::builtin;
+use super::compactions;
 use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
@@ -3021,6 +3022,34 @@ impl JobRunner for LiveJobRunner {
             (Some(0 | WATCH_TIMED_OUT), None) => Ok(None),
             _ => Err(watch_error(&id, &out)),
         }
+    }
+
+    fn compactions_confirmed(&self, job: &JobHandle) -> Result<Option<u32>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if self.kind(key)? == JobKind::Check {
+            return Ok(None);
+        }
+        if self.builtin(key)? {
+            let events = read(&self.dir(key).join(builtin::EVENTS))?.unwrap_or_default();
+            return Ok(Some(compactions::in_events(&events)));
+        }
+        // A `delegate` job's record does not count them: its harness's own
+        // transcript does.
+        let Some(id) = self.delegate_id(key)? else {
+            return Ok(None);
+        };
+        let out = self.watch_once(&id, "1")?;
+        let Some(record) = watched(&out.stdout).record else {
+            return Ok(None);
+        };
+        let session = ["/result/sessionId", "/progress/sessionId", "/sessionId"]
+            .iter()
+            .find_map(|field| record.pointer(field).and_then(Value::as_str));
+        let text = session
+            .and_then(compactions::transcript)
+            .and_then(|path| fs::read_to_string(path).ok());
+        Ok(text.map(|text| compactions::in_transcript(&text)))
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

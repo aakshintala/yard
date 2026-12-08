@@ -1698,6 +1698,21 @@ pub enum ActivationCommand {
     /// compaction. Run by the `SessionStart` hook yardd writes, from the
     /// activation, with the hook's input on stdin.
     Restore,
+    /// Record the compaction `restore` printed the brief for. Run by
+    /// `yard activation restore` itself once its text is out, so a restore
+    /// that never reached the harness is not recorded as one that did.
+    #[command(hide = true)]
+    Restored {
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long)]
+        after: Option<u64>,
+        #[arg(long)]
+        mark: Option<String>,
+        /// The store sequence number the printed brief was built at.
+        #[arg(long)]
+        shown_seq: i64,
+    },
     /// Per role and UTC day: the activations' tokens, wall time and cost,
     /// the count of unprompted notes, and the long session's recorded day
     /// beside them.
@@ -1881,8 +1896,40 @@ fn restore_command(
         text => serde_json::from_str(text)
             .map_err(|error| CliError::Usage(format!("the hook's input is not JSON: {error}")))?,
     };
-    let text = crate::activations::restore(store, config, id, &hook).map_err(CliError::Usage)?;
-    Output::raw(json!({ "brief": text, "brief_bytes": text.len() }), text)
+    let (text, shown_seq) =
+        crate::activations::restore(store, config, id).map_err(CliError::Usage)?;
+    // What the caller records once the text is out: `yardd` records nothing
+    // until then (see [`restored_after`]).
+    let (before, after, mark) = crate::activations::compaction_of(&hook);
+    Output::raw(
+        json!({ "brief": text, "brief_bytes": text.len(), "shown_seq": shown_seq,
+                "before": before, "after": after, "mark": mark }),
+        text,
+    )
+}
+
+/// After `yard activation restore` printed its text: the command that
+/// records the compaction, built from what `yardd` answered with.
+pub fn restored_after(cli: &Cli, output: &Output) -> Option<Cli> {
+    let Command::Activation {
+        command: ActivationCommand::Restore,
+    } = &cli.command
+    else {
+        return None;
+    };
+    Some(Cli {
+        config: cli.config.clone(),
+        json: cli.json,
+        direct: cli.direct,
+        command: Command::Activation {
+            command: ActivationCommand::Restored {
+                before: output.value["before"].as_u64(),
+                after: output.value["after"].as_u64(),
+                mark: output.value["mark"].as_str().map(str::to_string),
+                shown_seq: output.value["shown_seq"].as_i64()?,
+            },
+        },
+    })
 }
 
 fn activation_command(
@@ -1937,6 +1984,20 @@ fn activation_command(
         }
         ActivationCommand::Restore => {
             return restore_command(store, config, &mut std::io::empty());
+        }
+        ActivationCommand::Restored {
+            before,
+            after,
+            mark,
+            shown_seq,
+        } => {
+            let id = store.caller_activation().ok_or_else(|| {
+                CliError::Usage("a compaction is recorded from an activation's token".to_string())
+            })?;
+            let hook = json!({ "before": before, "after": after, "mark": mark });
+            let added = crate::activations::restored(store, id, &hook, *shown_seq)
+                .map_err(CliError::Usage)?;
+            return Output::new(json!({ "recorded": added }), String::new());
         }
         ActivationCommand::Show { id } => {
             let row = store.activation(*id)?;
@@ -10231,6 +10292,32 @@ esac
                 .text
                 .contains("### The newest posts on the subject\n")
         );
+        // The text alone records nothing: the caller records the compaction
+        // once the text is out, with what the answer carried.
+        assert_eq!(world.store.compactions_recorded(id).unwrap(), 0);
+        let cli = Cli::parse_from(["yard", "activation", "restore"]);
+        let next = restored_after(&cli, &restored).unwrap();
+        let Command::Activation {
+            command: ActivationCommand::Restored { shown_seq, .. },
+        } = &next.command
+        else {
+            panic!("{:?}", next.command)
+        };
+        assert_eq!(restored.value["shown_seq"], *shown_seq);
+        world
+            .yard_in(
+                id,
+                "flywheel",
+                &[
+                    "activation",
+                    "restored",
+                    "--shown-seq",
+                    &shown_seq.to_string(),
+                    "--mark",
+                    "m1",
+                ],
+            )
+            .unwrap();
         assert_eq!(world.store.compactions_recorded(id).unwrap(), 1);
         let refused = world.yard(&["activation", "restore"]).unwrap_err();
         assert!(

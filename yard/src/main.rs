@@ -66,7 +66,17 @@ fn main() -> ExitCode {
                 false => writeln!(std::io::stdout(), "{}", output.text),
             };
             match printed {
-                Ok(()) => ExitCode::from(output.code),
+                // A restore is recorded once its text is out: if this
+                // process dies first, yardd sees a compaction nothing
+                // recorded and stops the activation (roles.md section 10).
+                Ok(()) => match yard::cli::restored_after(&cli, &output).map(|next| run(&next)) {
+                    Some(Err(error)) => {
+                        let _ =
+                            writeln!(std::io::stderr(), "yard: recording the compaction: {error}");
+                        ExitCode::FAILURE
+                    }
+                    _ => ExitCode::from(output.code),
+                },
                 Err(_) => ExitCode::FAILURE,
             }
         }

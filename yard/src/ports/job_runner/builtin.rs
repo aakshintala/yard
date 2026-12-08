@@ -160,9 +160,12 @@ pub fn run(
     // The compactions the stream showed, and the context the newest turn
     // read: `yardd` stops a compaction `restore` did not record, and does
     // not resume a session past half its window when no hooks run
-    // (`docs/design/roles.md`, section 10).
+    // (`docs/design/roles.md`, section 10). The event of a repeated message
+    // carries only what grew, so the context is the last turn's whole count
+    // from the finished run; one a compaction followed is the context
+    // after it.
     let mut compactions = 0u32;
-    let mut last_context: Option<u64> = None;
+    let mut after_compaction: Option<u64> = None;
     let finished = harness::run(&spec, &handle, &mut |event| {
         match event {
             Event::Session(id) => {
@@ -170,17 +173,10 @@ pub fn run(
                     unwritten.get_or_insert(error);
                 }
             }
-            Event::Usage(usage) => {
-                // A turn's first counts carry its context; a repeat of its
-                // message adds only what grew.
-                let context = usage.input + usage.cache_read + usage.cache_write;
-                if context > 0 {
-                    last_context = Some(context);
-                }
-            }
+            Event::Usage(_) => after_compaction = None,
             Event::Compacted { after, .. } => {
                 compactions += 1;
-                last_context = Some(*after);
+                after_compaction = Some(*after);
             }
             _ => {}
         }
@@ -190,6 +186,9 @@ pub fn run(
             unwritten.get_or_insert(error);
         }
     });
+    let turn = &finished.last.last_turn;
+    let turn = turn.input + turn.cache_read + turn.cache_write;
+    let last_context = after_compaction.or((turn > 0).then_some(turn));
     let _ = fs::remove_file(dir.join(CTL));
     if let Some(path) = send_socket {
         let _ = fs::remove_file(path);

@@ -781,6 +781,7 @@ pub fn always_applied(command: &Command) -> bool {
                     | ActivationCommand::Stop { .. }
                     | ActivationCommand::CompactNote
                     | ActivationCommand::Restore
+                    | ActivationCommand::Restored { .. }
             }
     )
 }

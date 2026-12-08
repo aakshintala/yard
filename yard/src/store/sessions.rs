@@ -493,7 +493,17 @@ impl Store {
                 (_, op) => format!("{kind} {op} L-{id}"),
             })
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut writes: Vec<String> = rows.collect::<Result<_, _>>()?;
+        // A ticket it filed is a write too, though no trigger of `writes`
+        // covers it.
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM tickets WHERE activation = ?1 ORDER BY id")?;
+        let filed = statement.query_map([id], |row| row.get::<_, i64>(0))?;
+        for ticket in filed {
+            writes.push(format!("ticket filed {}", TicketId(ticket?)));
+        }
+        Ok(writes)
     }
 
     /// The writes of `role`'s activations a headline reports, newest first:
