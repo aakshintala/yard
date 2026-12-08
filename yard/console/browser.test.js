@@ -1183,6 +1183,8 @@ function olderPage(d) {
             window.dialogs = 0; const sm = HTMLDialogElement.prototype.showModal; HTMLDialogElement.prototype.showModal = function () { dialogs++; return sm.call(this); }; true`);
         };
         await send("Page.enable");
+        // The page as on Linux, whatever the host: its key labels read Ctrl+C, not ⌘C.
+        await send("Emulation.setUserAgentOverride", { userAgent: await ev("navigator.userAgent"), platform: "Linux x86_64" });
 
         // 1280px: the bar on hover and on focus.
         await open("#needs/topic/10", 1280);
