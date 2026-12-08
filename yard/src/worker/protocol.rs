@@ -253,13 +253,6 @@ pub enum GitCall {
     ClosedWorkflows {
         repo: String,
     },
-    /// A bundle of `commit` from the ticket's worktree, as base64, for the
-    /// taker of a `workflow_edit` park (`yard park bundle`). Writes nothing
-    /// to the remote.
-    BundleCommit {
-        repo: String,
-        commit: CommitSha,
-    },
     /// Between the worker and its runner alone: write the commit a push or a
     /// save sends as a bundle, for the worker to push from its own
     /// repository (identities.md, ticket 16). The runner answers
@@ -267,6 +260,10 @@ pub enum GitCall {
     Bundle {
         repo: String,
         outgoing: Outgoing,
+        /// Carry the commit whole even when the base branch holds it: a
+        /// `yard park bundle` hands it to a clone that may lack it.
+        #[serde(default)]
+        whole: bool,
     },
 }
 
@@ -308,7 +305,6 @@ impl GitCall {
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
             | GitCall::ClosedWorkflows { .. }
-            | GitCall::BundleCommit { .. }
             | GitCall::Bundle { .. } => None,
         }
     }

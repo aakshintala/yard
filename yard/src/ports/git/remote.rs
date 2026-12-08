@@ -343,19 +343,22 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::ClosedWorkflows { repo })
     }
 
-    /// The runner writes it; the bytes come back as base64.
-    fn bundle_commit(
+    /// The worker hands a `bundle` call to its runner, which writes the
+    /// bundle with the lane's token; it pushes nothing.
+    fn park_bundle(
         &self,
         repo: &str,
         ticket: TicketId,
-        commit: &CommitSha,
-    ) -> Result<Vec<u8>, PortError> {
-        use base64::Engine as _;
+        outgoing: super::live::bundle::Outgoing,
+    ) -> Result<Option<super::live::bundle::Bundled>, PortError> {
         let repo = repo.to_string();
-        let commit = commit.clone();
-        let text: String = self.call(ticket, GitCall::BundleCommit { repo, commit })?;
-        base64::engine::general_purpose::STANDARD
-            .decode(text)
-            .map_err(|e| failed(format!("the runner's bundle: {e}")))
+        self.call(
+            ticket,
+            GitCall::Bundle {
+                repo,
+                outgoing,
+                whole: true,
+            },
+        )
     }
 }

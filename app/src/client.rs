@@ -3,11 +3,13 @@
 //! holding its `get` and the types of the fields the app draws.
 
 // The reads. A new read adds one line here.
+pub mod direct;
 pub mod nav;
 pub mod needs_you;
 pub mod picture;
 pub mod system;
 pub mod thread;
+pub mod topics;
 
 use std::sync::RwLock;
 use std::time::Duration;
@@ -35,11 +37,13 @@ pub struct Bytes {
     pub body: Vec<u8>,
 }
 
-/// A write whose body is bytes, not JSON.
+/// A write: bytes with `Post` and `Delete`, JSON with `Json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Post,
     Delete,
+    /// `POST` with a JSON body, as the console's thread writes take it.
+    Json,
 }
 
 /// The seam every read and write goes through. [`Http`] in the app; a fake in tests.
@@ -52,8 +56,9 @@ pub trait Fetch: Send + Sync {
         Err(NoAnswer)
     }
 
-    /// Sends `body` as `application/octet-stream` with `method`, and reads the JSON answer. A
-    /// console that takes no writes never answers.
+    /// Sends `body` with `method`: as `application/json` for [`Method::Json`], else as
+    /// `application/octet-stream`. Reads the JSON answer. A console that takes no writes never
+    /// answers.
     fn send(&self, _method: Method, _url: &str, _body: &[u8]) -> Result<Answer, NoAnswer> {
         Err(NoAnswer)
     }
@@ -138,6 +143,11 @@ impl Fetch for Http {
                 .session(self.0.post(url))
                 .header("Accept", "application/json")
                 .header("Content-Type", KIND)
+                .send(body),
+            Method::Json => self
+                .session(self.0.post(url))
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
                 .send(body),
             Method::Delete => self
                 .session(self.0.delete(url))

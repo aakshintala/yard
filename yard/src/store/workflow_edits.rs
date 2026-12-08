@@ -12,8 +12,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{EventRow, Held, NewPost, PostKind, Store, StoreError, YARDD};
+use super::parks::stop_reason;
+use super::{EventRow, Held, NewPost, PARK_BUNDLED, PostKind, Store, StoreError, YARDD, open_stop};
 use crate::conductor::WorkflowEdits;
+use crate::ports::git::live::bundle::Outgoing;
 use crate::types::{CommitSha, TicketId};
 
 /// The event the conductor appends before a `workflow_edit` park: `commit`
@@ -353,6 +355,120 @@ impl Store {
             }
         }
         Ok(false)
+    }
+}
+
+/// What `yard park bundle` hands the taker of a `workflow_edit` park
+/// (parks.md section 3b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParkCommit {
+    /// The park's taker.
+    pub taker: String,
+    /// The open park's own record: a release and a new park is another.
+    pub park_seq: i64,
+    /// The commit the runner bundles: the worktree's head for a held push,
+    /// what a close saves for a held close.
+    pub outgoing: Outgoing,
+    /// For a held push, the head `push.held` recorded: the bundle must hold
+    /// it. `None` for a close, whose commit the runner makes from the
+    /// worktree as it stands, as the close's save does.
+    pub held: Option<CommitSha>,
+    /// The ref the taker pushes the commit to.
+    pub reference: String,
+}
+
+impl Store {
+    /// The commit `yard park bundle` gives `caller` for `ticket`. Refused,
+    /// naming why, when the ticket has no open park, its park is not
+    /// `workflow_edit`, or `caller` is not the park's taker. `admin` is the
+    /// owner over SSH, so it gets the commit of a park the owner takes.
+    pub fn park_commit(
+        &self,
+        ticket: TicketId,
+        caller: &str,
+        admin: bool,
+    ) -> Result<ParkCommit, StoreError> {
+        let refuse = |why: String| StoreError::Refused {
+            ticket,
+            reason: format!("{ticket}'s commit not bundled: {why}"),
+        };
+        let events = self.events(ticket)?;
+        let (Some(stop), Some(root)) = (open_stop(&events), self.open_park(ticket)?) else {
+            return Err(refuse("it is not parked".to_string()));
+        };
+        let park = &events[stop];
+        let reason = stop_reason(&park.name, &park.payload).unwrap_or_default();
+        if reason != "workflow_edit" {
+            return Err(refuse(format!(
+                "it is parked {reason}; only a workflow_edit park holds a commit for its taker \
+                 to push"
+            )));
+        }
+        let taker = root.addressee;
+        if caller != taker && !(admin && taker == "owner") {
+            return Err(refuse(format!(
+                "the park's taker is {taker}, not {caller}; only the taker gets its commit"
+            )));
+        }
+        // A close's park: the commit is what the close saves.
+        if park.payload["step"] == "after_merge" {
+            return Ok(ParkCommit {
+                taker,
+                park_seq: park.seq,
+                outgoing: Outgoing::Closed,
+                held: None,
+                reference: crate::ports::git::closed_ref(ticket),
+            });
+        }
+        let Some(held) = since_release(&events[..stop])
+            .iter()
+            .rev()
+            .find(|row| row.name == PUSH_HELD)
+        else {
+            return Err(refuse(
+                "its workflow_edit park records no held push".to_string(),
+            ));
+        };
+        let commit = held.payload["commit"].as_str().unwrap_or_default();
+        let branch = held.payload["branch"].as_str().unwrap_or_default();
+        Ok(ParkCommit {
+            taker,
+            park_seq: park.seq,
+            outgoing: Outgoing::Head,
+            held: Some(CommitSha(commit.to_string())),
+            reference: format!("refs/heads/{branch}"),
+        })
+    }
+
+    /// Record that `by` got `commit` as a bundle of `ticket`'s
+    /// `workflow_edit` park: `park.bundled`. In one transaction it reads
+    /// the park again and refuses unless it is the very park `park` was
+    /// read from and `by` is still its taker, so a park released, moved or
+    /// replaced while the runner built the bundle gives nothing.
+    pub fn record_park_bundle(
+        &self,
+        ticket: TicketId,
+        park: &ParkCommit,
+        commit: &CommitSha,
+        by: &str,
+        admin: bool,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.join()?;
+        let now = self.park_commit(ticket, by, admin)?;
+        if now.park_seq != park.park_seq || now.taker != park.taker {
+            return Err(StoreError::Refused {
+                ticket,
+                reason: format!(
+                    "{ticket}'s commit not bundled: its park changed while the bundle was made"
+                ),
+            });
+        }
+        let payload = json!({ "commit": commit, "ref": park.reference, "by": by });
+        let row = self.append_event(ticket, PARK_BUNDLED, &payload)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
     }
 }
 

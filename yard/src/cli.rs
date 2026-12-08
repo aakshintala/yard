@@ -45,7 +45,7 @@ pub use lessons::{LessonCommand, SessionCommand};
 /// Exit codes of `yard run`, one per outcome.
 /// The refusal for `read --by` with a selector it does not take; the socket
 /// skips clap's conflicts.
-const BY_USAGE: &str = "--by goes with --decisions and takes no --for, --ticket, --repo or --topic";
+const BY_USAGE: &str = "--by takes no --for, --ticket, --repo or --topic";
 
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
@@ -425,17 +425,22 @@ pub enum Command {
         /// newest first, one line each. Takes no `--for`.
         #[arg(long, requires = "decisions", conflicts_with = "for_name")]
         repo: Option<String>,
-        /// With `--decisions`: every decision this role recorded, newest
-        /// first, one line each, marked `holds`, `replaced` or `awaiting its
-        /// ratifier`: its decision posts and its rulings on tickets. An
-        /// owner answer it recorded in session is not listed; that is
-        /// `--for`. Takes no `--for`, `--ticket`, `--repo` or `--topic`.
-        #[arg(long, requires = "decisions", conflicts_with_all = ["for_name", "ticket", "repo", "topic"])]
+        /// Without `--decisions`: every write of this role's activations a
+        /// headline reports, newest first, one line each (roles.md, section
+        /// 10): its decisions, journal lines (a role reads only its own),
+        /// commitments added, done or dropped, lessons added, replaced or
+        /// retired, and topics opened. With `--decisions`: every decision
+        /// this role recorded, newest first, one line each, marked `holds`,
+        /// `replaced` or `awaiting its ratifier`: its decision posts and its
+        /// rulings on tickets. An owner answer it recorded in session is not
+        /// listed; that is `--for`. Takes no `--for`, `--ticket`, `--repo`
+        /// or `--topic`.
+        #[arg(long, conflicts_with_all = ["for_name", "ticket", "repo", "topic", "id", "after", "kind", "open_questions", "open_topics"])]
         by: Option<String>,
-        /// With `--by`: only decisions recorded in the last `<n>h` or
-        /// `<n>d`.
-        #[arg(long, requires = "by", value_parser = parse_since)]
-        since: Option<i64>,
+        /// With `--by`: only what was recorded in the last `<n>h` or `<n>d`,
+        /// or at or after a time, `YYYY-MM-DDTHH:MMZ`.
+        #[arg(long, requires = "by", value_parser = parse_since_or_at)]
+        since: Option<Since>,
         /// One post by id, unfiltered.
         #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
@@ -582,7 +587,8 @@ pub enum Command {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Record a long session's usage.
+    /// A role's sessions (list, show, reset), and a long session's usage
+    /// (record).
     Session {
         #[command(subcommand)]
         command: SessionCommand,
@@ -1480,20 +1486,17 @@ pub enum ParkCommand {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Write the commit a `workflow_edit` park holds (the held head, or the
-    /// commit a close would save) to a git bundle with one ref, for the
-    /// park's taker to fetch into its own clone and push with a `workflows`
-    /// token. Prints the commit and the ref to push it to.
+    /// Get the commit a `workflow_edit` park holds, for its taker to push
+    /// (parks.md section 3b): the held head, or what a close saves. The
+    /// runner on the ticket's host writes a git bundle holding one ref at
+    /// that commit; it lands at `--out`. Prints the commit and the ref to
+    /// push it to, and records `park.bundled`. Only the park's taker may.
     Bundle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
-        /// The file the bundle is written to, on the caller's host.
+        /// Where to write the bundle.
         #[arg(long)]
         out: PathBuf,
-        /// The park's taker. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
     },
 }
 
@@ -1837,6 +1840,34 @@ fn parse_commitment(text: &str) -> Result<i64, String> {
 
 /// A ticket id, written `t-<n>` or `<n>`.
 /// `<n>h` or `<n>d`, with `n` at least 1, as milliseconds.
+/// Where a `--since` starts: a span back from now, in ms, or a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Since {
+    Span(i64),
+    At(Timestamp),
+}
+
+impl Since {
+    /// The instant it names, `now` being now.
+    pub fn from(self, now: Timestamp) -> Timestamp {
+        match self {
+            Since::Span(span) => Timestamp(now.0.saturating_sub(span)),
+            Since::At(at) => at,
+        }
+    }
+}
+
+/// `<n>h`, `<n>d` or `YYYY-MM-DDTHH:MMZ`.
+pub(crate) fn parse_since_or_at(text: &str) -> Result<Since, String> {
+    if let Some(at) = crate::store::parse_at(text) {
+        return Ok(Since::At(at));
+    }
+    parse_since(text).map(Since::Span).map_err(|_| {
+        format!("\"{text}\" is not a span or a time: write <n>h, <n>d or YYYY-MM-DDTHH:MMZ")
+    })
+}
+
 pub(crate) fn parse_since(text: &str) -> Result<i64, String> {
     let bad = || format!("\"{text}\" is not a span: write <n>h or <n>d");
     let (digits, unit) = match text.char_indices().last() {
@@ -1959,12 +1990,55 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
-        return write_bundle(&cli.command, run_live(cli, &yard)?);
+        let output = run_live(cli, &yard)?;
+        return match &cli.command {
+            Command::Park {
+                command: ParkCommand::Bundle { out, .. },
+            } => write_bundle(output, out),
+            _ => Ok(output),
+        };
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let mut request = request(&cli.command)?;
     request.token = token(config.as_ref(), &env_token)?;
-    write_bundle(&cli.command, send(config.as_ref(), &request)?)
+    let output = send(config.as_ref(), &request)?;
+    match &cli.command {
+        Command::Park {
+            command: ParkCommand::Bundle { out, .. },
+        } => write_bundle(output, out),
+        _ => Ok(output),
+    }
+}
+
+/// `yard park bundle`: write the bundle yardd answered with to `out`, and
+/// print the commit and the ref to push it to in place of its bytes.
+pub fn write_bundle(mut output: Output, out: &Path) -> Result<Output, CliError> {
+    use base64::Engine as _;
+    let data = output.value["bundle"].as_str().ok_or_else(|| {
+        CliError::Service("yardd's answer to park bundle holds no bundle".to_string())
+    })?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|error| CliError::Service(format!("the bundle is not base64: {error}")))?;
+    std::fs::write(out, bytes)
+        .map_err(|error| CliError::Usage(format!("{}: {error}", out.display())))?;
+    if let Value::Object(map) = &mut output.value {
+        map.remove("bundle");
+        map.insert("out".to_string(), json!(out.display().to_string()));
+    }
+    let field = |name: &str| output.value[name].as_str().unwrap_or_default().to_string();
+    output.text = format!(
+        "{} {}\nwrote {}, which holds {} at that commit: `git fetch {} {}`, then push the commit \
+         to {}",
+        field("commit"),
+        field("ref"),
+        out.display(),
+        field("bundle_ref"),
+        out.display(),
+        field("bundle_ref"),
+        field("ref"),
+    );
+    Ok(output)
 }
 
 /// Send `request` to `yardd`: to the network API at [`api_url`], else on the
@@ -2230,6 +2304,14 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         *path = PathBuf::from("-");
         stdin = base64::engine::general_purpose::STANDARD.encode(bytes);
     }
+    // A bundle comes back in the answer and the caller writes it: yardd is
+    // told no path.
+    if let Command::Park {
+        command: ParkCommand::Bundle { out, .. },
+    } = &mut command
+    {
+        *out = PathBuf::from("-");
+    }
     let file = match &mut command {
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -2486,17 +2568,6 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             let by = named(by)?;
             let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
             adopted(&rows)
-        }
-        Command::Park {
-            command: ParkCommand::Bundle { ticket, by, .. },
-        } => {
-            let (commit, to) = env.store.bundle_commit(*ticket, named(by)?)?;
-            let repo = env.store.ticket(*ticket)?.repo;
-            let bytes = env
-                .git
-                .bundle_commit(&repo, *ticket, &commit)
-                .map_err(ConductorError::from)?;
-            park_bundle(*ticket, &commit, &to, &bytes)
         }
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
@@ -2904,12 +2975,22 @@ pub fn execute_store_on(
             (None, Some(_), _) if by.is_some() => Err(CliError::Usage(BY_USAGE.into())),
             (None, None, None) if let Some(role) = by => {
                 // The socket skips clap's `requires` and conflicts.
-                if !*decisions || ticket.is_some() || repo.is_some() {
+                if ticket.is_some() || repo.is_some() {
                     return Err(CliError::Usage(BY_USAGE.into()));
                 }
-                let from = since.map_or(Timestamp(0), |span| {
-                    Timestamp(store.now().0.saturating_sub(span))
-                });
+                let from = since.map_or(Timestamp(0), |since| since.from(store.now()));
+                if !*decisions {
+                    // What a headline's left-out line names (roles.md,
+                    // section 10).
+                    let writes = store.role_writes_since(role, from)?;
+                    let now = store.now();
+                    let text = writes
+                        .iter()
+                        .map(|write| crate::brief::write_line(write, now))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return Output::new(writes, text);
+                }
                 // The read and the move of `seen_at` stand or fall together.
                 store.atomically(|| {
                     let listed = store.decisions_by(role, from)?;
@@ -3189,9 +3270,6 @@ pub fn execute_store_on(
             Output::new(post, text)
         }
         Command::Park {
-            command: ParkCommand::Bundle { .. },
-        } => Err(CliError::NeedsService("park bundle")),
-        Command::Park {
             command:
                 ParkCommand::Move {
                     ticket,
@@ -3204,6 +3282,11 @@ pub fn execute_store_on(
             let text = event_line(&row);
             Output::new(row, text)
         }
+        // The bundle is written by the runner on the ticket's host, which
+        // only yardd reaches.
+        Command::Park {
+            command: ParkCommand::Bundle { .. },
+        } => Err(CliError::NeedsService("park bundle")),
         Command::Unpark {
             ticket,
             by,
@@ -3748,55 +3831,6 @@ fn doc_path(doc: &str) -> Result<(), CliError> {
 /// The longest ruling `yard unpark --ruling` takes, in characters.
 pub(crate) const NOTE_MAX: usize = 2_000;
 
-/// What `yard park bundle` gets back from where the bundle is written: the
-/// commit, the ref to push it to and the bundle as base64. [`run`] writes
-/// the bundle to `--out` on the caller's host and prints the rest.
-pub(crate) fn park_bundle(
-    ticket: TicketId,
-    commit: &crate::types::CommitSha,
-    to: &str,
-    bytes: &[u8],
-) -> Result<Output, CliError> {
-    use base64::Engine as _;
-    let bundle = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let reference = crate::ports::git::live::bundle::bundle_ref(ticket);
-    let text = format!(
-        "{ticket}: commit {commit} is in the bundle as {reference}. In a clone of the repo, \
-         `git fetch <file> {reference}`, then push {commit} to {to} with `yard gh-token \
-         --workflows`, and `yard unpark {ticket}`",
-        commit = commit.0
-    );
-    Output::new(
-        json!({ "ticket": ticket, "commit": commit, "to": to, "ref": reference, "bundle": bundle }),
-        text,
-    )
-}
-
-/// `yard park bundle`: write the bundle `output` carries to `out`, and keep
-/// it out of what is printed.
-fn write_bundle(command: &Command, mut output: Output) -> Result<Output, CliError> {
-    use base64::Engine as _;
-    let Command::Park {
-        command: ParkCommand::Bundle { out, .. },
-    } = command
-    else {
-        return Ok(output);
-    };
-    let Some(Value::String(bundle)) = output
-        .value
-        .as_object_mut()
-        .and_then(|v| v.remove("bundle"))
-    else {
-        return Err(CliError::Service("yardd sent no bundle".to_string()));
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(bundle)
-        .map_err(|error| CliError::Service(format!("the bundle yardd sent: {error}")))?;
-    std::fs::write(out, bytes).map_err(CliError::Body)?;
-    output.value["out"] = json!(out);
-    Ok(output)
-}
-
 /// What `yard adopt` prints: the rows it appended.
 pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
@@ -3817,7 +3851,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
         Command::Miss { by, .. }
         | Command::Session {
-            command: SessionCommand::Record { by, .. },
+            command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
         | Command::Ack { by, .. }
         | Command::Pause { by, .. }
@@ -3858,7 +3892,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TicketCommand::Mark { by, .. },
         }
         | Command::Park {
-            command: ParkCommand::Move { by, .. } | ParkCommand::Bundle { by, .. },
+            command: ParkCommand::Move { by, .. },
         }
         | Command::Diagnose {
             command: DiagnoseCommand::Again { by, .. },
@@ -11093,66 +11127,6 @@ esac
         );
     }
 
-    /// `yard park bundle` (parks.md section 3b): the park's taker gets the
-    /// held commit as a bundle written to `--out`, with the commit and the
-    /// ref to push it to printed; anyone else, and a ticket not parked
-    /// `workflow_edit`, is refused.
-    #[test]
-    fn a_park_bundle_is_written_to_out_for_the_parks_taker() {
-        let world = World::new("park-bundle");
-        world.new_ticket("a", &[]);
-        let (store, id) = (&world.store, TicketId(1));
-        let repo = store.ticket(id).unwrap().repo;
-        world.git.worktree(&repo, id).unwrap();
-        let out = world.dir.join("t-1.bundle");
-        let out_text = out.to_str().unwrap().to_string();
-        let bundle = |by: &str| -> Result<Output, CliError> {
-            let args = ["park", "bundle", "t-1", "--out", &out_text, "--by", by];
-            let output = world.yard(&args)?;
-            let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).unwrap();
-            write_bundle(&cli.command, output)
-        };
-        let refused = bundle("switchyard").unwrap_err().to_string();
-        assert!(refused.contains("not parked workflow_edit"), "{refused}");
-
-        let held = json!({
-            "commit": "c1", "branch": "yard/t-1", "remote": null, "paths": [".github/workflows/ci.yml"],
-            "permissions": [], "question": null,
-        });
-        store.append_event(id, "push.held", &held).unwrap();
-        let park = json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
-        store.append_event(id, "parked", &park).unwrap();
-        let taker = store.open_park(id).unwrap().unwrap().addressee;
-        let other = if taker == "flywheel" {
-            "surveyor"
-        } else {
-            "flywheel"
-        };
-        let refused = bundle(other).unwrap_err().to_string();
-        assert!(refused.contains("only its taker"), "{refused}");
-        assert!(!out.exists());
-
-        let output = bundle(&taker).unwrap();
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "bundle t-1 c1");
-        assert_eq!(output.value["commit"], "c1");
-        assert_eq!(output.value["to"], "refs/heads/yard/t-1");
-        assert!(output.value.get("bundle").is_none(), "{}", output.value);
-        assert!(
-            output.text.contains("refs/yard/bundle/t-1"),
-            "{}",
-            output.text
-        );
-        assert!(
-            output.text.contains("refs/heads/yard/t-1"),
-            "{}",
-            output.text
-        );
-        assert_eq!(
-            world.git.bundles(),
-            [(id, crate::types::CommitSha("c1".to_string()))]
-        );
-    }
-
     #[test]
     fn an_owner_reply_to_yardd_goes_to_the_parks_taker_else_the_unknown_filer() {
         let (store, _) = crate::store::testing::store();
@@ -11930,7 +11904,6 @@ esac
                 "--ticket",
                 &ticket,
             ],
-            &["read", "--by", "surveyor"],
         ] {
             let args = ["yard", "--config", "unused.toml"].iter().chain(bad);
             assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
@@ -12014,7 +11987,7 @@ esac
             panic!("not a read");
         };
         *by = Some("surveyor".into());
-        *since = Some(3_600_000);
+        *since = Some(Since::Span(3_600_000));
         let env = Env {
             store: &world.store,
             config: &world.config,
@@ -12024,6 +11997,93 @@ esac
         };
         let refused = execute(&cli.command, &env, &mut "".as_bytes());
         assert!(matches!(refused, Err(CliError::Usage(_))), "{refused:?}");
+    }
+
+    /// R15: a role's sessions, a reset, and the role's writes by time.
+    #[test]
+    fn session_list_show_reset_and_read_by_since() {
+        let mut world = World::new("sessions");
+        world.activate_flywheel();
+        let id = world.activation();
+        world
+            .yard_in(
+                id,
+                "flywheel",
+                &["journal", "add", "--text", "held: waits on surveyor"],
+            )
+            .unwrap();
+        let session = world.store.activation(id).unwrap().session_id.unwrap();
+        let list = world
+            .yard(&["session", "list", "--role", "flywheel"])
+            .unwrap();
+        assert!(
+            list.text
+                .starts_with(&format!("S-{session} flywheel post post:")),
+            "{}",
+            list.text
+        );
+        assert!(list.text.contains("1 activations"), "{}", list.text);
+        let show = world
+            .yard(&["session", "show", &format!("S-{session}")])
+            .unwrap();
+        assert!(
+            show.text.contains(&format!("\nA-{id} flywheel")),
+            "{}",
+            show.text
+        );
+        assert!(show.text.contains("log: -"), "{}", show.text);
+        // What a headline's left-out line names: by span or by time.
+        for since in ["1h", "1970-01-01T00:00Z"] {
+            let writes = world
+                .yard(&["read", "--by", "flywheel", "--since", since])
+                .unwrap();
+            assert!(
+                writes.text.contains("journal line J-1"),
+                "{since}: {}",
+                writes.text
+            );
+            assert!(
+                writes.text.contains("held: waits on surveyor"),
+                "{}",
+                writes.text
+            );
+        }
+        // Another role does not read flywheel's journal.
+        let other = world
+            .yard_as("surveyor", &["read", "--by", "flywheel", "--since", "1h"])
+            .unwrap();
+        assert!(!other.text.contains("J-1"), "{}", other.text);
+        let late = world
+            .yard(&["read", "--by", "flywheel", "--since", "2999-01-01T00:00Z"])
+            .unwrap();
+        assert_eq!(late.text, "");
+        // Only the session's role or the owner resets it.
+        let refused = world.yard(&[
+            "session",
+            "reset",
+            &format!("S-{session}"),
+            "--by",
+            "surveyor",
+            "--why",
+            "x",
+        ]);
+        assert!(refused.is_err());
+        world
+            .yard(&[
+                "session",
+                "reset",
+                &format!("S-{session}"),
+                "--by",
+                "owner",
+                "--why",
+                "stale",
+            ])
+            .unwrap();
+        let show = world
+            .yard(&["session", "show", &format!("S-{session}")])
+            .unwrap();
+        assert!(show.text.contains("by owner: stale"), "{}", show.text);
+        assert!(show.text.contains("conversation -"), "{}", show.text);
     }
 
     #[test]

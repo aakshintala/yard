@@ -117,6 +117,19 @@ impl LiveGit {
         ticket: TicketId,
         outgoing: Outgoing,
     ) -> Result<Option<Bundled>, PortError> {
+        self.bundle_with(repo, ticket, outgoing, false)
+    }
+
+    /// [`LiveGit::bundle`]; with `whole`, a commit the base branch holds
+    /// still comes as a bundle (of all its history), for a taker's clone
+    /// that may not have it.
+    pub fn bundle_with(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: Outgoing,
+        whole: bool,
+    ) -> Result<Option<Bundled>, PortError> {
         let worktree = self.located(&repo_path(repo)?, ticket);
         let path = &worktree.path;
         if outgoing == Outgoing::Closed && !path.exists() {
@@ -133,7 +146,8 @@ impl LiveGit {
         };
         let base = format!("refs/remotes/{REMOTE}/{}", self.main);
         let have = self.exists(path, &base)?;
-        if have && self.contains(path, &commit.0, &base)? {
+        let held = have && self.contains(path, &commit.0, &base)?;
+        if held && !whole {
             return Ok(Some(Bundled {
                 commit,
                 target,
@@ -149,7 +163,7 @@ impl LiveGit {
             self.git(path, &["update-ref", &name, &commit.0])?;
             let file = super::path_text(&file)?;
             let mut args = vec!["bundle", "create", "--quiet", file, name.as_str()];
-            if have {
+            if have && !held {
                 args.extend(["--not", base.as_str()]);
             }
             let written = self.git(path, &args);

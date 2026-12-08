@@ -1505,6 +1505,15 @@ impl LiveGit {
 }
 
 impl Git for LiveGit {
+    fn park_bundle(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: bundle::Outgoing,
+    ) -> Result<Option<bundle::Bundled>, PortError> {
+        self.bundle_with(repo, ticket, outgoing, true)
+    }
+
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
