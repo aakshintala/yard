@@ -46,7 +46,8 @@ a { color: var(--owner); }
 .work button[aria-current="true"] .n { color: #C9D2CB; }
 .work .needs { font-weight: 700; }
 .work .n.ask, .work button[aria-current="true"] .n.ask { background: var(--lamp); color: var(--ink); border-radius: 10px; padding: 0 7px; font-weight: 700; }
-.work h2 { font-size: 13px; font-weight: 400; color: var(--quiet); margin: 16px 10px 2px; }
+/* Section headings (Amendment 2026-12-07 (20), Spacing): 13px, weight 600, the quiet colour, 14px above and 6px below. */
+.work h2 { font-size: 13px; font-weight: 600; line-height: 1.3; color: var(--quiet); margin: 12px 10px 4px; }   /* with the column's 2px gap */
 .work .dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 9px; background: var(--role, var(--quiet)); }
 .work .dot.ok { background: #2E8B57; border-radius: 50%; }
 .work .dot.paused { background: none; box-shadow: inset 0 0 0 2px var(--quiet); border-radius: 50%; }
@@ -64,18 +65,22 @@ a { color: var(--owner); }
 .threads { background: #F2F4EF; border-left: 1px solid var(--rule); border-right: 1px solid var(--rule); overflow: auto; }
 .threads header { padding: 20px 18px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .threads h2 { font-size: 19px; font-weight: 700; margin: 0; }
-.threads header.sub { padding-top: 26px; }
-.threads header.sub h2 { font-size: 16px; color: var(--quiet); font-weight: 400; }
+.threads header.sub { padding-top: 14px; padding-bottom: 6px; }
+.threads header.sub h2 { font-size: 13px; line-height: 1.3; color: var(--quiet); font-weight: 600; }
 .scope { margin: -6px 18px 14px; color: var(--quiet); font-size: 14px; }
 .new { background: none; border: 1px solid var(--ink); border-radius: 8px; padding: 5px 12px; font-size: 14px; }
 .trow { position: relative; }
-.t { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); padding: 13px 18px 14px; position: relative; }
+/* A channel entry (Amendment 2026-12-07 (20), Spacing): 10px above and below; its text 15px, cut at three lines when the
+   channel is at least 560px wide and at two below. */
+.threads, #dm-posts { container-type: inline-size; }
+.t { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); padding: 10px 18px; position: relative; }
 .t:hover { background: #E8ECE5; }
 .t[aria-current="true"] { background: var(--sheet); }
 .t .title { display: block; font-weight: 700; font-size: 16px; line-height: 1.3; padding-right: 96px; overflow-wrap: anywhere; }
-.t .last { display: block; color: var(--quiet); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere; }
+.t .last { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; color: var(--quiet); font-size: 15px; margin-top: 3px; overflow-wrap: anywhere; }
+@container (min-width: 560px) { .t .last { -webkit-line-clamp: 3; line-clamp: 3; } }
 .t .in { display: block; color: var(--quiet); font-size: 13px; margin-top: 5px; padding-right: 80px; }
-.t time { position: absolute; right: 18px; top: 14px; font-size: 13px; color: var(--quiet); }
+.t time { position: absolute; right: 18px; top: 11px; font-size: 13px; color: var(--quiet); }
 .t.ask { box-shadow: inset 5px 0 0 var(--lamp); }
 .t.ask .last { color: var(--ink); }
 .needs-tag { font-weight: 700; }
@@ -142,7 +147,10 @@ a { color: var(--owner); }
 .post.cont { margin-top: -14px; }   /* the same writer within five minutes: no mark or name again */
 .post .who time { color: var(--quiet); font-size: 13px; margin-left: 4px; }
 .post .text { margin-top: 3px; font-size: 16px; line-height: 1.45; }
-.day { text-align: center; color: var(--quiet); font-size: 13px; margin: 4px 0 16px; }
+/* A day line (Amendment 2026-12-07 (20), Spacing): 12px, a hairline each side, 14px above and 4px below. */
+.day { text-align: center; color: var(--quiet); font-size: 12px; line-height: 1.3; margin: 14px 0 4px; display: flex; align-items: center; gap: 10px; }
+.day::before, .day::after { content: ""; flex: 1 1 0; border-top: 1px solid var(--rule); }
+.posts > :has(+ .day) { margin-bottom: 0; }   /* the day line's 14px is the space above it, not a post's 20px */
 .post:target { background: var(--ballast); border-radius: 10px; box-shadow: 0 0 0 8px var(--ballast); }
 .mark { width: 30px; height: 30px; border-radius: 7px; color: #fff; background: var(--role); font-weight: 700; font-size: 15px; display: grid; place-items: center; margin-top: 2px; }
 .mark.glyph { background: none; color: var(--role); }
@@ -355,7 +363,7 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .meta, .row .meta { color: var(--quiet); font-size: 13px; }
 .card { border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; margin-top: 10px; background: #fff; }
 .card h3 { margin: 0 0 6px; font-size: 15px; }
-h3.sec { font-size: 14px; color: var(--quiet); font-weight: 400; margin: 18px 0 6px; }
+h3.sec { font-size: 13px; line-height: 1.3; color: var(--quiet); font-weight: 600; margin: 14px 0 6px; }
 .qtitle { font-size: 20px; font-weight: 700; margin: 4px 0 2px; }
 .tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--rule); color: var(--quiet); }
 .id { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--quiet); }
