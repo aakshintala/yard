@@ -1010,6 +1010,12 @@ fn no_live_check_test_starts_the_machines_sccache_server() {
         .env("HOME", &home)
         .env("RUSTC_WRAPPER", &stub)
         .env_remove("CARGO_HOME")
+        // The child's cargo would run the stub as its rustc wrapper, so the
+        // `yard` binary its tests need is built here and handed to it.
+        .env(
+            crate::worker::tests::YARD_TEST_BINARY,
+            crate::worker::tests::yard_binary(),
+        )
         .output()
         .unwrap();
 
