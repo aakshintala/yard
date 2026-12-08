@@ -90,7 +90,7 @@ fn the_box(dir: &Path) -> (Config, WorkerConfig, PathBuf) {
     let config = Config::parse(&text, dir).unwrap();
     let worker = WorkerConfig::parse(
         "yardd = \"127.0.0.1:7979\"\nhost = \"lane-host\"\ntoken_file = \"worker.token\"\n\
-         yard = \"yard\"\ndelegate = \"delegate\"\nstate = \"lane/jobs\"\n\
+         yard = \"yard\"\nstate = \"lane/jobs\"\n\
          check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\n",
         dir,
     )

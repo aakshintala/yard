@@ -872,7 +872,9 @@ test("a question's diffs draw under The whole change, cut at shown lines with th
     question: { context: [], recommendation: "R", options: [], diffs: [{ path: ".github/workflows/app.yml", text, shown: 2 }] } };
   const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
   assert.match(html, /<p><b>The whole change<\/b><\/p><p><code>\.github\/workflows\/app\.yml<\/code><\/p><pre><code>@@ -0,0 \+1,3 @@\n\+on: push<\/code><\/pre>/);
-  assert.match(html, /<details><summary>2 more lines<\/summary><pre><code>\+permissions:\n\+  contents: &lt;read&gt;<\/code><\/pre><\/details>/);
+  assert.match(html, /<div class="fold"><button type="button" class="foldbtn" data-fold="q8\.d0" data-fold-to="open" aria-expanded="false" aria-controls="fold-q8_d0">2 more lines<\/button><div class="foldrest" id="fold-q8_d0" hidden><pre><code>\+permissions:\n\+  contents: &lt;read&gt;<\/code><\/pre><button type="button" class="foldbtn" data-fold="q8\.d0" data-fold-to="close" aria-expanded="true" aria-controls="fold-q8_d0">Show less<\/button><\/div><\/div>/,
+    "closed, \"2 more lines\" follows the shown lines; the rest ends with \"Show less\" at its foot (D-362-1)");
+  assert.doesNotMatch(html, /<details/);
   const none = { ...p, question: { ...p.question, diffs: undefined } };
   assert.doesNotMatch(page.run(`questionHtml(${JSON.stringify(none)}, { id: null }, { posts: [], ids: new Set() })`), /The whole change/);
 });
@@ -1015,12 +1017,12 @@ test("Enter sends and Shift+Enter makes a new line; Enter while composing or on 
   }
 });
 
-test("Archive is on each open row and in the header, named Archive, and closes after a confirm", async () => {
+test("Archive is on each open row, named Archive, and closes after a confirm; the thread's bar has it only in ⋯", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/10", posts);
   const glyph = /<button type="button" class="ico" data-archive="10" aria-label="Archive" title="Archive">/;
   assert.match(page.el("#list").innerHTML, glyph);
-  assert.match(page.el("#thread").innerHTML, glyph);
+  assert.doesNotMatch(page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0], /data-archive=/, "the bar holds no Archive of its own (Amendment 2026-12-07 (19))");
   await page.click({ dataset: { archive: "10" } });
   assert.match(page.el("#sheet-body").innerHTML, /Archive this thread\? It becomes read-only\./);
   assert.deepEqual(posts, [], "nothing before the confirm");
@@ -1028,10 +1030,11 @@ test("Archive is on each open row and in the header, named Archive, and closes a
   assert.deepEqual(posts, [["api/topics/10/close", {}, false]]);
 });
 
-test("Mute and Unmute are one control on each row and in the header", async () => {
+test("Mute and Unmute are one control on each row and in the thread's ⋯ menu", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/75", posts);
-  assert.match(page.el("#thread").innerHTML, /data-mute="75" data-muted="true" aria-label="Unmute"/);
+  await page.click({ dataset: { more: "75" } });
+  assert.match(page.el("#sheet-body").innerHTML, /data-mute="75" data-muted="true">Unmute</);
   assert.match(page.el("#list").innerHTML, /data-mute="10" data-muted="false" aria-label="Mute"/);
   await page.click({ dataset: { mute: "75", muted: "true" } });
   await page.click({ dataset: { mute: "10", muted: "false" } });
@@ -1073,7 +1076,8 @@ test("an archived thread and the one continuing it link to each other; Continue 
 test("Move places a thread in a piece of work after a confirm", async () => {
   const posts = [];
   const page = await liveAt("#w/flaky-tests/topic/50", posts);
-  assert.match(page.el("#thread").innerHTML, /data-move="50" aria-label="Move to a channel">Move</);
+  await page.click({ dataset: { more: "50" } });
+  assert.match(page.el("#sheet-body").innerHTML, /data-move="50">Move</, "Move is in the thread's ⋯ menu");
   await page.click({ dataset: { move: "50" } });
   assert.match(page.el("#sheet-body").innerHTML, /It leaves Flaky tests/);
   page.el('input[name="pick"]:checked').value = "fiber-cutover";
@@ -1436,7 +1440,7 @@ test("All threads lists archived topics and threads the owner is not in, and the
   assert.match(row(50)[0], /not you/);
   const open = await at("#all/topic/50");
   const thread = open.el("#thread").innerHTML;
-  assert.match(thread, /You(&#39;|')re not in this thread/);
+  assert.doesNotMatch(thread.match(/<button type="button" class="people"[\s\S]*?<\/button>/)[0], /data-role="owner"/, "the bar's marks hold no owner's mark");
   assert.match(thread, /Writing here adds you to this thread\./);
   assert.match(thread, /Write in this thread, which adds you to it/);
   const mine = await at("#all/topic/10");
@@ -2415,41 +2419,28 @@ test("with two unread threads in a channel, opening the newer leaves it marked a
   assert.doesNotMatch(navClass(page, "w/identities"), /unread/);
 });
 
-test("a thread's header names who owes, reads or wrote in 7 days; and N more opens the rest", async () => {
-  const day = 24 * 60 * 60 * 1000, now = Date.UTC(2026, 11, 6, 12, 0);   // a fixed clock, so "7 days" does not depend on today's date
-  const page = await at("#w/identities/topic/10", { now });
-  page.run(`data["topics/10"] = { ...data["topics/10"], owes: [], reading: [], members: ["owner", "design", "flywheel", "coordinator"],
-    posts: [{ ...data["topics/10"].posts[0], id: 1, sender: "flywheel", kind: "note", at: ${now - 8 * day} },
-            { ...data["topics/10"].posts[0], id: 2, sender: "coordinator", kind: "reply", at: ${now - 8 * day} },
-            { ...data["topics/10"].posts[0], id: 3, sender: "design", kind: "reply", at: ${now - day} },
-            { ...data["topics/10"].posts[0], id: 5, sender: "owner", kind: "reply", at: ${now - day} },
-            { ...data["topics/10"].posts[0], id: 4, sender: "coordinator", kind: "event", at: ${now - 60000} }] }; renderOpen(false)`);
-  let where = page.run(`whereHtml(data["topics/10"])`);
-  assert.match(where, /You, design <button type="button" class="linkish" data-everyone="10" aria-label="Show the 2 other members">and 2 more<\/button>/);
-  assert.doesNotMatch(where, /flywheel|coordinator/);
-  await page.click({ dataset: { everyone: "10" } });
-  where = page.run(`whereHtml(data["topics/10"])`);
-  assert.match(where, /You, design, flywheel and coordinator/);
-  assert.doesNotMatch(where, /data-everyone/);
-});
-
-test("the owner is named in a thread's header by the same rule as a role: a silent owner who owes nothing is behind 'more'", async () => {
-  const day = 24 * 60 * 60 * 1000, now = Date.UTC(2026, 11, 6, 12, 0);
-  const page = await at("#w/identities/topic/10", { now });
-  const set = (owes, ownerAt) => page.run(`data["topics/10"] = { ...data["topics/10"], owes: ${JSON.stringify(owes)}, reading: [], members: ["owner", "design", "flywheel"],
-    posts: [{ ...data["topics/10"].posts[0], id: 1, sender: "owner", kind: "note", at: ${now - ownerAt * day} },
-            { ...data["topics/10"].posts[0], id: 2, sender: "design", kind: "reply", at: ${now - day} },
-            { ...data["topics/10"].posts[0], id: 3, sender: "flywheel", kind: "reply", at: ${now - 8 * day} }] }; whereHtml(data["topics/10"])`);
-  let where = set([], 8);
-  assert.match(where, /Design <button type="button" class="linkish" data-everyone="10" aria-label="Show the 2 other members">and 2 more<\/button>/);
-  assert.doesNotMatch(where, /You/);
-  where = set(["owner"], 8);   // owing makes the owner active
-  assert.match(where, /You, design <button[^>]*>and 1 more<\/button>/);
-  where = set([], 1);   // writing in the last 7 days does too
-  assert.match(where, /You, design <button[^>]*>and 1 more<\/button>/);
-  await page.click({ dataset: { everyone: "10" } });
-  set([], 8);
-  assert.match(page.run(`whereHtml(data["topics/10"])`), /You, design and flywheel/);
+test("the bar's members are every member's mark, the owner first, and their count; they name everyone and a press lists them", async () => {
+  const page = await at("#w/identities/topic/10");
+  const head = page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0];
+  const btn = head.match(/<button type="button" class="people"[\s\S]*?<\/button>/)[0];
+  const names = "You, Surveyor, Design, Switchyard, Flywheel and Coordinator";
+  assert.match(btn, new RegExp(`aria-label="6 members: ${names}"`), "focusing the marks names every member");
+  assert.match(btn, new RegExp(`<span class="tip" role="tooltip" aria-hidden="true">${names}</span>`), "and so does hovering them");
+  assert.deepEqual([...btn.matchAll(/data-role="([^"]+)"/g)].map(m => m[1]), ["owner", "surveyor", "design", "switchyard", "flywheel", "coordinator"], "the owner's mark first, then a mark for every member, six here");
+  assert.match(btn, /<span class="n" aria-hidden="true">6<\/span>/, "the count is every member");
+  // The owner not a member: no owner's mark, the members in the thread's order.
+  const two = page.run(`threadHead({ ...data["topics/10"], members: ["design", "flywheel"] }, "")`).match(/<button type="button" class="people"[\s\S]*?<\/button>/)[0];
+  assert.deepEqual([...two.matchAll(/data-role="([^"]+)"/g)].map(m => m[1]), ["design", "flywheel"]);
+  assert.match(two, /aria-label="2 members: Design and Flywheel"/);
+  // A press, which is what Enter or Space on the focused button gives, lists them in a sheet.
+  page.document.activeElement = { dataset: { people: "10" } };
+  assert.equal(page.key("Enter").prevented, false, "Enter on the focused marks is left to the button, which presses it");
+  page.run(`data["topics/10"] = { ...data["topics/10"], members: ["design", "flywheel"] }`);
+  await page.click({ dataset: { people: "10" } });
+  assert.equal(page.el("#sheet").open, true);
+  const sheet = page.el("#sheet-body").innerHTML;
+  assert.match(sheet, /<h3 id="sheet-title">2 members<\/h3>/);
+  assert.deepEqual([...sheet.matchAll(/<li>[\s\S]*?<span>([^<]+)<\/span><\/li>/g)].map(m => m[1]), ["Design", "Flywheel"]);
 });
 
 test("Direct with a standing topic replies into it whatever else is open; with none, the old rule holds", async () => {
@@ -2771,21 +2762,25 @@ async function phoneAt(hash, posts) {
 }
 const phoneCss = () => { const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8"); return [css.slice(0, css.indexOf("@media (max-width: 899px)")), css.slice(css.indexOf("@media (max-width: 899px)"))]; };
 
-test("at 390px a thread's header holds Back, the title and More; More's sheet holds the four actions and each works", async () => {
-  const [, phone] = phoneCss();
-  assert.match(phone, /\.thread > header \.tools \{ display: none; \}/, "the header's controls are hidden under 900px");
-  assert.match(phone, /\.sum\.more \{ display: inline-flex;/, "More shows under 900px");
-  assert.match(phoneCss()[0], /\.sum\.more, \.swipe, \.rowmenu \{ display: none; \}/, "and not from 900px");
+test("⋯ opens Rename, Move, Mute and Done at 390px and 1280px, and each works; under 900px the sheet starts with the place and the members", async () => {
+  const [wideCss, phone] = phoneCss();
+  assert.match(phone, /\.thread > header \.place, \.thread > header \.sep, \.thread > header \.people \{ display: none; \}/, "under 900px the bar holds no place or members");
+  assert.match(wideCss, /\.swipe, \.rowmenu \{ display: none; \}/);
   const hidden = [...fs.readFileSync(path.join(__dirname, "app.css"), "utf8").matchAll(/([^{}]+)\{[^}]*display: none/g)].flatMap(m => m[1].split(",").map(x => x.trim()));
-  assert.ok(!hidden.includes(".more"), "no rule hides every .more: the detail's \"Show the detail\" label is one");
+  assert.ok(!hidden.includes(".more") && !hidden.some(x => /\.dots/.test(x)), "no rule hides ⋯, nor every .more: the detail's \"Show the detail\" label is one");
+  for (const wide of [false, true]) {
   const posts = [];
-  const page = await phoneAt("#needs/topic/10", posts);
+  const page = wide ? await liveAt("#needs/topic/10", posts) : await phoneAt("#needs/topic/10", posts);
   const head = page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0];
-  assert.match(head, /data-back[\s\S]*id="thread-title" data-totop title="Touch ID[^"]*">Touch ID[\s\S]*<button type="button" class="sum more" data-more="10" aria-haspopup="dialog">More<\/button><\/header>/);
+  assert.match(head, /<button type="button" class="ico dots" data-more="10" aria-haspopup="dialog" aria-label="Thread actions" title="Thread actions"><span aria-hidden="true">⋯<\/span><\/button>/);
+  assert.doesNotMatch(head, /data-rename=|data-move=|data-mute=|data-archive=|data-done=|>More</, "the bar has one control for the thread's actions");
   const more = async () => { await page.click({ dataset: { more: "10" } }); assert.equal(page.el("#sheet").open, true); return page.el("#sheet-body").innerHTML; };
   const sheet = await more();
   const actions = [...sheet.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").replace("✓", "").trim());
   assert.deepEqual(actions, ["Rename", "Move", "Mute", "Done", "Your picture", "Cancel"]);   // no Summarise until t-120 builds its route   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
+  if (wide) assert.match(sheet, /^<h3 id="sheet-title">/, "from 900px the bar names the place and the members");
+  else assert.match(sheet, /^<p class="where sheetplace"><a class="place" href="#w\/identities" data-place>Identities<\/a><\/p><p class="where">You, Surveyor, Design, Switchyard, Flywheel and Coordinator<\/p><h3 id="sheet-title">/, "under 900px the sheet's first lines are the place, as a link, and the members");
+  if (!wide) { await page.click({ dataset: { place: "" } }); assert.equal(page.el("#sheet").open, false, "the place's link closes the sheet on its way"); }
   // Rename: a sheet with the title, sent as one line.
   await page.click({ dataset: { rename: "10" } });
   assert.match(page.el("#sheet-body").innerHTML, /<label for="rn-title">Title<\/label><input type="text" id="rn-title" value="Touch ID/);
@@ -2823,6 +2818,7 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
   page.ctx.setTimeout = realSet;
   await page.click({ dataset: { undo: "10" } });
   assert.deepEqual(posts.splice(0), [["api/topics/10/reopen", {}, false]]);
+  }
 });
 
 test("answer buttons are in the question's card and nothing is pinned above the reply box; an answered card shows the answer", async () => {
@@ -3256,12 +3252,10 @@ test("the box's picks follow edits: an edit before a name moves it, one over it 
   assert.equal(page.run(`whole("@design, hi", { kind: "tag", name: "design", at: 0 })`), true);
 });
 
-test("wording: You're next, and no line saying replies take minutes", async () => {
-  const page = await at("#needs/topic/1", { now: Date.UTC(2026, 11, 6, 12, 0) });   // a fixed clock: coordinator wrote 4 days before it, so it stays named
-  assert.match(page.el("#thread").innerHTML, /Eval\. You and coordinator\. You're next\./);
-  assert.doesNotMatch(page.el("#thread").innerHTML, /You is next|Replies take a few minutes/);
+test("wording: no \"is next\" in a thread, and no line saying replies take minutes", async () => {
+  const page = await at("#needs/topic/1", { now: Date.UTC(2026, 11, 6, 12, 0) });
+  assert.doesNotMatch(page.el("#thread").innerHTML, /is next|are next|You're next|You&#39;re next|Replies take a few minutes/);
   assert.doesNotMatch(src, /Replies take a few minutes/);
-  assert.match(page.run(`whereHtml(Object.assign({}, data["topics/1"], { owes: ["owner", "design"] }))`), /You and design are next\./);
 });
 
 test("under 900px a role's post and the owner's post read at one size, and code keeps its size", () => {
@@ -3386,12 +3380,12 @@ test("a role's long post to the owner is cut at a line end past 2,000 bytes with
   const lines = Array.from({ length: 60 }, (_, i) => `line ${i} ` + "x".repeat(40)).join("\n");
   const t = thread([{ ...mkPost(1, "design", t0), text: lines }, { ...mkPost(2, "design", t0 + 9 * MIN), text: "short" }]);
   const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
-  const m = postOf(html, 1).match(/<div class="text fold md">([^]*?)<\/div><details class="longtext"><summary><span class="more">Show more/);
+  const m = postOf(html, 1).match(/<div class="text md">([^]*?)<\/div><div class="fold" data-whole><button [^>]*data-fold-to="open" aria-expanded="false"[^>]*>Show more<\/button>/);
   assert.ok(m, "cut with Show more");
   const shown = m[1].replace(/<[^>]+>/g, "").replace(/\n/g, " ");
   assert.ok(Buffer.byteLength(shown) <= 2000 + 60);
   assert.match(shown, /line \d+ x{40} ?$/, "ends at a whole line");
-  assert.doesNotMatch(postOf(html, 2), /longtext/);
+  assert.doesNotMatch(postOf(html, 2), /class="fold"/);
 });
 
 test("every unanswered question to the owner in an open thread owed to them is edged in yellow", async () => {
@@ -3448,13 +3442,11 @@ test("day lines, the header line and the activity line are placed as ruled; an e
   const seq = [...html.matchAll(/<p class="day" role="separator">([^<]+)<\/p>|id="post-(\d+)"|id="activity"/g)].map(m => m[1] || (m[2] ? `#${m[2]}` : "activity"));
   assert.deepEqual(seq, ["Thu 3 Dec", "#1", "Yesterday", "#2", "#3", "Today", "#4", "#5", "activity"], "a line for each day, the activity line after the last post");
   assert.equal(page.run(`dayLabel(${new Date(2025, 10, 28, 9).getTime()})`), "Fri 28 Nov 2025", "an earlier year shows its year");
-  // The header: Back, the title, then More, on one row; the channel and the members are the first block of the posts
-  // (Amendment 2026-12-07 (16)).
+  // The bar: Back, the place, the title, the members, then ⋯, on one row (Amendment 2026-12-07 (19)).
   const shown = (await at("#w/fiber-cutover/topic/30", { now })).el("#thread").innerHTML, head = shown.match(/<header class="one">[^]*?<\/header>/)[0];
   const at_ = s => head.indexOf(s);
-  assert.ok(at_('class="back"') < at_('id="thread-title"') && at_('id="thread-title"') < at_("data-more="), head);
-  assert.doesNotMatch(head, /class="where"/, "the members are not in the header");
-  assert.match(shown, /<div class="posts" id="posts"><div class="intro" id="thread-intro"><p class="fulltitle">[^<]+<\/p><p class="where">Fiber cutover\. You, flywheel, switchyard, coordinator <button[^>]*>and 2 more<\/button>\./);
+  assert.ok(at_('class="back"') < at_('class="place"') && at_('class="place"') < at_('id="thread-title"') && at_('id="thread-title"') < at_('class="people"') && at_('class="people"') < at_("data-more="), head);
+  assert.match(head, /<a class="place" href="#w\/fiber-cutover" data-place>Fiber cutover<\/a>/);
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
   assert.match(css, /\n\.event \{[^}]*text-align: center;/);
   assert.match(css, /\n\.day \{[^}]*text-align: center;/);
@@ -3491,25 +3483,62 @@ async function menuAt(hash, posts, wide, clock, now = null) {
 const sheetActions = page => [...page.el("#sheet-body").innerHTML.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1]);
 const focusPost = (page, id) => { page.document.activeElement = { dataset: { pid: String(id), sender: "design" }, classList: { contains: c => c === "post" } }; };
 
-test("the header is one row: Back, the title on one line and More; the whole title and the members are the posts' first block, and the title goes to it", async () => {
+test("the bar is one row: the place, the title on one line, the members and ⋯; the title shows the whole title under the bar until pressed again, Escape or a scroll", async () => {
   const title = "A title of exactly one hundred and twenty bytes, written to be longer than one line of the header at any width of it, ok";
   assert.equal(Buffer.byteLength(title), 120);
   for (const wide of [false, true]) {
-    const { page } = await menuAt("#needs/topic/10", [], wide, null, Date.UTC(2026, 11, 6, 12, 0));   // a fixed clock: who wrote in the last 7 days does not depend on today's date
+    const { page } = await menuAt("#needs/topic/10", [], wide, null, Date.UTC(2026, 11, 6, 12, 0));
     page.run(`data["topics/10"].title = ${JSON.stringify(title)}; renderOpen(true)`);
     const html = page.el("#thread").innerHTML, head = html.match(/<header class="one">[\s\S]*?<\/header>/)[0];
-    assert.match(head, /<h2><button type="button" class="back" data-back aria-label="Back">Back<\/button><button type="button" class="ttl" id="thread-title" data-totop title="A title of exactly[^"]*">A title of exactly[^<]*<\/button><\/h2>/);
-    assert.doesNotMatch(head, /class="where"|fulltitle/, "the members and the whole title are not in the header");
-    assert.match(html, /<div class="posts" id="posts"><div class="intro" id="thread-intro"><p class="fulltitle">A title of exactly one hundred and twenty bytes[^<]*, ok<\/p><p class="where">[^<]*You, design, switchyard, flywheel <button[^>]*>and 2 more<\/button>/);
-    let went = null;
-    page.el("#thread-intro").scrollIntoView = o => { went = o; };
-    await page.click({ dataset: { totop: "" } });
-    assert.deepEqual(JSON.parse(JSON.stringify(went)), { block: "start" }, "pressing the title scrolls to the first block");
+    const at_ = s => head.indexOf(s);
+    const order = ['class="back"', 'class="place" href="#w/identities"', 'id="thread-title"', 'class="people"', 'class="ico dots"', 'id="thread-full"'].map(at_);
+    assert.ok(order.every((x, k) => x >= 0 && (k === 0 || x > order[k - 1])), "Back (under 900px), the place, the title, the members, ⋯: " + head);
+    assert.match(head, /<a class="place" href="#w\/identities" data-place>Identities<\/a><span class="sep" aria-hidden="true"> \/ <\/span>/);
+    assert.match(head, new RegExp(`<button type="button" class="ttl" id="thread-title" data-fulltitle aria-expanded="false" aria-controls="thread-full" title="${title}">${title}</button>`), "the title is the bar's tooltip");
+    assert.match(head, /<span class="n" aria-hidden="true">6<\/span>/, "six members");
+    assert.match(head, new RegExp(`<p class="fullpanel" id="thread-full" hidden>${title}</p>`), "the whole title is hidden until the title is pressed");
+    assert.doesNotMatch(html, /fulltitle"|class="intro"/, "the first block holds no title, and this thread has no ticket or continuation lines");
+    assert.match(html, /<div class="posts" id="posts"><p class="day"/, "the posts start at once");
+    const bar = () => page.el("#thread > header.one").outerHTML || "";
+    const shown = () => page.run("state.full") === "10" && /id="thread-full">/.test(bar()) && /aria-expanded="true"/.test(bar());
+    const gone = () => page.run("state.full") === null && /id="thread-full" hidden>/.test(bar());
+    await page.click({ dataset: { fulltitle: "" } });
+    assert.ok(shown(), "pressing the title shows the whole title under the bar");
+    await page.click({ dataset: { fulltitle: "" } });
+    assert.ok(gone(), "pressing it again closes it");
+    await page.click({ dataset: { fulltitle: "" } });
+    page.key("Escape");
+    assert.ok(gone(), "Escape closes it");
+    assert.equal(page.run("state.open && state.open.id"), "10", "and only it: the thread stays open");
+    await page.click({ dataset: { fulltitle: "" } });
+    page.fire("scroll", {});
+    assert.ok(gone(), "scrolling closes it");
   }
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
-  assert.match(css, /\.thread > header\.one \{ flex-wrap: nowrap;/, "the header does not wrap");
-  assert.match(css, /\.thread > header\.one \.tools \{[^}]*flex-wrap: nowrap;/, "nor do its controls");
+  assert.match(css, /\.thread > header\.one \{ flex-wrap: nowrap;[^}]*border-bottom: 0;/, "the bar does not wrap and has no rule under it");
+  assert.match(css, /\.thread > header\.one\.scrolled \{ box-shadow: [^}]+\}/, "its shadow comes with .scrolled");
   assert.match(css, /\n\.ttl \{[^}]*white-space: nowrap; overflow: hidden; text-overflow: ellipsis;/, "the title is one line, cut with an ellipsis");
+  assert.match(css, /\n\.fullpanel \{[^}]*white-space: normal; overflow-wrap: anywhere;/, "the whole title wraps");
+});
+
+test("the bar's place: the piece of work; a Direct thread's role, linking to their Direct conversation; else General (D-382-1)", async () => {
+  const page = await at("#needs");
+  const place = t => page.run(`placeLink(${t})`);
+  assert.equal(place(`{ work: "fiber-cutover", members: ["owner", "design"] }`), '<a class="place" href="#w/fiber-cutover" data-place>Fiber cutover</a>');
+  assert.equal(place(`{ work: null, members: ["owner", "coordinator"] }`), '<a class="place" href="#dm/coordinator" data-place>Coordinator</a>', "the owner and one role");
+  assert.equal(place(`{ work: null, members: ["owner", "flywheel", "surveyor"] }`), '<a class="place" href="#general" data-place>General</a>');
+  assert.equal(place(`{ work: null, members: ["flywheel", "surveyor"] }`), '<a class="place" href="#general" data-place>General</a>', "two roles with no work");
+});
+
+test("the first block holds the ticket and continuation lines when the thread has them, and no title, members or \"is next\"", async () => {
+  const page = await at("#needs/topic/10");
+  const t = `{ ...data["topics/10"], ticket: "t-118", owes: ["owner"], continues: { id: 5, title: "Passkeys, first pass" }, continued_in: [{ id: 9, title: "Passkeys, round two" }] }`;
+  const html = page.run(`threadPosts(${t})`), intro = html.match(/^<div class="intro" id="thread-intro">([\s\S]*?)<\/div>/);
+  assert.ok(intro, html.slice(0, 300));
+  assert.deepEqual([...intro[1].matchAll(/<p class="where">([\s\S]*?)<\/p>/g)].map(m => m[1].replace(/<[^>]+>/g, "")), ["About t-118.", "Continues Passkeys, first pass.", "Continued in Passkeys, round two."]);
+  assert.match(intro[1], /<a href="#needs\/t\/t-118">t-118<\/a>/);
+  assert.doesNotMatch(intro[1], /Touch ID|You|Surveyor|next|Identities/, "no title, members, place or who is next");
+  assert.doesNotMatch(page.run(`threadPosts(data["topics/10"])`), /id="thread-intro"/, "a thread with none has no first block");
 });
 
 test("under 900px a post has no Reply control and a long press opens Reply and Copy text; a reply made so carries reply_to and quotes the post", async () => {
@@ -3581,7 +3610,7 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   const t = page.run(`data["topics/50"]`);
   assert.ok(!t.members.includes("owner") && t.state === "open");
   const html = page.el("#thread").innerHTML;
-  assert.match(postOf(html, 51), /<div class="text fold md"><p>Seen again on the box, in a merge this time\.[^]*<details class="longtext"><summary><span class="more">Show more<\/span>/, "the long post is whole up to its cut, then Show more");
+  assert.match(postOf(html, 51), /<div class="text md"><p>Seen again on the box, in a merge this time\.[^]*<div class="fold" data-whole><button [^>]*>Show more<\/button>/, "the long post is whole up to its cut, then Show more");
   assert.match(postOf(html, 52), /<div class="text md"><p>The path was too long for Linux\. Fixed in the config\.<\/p>/);
   assert.doesNotMatch(html, /Show the detail|<p class="head">/, "no role's post is headline first or folded");
   // A card from yardd in the same thread keeps its detail fold (Amendment 14); a role's post beside it has none.
@@ -3593,18 +3622,67 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   assert.match(postOf(drawn, 54), /<p>First line<br>\nSecond line<\/p>/);
 });
 
+test("an open long post has Show less after its last line and no control above the opened text; a poll keeps it open (D-362-1)", async () => {
+  const page = await liveAt("#needs", []);
+  const t0 = new Date(2026, 11, 7, 10, 0).getTime();
+  const lines = Array.from({ length: 60 }, (_, i) => `line ${i} ` + "x".repeat(40)).join("\n");
+  const t = thread([{ ...mkPost(1, "design", t0), text: lines }]);
+  const draw = () => postOf(page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`), 1);
+  // Closed: "Show more" after the first part, the rest hidden, "Show less" only inside the hidden rest.
+  const closed = draw();
+  assert.match(closed, /<\/div><div class="fold" data-whole><button type="button" class="foldbtn" data-fold="p1" data-fold-to="open" aria-expanded="false" aria-controls="fold-p1">Show more<\/button><div class="foldrest" id="fold-p1" hidden><div class="text md">[^]*line 59 x{40}<\/p>\n<\/div><button type="button" class="foldbtn" data-fold="p1" data-fold-to="close" aria-expanded="true" aria-controls="fold-p1">Show less<\/button><\/div><\/div>/);
+  assert.doesNotMatch(closed, /<details|<summary/, "no <details>: the control that closes cannot sit above the text");
+  // Pressed: the state is kept, "Show more" hidden, the rest shown, focus on "Show less".
+  const less = { dataset: { fold: "p1", foldTo: "close" }, focus() { this.focused = true; } };
+  const more = { dataset: { fold: "p1", foldTo: "open" }, hidden: false, focus() { this.focused = true; }, getBoundingClientRect: () => ({ top: 0, bottom: 44 }) };
+  const rest = { hidden: true, querySelector: () => less };
+  const fold = { querySelector: q => q.includes("open") ? more : rest };
+  more.closest = less.closest = () => fold;
+  await page.click(more);
+  assert.ok(more.hidden && !rest.hidden && less.focused, "open: Show more is gone and Show less, at the foot, has focus");
+  const opened = draw();
+  assert.match(opened, /data-fold-to="open" aria-expanded="false" aria-controls="fold-p1" hidden>Show more<\/button><div class="foldrest" id="fold-p1">[^]*line 59[^]*Show less<\/button><\/div><\/div>/, "a redraw keeps it open, Show less last");
+  await page.click(less);
+  assert.ok(!more.hidden && rest.hidden && more.focused, "closed: Show more is back and has focus");
+  assert.match(draw(), /aria-controls="fold-p1">Show more<\/button><div class="foldrest" id="fold-p1" hidden>/, "a redraw keeps it closed");
+});
+
+test("Show less scrolls by the least amount that brings Show more fully clear of the header and the composer, and not at all when it is", async () => {
+  const page = await liveAt("#needs", []);
+  const by = (top, bottom) => page.run(`scrollToShow({ top: ${top}, bottom: ${bottom} }, 60, 700)`);
+  assert.equal(by(300, 344), 0, "in view: nothing scrolls");
+  assert.equal(by(60, 104), 0, "just under the header: nothing scrolls");
+  assert.equal(by(-500, -456), -560, "above the screen: up until it sits under the header");
+  assert.equal(by(30, 74), -30, "half under the header: up by the covered part");
+  assert.equal(by(680, 724), 24, "half under the composer: down by the covered part");
+});
+
+test("a code excerpt's rest ends with Show less, and Enter and Space on a fold's control are left to the button", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const text = Array.from({ length: 9 }, (_, i) => `+line ${i}`).join("\n");
+  const p = { id: 8, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], cc: [], reply_to: null, answered: null,
+    question: { context: [], recommendation: "R", options: [], diffs: [{ path: "a.yml", text, shown: 2 }, { path: "b.yml", text, shown: 3 }] } };
+  const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
+  assert.match(html, />7 more lines<\/button><div class="foldrest" id="fold-q8_d0" hidden><pre><code>\+line 2[^]*\+line 8<\/code><\/pre><button [^>]*data-fold="q8\.d0" data-fold-to="close" aria-expanded="true"[^>]*>Show less<\/button><\/div>/);
+  assert.match(html, />6 more lines<\/button><div class="foldrest" id="fold-q8_d1" hidden>/, "each file's excerpt folds on its own");
+  page.document.activeElement = { tagName: "BUTTON", dataset: { fold: "q8.d0", foldTo: "open" }, classList: { contains: () => false } };
+  for (const k of ["Enter", " "]) assert.equal(page.key(k).prevented, false, `${JSON.stringify(k)} reaches the button`);
+});
+
 test("a long post cut inside a fenced code block is code when folded, and Show more opens the whole body once", async () => {
   const { page } = await menuAt("#needs", [], true);
   const code = Array.from({ length: 80 }, (_, i) => `let line_${i} = ${i}; // a line of code`).join("\n");
   const text = "The log:\n\n```rust\n" + code + "\n```\n\nThat is all.";
   const html = page.run(`longText(${JSON.stringify(text)}, new Set())`);
-  const [head, rest] = html.split('<details class="longtext">');
+  const [head, rest] = html.split('<div class="fold" data-whole>');
   assert.ok(rest, "it is cut");
   assert.match(head, /<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>/, "the shown part is code, closed");
-  assert.equal(rest, `<summary><span class="more">Show more</span><span class="less">Show less</span></summary>${page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`)}</details>`, "Show more opens the whole body, rendered once");
-  assert.match(rest, /<\/summary><div class="text md"><p>The log:<\/p>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<p>That is all\.<\/p>/, "one code block from the first line to the last, then prose");
+  const ruled = rest.replace(/^<button[^]*?<\/button><div class="foldrest"[^>]*>/, "").replace(/<button [^>]*>Show less<\/button><\/div><\/div>$/, "");
+  assert.equal(ruled, page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`), "Show more opens the whole body, rendered once");
+  assert.match(ruled, /^<div class="text md"><p>The log:<\/p>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<p>That is all\.<\/p>/, "one code block from the first line to the last, then prose");
   assert.doesNotMatch(html, /<p>let line_/, "no code line is drawn as prose");
-  assert.equal((rest.match(/let line_(\d+) =/g) || []).length, 80, "every line once in the opened body");
+  assert.equal((ruled.match(/let line_(\d+) =/g) || []).length, 80, "every line once in the opened body");
   // A fence closed before the cut, and a ~~~ fence, leave the cut as it was.
   assert.equal(page.run(`openFence("~~~\\nx\\n~~~\\nprose")`), null);
   assert.equal(page.run(`openFence("~~~~ sh\\nx\\n~~~")`).line, "~~~~ sh", "a shorter close does not close it");
@@ -3617,13 +3695,13 @@ test("the cut past 2,000 bytes never splits a character, and a fence inside a bl
   const text = "a".repeat(1997) + "😀" + " and more text after it. ".repeat(10);
   const html = page.run(`longText(${JSON.stringify(text)}, new Set())`);
   assert.doesNotMatch(html, /\uFFFD|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, "no replacement character and no lone half of a pair");
-  const [head, opened] = html.split('<details class="longtext">');
+  const [head, opened] = html.split('<div class="fold" data-whole>');
   assert.doesNotMatch(head, /😀/, "it does not fit in the first 2,000 bytes, so it is after the cut");
   assert.equal((opened.match(/😀/g) || []).length, 1, "the opened body has it, whole");
   // A long fenced block inside a blockquote: both halves are code inside a quote.
   const code = Array.from({ length: 80 }, (_, i) => `> let line_${i} = ${i}; // a line of code`).join("\n");
   const quoted = "Quoted:\n\n> ```rust\n" + code + "\n> ```\n\nAfter.";
-  const q = page.run(`longText(${JSON.stringify(quoted)}, new Set())`), [qh, qr] = q.split('<details class="longtext">');
+  const q = page.run(`longText(${JSON.stringify(quoted)}, new Set())`), [qh, qr] = q.split('<div class="fold" data-whole>');
   assert.ok(qr, "it is cut");
   assert.match(qh, /<blockquote>\n<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>\n<\/blockquote>/, "the shown part is code in a quote");
   assert.match(qr, /<div class="text md"><p>Quoted:<\/p>\n<blockquote>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<\/blockquote>\n<p>After\.<\/p>/, "opened, it is one code block in one quote");
@@ -3632,23 +3710,24 @@ test("the cut past 2,000 bytes never splits a character, and a fence inside a bl
   assert.equal(page.run(`openFence("> \\x60\\x60\\x60\\nx\\n\\x60\\x60\\x60")`).prefix, "> ", "a fence at the top level does not close one in a quote");
 });
 
-test("opening a long post hides its folded part by a class, and closing shows it again", async () => {
-  const { page } = await menuAt("#needs", [], true);
-  const fold = { classList: { set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, contains: c => c === "longtext" ? false : this.set.has(c) } };
-  const details = { open: true, previousElementSibling: fold, classList: { contains: c => c === "longtext" } };
-  page.fire("toggle", { target: details });
-  assert.ok(fold.classList.set.has("opened"), "opened: the fold gets the class");
-  details.open = false; page.fire("toggle", { target: details });
-  assert.ok(!fold.classList.set.has("opened"), "closed: the class goes");
-  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
-  assert.match(css, /\.fold\.opened\s*\{\s*display:\s*none/, "the class hides the fold");
-  assert.doesNotMatch(css.split("\n").filter(l => /\.fold|\.longtext/.test(l)).join("\n"), /:has\(/, "the fold depends on no :has()");
+test("opening a long post hides its folded part, and closing shows it again", async () => {
+  const page = await liveAt("#needs", []);
+  const headEl = { hidden: false };
+  const less = { dataset: { fold: "p1", foldTo: "close" }, focus() {} };
+  const more = { dataset: { fold: "p1", foldTo: "open" }, hidden: false, focus() {}, getBoundingClientRect: () => ({ top: 0, bottom: 44 }) };
+  const rest = { hidden: true, querySelector: () => less };
+  const fold = { dataset: { whole: "" }, previousElementSibling: headEl, querySelector: q => q.includes("open") ? more : rest };
+  more.closest = less.closest = () => fold;
+  await page.click(more);
+  assert.ok(headEl.hidden && more.hidden && !rest.hidden, "opened: the folded part is hidden, the whole body shows");
+  await page.click(less);
+  assert.ok(!headEl.hidden && !more.hidden && rest.hidden, "closed: the folded part is back");
 });
 /* D-373-1: "Show more" opens the whole body as one Markdown document, so the text after the cut never leaves its container. */
 const folded = (page, text) => {
-  const html = page.run(`longText(${JSON.stringify(text)}, new Set())`), [head, rest] = html.split('<details class="longtext">');
+  const html = page.run(`longText(${JSON.stringify(text)}, new Set())`), [head, rest] = html.split('<div class="fold" data-whole>');
   assert.ok(rest, "it is cut");
-  const opened = rest.replace(/^<summary>[^]*?<\/summary>/, "").replace(/<\/details>$/, "");
+  const opened = rest.replace(/^<button[^]*?<\/button><div class="foldrest"[^>]*>/, "").replace(/<button [^>]*>Show less<\/button><\/div><\/div>$/, "");
   assert.equal(opened, page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`), "the opened body is the whole text, rendered once");
   return { head, opened };
 };

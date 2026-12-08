@@ -1,5 +1,5 @@
-//! Jobs: one fresh piece of work per step. The real runner shells out to the
-//! `delegate` binary; yard never embeds it.
+//! Jobs: one fresh piece of work per step. The real runner starts each model
+//! job's harness through `yard supervise` and the `harness` crate.
 
 pub mod builtin;
 pub mod fake;

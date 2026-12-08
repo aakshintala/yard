@@ -612,8 +612,8 @@ pub enum Command {
         #[arg(long)]
         by: Option<String>,
     },
-    /// A role's sessions (list, show, reset), and a long session's usage
-    /// (record).
+    /// The session log (list, show, search; harness.md section 3), a
+    /// role's session reset, and a long session's usage (record).
     Session {
         #[command(subcommand)]
         command: SessionCommand,
@@ -2775,7 +2775,6 @@ pub fn live_ports(
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
-        delegate: config.jobs.delegate.clone(),
         path: config.jobs.path.clone().map(Into::into),
         state: config.jobs.state.clone(),
         briefs: config.jobs.briefs.clone(),
@@ -9884,17 +9883,15 @@ mod tests {
         );
     }
 
-    /// A fake `delegate`: `run` writes a file into the `--cwd` worktree and
-    /// prints the job id; `watch` prints a finished record.
-    const FAKE_DELEGATE: &str = r#"#!/bin/sh
-case "$1" in
-run)
-  if grep -q yard-questions "$7"; then echo job-q; else echo built > "$5/widget.txt"; echo job-1; fi ;;
-watch)
-  if [ "$2" = job-q ]; then text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE'; else text='Built.\n\nSTATUS: DONE'; fi
-  printf '%s\n' "{\"status\":\"DONE\",\"result\":{\"status\":\"DONE\",\"text\":\"$text\"}}" ;;
-*) exit 2 ;;
+    /// A stand-in `claude` harness: a question pass gets no questions; any
+    /// other job writes a file into the worktree it runs in, and is done.
+    const FAKE_CLAUDE: &str = r#"#!/bin/sh
+prompt=$(head -n 1)
+case "$prompt" in
+*yard-questions*) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
+*) echo built > widget.txt; text='Built.\n\nSTATUS: DONE' ;;
 esac
+printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\"result\":\"$text\"}"
 "#;
 
     fn git(dir: &Path, args: &[&str]) {
@@ -10200,14 +10197,11 @@ esac
         git(&clone, &["commit", "--quiet", "-m", "first"]);
         git(&clone, &["push", "--quiet", "origin", "main"]);
 
-        let delegate = dir.join("bin/delegate");
-        std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
-        std::fs::write(&delegate, FAKE_DELEGATE).unwrap();
-        std::fs::set_permissions(
-            &delegate,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        let claude = dir.join("bin/claude");
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::write(&claude, FAKE_CLAUDE).unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let stub = Stub::serve(open_pr_router);
         let key = key_file("cli-live");
         let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
@@ -10219,7 +10213,11 @@ esac
             )
             .replacen("\"keys/agents.pem\"", &format!("{:?}", key), 1)
             .replacen("\"keys/reviewer.pem\"", &format!("{:?}", key), 1)
-            .replacen("\"delegate\"", "\"bin/delegate\"", 1)
+            .replacen(
+                "program = \"claude\"",
+                &format!("program = {:?}", claude),
+                1,
+            )
             .replacen("\"briefs\"", &format!("{:?}", briefs), 1)
             .replacen("\"cargo test\"", "\"test -f widget.txt\"", 1);
         let path = dir.join("yard.toml");
@@ -12792,7 +12790,7 @@ esac
 
     /// R15: a role's sessions, a reset, and the role's writes by time.
     #[test]
-    fn session_list_show_reset_and_read_by_since() {
+    fn sessions_reset_and_read_by_since() {
         let mut world = World::new("sessions");
         world.activate_flywheel();
         let id = world.activation();
@@ -12804,25 +12802,21 @@ esac
             )
             .unwrap();
         let session = world.store.activation(id).unwrap().session_id.unwrap();
+        // A session and its activations are read through `yard query`
+        // (D-222-1, 3).
         let list = world
-            .yard(&["session", "list", "--role", "flywheel"])
+            .yard(&[
+                "query",
+                "SELECT s.id, s.role, s.kind, count(a.id) FROM sessions s \
+                 JOIN activations a ON a.session_id = s.id GROUP BY s.id",
+            ])
             .unwrap();
         assert!(
             list.text
-                .starts_with(&format!("S-{session} flywheel post post:")),
+                .contains(&format!("\n{session}\tflywheel\tpost\t1")),
             "{}",
             list.text
         );
-        assert!(list.text.contains("1 activations"), "{}", list.text);
-        let show = world
-            .yard(&["session", "show", &format!("S-{session}")])
-            .unwrap();
-        assert!(
-            show.text.contains(&format!("\nA-{id} flywheel")),
-            "{}",
-            show.text
-        );
-        assert!(show.text.contains("log: -"), "{}", show.text);
         // What a headline's left-out line names: by span or by time.
         for since in ["1h", "1970-01-01T00:00Z"] {
             let writes = world
@@ -12871,10 +12865,88 @@ esac
             ])
             .unwrap();
         let show = world
-            .yard(&["session", "show", &format!("S-{session}")])
+            .yard(&[
+                "query",
+                &format!("SELECT reset_by, reset_why, job FROM sessions WHERE id = {session}"),
+            ])
             .unwrap();
-        assert!(show.text.contains("by owner: stale"), "{}", show.text);
-        assert!(show.text.contains("conversation -"), "{}", show.text);
+        assert!(show.text.contains("owner\tstale\tNULL"), "{}", show.text);
+    }
+
+    /// H8: `yard session list`, `show` and `search` print the session log
+    /// as the caller may read it: a build job of the ticket sees a tool's
+    /// input and not its result, and a review job is refused.
+    #[test]
+    fn session_list_show_and_search_print_the_log_by_reader() {
+        let world = World::new("session-log");
+        let t = world
+            .store
+            .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+            .unwrap();
+        let key = format!("t-{}-build-100-1", t.id.0);
+        let batch = [
+            serde_json::json!({"kind": "said", "at": 1_000, "text": "chose the narrow fix"}),
+            serde_json::json!({"kind": "tool", "at": 1_001, "name": "Bash",
+                "text": "ls", "result": "zebrafile", "failed": false, "left_out": 3}),
+        ];
+        world.store.log_append(&key, 0, &batch).unwrap();
+        let run = world.store.session_run(&key).unwrap().unwrap().id;
+        let as_job = |job: &str, args: &[&str]| {
+            let store = Store::open(&world.config.database, world.clock.clone())
+                .unwrap()
+                .with_caller(&format!("lane:{}", t.id))
+                .with_caller_job(job);
+            let env = Env {
+                store: &store,
+                config: &world.config,
+                github: &world.github,
+                jobs: &world.jobs,
+                git: &world.git,
+            };
+            let args = ["yard", "--config", "unused.toml"].iter().chain(args);
+            let cli = Cli::try_parse_from(args).unwrap();
+            execute(&cli.command, &env, &mut "".as_bytes())
+        };
+
+        let list = world
+            .yard(&["session", "list", "--ticket", &t.id.to_string()])
+            .unwrap();
+        assert!(
+            list.text
+                .starts_with(&format!("{run}\t-\t{}\t-\tbuild\tauthor\t", t.id)),
+            "{}",
+            list.text
+        );
+        let show = world.yard(&["session", "show", &run.to_string()]).unwrap();
+        assert!(
+            show.text
+                .contains("\ttool\tBash\tls\tresult: zebrafile\t3 bytes left out"),
+            "{}",
+            show.text
+        );
+        let found = world.yard(&["session", "search", "zebrafile"]).unwrap();
+        assert!(
+            found.text.starts_with(&format!("run {run} #1 tool")),
+            "{}",
+            found.text
+        );
+
+        let me = format!("t-{}-fix-200-2", t.id.0);
+        let show = as_job(&me, &["session", "show", &run.to_string()]).unwrap();
+        assert!(show.text.contains("\ttool\tBash\tls"), "{}", show.text);
+        assert!(!show.text.contains("zebrafile"), "{}", show.text);
+        assert!(!show.text.contains("left out"), "{}", show.text);
+        let found = as_job(&me, &["session", "search", "zebrafile"]).unwrap();
+        assert_eq!(found.text, "nothing found");
+
+        let review = format!("t-{}-review-200-3", t.id.0);
+        for args in [
+            vec!["session", "list"],
+            vec!["session", "show", "1"],
+            vec!["session", "search", "fix"],
+        ] {
+            assert!(as_job(&review, &args).is_err(), "{args:?}");
+        }
     }
 
     #[test]
