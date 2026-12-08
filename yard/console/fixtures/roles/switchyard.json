@@ -8,7 +8,7 @@
     {
       "at": 1796214000000,
       "decision": null,
-      "id": 15,
+      "id": 18,
       "kind": "report",
       "lines": [
         "Codex quota 31%, resets Fri 00:00",
@@ -24,7 +24,7 @@
         "ratified_at": null,
         "ratified_by": null
       },
-      "id": 10,
+      "id": 13,
       "kind": "decision",
       "lines": [
         "Mac build slots stay at 1 while the Mac is on battery."
@@ -35,7 +35,7 @@
     {
       "at": 1796197200000,
       "decision": null,
-      "id": 6,
+      "id": 9,
       "kind": "report",
       "lines": [
         "Nightly backup pushed 03:00",
