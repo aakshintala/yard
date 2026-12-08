@@ -151,6 +151,7 @@ async function refresh() {
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
       if (await syncChatOlder()) changed.push(true);
+      if (await syncListOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
@@ -499,14 +500,73 @@ function listHtml() {
   else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
   if (v === "all") h += `<p class="scope">Every thread, yours or not, finished pieces of work included. A thread you're not in is read-only until you write in it.</p>`;
   if (!d) return h + failed(name);
-  const g = sortRows(d.topics), inWork = !!w;
+  const g = sortRows(listTopics(name, d)), inWork = !!w;
   if (v !== "needs" && g.needs.length) h += subhead("Needs you");
   h += g.needs.map(t => threadRow(t, inWork)).join("");
   if (v === "needs" && !g.needs.length) h += `<p class="empty">Nothing needs you.</p>`;
   if (g.rest.length) h += (v === "needs" || g.needs.length ? subhead("Yours, nothing needed") : "") + g.rest.map(t => threadRow(t, inWork)).join("");
   if (!d.topics.length && v !== "needs") h += `<p class="empty">No threads here yet.${w ? ` Start one with New thread, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
   if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
-  return h;
+  return h + listOlderButton(name, d);
+}
+/* A thread list read with state=closed or state=any pages, 20 to a page, newest first: "Show older" appends the page
+   below `next_before`. Polling refreshes only the first page; the older pages held are read again from its cursor down
+   to the oldest held, so a thread that moves to the first page, or out of it, is neither dropped nor shown twice. */
+const pagedList = name => threadQuery(name) && /[?&]state=(closed|any)(&|$)/.test(name);
+const listOlder = { name: null, topics: [], next: undefined, start: undefined };   // start: the first page's cursor the pages held follow on from
+const resetListOlder = () => { listOlder.name = null; listOlder.topics = []; listOlder.next = undefined; listOlder.start = undefined; };
+const listOlderMark = () => `${listOlder.name}|${listOlder.topics.length}|${listOlder.next}`;   // changes when a press or a sync changes the pages held
+function listTopics(name, d) {
+  if (listOlder.name !== name || !listOlder.topics.length) return d.topics;
+  const onFirst = new Set(d.topics.map(t => String(t.id)));
+  return d.topics.concat(listOlder.topics.filter(t => !onFirst.has(String(t.id))));
+}
+function listOlderButton(name, d) {
+  if (!pagedList(name)) return "";
+  const next = listOlder.name === name && listOlder.next !== undefined ? listOlder.next : d.next_before;
+  return next != null ? `<button type="button" class="btn" data-list-older="${esc(next)}">Show older</button>` : "";
+}
+async function threadPage(name, before) {
+  const paged = `${name}&before=${encodeURIComponent(before)}`;
+  const r = await getJSON(source(paged));
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const text = await r.text();
+  return JSON.parse(FIXTURES ? fixtureThreads(paged, text) : text);
+}
+async function loadListOlder(before) {
+  const name = listSource(), was = listOlderMark();
+  try {
+    const j = await threadPage(name, before);
+    if (listSource() !== name || listOlderMark() !== was) return false;   // the owner moved on, or a sync rebuilt the pages, while it loaded
+    if (listOlder.name !== name) { resetListOlder(); listOlder.name = name; }
+    if (!listOlder.topics.length) listOlder.start = before;
+    const held = new Set(listOlder.topics.map(t => String(t.id)));
+    listOlder.topics.push(...j.topics.filter(t => !held.has(String(t.id)))); listOlder.next = j.next_before;
+    // A poll that moved the first page while this loaded left threads between its new cursor and the pages held: rebuild from it.
+    const first = data[name];
+    if (first && String(first.next_before) !== String(listOlder.start)) await syncListOlder();
+    return true;
+  } catch (e) { toast(`Could not load older threads: ${e.message}`); return false; }
+}
+async function syncListOlder() {
+  const name = listSource(), first = data[name];
+  if (listOlder.name !== name || !first || !listOlder.topics.length) return false;
+  const held = listOlder.next, was = listOlderMark();
+  try {
+    const got = [];
+    let before = first.next_before, next = before;
+    while (before != null) {
+      const j = await threadPage(name, before);
+      if (listSource() !== name || listOlderMark() !== was) return false;
+      got.push(...j.topics); next = before = j.next_before;
+      if (held != null && before != null && Number(before) <= Number(held)) break;
+    }
+    const seen = new Set(first.topics.map(t => String(t.id)));
+    const kept = got.filter(t => !seen.has(String(t.id)) && seen.add(String(t.id)));
+    const same = listOlder.next === next && JSON.stringify(listOlder.topics) === JSON.stringify(kept);
+    listOlder.topics = kept; listOlder.next = next; listOlder.start = first.next_before;
+    return !same;
+  } catch (e) { errors[name] = e.message; return false; }
 }
 /* ---------- a channel as a chat (Amendment 2026-12-05 (5), "Inside a channel or a role"; Amendment 2026-12-06 (10)) ----------
    A channel (a piece of work, a stream or General) and a role's page read alike: one entry per thread, open or done, by
@@ -698,7 +758,7 @@ function focusKey(regions) {
   const a = document.activeElement;
   if (!a || !a.dataset || !regions.some(r => r.contains(a))) return null;
   const q = v => String(v).replace(/["\\]/g, "\\$&");
-  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" ? "[data-older]" : k === "chatOlder" ? "[data-chat-older]" : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" and "Load older threads" carry the next cursor, which changes
+  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" ? "[data-older]" : k === "chatOlder" ? "[data-chat-older]" : k === "listOlder" ? "[data-list-older]" : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" and "Load older threads" carry the next cursor, which changes
   const href = a.getAttribute && a.getAttribute("href");
   if (href) sel += `[href="${q(href)}"]`;
   return sel || null;
@@ -746,6 +806,7 @@ function renderPane() {
   }
   col.dataset.pane = d && chat ? state.view : ""; col.dataset.topic = "";
   col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : chatHtml(d);
+  fitBox();
   if (d && chat) { standAfter(skey, chatSnap(d), was); afterChat(); }
 }
 /* ---------- where the thread stands ----------
@@ -836,7 +897,19 @@ function syncLock() {
   document.body.classList.toggle("open", !!state.open);
   $("#nav").inert = covered; $("#list").inert = covered;
 }
-window.addEventListener("resize", syncLock);
+window.addEventListener("resize", () => { syncLock(); fitBox(); });
+/* The reply box grows with its text from two lines to eight, then scrolls, in a thread, a new thread and Direct
+   (Amendment 2026-12-05 (2)): app.css holds the two bounds as its min and max height. The posts above stay scrolled to
+   where they were as it grows. Called whenever the box's text changes or the box is drawn. */
+function fitBox() {
+  const ta = $("#thread #reply-text");
+  if (!ta || !canMeasure() || !ta.getClientRects().length) return;
+  const posts = standPosts(), box = posts ? scrollBox(posts) : null, top = box ? box.scrollTop : 0;
+  const cs = window.getComputedStyle(ta), border = parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+  ta.style.height = "auto";
+  ta.style.height = `${ta.scrollHeight + border}px`;
+  if (box) box.scrollTop = top;
+}
 /* The row index after a j/k step from i of n rows; from no row, j goes to the first and k to the last. */
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
 
@@ -1250,6 +1323,7 @@ function syncComposer() {
   f.querySelector(".ctop").innerHTML = composerTop(c);
   f.querySelector(".cfoot").innerHTML = composerFoot(c);
   f.querySelector("[data-send]").textContent = sendLabel();
+  fitBox();
 }
 function composerCtx() {
   const o = state.open;
@@ -1313,7 +1387,7 @@ function renderOpen(full) {
   if (o) col.dataset.pane = "";
   if (!o) { if (!pane()) col.innerHTML = `<p class="placeholder">Pick a thread to read it.</p>`; else if (!full) renderPane(); return; }
   if (o.kind === "new") {   // only a navigation redraws it; a poll fills in the keeper list and leaves the fields as typed
-    if (full) col.innerHTML = o.id === "work" ? newWorkView() : newThreadView();
+    if (full) { col.innerHTML = o.id === "work" ? newWorkView() : newThreadView(); fitBox(); }
     else if (o.id === "work") fillKeepers();
     else syncComposer();   // nav may have just brought the roles and channels the panel lists
     return;
@@ -1337,6 +1411,7 @@ function renderOpen(full) {
     if (!full && typing && v && col.dataset.state === v.state) return;
     col.dataset.state = v ? v.state : ""; col.dataset.topic = v ? String(v.id) : "";
     col.innerHTML = v ? topicView(v) : `<header><div><h2>${BACK}Thread</h2></div></header>${failed(name)}`;
+    fitBox();
     if (v) standAfter(skey, topicSnap(v), was);
     return;
   }
@@ -1371,7 +1446,7 @@ function navigate(view, open) {
 }
 function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
-  if (viewChanged) { state.view = view; window.scrollTo(0, 0); chatOlder.topics = []; chatOlder.next = undefined; }
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); chatOlder.topics = []; chatOlder.next = undefined; resetListOlder(); }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (viewChanged || !same) { stand.key = null; stand.behind = false; }
   if (!same) {
@@ -1382,6 +1457,7 @@ function applyRoute({ view, open }) {
     older.length = 0; older.next = undefined; older.start = undefined;
     renderOpen(true);
     syncLock();
+    fitBox();   // on the phone the column was hidden while renderOpen drew it, so a restored draft is sized only now
     const col = $("#thread");
     if (open) col.scrollTop = 0;
     if (open && !wide()) { const b = col.querySelector("[data-back]"); if (b) b.focus({ preventScroll: true }); }
@@ -1431,6 +1507,7 @@ function systemHtml(d) {
   if (misses.length) cards.push(`<div><h3>Misses marked, last 7 days</h3><table><thead><tr><th>Role</th><th>By the role</th><th>By others</th></tr></thead><tbody>${misses.map(m => `<tr><td>${esc(nameOf(m.role))}</td><td>${m.by_role}</td><td>${m.by_others}</td></tr>`).join("")}</tbody></table></div>`);
   const rounds = data[ROUNDS];
   if (rounds) cards.push(`<div><h3>Fix rounds by cause, last 7 days</h3>${rounds.by_cause.length ? `<table><thead><tr><th>Cause</th><th>Rounds</th><th>Share</th></tr></thead><tbody>${rounds.by_cause.map(c => `<tr><td>${esc(causeWords(c.cause))}</td><td>${Number(c.rounds).toFixed(1)}</td><td>${Number(c.share)}%</td></tr>`).join("")}</tbody></table>` : `<p>${noCauses(rounds)}</p>`}<p class="note">Over ${plural(rounds.tickets, "ticket", "tickets")} merged.</p></div>`);
+  if (rounds) cards.push(heldCard(rounds));
   if (rounds) cards.push(parksCard(rounds));
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
@@ -1479,13 +1556,24 @@ const noCauses = r => {
 const causeWords = c => String(c).replace(/_/g, " ");
 /* Whole seconds as minutes under an hour, else hours to one place. */
 const secsWords = s => s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+/* Where waiting went over the last 7 days (worker.md section 6b): each reason and host's time, largest first, then the
+   time no run of yardd recorded. Parked, held and blocked tickets are not in it: the parks report beside it has them. */
+function heldCard(r) {
+  const since = r.held_from > Date.now() - 7 * 864e5 ? ` (since ${day(r.held_from)})` : "";
+  const unseen = secsWords(Number(r.unseen_secs));
+  const rows = r.held.map(h => `<tr><td>${esc(causeWords(h.reason))}${h.host ? ` on ${esc(h.host)}` : ""}</td><td>${Number(h.tickets)}</td><td>${secsWords(Number(h.total_secs))}</td><td>${secsWords(Number(h.median_secs))}</td><td>${secsWords(Number(h.p90_secs))}</td><td>${Number(h.peak_tickets)}</td><td>${secsWords(Number(h.lane_secs))}</td></tr>`).join("");
+  const table = r.held.length
+    ? `<table><thead><tr><th>Reason</th><th>Tickets</th><th>Total</th><th>Median</th><th>90th percentile</th><th>Most at once</th><th>Holding a lane</th></tr></thead><tbody>${rows}<tr><td>Not recorded</td><td></td><td>${unseen}</td><td></td><td></td><td></td><td></td></tr></tbody></table>`
+    : `<p>No ticket waited in this window. Not recorded: ${unseen}.</p>`;
+  return `<div><h3>Where waiting went, last 7 days${since}</h3>${table}<p class="note">Parked, held and blocked tickets are in <a href="#parks" data-jump="parks">the parks report</a>.</p></div>`;
+}
 /* Unassisted merges, parks by reason and wait conditions over the last 7 days (parks.md section 5). */
 function parksCard(r) {
   const u = r.unassisted;
   const since = r.waits_from > Date.now() - 7 * 864e5 ? ` (since ${day(r.waits_from)})` : "";
   const parks = r.parks.length ? `<table><thead><tr><th>Reason</th><th>Parks</th><th>Median</th><th>90th percentile</th><th>Repeated</th></tr></thead><tbody>${r.parks.map(p => `<tr><td>${esc(causeWords(p.reason))}</td><td>${Number(p.count)}</td><td>${secsWords(Number(p.median_secs))}</td><td>${secsWords(Number(p.p90_secs))}</td><td>${Number(p.repeat_share)}%</td></tr>`).join("")}</tbody></table>` : "<p>None.</p>";
   const waits = r.waits.length ? `<table><thead><tr><th>Condition</th><th>Opened</th><th>Time open</th><th>Most tickets</th></tr></thead><tbody>${r.waits.map(w => `<tr><td>${esc(w.condition)}</td><td>${Number(w.opened)}</td><td>${secsWords(Number(w.open_secs))}</td><td>${Number(w.peak_tickets)}</td></tr>`).join("")}</tbody></table>` : "<p>None.</p>";
-  return `<div><h3>Merged with no help, last 7 days: ${Number(u.count)} of ${Number(u.total)}</h3><p class="note">No park and no hand between claim and merge.</p><h3>Parks, last 7 days</h3>${parks}<h3>Wait conditions, last 7 days${since}</h3>${waits}</div>`;
+  return `<div id="parks"><h3>Merged with no help, last 7 days: ${Number(u.count)} of ${Number(u.total)}</h3><p class="note">No park and no hand between claim and merge.</p><h3>Parks, last 7 days</h3>${parks}<h3>Wait conditions, last 7 days${since}</h3>${waits}</div>`;
 }
 /* Each finding's first line, then its cause, the round it was found in and the round it closed in. */
 function findingRow(f) {
@@ -1757,7 +1845,7 @@ async function copyPost(id) {
   try { await navigator.clipboard.writeText(String(o.p.text || headOf(o.p))); toast("Copied"); }
   catch (e) { toast("Could not copy"); }
 }
-const rowTopic = id => [data[listSource()], data[`topics/${id}`], { topics: chatOlder.topics }].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
+const rowTopic = id => [data[listSource()], listOlder.name === listSource() ? listOlder : null, data[`topics/${id}`], { topics: chatOlder.topics }].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
 /* A title is one line of 1 to 120 bytes after trimming, as yardd takes it. */
 const titleOf = () => { const i = $("#rn-title"); return i ? i.value.trim() : ""; };
 function renameSheet(id) {
@@ -1934,8 +2022,18 @@ async function sendComposer(b) {
       path = "topics"; done = "Thread started";
       body = { text, ...newThreadTo(named), continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
-      // Writing on a role's page starts a thread with it; a reply goes in the thread itself.
-      path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started";
+      // Until the role has a standing topic (roles.md R17), writing on its page replies in the newest open thread with it,
+      // by when it started, and starts a note with it only when none is open (console-api.md, the Direct composer).
+      const first = data[`direct/${c.direct}`] || {}, newestOf = ts => ts.filter(t => t.state === "open").reduce((a, t) => !a || Number(t.id) > Number(a.id) ? t : a, null);
+      let newest = newestOf(state.view === `dm/${c.direct}` ? chatTopics(first) : first.topics || []);
+      // Pages are by when a thread started, newest first: the first page holding an open thread holds the newest one, so
+      // read on past the pages held until one does, without keeping them.
+      let next = state.view === `dm/${c.direct}` && chatOlder.topics.length ? chatOlder.next : first.next_before;
+      try {
+        while (!newest && next != null) { const j = await chatPage(`direct/${c.direct}`, next); newest = newestOf(j.topics || []); next = j.next_before; }
+      } catch (err) { toast(`Could not look for an open thread: ${err.message}`); return; }
+      if (newest) { path = `topics/${newest.id}/reply`; body = { text, reply_to: null, tags, cc }; done = "Sent"; }
+      else { path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started"; }
     } else if (c.channel) {
       path = "topics"; done = "Thread started";
       body = c.work ? { text, work: c.work, to: null, tags, cc, continues: null } : { text, ...newThreadTo({ text: named.text, picks: named.picks.filter(p => !isChan(p)) }), continues: null };
@@ -1997,6 +2095,7 @@ document.addEventListener("click", async e => {
   if (d.back !== undefined) { navigate(state.view, null); return; }
   if (d.newest !== undefined) { toNewest(); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
+  if (d.jump) { e.preventDefault(); const p = $(`#${d.jump}`); if (p) p.scrollIntoView({ block: "start" }); return; }
   if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
@@ -2060,6 +2159,14 @@ document.addEventListener("click", async e => {
       wholeRoots.add(id);
     }
     render(); if (!state.open) renderPane();
+    return;
+  }
+  if (d.listOlder) {
+    if (b.disabled) return;
+    b.disabled = true;
+    const ok = await loadListOlder(d.listOlder);
+    b.disabled = false;
+    if (ok) render();
     return;
   }
   if (d.older) {

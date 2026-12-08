@@ -1659,6 +1659,7 @@ impl Worker {
             let call = GitCall::Bundle {
                 repo: repo.to_string(),
                 outgoing,
+                whole: false,
             };
             let message = Message::Git {
                 id: 0,

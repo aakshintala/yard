@@ -668,6 +668,7 @@ mod tests {
             conn: rusqlite::Connection::open_in_memory().unwrap(),
             clock: store.clock.clone(),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,

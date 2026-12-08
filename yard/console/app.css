@@ -242,7 +242,8 @@ pre.detail { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width
 .pick { background: var(--sheet); border: 1.5px solid var(--ink); border-radius: 8px; padding: 6px 14px; font-size: 15px; }
 .pick[aria-pressed="true"], .pick.set { background: var(--ink); color: var(--sheet); }
 .composer .row { display: flex; gap: 10px; align-items: flex-end; }
-.composer textarea { flex: 1; min-width: 0; resize: none; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: var(--card); min-height: 46px; max-height: 9.5em; line-height: 1.4; }
+.composer textarea { flex: 1; min-width: 0; resize: none; border: 1.5px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: var(--card); line-height: 1.4; overflow-y: auto;
+  min-height: calc(2 * 1.4em + 23px); max-height: calc(8 * 1.4em + 23px); }   /* two lines to eight, then it scrolls: 1.4em a line, 20px of padding, 3px of border */
 textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus { border-color: var(--owner); outline: none; }   /* a switch, checkbox or radio has no border to change, so it keeps the global outline */
 .send { background: var(--owner); color: var(--owner-ink); border: 0; border-radius: 10px; padding: 11px 18px; font-weight: 700; }
 .hint { margin: 8px 0 0; font-size: 13px; color: var(--quiet); }
