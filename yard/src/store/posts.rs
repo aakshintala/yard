@@ -1097,7 +1097,7 @@ impl Store {
             }
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer, Some(id)) => {
-                let (addressee, root) = self.answer_rules(new, id)?;
+                let (addressee, root) = self.answer_rules(new, id, seen)?;
                 (addressee, Some(root))
             }
             (PostKind::Reply, Some(id))
@@ -1107,13 +1107,16 @@ impl Store {
                 let root = self.topic_root(id)?;
                 let derived = self.verdict_addressee(new, &root, said, quiet)?;
                 check_given(new.addressee.as_deref(), &derived, root.id)?;
+                // Before the reopening event: a refusal rolls it back, and
+                // its id must not be offered as the retry's `--seen`.
+                self.check_seen(&new.sender, Some(root.id), seen)?;
                 self.reopen_for_verdict(&root, &new.sender, said.0)?;
                 verdict = Some(said.0);
                 (derived, Some(root.id))
             }
             (PostKind::Reply, Some(id)) => {
                 let root = self.topic_root(id)?;
-                self.refuse_closed(root.id)?;
+                self.refuse_closed_seen(root.id, seen)?;
                 self.may_write(&root, &new.sender)?;
                 let derived = match quiet {
                     true => {
@@ -1137,7 +1140,7 @@ impl Store {
             }
             (PostKind::Question, Some(id)) if self.topic_root(id).is_ok() => {
                 let root = self.topic_root(id)?;
-                self.refuse_closed(root.id)?;
+                self.refuse_closed_seen(root.id, seen)?;
                 self.may_write(&root, &new.sender)?;
                 let addressee = new.addressee.clone().ok_or(StoreError::NoAddressee)?;
                 if addressee == "all" {
@@ -1258,13 +1261,18 @@ impl Store {
     /// it is refused. An answer naming a question inside a topic answers
     /// that question: its addressee or the owner answers it, once. Any
     /// other answer answers the root's question, and closes the topic.
-    fn answer_rules(&self, new: &NewPost, id: i64) -> Result<(String, i64), StoreError> {
+    fn answer_rules(
+        &self,
+        new: &NewPost,
+        id: i64,
+        seen: Option<i64>,
+    ) -> Result<(String, i64), StoreError> {
         let target = self.post(id)?;
         let root = match self.topic_root(id) {
             Err(StoreError::NotInTopic(_)) => return Err(StoreError::NotAQuestion(id)),
             root => root?,
         };
-        self.refuse_closed(root.id)?;
+        self.refuse_closed_seen(root.id, seen)?;
         let inner = target.kind == PostKind::Question && target.topic.is_some();
         let question = match (inner, root.kind) {
             (true, _) => target,
@@ -1681,7 +1689,7 @@ impl Store {
         check_sender(by)?;
         let tx = self.join()?;
         let root = self.topic_root(id)?;
-        self.refuse_closed(root.id)?;
+        self.refuse_closed_seen(root.id, seen)?;
         let yardd = by == super::commitments::YARDD;
         // A park's topic lives as long as the park: only `yardd` closes it.
         if root.kind == PostKind::Park && !yardd {
@@ -1905,6 +1913,31 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The `--seen` given for a post into the topic of root `root`, or why it
+    /// is refused: it names no post, or a post of another topic.
+    fn given_seen(&self, root: i64, seen: Option<i64>) -> Result<Option<i64>, StoreError> {
+        let Some(id) = seen else {
+            return Ok(None);
+        };
+        let post = self.post(id).map_err(|error| match error {
+            StoreError::NoPost(_) => StoreError::BadSeen(format!("--seen {id} names no post")),
+            error => error,
+        })?;
+        if post.id != root && post.topic != Some(root) {
+            return Err(StoreError::BadSeen(format!(
+                "--seen {id} is not a post in topic {root}"
+            )));
+        }
+        Ok(Some(id))
+    }
+
+    /// [`Store::refuse_closed`], after a bad `seen` is refused: a usage
+    /// error is the same on a closed topic as on an open one.
+    fn refuse_closed_seen(&self, root: i64, seen: Option<i64>) -> Result<(), StoreError> {
+        self.given_seen(root, seen)?;
+        self.refuse_closed(root)
+    }
+
     /// Refuse a post by `sender` into the topic of root `topic` when the
     /// topic holds a post after `seen` that is not an `event` and not
     /// `sender`'s own. With no `seen`, an activation's post is checked
@@ -1926,31 +1959,17 @@ impl Store {
                 None => Ok(()),
             };
         };
-        let seen = match seen {
-            Some(id) => {
-                let post = self.post(id).map_err(|error| match error {
-                    StoreError::NoPost(_) => {
-                        StoreError::BadSeen(format!("--seen {id} names no post"))
-                    }
-                    error => error,
-                })?;
-                if post.id != root && post.topic != Some(root) {
-                    return Err(StoreError::BadSeen(format!(
-                        "--seen {id} is not a post in topic {root}"
-                    )));
-                }
-                id
-            }
+        let seen = match self.given_seen(root, seen)? {
+            Some(id) => id,
             None => match self.activation_seen(sender, root)? {
                 Some(id) => id,
                 None => return Ok(()),
             },
         };
-        let newer: Vec<Post> = self
-            .topic_replies(root)?
-            .into_iter()
-            .filter(|post| post.id > seen)
-            .collect();
+        // The root counts when the session was not shown it.
+        let mut newer = self.topic_replies(root)?;
+        newer.insert(0, self.post(root)?);
+        newer.retain(|post| post.id > seen);
         if newer
             .iter()
             .any(|post| post.kind != PostKind::Event && post.sender != sender)
@@ -1969,8 +1988,8 @@ impl Store {
     /// activation, when this store writes for one, has read: the larger of
     /// the newest written at or before the session's `shown_seq`
     /// (roles.md section 10) and the newest with a `message.delivered` for
-    /// the session (harness.md section 2), and at least the root itself, so
-    /// a topic the session was never shown counts every reply as unread.
+    /// the session (harness.md section 2), or 0 when it has neither: a topic
+    /// the session was never shown counts its root and every reply as unread.
     /// `None` outside an activation: only then is nothing checked.
     pub(super) fn activation_seen(&self, role: &str, root: i64) -> Result<Option<i64>, StoreError> {
         let Some(activation) = self.activation_of(role) else {
@@ -2001,9 +2020,7 @@ impl Store {
             params![activation, root],
             |row| row.get(0),
         )?;
-        Ok(Some(
-            root.max(shown.unwrap_or(0)).max(delivered.unwrap_or(0)),
-        ))
+        Ok(Some(shown.unwrap_or(0).max(delivered.unwrap_or(0))))
     }
 
     pub(super) fn refuse_closed(&self, root: i64) -> Result<(), StoreError> {

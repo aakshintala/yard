@@ -201,6 +201,9 @@ fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
     let (status, value) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
     assert_eq!(status, "409", "{value}");
     assert_eq!(value["error"], "closed");
+    // A bad `seen` on the closed thread is still a 400.
+    let body = r#"{"text": "hi", "seen": 9999}"#;
+    assert_eq!(refused(world.addr, &phone, &path, body), "400");
 }
 
 /// The four write paths, each at a target that would take the write.

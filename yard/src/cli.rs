@@ -11575,6 +11575,170 @@ esac
         assert_eq!(post_ids(&world), before);
     }
 
+    /// A bad `--seen` on a closed topic is the usage error, not `closed`
+    /// (D-364-1, 4); a good one still gets `closed`.
+    #[test]
+    fn a_bad_seen_on_a_closed_topic_is_a_usage_error_not_closed() {
+        let world = World::new("seen-bad-closed");
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let root = post(&[
+            "--from", "owner", "--to", "all", "--kind", "note", "--text", "n",
+        ])
+        .unwrap()
+        .text;
+        world
+            .store
+            .close_topic(root.parse().unwrap(), "owner", None)
+            .unwrap();
+        let reply = |seen: &str| {
+            post(&[
+                "--from",
+                "flywheel",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "B",
+                "--headline",
+                "Pick B",
+                "--seen",
+                seen,
+            ])
+        };
+        let bad = reply("999").unwrap_err();
+        assert!(
+            matches!(bad, CliError::Store(StoreError::BadSeen(_))),
+            "{bad}"
+        );
+        let closed = reply(&root).unwrap_err();
+        assert!(
+            matches!(closed, CliError::Store(StoreError::TopicClosed(_))),
+            "{closed}"
+        );
+    }
+
+    /// A stale verdict reply in a closed decision thread names the newest
+    /// real post, not the reopening event the refusal rolls back.
+    #[test]
+    fn a_stale_verdict_in_a_closed_thread_offers_no_rolled_back_event() {
+        let world = World::new("seen-verdict");
+        world.new_ticket("a", &[]);
+        let decision = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "flywheel",
+                "--kind",
+                "decision",
+                "--major",
+                "--ticket",
+                "t-1",
+                "--text",
+                "Raise the round cap.",
+            ])
+            .unwrap()
+            .text;
+        let id: i64 = decision.parse().unwrap();
+        let closed = world.store.close_topic(id, "surveyor", None).unwrap();
+        let before = post_ids(&world);
+        let ratify = format!("RATIFIED P-{decision}\nFor this repo only.");
+        let stale = world
+            .yard(&[
+                "post",
+                "--from",
+                "flywheel",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &decision,
+                "--headline",
+                "Ratified",
+                "--text",
+                &ratify,
+                "--seen",
+                &decision,
+            ])
+            .unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert_eq!(stale.value["seen"], json!(closed.id));
+        assert!(
+            stale
+                .text
+                .ends_with(&format!("again with --seen {}", closed.id)),
+            "{}",
+            stale.text
+        );
+        assert_eq!(post_ids(&world), before, "nothing stored, no event kept");
+        assert!(!world.store.topic(id).unwrap().open);
+    }
+
+    /// A thread whose root the session was never shown and that has no
+    /// reply yet: the root is unread, so the activation's reply is refused
+    /// and shows it.
+    #[test]
+    fn an_activations_reply_to_an_unshown_root_is_refused() {
+        let mut world = World::new("seen-unshown-root");
+        world.activate_flywheel();
+        let id = world.activation();
+        let activation = world.store.activation(id).unwrap();
+        let shown = world.store.write_seq().unwrap();
+        world
+            .store
+            .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
+            .unwrap();
+        let root = world
+            .yard(&[
+                "post",
+                "--from",
+                "owner",
+                "--to",
+                "flywheel",
+                "--kind",
+                "note",
+                "--text",
+                "a new thread",
+            ])
+            .unwrap()
+            .text;
+        let reply = |more: &[&str]| {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    &[
+                        "post",
+                        "--from",
+                        "flywheel",
+                        "--kind",
+                        "reply",
+                        "--reply-to",
+                        &root,
+                        "--text",
+                        "done",
+                        "--headline",
+                        "Done",
+                    ][..],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        let before = post_ids(&world);
+        let stale = reply(&[]).unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert!(stale.text.contains("a new thread"), "{}", stale.text);
+        assert!(
+            stale.text.ends_with(&format!("again with --seen {root}")),
+            "{}",
+            stale.text
+        );
+        assert_eq!(post_ids(&world), before);
+        assert_eq!(reply(&["--seen", &root]).unwrap().code, 0);
+    }
+
     /// An activation's reply with no `--seen` is checked against what its
     /// session was shown, `shown_seq`; its root posts never are.
     #[test]
@@ -11885,8 +12049,13 @@ esac
             )
             .unwrap();
         assert_eq!(stale.code, 3, "{}", stale.text);
+        // The unshown root comes first; the file is on the reply after it.
         assert_eq!(
-            stale.value["newer"][0]["files"][0]["name"],
+            stale.value["newer"][0]["id"],
+            json!(root.parse::<i64>().unwrap())
+        );
+        assert_eq!(
+            stale.value["newer"][1]["files"][0]["name"],
             json!("page.html")
         );
         assert!(
