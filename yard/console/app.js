@@ -15,7 +15,7 @@ const state = {
   ask: null, continues: null,  // ask: { role, quote } a card's Ask <role> starts a thread with
   shown: new Set(),            // topics whose summary is shown
   full: null,                  // the id of the open thread whose whole title shows under its bar
-  unfolded: new Set(),         // answered questions unfolded with Show, until the thread is left
+  unfolded: new Set(),         // answered questions unfolded with Show, and folds (a long post, a code excerpt) opened, by key; a poll keeps them, leaving the thread clears them
   everyone: new Set()          // topics whose header lists every member, not only the active ones
 };
 const data = {};   // endpoint name -> parsed JSON
@@ -339,11 +339,6 @@ const mark = (n, sm) => {
   return `<span class="${cls} glyph${d.colour ? "" : " fixed"}" data-role="${esc(n)}"${roleStyle(n)} aria-hidden="true"><svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="${esc(d.path)}"/></svg>${pic}</span>`;
 };
 /* Load and error do not bubble: caught on the way down. A loaded picture hides the mark under it; a failed one goes. */
-/* Opening a long post hides its folded part: the class is set here, so no browser needs :has() (D-373-2). "toggle" does not bubble. */
-document.addEventListener("toggle", e => {
-  const d = e.target, fold = d && d.classList && d.classList.contains("longtext") ? d.previousElementSibling : null;
-  if (fold && fold.classList) fold.classList.toggle("opened", !!d.open);
-}, true);
 document.addEventListener("load", e => { const t = e.target; if (t && t.classList && t.classList.contains("pic")) t.parentNode.classList.add("pic-on"); }, true);
 document.addEventListener("error", e => {
   const t = e.target;
@@ -924,17 +919,56 @@ function questionHtml(p, t, ctx) {
     : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
   return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
     <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
-    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${wholeChange(q.diffs || [])}${answer}</section>`;
+    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
 }
 /* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
-function wholeChange(diffs) {
+function wholeChange(diffs, key = "") {
   if (!diffs.length) return "";
   const code = lines => `<pre><code>${esc(lines.join("\n"))}</code></pre>`;
-  return `<div class="whole md"><p><b>The whole change</b></p>${diffs.map(d => {
+  return `<div class="whole md"><p><b>The whole change</b></p>${diffs.map((d, i) => {
     const lines = d.text.replace(/\n$/, "").split("\n"), rest = lines.slice(d.shown);
-    return `<p><code>${esc(d.path)}</code></p>${code(lines.slice(0, d.shown))}${rest.length ? `<details><summary>${rest.length} more lines</summary>${code(rest)}</details>` : ""}`;
+    return `<p><code>${esc(d.path)}</code></p>${code(lines.slice(0, d.shown))}${rest.length ? foldHtml(`${key}.d${i}`, `${rest.length} more lines`, code(rest)) : ""}`;
   }).join("")}</div>`;
 }
+/* Text cut short: a long post, a code excerpt. Closed, "Show more" (or "<n> more lines") sits after the first part; open,
+   that control is gone and "Show less" sits at the foot of the rest, so a reader who has read to the end folds it there
+   (D-362-1). Each is a button whose aria-expanded tells the state. A yardd card's detail keeps its own <details>. */
+const foldId = key => `fold-${String(key).replace(/[^A-Za-z0-9_-]/g, "_")}`;
+function foldHtml(key, more, rest, whole = false) {
+  const open = state.unfolded.has(key), k = esc(key), id = esc(foldId(key));
+  return `<div class="fold"${whole ? " data-whole" : ""}><button type="button" class="foldbtn" data-fold="${k}" data-fold-to="open" aria-expanded="false" aria-controls="${id}"${open ? " hidden" : ""}>${esc(more)}</button>`
+    + `<div class="foldrest" id="${id}"${open ? "" : " hidden"}>${rest}<button type="button" class="foldbtn" data-fold="${k}" data-fold-to="close" aria-expanded="true" aria-controls="${id}">Show less</button></div></div>`;
+}
+/* The part of the thread's scrolling box that the sticky header and the composer do not cover, in viewport px. */
+function clearArea(el) {
+  const box = scrollBox(el), page = box === document.scrollingElement;
+  let top = page ? 0 : box.getBoundingClientRect().top, bottom = page ? window.innerHeight : box.getBoundingClientRect().bottom;
+  const head = document.querySelector("#thread > header"), foot = document.querySelector("#thread .composer, #thread > .archbar");
+  if (head && head.getClientRects().length) top = Math.max(top, head.getBoundingClientRect().bottom);
+  if (foot && foot.getClientRects().length) bottom = Math.min(bottom, foot.getBoundingClientRect().top);
+  return { box, top, bottom };
+}
+/* Opens or closes a fold in place. On close, its opening control is brought fully into the clear area by the least scroll,
+   at once (no smooth scroll), and takes focus; when it is already fully in view nothing scrolls. */
+function toggleFold(b) {
+  const fold = b.closest(".fold"), key = b.dataset.fold, open = b.dataset.foldTo === "open";
+  if (!fold) return;
+  const more = fold.querySelector(':scope > [data-fold-to="open"]'), rest = fold.querySelector(":scope > .foldrest");
+  if (open) state.unfolded.add(key); else state.unfolded.delete(key);
+  more.hidden = open; rest.hidden = !open;
+  // A long post's rest is its whole body: open, it takes the place of the folded part before the fold.
+  const head = fold.dataset && fold.dataset.whole !== undefined ? fold.previousElementSibling : null;
+  if (head) head.hidden = open;
+  if (open) { const less = rest.querySelector(':scope > [data-fold-to="close"]'); if (less) less.focus({ preventScroll: true }); return; }
+  if (canMeasure()) {
+    const { box, top, bottom } = clearArea(more), by = scrollToShow(more.getBoundingClientRect(), top, bottom);
+    if (by) box.scrollTop += by;
+  }
+  more.focus({ preventScroll: true });
+}
+/* How far to scroll (px, + is down) to bring the box r fully between top and bottom, by the least amount; 0 when it is
+   already there. A box taller than the area is brought to its top. */
+const scrollToShow = (r, top, bottom) => r.top < top ? r.top - top : r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : 0;
 /* A Direct post of an archived thread takes no reply. The control shows from 900px on a hovered or focused post; under
    it a post has none, and a long press, the menu key or Shift+F10 on a focused post opens Reply and Copy text
    (Amendment 2026-12-07 (16)). */
@@ -985,7 +1019,7 @@ function openFence(text) {
   }
   return open;
 }
-function longText(text, ids) {
+function longText(text, ids, key = "") {
   text = String(text || "");
   if (utf8(text) <= TEXT_CUT) return mdHtml(text, ids, "text");
   // n: the length, in UTF-16 units, of the longest run of whole characters within TEXT_CUT bytes; never inside a pair.
@@ -995,7 +1029,9 @@ function longText(text, ids) {
   let head = text.slice(0, cut).replace(/\s+$/, "");
   const fence = openFence(head);
   if (fence) head += "\n" + fence.prefix + fence.mark;
-  return `${mdHtml(head, ids, "text fold")}<details class="longtext"><summary><span class="more">Show more</span><span class="less">Show less</span></summary>${mdHtml(text, ids, "text")}</details>`;
+  // Open, the whole body (one Markdown document, D-373-1) takes the place of the folded part, so the folded part is hidden.
+  const shown = mdHtml(head, ids, "text");
+  return `${state.unfolded.has(key) ? shown.replace('<div class="text md"', '<div class="text md" hidden') : shown}${foldHtml(key, "Show more", mdHtml(text, ids, "text"), true)}`;
 }
 /* Event lines: small, grey and centred. They are not posts, so they also end a run of one writer's posts. */
 const isLine = p => p.kind === "event" || p.kind === "closed";
@@ -1024,7 +1060,7 @@ function postHtml(p, ctx, prev) {
     text = `<p class="head">${headHtml(headOf(p))}</p>${rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : ""}${p.detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><pre class="detail">${esc(p.detail)}</pre></details>` : ""}`;
   }
   else if (own) text = mdHtml(p.text, ctx.ids, "text");
-  else text = longText(p.text, ctx.ids);
+  else text = longText(p.text, ctx.ids, `p${p.id}`);
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
   return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for ${isRoot(p, ctx.thread) ? "" : "Reply and "}Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
     ${who}${quote}${text}${filesHtml(p)}${card ? `</div>${card}<div class="after">` : ""}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
@@ -2313,6 +2349,7 @@ document.addEventListener("click", async e => {
   const b = e.target.closest("button, a");
   if (!b) return;
   const d = b.dataset;
+  if (d.fold !== undefined) { toggleFold(b); return; }
   if (d.go !== undefined) {
     if (d.go === "new-work" || d.go === "new-stream") { navigate(state.view, { kind: "new", id: d.go === "new-work" ? "work" : "stream" }); return; }
     const m = d.go.match(/^(.*)\/new\/thread$/);

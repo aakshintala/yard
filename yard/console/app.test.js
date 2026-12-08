@@ -872,7 +872,9 @@ test("a question's diffs draw under The whole change, cut at shown lines with th
     question: { context: [], recommendation: "R", options: [], diffs: [{ path: ".github/workflows/app.yml", text, shown: 2 }] } };
   const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
   assert.match(html, /<p><b>The whole change<\/b><\/p><p><code>\.github\/workflows\/app\.yml<\/code><\/p><pre><code>@@ -0,0 \+1,3 @@\n\+on: push<\/code><\/pre>/);
-  assert.match(html, /<details><summary>2 more lines<\/summary><pre><code>\+permissions:\n\+  contents: &lt;read&gt;<\/code><\/pre><\/details>/);
+  assert.match(html, /<div class="fold"><button type="button" class="foldbtn" data-fold="q8\.d0" data-fold-to="open" aria-expanded="false" aria-controls="fold-q8_d0">2 more lines<\/button><div class="foldrest" id="fold-q8_d0" hidden><pre><code>\+permissions:\n\+  contents: &lt;read&gt;<\/code><\/pre><button type="button" class="foldbtn" data-fold="q8\.d0" data-fold-to="close" aria-expanded="true" aria-controls="fold-q8_d0">Show less<\/button><\/div><\/div>/,
+    "closed, \"2 more lines\" follows the shown lines; the rest ends with \"Show less\" at its foot (D-362-1)");
+  assert.doesNotMatch(html, /<details/);
   const none = { ...p, question: { ...p.question, diffs: undefined } };
   assert.doesNotMatch(page.run(`questionHtml(${JSON.stringify(none)}, { id: null }, { posts: [], ids: new Set() })`), /The whole change/);
 });
@@ -3378,12 +3380,12 @@ test("a role's long post to the owner is cut at a line end past 2,000 bytes with
   const lines = Array.from({ length: 60 }, (_, i) => `line ${i} ` + "x".repeat(40)).join("\n");
   const t = thread([{ ...mkPost(1, "design", t0), text: lines }, { ...mkPost(2, "design", t0 + 9 * MIN), text: "short" }]);
   const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
-  const m = postOf(html, 1).match(/<div class="text fold md">([^]*?)<\/div><details class="longtext"><summary><span class="more">Show more/);
+  const m = postOf(html, 1).match(/<div class="text md">([^]*?)<\/div><div class="fold" data-whole><button [^>]*data-fold-to="open" aria-expanded="false"[^>]*>Show more<\/button>/);
   assert.ok(m, "cut with Show more");
   const shown = m[1].replace(/<[^>]+>/g, "").replace(/\n/g, " ");
   assert.ok(Buffer.byteLength(shown) <= 2000 + 60);
   assert.match(shown, /line \d+ x{40} ?$/, "ends at a whole line");
-  assert.doesNotMatch(postOf(html, 2), /longtext/);
+  assert.doesNotMatch(postOf(html, 2), /class="fold"/);
 });
 
 test("every unanswered question to the owner in an open thread owed to them is edged in yellow", async () => {
@@ -3608,7 +3610,7 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   const t = page.run(`data["topics/50"]`);
   assert.ok(!t.members.includes("owner") && t.state === "open");
   const html = page.el("#thread").innerHTML;
-  assert.match(postOf(html, 51), /<div class="text fold md"><p>Seen again on the box, in a merge this time\.[^]*<details class="longtext"><summary><span class="more">Show more<\/span>/, "the long post is whole up to its cut, then Show more");
+  assert.match(postOf(html, 51), /<div class="text md"><p>Seen again on the box, in a merge this time\.[^]*<div class="fold" data-whole><button [^>]*>Show more<\/button>/, "the long post is whole up to its cut, then Show more");
   assert.match(postOf(html, 52), /<div class="text md"><p>The path was too long for Linux\. Fixed in the config\.<\/p>/);
   assert.doesNotMatch(html, /Show the detail|<p class="head">/, "no role's post is headline first or folded");
   // A card from yardd in the same thread keeps its detail fold (Amendment 14); a role's post beside it has none.
@@ -3620,18 +3622,67 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   assert.match(postOf(drawn, 54), /<p>First line<br>\nSecond line<\/p>/);
 });
 
+test("an open long post has Show less after its last line and no control above the opened text; a poll keeps it open (D-362-1)", async () => {
+  const page = await liveAt("#needs", []);
+  const t0 = new Date(2026, 11, 7, 10, 0).getTime();
+  const lines = Array.from({ length: 60 }, (_, i) => `line ${i} ` + "x".repeat(40)).join("\n");
+  const t = thread([{ ...mkPost(1, "design", t0), text: lines }]);
+  const draw = () => postOf(page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`), 1);
+  // Closed: "Show more" after the first part, the rest hidden, "Show less" only inside the hidden rest.
+  const closed = draw();
+  assert.match(closed, /<\/div><div class="fold" data-whole><button type="button" class="foldbtn" data-fold="p1" data-fold-to="open" aria-expanded="false" aria-controls="fold-p1">Show more<\/button><div class="foldrest" id="fold-p1" hidden><div class="text md">[^]*line 59 x{40}<\/p>\n<\/div><button type="button" class="foldbtn" data-fold="p1" data-fold-to="close" aria-expanded="true" aria-controls="fold-p1">Show less<\/button><\/div><\/div>/);
+  assert.doesNotMatch(closed, /<details|<summary/, "no <details>: the control that closes cannot sit above the text");
+  // Pressed: the state is kept, "Show more" hidden, the rest shown, focus on "Show less".
+  const less = { dataset: { fold: "p1", foldTo: "close" }, focus() { this.focused = true; } };
+  const more = { dataset: { fold: "p1", foldTo: "open" }, hidden: false, focus() { this.focused = true; }, getBoundingClientRect: () => ({ top: 0, bottom: 44 }) };
+  const rest = { hidden: true, querySelector: () => less };
+  const fold = { querySelector: q => q.includes("open") ? more : rest };
+  more.closest = less.closest = () => fold;
+  await page.click(more);
+  assert.ok(more.hidden && !rest.hidden && less.focused, "open: Show more is gone and Show less, at the foot, has focus");
+  const opened = draw();
+  assert.match(opened, /data-fold-to="open" aria-expanded="false" aria-controls="fold-p1" hidden>Show more<\/button><div class="foldrest" id="fold-p1">[^]*line 59[^]*Show less<\/button><\/div><\/div>/, "a redraw keeps it open, Show less last");
+  await page.click(less);
+  assert.ok(!more.hidden && rest.hidden && more.focused, "closed: Show more is back and has focus");
+  assert.match(draw(), /aria-controls="fold-p1">Show more<\/button><div class="foldrest" id="fold-p1" hidden>/, "a redraw keeps it closed");
+});
+
+test("Show less scrolls by the least amount that brings Show more fully clear of the header and the composer, and not at all when it is", async () => {
+  const page = await liveAt("#needs", []);
+  const by = (top, bottom) => page.run(`scrollToShow({ top: ${top}, bottom: ${bottom} }, 60, 700)`);
+  assert.equal(by(300, 344), 0, "in view: nothing scrolls");
+  assert.equal(by(60, 104), 0, "just under the header: nothing scrolls");
+  assert.equal(by(-500, -456), -560, "above the screen: up until it sits under the header");
+  assert.equal(by(30, 74), -30, "half under the header: up by the covered part");
+  assert.equal(by(680, 724), 24, "half under the composer: down by the covered part");
+});
+
+test("a code excerpt's rest ends with Show less, and Enter and Space on a fold's control are left to the button", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const text = Array.from({ length: 9 }, (_, i) => `+line ${i}`).join("\n");
+  const p = { id: 8, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], cc: [], reply_to: null, answered: null,
+    question: { context: [], recommendation: "R", options: [], diffs: [{ path: "a.yml", text, shown: 2 }, { path: "b.yml", text, shown: 3 }] } };
+  const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
+  assert.match(html, />7 more lines<\/button><div class="foldrest" id="fold-q8_d0" hidden><pre><code>\+line 2[^]*\+line 8<\/code><\/pre><button [^>]*data-fold="q8\.d0" data-fold-to="close" aria-expanded="true"[^>]*>Show less<\/button><\/div>/);
+  assert.match(html, />6 more lines<\/button><div class="foldrest" id="fold-q8_d1" hidden>/, "each file's excerpt folds on its own");
+  page.document.activeElement = { tagName: "BUTTON", dataset: { fold: "q8.d0", foldTo: "open" }, classList: { contains: () => false } };
+  for (const k of ["Enter", " "]) assert.equal(page.key(k).prevented, false, `${JSON.stringify(k)} reaches the button`);
+});
+
 test("a long post cut inside a fenced code block is code when folded, and Show more opens the whole body once", async () => {
   const { page } = await menuAt("#needs", [], true);
   const code = Array.from({ length: 80 }, (_, i) => `let line_${i} = ${i}; // a line of code`).join("\n");
   const text = "The log:\n\n```rust\n" + code + "\n```\n\nThat is all.";
   const html = page.run(`longText(${JSON.stringify(text)}, new Set())`);
-  const [head, rest] = html.split('<details class="longtext">');
+  const [head, rest] = html.split('<div class="fold" data-whole>');
   assert.ok(rest, "it is cut");
   assert.match(head, /<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>/, "the shown part is code, closed");
-  assert.equal(rest, `<summary><span class="more">Show more</span><span class="less">Show less</span></summary>${page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`)}</details>`, "Show more opens the whole body, rendered once");
-  assert.match(rest, /<\/summary><div class="text md"><p>The log:<\/p>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<p>That is all\.<\/p>/, "one code block from the first line to the last, then prose");
+  const ruled = rest.replace(/^<button[^]*?<\/button><div class="foldrest"[^>]*>/, "").replace(/<button [^>]*>Show less<\/button><\/div><\/div>$/, "");
+  assert.equal(ruled, page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`), "Show more opens the whole body, rendered once");
+  assert.match(ruled, /^<div class="text md"><p>The log:<\/p>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<p>That is all\.<\/p>/, "one code block from the first line to the last, then prose");
   assert.doesNotMatch(html, /<p>let line_/, "no code line is drawn as prose");
-  assert.equal((rest.match(/let line_(\d+) =/g) || []).length, 80, "every line once in the opened body");
+  assert.equal((ruled.match(/let line_(\d+) =/g) || []).length, 80, "every line once in the opened body");
   // A fence closed before the cut, and a ~~~ fence, leave the cut as it was.
   assert.equal(page.run(`openFence("~~~\\nx\\n~~~\\nprose")`), null);
   assert.equal(page.run(`openFence("~~~~ sh\\nx\\n~~~")`).line, "~~~~ sh", "a shorter close does not close it");
@@ -3644,13 +3695,13 @@ test("the cut past 2,000 bytes never splits a character, and a fence inside a bl
   const text = "a".repeat(1997) + "😀" + " and more text after it. ".repeat(10);
   const html = page.run(`longText(${JSON.stringify(text)}, new Set())`);
   assert.doesNotMatch(html, /\uFFFD|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, "no replacement character and no lone half of a pair");
-  const [head, opened] = html.split('<details class="longtext">');
+  const [head, opened] = html.split('<div class="fold" data-whole>');
   assert.doesNotMatch(head, /😀/, "it does not fit in the first 2,000 bytes, so it is after the cut");
   assert.equal((opened.match(/😀/g) || []).length, 1, "the opened body has it, whole");
   // A long fenced block inside a blockquote: both halves are code inside a quote.
   const code = Array.from({ length: 80 }, (_, i) => `> let line_${i} = ${i}; // a line of code`).join("\n");
   const quoted = "Quoted:\n\n> ```rust\n" + code + "\n> ```\n\nAfter.";
-  const q = page.run(`longText(${JSON.stringify(quoted)}, new Set())`), [qh, qr] = q.split('<details class="longtext">');
+  const q = page.run(`longText(${JSON.stringify(quoted)}, new Set())`), [qh, qr] = q.split('<div class="fold" data-whole>');
   assert.ok(qr, "it is cut");
   assert.match(qh, /<blockquote>\n<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>\n<\/blockquote>/, "the shown part is code in a quote");
   assert.match(qr, /<div class="text md"><p>Quoted:<\/p>\n<blockquote>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<\/blockquote>\n<p>After\.<\/p>/, "opened, it is one code block in one quote");
@@ -3659,23 +3710,24 @@ test("the cut past 2,000 bytes never splits a character, and a fence inside a bl
   assert.equal(page.run(`openFence("> \\x60\\x60\\x60\\nx\\n\\x60\\x60\\x60")`).prefix, "> ", "a fence at the top level does not close one in a quote");
 });
 
-test("opening a long post hides its folded part by a class, and closing shows it again", async () => {
-  const { page } = await menuAt("#needs", [], true);
-  const fold = { classList: { set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, contains: c => c === "longtext" ? false : this.set.has(c) } };
-  const details = { open: true, previousElementSibling: fold, classList: { contains: c => c === "longtext" } };
-  page.fire("toggle", { target: details });
-  assert.ok(fold.classList.set.has("opened"), "opened: the fold gets the class");
-  details.open = false; page.fire("toggle", { target: details });
-  assert.ok(!fold.classList.set.has("opened"), "closed: the class goes");
-  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
-  assert.match(css, /\.fold\.opened\s*\{\s*display:\s*none/, "the class hides the fold");
-  assert.doesNotMatch(css.split("\n").filter(l => /\.fold|\.longtext/.test(l)).join("\n"), /:has\(/, "the fold depends on no :has()");
+test("opening a long post hides its folded part, and closing shows it again", async () => {
+  const page = await liveAt("#needs", []);
+  const headEl = { hidden: false };
+  const less = { dataset: { fold: "p1", foldTo: "close" }, focus() {} };
+  const more = { dataset: { fold: "p1", foldTo: "open" }, hidden: false, focus() {}, getBoundingClientRect: () => ({ top: 0, bottom: 44 }) };
+  const rest = { hidden: true, querySelector: () => less };
+  const fold = { dataset: { whole: "" }, previousElementSibling: headEl, querySelector: q => q.includes("open") ? more : rest };
+  more.closest = less.closest = () => fold;
+  await page.click(more);
+  assert.ok(headEl.hidden && more.hidden && !rest.hidden, "opened: the folded part is hidden, the whole body shows");
+  await page.click(less);
+  assert.ok(!headEl.hidden && !more.hidden && rest.hidden, "closed: the folded part is back");
 });
 /* D-373-1: "Show more" opens the whole body as one Markdown document, so the text after the cut never leaves its container. */
 const folded = (page, text) => {
-  const html = page.run(`longText(${JSON.stringify(text)}, new Set())`), [head, rest] = html.split('<details class="longtext">');
+  const html = page.run(`longText(${JSON.stringify(text)}, new Set())`), [head, rest] = html.split('<div class="fold" data-whole>');
   assert.ok(rest, "it is cut");
-  const opened = rest.replace(/^<summary>[^]*?<\/summary>/, "").replace(/<\/details>$/, "");
+  const opened = rest.replace(/^<button[^]*?<\/button><div class="foldrest"[^>]*>/, "").replace(/<button [^>]*>Show less<\/button><\/div><\/div>$/, "");
   assert.equal(opened, page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`), "the opened body is the whole text, rendered once");
   return { head, opened };
 };
