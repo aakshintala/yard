@@ -3384,7 +3384,7 @@ test("a role's long post to the owner is cut at a line end past 2,000 bytes with
   const lines = Array.from({ length: 60 }, (_, i) => `line ${i} ` + "x".repeat(40)).join("\n");
   const t = thread([{ ...mkPost(1, "design", t0), text: lines }, { ...mkPost(2, "design", t0 + 9 * MIN), text: "short" }]);
   const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
-  const m = postOf(html, 1).match(/<div class="text md">([^]*?)<\/div><details class="longtext"><summary><span class="more">Show more/);
+  const m = postOf(html, 1).match(/<div class="text fold md">([^]*?)<\/div><details class="longtext"><summary><span class="more">Show more/);
   assert.ok(m, "cut with Show more");
   const shown = m[1].replace(/<[^>]+>/g, "").replace(/\n/g, " ");
   assert.ok(Buffer.byteLength(shown) <= 2000 + 60);
@@ -3579,7 +3579,7 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   const t = page.run(`data["topics/50"]`);
   assert.ok(!t.members.includes("owner") && t.state === "open");
   const html = page.el("#thread").innerHTML;
-  assert.match(postOf(html, 51), /<div class="text md"><p>Seen again on the box, in a merge this time\.[^]*<details class="longtext"><summary><span class="more">Show more<\/span>/, "the long post is whole up to its cut, then Show more");
+  assert.match(postOf(html, 51), /<div class="text fold md"><p>Seen again on the box, in a merge this time\.[^]*<details class="longtext"><summary><span class="more">Show more<\/span>/, "the long post is whole up to its cut, then Show more");
   assert.match(postOf(html, 52), /<div class="text md"><p>The path was too long for Linux\. Fixed in the config\.<\/p>/);
   assert.doesNotMatch(html, /Show the detail|<p class="head">/, "no role's post is headline first or folded");
   // A card from yardd in the same thread keeps its detail fold (Amendment 14); a role's post beside it has none.
@@ -3591,7 +3591,7 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   assert.match(postOf(drawn, 54), /<p>First line<br>\nSecond line<\/p>/);
 });
 
-test("a long post cut inside a fenced code block stays code on both sides of Show more", async () => {
+test("a long post cut inside a fenced code block is code when folded, and Show more opens the whole body once", async () => {
   const { page } = await menuAt("#needs", [], true);
   const code = Array.from({ length: 80 }, (_, i) => `let line_${i} = ${i}; // a line of code`).join("\n");
   const text = "The log:\n\n```rust\n" + code + "\n```\n\nThat is all.";
@@ -3599,9 +3599,10 @@ test("a long post cut inside a fenced code block stays code on both sides of Sho
   const [head, rest] = html.split('<details class="longtext">');
   assert.ok(rest, "it is cut");
   assert.match(head, /<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>/, "the shown part is code, closed");
-  assert.match(rest, /^<summary>[^]*?<\/summary><div class="text md"><pre><code class="language-rust">let line_\d+ = \d+;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<p>That is all\.<\/p>/, "the rest opens as code again and ends as prose");
-  assert.doesNotMatch(rest, /<p>let line_/, "no code line is drawn as prose");
-  assert.equal((html.match(/let line_(\d+) =/g) || []).length, 80, "every line once");
+  assert.equal(rest, `<summary><span class="more">Show more</span><span class="less">Show less</span></summary>${page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`)}</details>`, "Show more opens the whole body, rendered once");
+  assert.match(rest, /<\/summary><div class="text md"><p>The log:<\/p>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<p>That is all\.<\/p>/, "one code block from the first line to the last, then prose");
+  assert.doesNotMatch(html, /<p>let line_/, "no code line is drawn as prose");
+  assert.equal((rest.match(/let line_(\d+) =/g) || []).length, 80, "every line once in the opened body");
   // A fence closed before the cut, and a ~~~ fence, leave the cut as it was.
   assert.equal(page.run(`openFence("~~~\\nx\\n~~~\\nprose")`), null);
   assert.equal(page.run(`openFence("~~~~ sh\\nx\\n~~~")`).line, "~~~~ sh", "a shorter close does not close it");
@@ -3614,19 +3615,69 @@ test("the cut past 2,000 bytes never splits a character, and a fence inside a bl
   const text = "a".repeat(1997) + "😀" + " and more text after it. ".repeat(10);
   const html = page.run(`longText(${JSON.stringify(text)}, new Set())`);
   assert.doesNotMatch(html, /\uFFFD|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, "no replacement character and no lone half of a pair");
-  assert.equal((html.match(/😀/g) || []).length, 1, "the emoji is drawn once, whole");
-  const [head] = html.split('<details class="longtext">');
+  const [head, opened] = html.split('<details class="longtext">');
   assert.doesNotMatch(head, /😀/, "it does not fit in the first 2,000 bytes, so it is after the cut");
+  assert.equal((opened.match(/😀/g) || []).length, 1, "the opened body has it, whole");
   // A long fenced block inside a blockquote: both halves are code inside a quote.
   const code = Array.from({ length: 80 }, (_, i) => `> let line_${i} = ${i}; // a line of code`).join("\n");
   const quoted = "Quoted:\n\n> ```rust\n" + code + "\n> ```\n\nAfter.";
   const q = page.run(`longText(${JSON.stringify(quoted)}, new Set())`), [qh, qr] = q.split('<details class="longtext">');
   assert.ok(qr, "it is cut");
   assert.match(qh, /<blockquote>\n<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>\n<\/blockquote>/, "the shown part is code in a quote");
-  assert.match(qr, /<div class="text md"><blockquote>\n<pre><code class="language-rust">let line_\d+ = \d+;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<\/blockquote>\n<p>After\.<\/p>/, "the rest is code in a quote again");
+  assert.match(qr, /<div class="text md"><p>Quoted:<\/p>\n<blockquote>\n<pre><code class="language-rust">let line_0 = 0;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<\/blockquote>\n<p>After\.<\/p>/, "opened, it is one code block in one quote");
   assert.doesNotMatch(q, /<p>let line_|<p>&gt; let/, "no code line is drawn as prose");
-  assert.equal((q.match(/let line_(\d+) =/g) || []).length, 80, "every line once");
+  assert.equal((qr.match(/let line_(\d+) =/g) || []).length, 80, "every line once in the opened body");
   assert.equal(page.run(`openFence("> \\x60\\x60\\x60\\nx\\n\\x60\\x60\\x60")`).prefix, "> ", "a fence at the top level does not close one in a quote");
+});
+
+test("opening a long post hides its folded part by a class, and closing shows it again", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  const fold = { classList: { set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, contains: c => c === "longtext" ? false : this.set.has(c) } };
+  const details = { open: true, previousElementSibling: fold, classList: { contains: c => c === "longtext" } };
+  page.fire("toggle", { target: details });
+  assert.ok(fold.classList.set.has("opened"), "opened: the fold gets the class");
+  details.open = false; page.fire("toggle", { target: details });
+  assert.ok(!fold.classList.set.has("opened"), "closed: the class goes");
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.fold\.opened\s*\{\s*display:\s*none/, "the class hides the fold");
+  assert.doesNotMatch(css.split("\n").filter(l => /\.fold|\.longtext/.test(l)).join("\n"), /:has\(/, "the fold depends on no :has()");
+});
+/* D-373-1: "Show more" opens the whole body as one Markdown document, so the text after the cut never leaves its container. */
+const folded = (page, text) => {
+  const html = page.run(`longText(${JSON.stringify(text)}, new Set())`), [head, rest] = html.split('<details class="longtext">');
+  assert.ok(rest, "it is cut");
+  const opened = rest.replace(/^<summary>[^]*?<\/summary>/, "").replace(/<\/details>$/, "");
+  assert.equal(opened, page.run(`mdHtml(${JSON.stringify(text)}, new Set(), "text")`), "the opened body is the whole text, rendered once");
+  return { head, opened };
+};
+test("opening a post cut inside a list item shows the rest in the same item", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  const item = Array.from({ length: 60 }, (_, i) => `   words ${i} of the first item, a long one that goes on`).join("\n");
+  const text = "Steps:\n\n1. First, which is long:\n" + item + "\n2. Second.\n3. Third.";
+  const { head, opened } = folded(page, text);
+  assert.match(head, /<ol>\n<li>First, which is long:<br>\nwords 0 [^]*<\/li>\n<\/ol>/, "folded, the list ends at the cut");
+  assert.match(opened, /<ol>\n<li>First, which is long:<br>\nwords 0 (?:[^<]|<br>)*words 59 of the first item, a long one that goes on<\/li>\n<li>Second\.<\/li>\n<li>Third\.<\/li>\n<\/ol>/, "opened, every line is in the first item and the numbering goes on");
+  assert.equal((opened.match(/<ol>/g) || []).length, 1, "one list");
+});
+test("opening a post cut inside a fence nested in a numbered item shows the code inside that item", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  // The diagnosis's reproduction: an 80-line fence indented four spaces under a numbered item.
+  const code = Array.from({ length: 80 }, (_, i) => `    let line_${i} = ${i}; // a line of code`).join("\n");
+  const text = "Two steps:\n\n1.  Run this:\n\n    ```rust\n" + code + "\n    ```\n\n2.  Then check.";
+  const { head, opened } = folded(page, text);
+  assert.match(head, /<li>[^]*<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>/, "folded, the code is code in the item");
+  assert.match(opened, /<ol>\n<li>\n<p>Run this:<\/p>\n<pre><code class="language-rust">let line_0 = 0;[^<]*line_79 = 79; \/\/ a line of code\n<\/code><\/pre>\n<\/li>\n<li>\n<p>Then check\.<\/p>\n<\/li>\n<\/ol>/, "opened, one code block in the first item, then the second item");
+  assert.doesNotMatch(head + opened, /<p>let line_/, "no code line is drawn as prose, flush left");
+  assert.equal((opened.match(/let line_\d+ =/g) || []).length, 80, "every line once");
+});
+test("opening a post cut inside a quote shows the rest quoted", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  const quote = Array.from({ length: 60 }, (_, i) => `> quoted line ${i}, which the role copied from the log`).join("\n");
+  const text = "They wrote:\n\n" + quote + "\n\nMy answer.";
+  const { head, opened } = folded(page, text);
+  assert.match(head, /<blockquote>\n<p>quoted line 0,[^]*<\/p>\n<\/blockquote>/, "folded, the quote ends at the cut");
+  assert.match(opened, /<blockquote>\n<p>quoted line 0,(?:[^<]|<br>)*quoted line 59, which the role copied from the log<\/p>\n<\/blockquote>\n<p>My answer\.<\/p>/, "opened, every line is in one quote");
+  assert.doesNotMatch(opened, /&gt; quoted|<\/blockquote>[^]*quoted line/, "no quoted line is outside the quote");
 });
 
 /* ---------- Console 54: quoting a part of a post ---------- */

@@ -15,6 +15,7 @@ mod decisions;
 mod descriptions;
 mod events;
 mod experiment;
+mod files;
 mod filings;
 mod flakes;
 mod github_calls;
@@ -26,6 +27,7 @@ pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shar
 mod issue_sync;
 mod journal;
 mod lessons;
+mod major;
 mod marks;
 #[cfg(test)]
 mod migration_checks;
@@ -94,6 +96,11 @@ pub use events::EventRow;
 pub use experiment::{
     CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
 };
+pub use files::{
+    BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,
+    FILES_PER_POST, FileKind, FileLimits, FilePart, FileRow, Purge, PurgeHash, UPLOAD_WAIT_MS,
+    clean_name, files_report, kind_of, sync_files,
+};
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
@@ -106,6 +113,7 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
 };
+pub use major::{DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line};
 pub use marks::{MARK_CHANGED, MARKS_JSON, Mark, MarkChange, MarkSet, RoleMark, mark_set};
 pub use overrides::{
     OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
@@ -225,7 +233,7 @@ pub enum StoreError {
     ReservedSender,
     #[error("the body is blank")]
     BlankPost,
-    #[error("--reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
+    #[error("--major, --reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
     ReachNotDecision,
     #[error("{0}")]
     ReachRefused(String),
@@ -275,6 +283,12 @@ pub enum StoreError {
     /// A picture was refused: `code` is `type`, `size` or `dimensions`.
     #[error("{reason}")]
     Picture { code: &'static str, reason: String },
+    /// A file was refused: `code` is `kind`, `size`, `files` or `missing`.
+    #[error("{reason}")]
+    File { code: &'static str, reason: String },
+    /// `files/` beside the database could not be read or written.
+    #[error("files: {0}")]
+    Files(String),
     #[error(
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]

@@ -77,7 +77,7 @@
     {
       "at": 1796220360000,
       "decision": null,
-      "id": 18,
+      "id": 21,
       "kind": "report",
       "lines": [
         "Next free slots: t-55, t-56 (after t-38), t-58 (after its plan)"
@@ -92,7 +92,7 @@
         "ratified_at": null,
         "ratified_by": "surveyor"
       },
-      "id": 17,
+      "id": 20,
       "kind": "decision",
       "lines": [
         "D-56-1: hold t-56 until t-38 lands: both touch the dispatcher."
@@ -103,7 +103,7 @@
     {
       "at": 1796219760000,
       "decision": null,
-      "id": 16,
+      "id": 19,
       "kind": "alert",
       "lines": [
         "t-38 parked twice on a merge conflict. Lane agent started."
@@ -114,7 +114,7 @@
     {
       "at": 1796208180000,
       "decision": null,
-      "id": 12,
+      "id": 15,
       "kind": "report",
       "lines": [
         "Red main cause: runner timeout, not t-35",
@@ -127,7 +127,7 @@
     {
       "at": 1796207460000,
       "decision": null,
-      "id": 11,
+      "id": 14,
       "kind": "alert",
       "lines": [
         "Red main on yard at the t-35 merge. Launches held; revert PR #47 opened."
@@ -142,7 +142,7 @@
         "ratified_at": null,
         "ratified_by": null
       },
-      "id": 7,
+      "id": 10,
       "kind": "decision",
       "lines": [
         "Box lane cap 3 → 4 while builds stay under 2 slots."
@@ -165,7 +165,7 @@
       "at": 1796130600000,
       "doc": "docs/contracts.md",
       "doc_ticket": "t-39",
-      "id": "P-2",
+      "id": "P-3",
       "repo": "example/yard",
       "state": "pending",
       "text": "The store crate does not depend on the conductor."

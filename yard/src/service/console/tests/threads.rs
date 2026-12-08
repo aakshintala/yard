@@ -281,11 +281,21 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         &format!("/api/topics/{direct}/close"),
         json!({"text": "Thanks."}),
     );
+    // A post with a file, so the reads carry `files[]` and its fields.
+    let chart = world
+        .store
+        .add_file(
+            "chart.png",
+            &crate::store::picture_samples::png(4, 3),
+            "owner",
+            &world.config.file_limits(),
+        )
+        .unwrap();
     let more = ok(
         &world,
         &phone,
         "/api/topics",
-        json!({"text": "One more.", "to": "flywheel", "continues": direct}),
+        json!({"text": "One more.", "to": "flywheel", "continues": direct, "files": [chart.id]}),
     )["topic"]
         .as_i64()
         .unwrap();

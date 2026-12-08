@@ -133,7 +133,8 @@
       "answered": null,
       "to": "owner",
       "picked_up": [],
-      "picked_up_by_all": false
+      "picked_up_by_all": false,
+      "files": []
     }
   ],
   "summary": null,

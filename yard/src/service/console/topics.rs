@@ -772,6 +772,7 @@ fn post_json(
     answers: &[(i64, i64)],
     topic: &Topic,
     pickups: &HashMap<i64, Vec<Pickup>>,
+    files: &[crate::store::FileRow],
 ) -> Value {
     let (picked, by_all) = picked_up(post, topic, pickups);
     let question = question_of(post);
@@ -796,6 +797,7 @@ fn post_json(
         "to": question.as_ref().map(|_| post.addressee.clone()),
         "picked_up": picked,
         "picked_up_by_all": by_all,
+        "files": files,
     })
 }
 
@@ -837,10 +839,16 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let mut value = thread_summary(store, roles, &thread)?;
     let answers = answers(&topic);
     let pickups = store.pickups_in(topic.root.id)?;
+    let ids: Vec<i64> = std::iter::once(&topic.root)
+        .chain(&topic.replies)
+        .map(|post| post.id)
+        .collect();
+    let files = store.post_files(&ids)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| {
-            let mut value = post_json(post, &answers, &topic, &pickups);
+            let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
+            let mut value = post_json(post, &answers, &topic, &pickups, on);
             // A card from `yardd` stores a detail, empty when it has none:
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
