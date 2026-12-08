@@ -11,11 +11,12 @@ use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::channel::{self, Place};
 use super::stub::Stub;
-use super::{Screen, State, field, mark, needs};
+use super::{Device, Screen, State, field, mark, needs, open_about};
 use crate::client::needs_you::{self, NeedsYou, Owed};
 use crate::client::nav::{self, Nav};
 use crate::client::system::{self, System, Trouble};
 use crate::client::topics::Channel;
+use crate::profile;
 
 /// The page's schedule: the lists are read again every 10 seconds.
 pub const EVERY: f64 = 10.0;
@@ -681,8 +682,36 @@ fn bar(k: &Kit) -> El {
         )
 }
 
+/// One fixed line above the rest, which cannot be dismissed: an ended profile is an app that no
+/// longer launches. A press opens About.
+fn warning(device: &Device, k: &Kit) -> Option<El> {
+    let line = profile::warning(device.profile, (device.now)(), device.zone)?;
+    Some(
+        row().w_full().px(16.0).pt(8.0).child(
+            Button::new(line)
+                .variant(ButtonVariant::Warning)
+                .on_press(open_about)
+                .build(k)
+                .key("profile-warning"),
+        ),
+    )
+}
+
+/// The iPhone's one row at the foot of Home, which opens About; the Mac opens it from the menu.
+fn about_row(device: &Device, k: &Kit) -> Option<El> {
+    device.phone.then(|| {
+        row().w_full().px(16.0).pb(8.0).child(
+            Button::new("About")
+                .variant(ButtonVariant::Ghost)
+                .on_press(open_about)
+                .build(k)
+                .key("about-row"),
+        )
+    })
+}
+
 /// Home under 900 points: the header, the list of the card, Roles and Channels, and the bar.
-pub fn view(home: &Home, k: &Kit, _back: bool) -> El {
+pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
         Read::Ready(lists) => col()
             .w_full()
@@ -692,18 +721,21 @@ pub fn view(home: &Home, k: &Kit, _back: bool) -> El {
             .child(channels(&lists.nav, k)),
         _ => unreachable!("not_ready covers the other reads"),
     });
+    // The About row is the last thing in the scrolling list, below the last section.
+    let body = col().w_full().child(body).children(about_row(device, k));
     col()
         .key("home")
         .w_full()
         .h_full()
         .child(header(home, true, k))
+        .children(warning(device, k))
         .child(list(home, body))
         .child(bar(k))
 }
 
 /// Home from 900 points: the left column, with a Needs you row and its count in place of the
 /// card, and System at its foot.
-pub fn column(home: &Home, k: &Kit) -> El {
+pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
         Read::Ready(lists) => {
             let owed = lists.needs.as_ref().map_or(lists.nav.needs_you as usize, |n| n.topics.len());
@@ -735,6 +767,7 @@ pub fn column(home: &Home, k: &Kit) -> El {
         .h_full()
         .fill(k.c.bg_base)
         .child(header(home, false, k))
+        .children(warning(device, k))
         .child(list(home, body))
         .child(
             col()

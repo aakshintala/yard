@@ -13,7 +13,7 @@ use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, r
 use rune_kit::markdown::MissingImage;
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
-use super::{Screen, State, home, mark};
+use super::{Device, Screen, State, home, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -597,7 +597,7 @@ fn reply(t: &Thread, k: &Kit) -> El {
     )
 }
 
-pub fn view(t: &Thread, k: &Kit, back: bool) -> El {
+pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
         Read::Ready(thread) => Some(thread),

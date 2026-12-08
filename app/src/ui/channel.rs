@@ -10,7 +10,7 @@ use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Screen, State, home, mark, settings};
+use super::{Device, Screen, State, home, mark, settings};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Page, Row};
@@ -820,7 +820,7 @@ fn foot(c: &Channel, k: &Kit) -> El {
     ))
 }
 
-pub fn view(c: &Channel, k: &Kit, back: bool) -> El {
+pub fn view(c: &Channel, k: &Kit, back: bool, _device: &Device) -> El {
     col()
         .key("channel")
         .w_full()

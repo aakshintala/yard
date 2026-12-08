@@ -6,7 +6,7 @@ use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::home::{self, Home, Read};
-use super::{Screen, State};
+use super::{Device, Screen, State};
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
 
@@ -80,7 +80,7 @@ fn screen(owed: &[Owed], nav: &Nav, k: &Kit, back: bool) -> El {
         .child(list(owed, nav, k))
 }
 
-pub fn view(n: &Needs, k: &Kit, back: bool) -> El {
+pub fn view(n: &Needs, k: &Kit, back: bool, _device: &Device) -> El {
     screen(&n.owed, &n.nav, k, back)
 }
 
