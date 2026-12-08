@@ -82,15 +82,20 @@ pub(crate) fn yard_binary() -> PathBuf {
                 .args(["build", "--quiet", "--bin", "yard"])
                 .current_dir(env!("CARGO_MANIFEST_DIR"));
             // `target/debug` is the dev profile; any other dir is named for
-            // its profile. A `--target` build sits one level deeper, so the
-            // target dir is only passed when it is the profile dir's parent.
+            // its profile. A `--target` build sits one level deeper, in
+            // `<target dir>/<triple>/<profile>`, so the triple is passed on
+            // and the target dir is the one holding the CACHEDIR.TAG.
             let profile = profile_dir.file_name().unwrap().to_str().unwrap();
             if profile != "debug" {
                 build.args(["--profile", profile]);
             }
-            let target_dir = profile_dir.parent().unwrap();
-            if target_dir.join("CACHEDIR.TAG").exists() {
-                build.arg("--target-dir").arg(target_dir);
+            let parent = profile_dir.parent().unwrap();
+            if parent.join("CACHEDIR.TAG").exists() {
+                build.arg("--target-dir").arg(parent);
+            } else if let Some(root) = parent.parent().filter(|r| r.join("CACHEDIR.TAG").exists())
+            {
+                build.arg("--target").arg(parent.file_name().unwrap());
+                build.arg("--target-dir").arg(root);
             }
             let status = build.status().expect("run cargo to build the yard binary");
             assert!(
