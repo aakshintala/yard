@@ -1210,9 +1210,11 @@ function olderPage(d) {
         p = await rect("#post-14");
         await click(p.left + 240, p.y, "right");
         let m = await menu();
+        // Copy text's key is the platform's: ⌘C on a Mac, Ctrl+C elsewhere (app.js MAC()).
+        const copyKey = (await ev(`/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)`)) ? "⌘C" : "Ctrl+C";
         assert.ok(m.open && !m.dialog, "1280px: a right click opens the menu, not a dialog " + JSON.stringify(m));
         assert.ok(Math.abs(m.left - (p.left + 240)) <= 1 && Math.abs(m.top - p.y) <= 1, "1280px: at the pointer " + JSON.stringify([m, p]));
-        assert.deepEqual(m.rows, [["Reply", "R", true], ["Copy text", "Ctrl+C", true], ["Copy link", "", true]], "1280px: with nothing selected, no Quote; each row an icon, a label and its key");
+        assert.deepEqual(m.rows, [["Reply", "R", true], ["Copy text", copyKey, true], ["Copy link", "", true]], "1280px: with nothing selected, no Quote; each row an icon, a label and its key");
         assert.equal(m.focus, "Reply", "the first row has focus");
         const seq = [];
         for (const [k, c] of [["ArrowDown", "ArrowDown"], ["ArrowDown", "ArrowDown"], ["ArrowDown", "ArrowDown"], ["ArrowUp", "ArrowUp"], ["End", "End"], ["Home", "Home"]]) { await press(k, c); seq.push((await menu()).focus); }
@@ -1273,7 +1275,7 @@ function olderPage(d) {
           const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 12); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, text: String(s) }; })()`);
         await click(sel.x, sel.y, "right");
         m = await menu();
-        assert.deepEqual(m.rows.map(r => r[0] + " " + r[1]), ["Quote Q", "Reply R", "Copy text Ctrl+C", "Copy link "], "a right click on selected text offers Quote first " + JSON.stringify(m));
+        assert.deepEqual(m.rows.map(r => r[0] + " " + r[1]), ["Quote Q", "Reply R", "Copy text " + copyKey, "Copy link "], "a right click on selected text offers Quote first " + JSON.stringify(m));
         await press("q", "KeyQ", { text: "q" });
         await until(`/^> /.test(document.getElementById("reply-text").value)`, "Q to quote");
         assert.equal(await ev(`document.getElementById("reply-text").value`), `> ${sel.text}\n\n`, "Q writes the selection into the box as a quote");
