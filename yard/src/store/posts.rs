@@ -988,7 +988,11 @@ impl Store {
         if let Some(ticket) = new.ticket {
             self.ticket(ticket)?;
         }
-        let work = work.map(|slug| self.work(slug)).transpose()?;
+        let given = work.is_some();
+        let work = match work {
+            Some(slug) => Some(self.work(slug)?),
+            None => self.alert_work(new)?,
+        };
         if let Some(key) = key {
             self.check_key(work.as_ref(), key, None)?;
         }
@@ -1133,12 +1137,15 @@ impl Store {
             }
         }
         if let Some(work) = &work {
-            if !self.is_root(&post)? {
-                return Err(StoreError::Board(
-                    "--work is valid only on a topic root".into(),
-                ));
+            match self.is_root(&post)? {
+                true => self.start_in(post.id, work, key)?,
+                false if given => {
+                    return Err(StoreError::Board(
+                        "--work is valid only on a topic root".into(),
+                    ));
+                }
+                false => {}
             }
-            self.start_in(post.id, work, key)?;
         }
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {

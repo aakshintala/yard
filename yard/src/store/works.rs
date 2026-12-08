@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::commitments::YARDD;
-use super::posts::{CLOSES, OWNER, Post, PostKind, Topic, check_name};
+use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
 use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
 use crate::types::Timestamp;
@@ -300,6 +300,37 @@ impl Store {
         id.map(|id| self.work_by_id(id)).transpose()
     }
 
+    /// The channel an alert `yardd` raises to the owner about a ticket goes
+    /// in (console-api.md, amendment 2026-12-05, "Alerts"): that of the
+    /// newest thread on the ticket, closed ones counted and newest by its
+    /// root's time, whose root is in a piece of work of kind `work`. None,
+    /// so General, for any other post, for an alert about no ticket, and
+    /// when no thread on the ticket is in such a channel: a stream never
+    /// takes one.
+    pub(super) fn alert_work(&self, new: &NewPost) -> Result<Option<Work>, StoreError> {
+        let Some(ticket) = new.ticket else {
+            return Ok(None);
+        };
+        if new.sender != YARDD
+            || new.kind != PostKind::Alert
+            || new.addressee.as_deref() != Some(OWNER)
+            || new.reply_to.is_some()
+        {
+            return Ok(None);
+        }
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT r.work FROM posts r JOIN works w ON w.id = r.work
+                 WHERE r.topic IS NULL AND r.ticket = ?1 AND w.kind = 'work'
+                 ORDER BY r.at DESC, r.id DESC LIMIT 1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        id.map(|id| self.work_by_id(id)).transpose()
+    }
+
     /// The key the root `root` was posted with in a stream, if any.
     pub fn key_of(&self, root: i64) -> Result<Option<String>, StoreError> {
         Ok(self
@@ -526,6 +557,82 @@ mod tests {
         );
         let slugs: Vec<String> = store.works().unwrap().into_iter().map(|w| w.slug).collect();
         assert_eq!(slugs, ["design", "other", "flakes", "findings"]);
+    }
+
+    #[test]
+    fn yardds_alert_about_a_ticket_goes_in_the_channel_of_its_newest_thread_in_one() {
+        use crate::store::testing::ticket;
+        let (store, _) = store();
+        store.open_work(&work("design", "flywheel")).unwrap();
+        store.open_work(&work("other", "flywheel")).unwrap();
+        store
+            .open_work(&stream("flakes", "flywheel", "surveyor"))
+            .unwrap();
+        let about = |id| NewPost {
+            ticket: Some(id),
+            ..note("flywheel", "owner")
+        };
+        let thread_in = |id, slug: &str| {
+            store
+                .new_post_placed(&about(id), &[], &[], Some(slug), None)
+                .unwrap()
+        };
+        let alert = |id: Option<crate::types::TicketId>| {
+            let post = store
+                .new_post(&NewPost {
+                    sender: YARDD.to_string(),
+                    kind: PostKind::Alert,
+                    ticket: id,
+                    body: "Main is red.".to_string(),
+                    ..note("yardd", "owner")
+                })
+                .unwrap();
+            store.work_of(post.id).unwrap().map(|work| work.slug)
+        };
+        let placed = ticket(&store, "placed", &[]).id;
+        let streamed = ticket(&store, "streamed", &[]).id;
+        let bare = ticket(&store, "bare", &[]).id;
+
+        // The newest thread in a channel decides, closed or not; a newer one
+        // in a stream does not count.
+        thread_in(placed, "design");
+        let newest = thread_in(placed, "other");
+        store.close_topic(newest.id, "flywheel", None).unwrap();
+        thread_in(placed, "flakes");
+        store.new_post(&about(placed)).unwrap();
+        assert_eq!(alert(Some(placed)).as_deref(), Some("other"));
+        assert!(
+            store
+                .alert_owner_once(Some(placed), "key-1", "Red head key-1")
+                .unwrap()
+        );
+        let once = store
+            .read_posts(&crate::store::PostFilter {
+                addressee: OWNER,
+                after: 0,
+                kind: Some(PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .find(|post| post.body.contains("key-1"))
+            .unwrap();
+        assert_eq!(store.work_of(once.id).unwrap().unwrap().slug, "other");
+
+        // Only a stream's thread, no thread, or no ticket: General.
+        thread_in(streamed, "flakes");
+        assert_eq!(alert(Some(streamed)), None);
+        assert_eq!(alert(Some(bare)), None);
+        assert_eq!(alert(None), None);
+
+        // A role's alert goes where the role puts it.
+        let role = store
+            .new_post(&NewPost {
+                kind: PostKind::Alert,
+                ..about(placed)
+            })
+            .unwrap();
+        assert_eq!(store.work_of(role.id).unwrap(), None);
     }
 
     #[test]

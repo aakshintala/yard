@@ -2936,7 +2936,12 @@ impl<'a> Rest<'a> {
         {
             self.highest_seq = Some(self.highest_seq.map_or(seq, |seen| seen.max(seq)));
         }
-        if handle_line(raw, &mut self.state) {
+        let changed = handle_line(raw, &mut self.state);
+        let log = std::mem::take(&mut self.state.log);
+        if !log.is_empty() {
+            (self.on)(Event::Log(log));
+        }
+        if changed {
             (self.on)(Event::Progress(ProgressSnapshotRaw {
                 last_tool: self.state.last_tool.clone(),
                 tokens_so_far: self.state.tokens_so_far(),
@@ -3024,6 +3029,11 @@ impl<'a> Rest<'a> {
             {
                 payload.insert("questions".to_string(), questions.clone());
             }
+        }
+        // Calls the run ended before they were answered are still logged.
+        let open = self.state.open_events();
+        if !open.is_empty() {
+            (self.on)(Event::Log(open));
         }
         let mut res = finish(std::mem::take(&mut self.state), true, "", None);
         if res.is_error == Some(false) {

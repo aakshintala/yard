@@ -849,6 +849,7 @@ Fixture: `fixtures/direct/*.json`.
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `role` | string | The role | the path |
+| `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; `null` while the role has none, as every role has until roles.md R17 | posts |
 | `topics[].id`, `topics[].title`, `topics[].state`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].members`, `topics[].owes`, `topics[].root_text`, `topics[].root_more`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics`, for each thread between the owner and the role that has no piece of work, open or closed | topics |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since` (D-278-1), so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
@@ -2035,6 +2036,8 @@ A day of reading threads on a phone found three things. A fourth, the role contr
 | A role's post in any open thread | Its body in full, with "Show more" past 2,000 bytes, the owner a member or not. The headline is what a list shows. A card from `yardd` keeps its own "Show the detail" (Amendment 14, "The detail"): that fold holds a command and log names, not the message. This replaces "In a thread the owner is not a member of, a role's post stays headline first" |
 
 Rejected: a header that shrinks as the thread scrolls. One fixed row does the same with no movement and nothing to time. Rejected: a swipe on a post for Reply, which a wide table or a code line inside a post already uses to scroll.
+
+The root has no Reply: a thread's root carries no Reply, in the button, the menu or the sheet, since replying to the thread is the box itself. Quote on text selected in the root stays. In a Direct conversation every message keeps Reply (t-363).
 
 ### Threads between roles
 
