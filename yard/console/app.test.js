@@ -3773,13 +3773,14 @@ test("a finished (hidden) channel is in the # panel only once letters are typed,
 
 /* ---------- files in the page (ticket 44) ---------- */
 /* An upload, a HEAD probe and every other request: uploads answered by `upload(name)`, probes by `held(id)`. */
-function liveFiles(posts, { upload, held = () => true, uploads = [] } = {}) {
+function liveFiles(posts, { upload, held = () => true, uploads = [], hold = {} } = {}) {
   const rest = live(posts);
   return async (url, opt = {}) => {
     const u = String(url).replace("https://yard.example/", "");
     if (u === "api/files" && opt.method === "POST") {
       const name = decodeURIComponent(opt.headers["X-Yard-File-Name"]);
       uploads.push({ name, type: opt.headers["Content-Type"], body: opt.body });
+      await hold[name];   // an upload the test keeps out until it releases it
       const [status, j] = upload(name);
       return { ok: status === 200, status, json: async () => j };
     }
@@ -3787,7 +3788,9 @@ function liveFiles(posts, { upload, held = () => true, uploads = [] } = {}) {
     return rest(url, opt);
   };
 }
-const drain = async () => { for (let i = 0; i < 20; i++) await tick(); };
+/* Waits for what the test names, not for a count of ticks: the condition, within a bound that says what it waited for. */
+const until = async (what, cond, bound = 500) => { for (let i = 0; i < bound && !cond(); i++) await tick(); assert.ok(cond(), `timed out waiting for ${what}`); };
+const idle = (page, k) => () => !page.run(`uploading(${JSON.stringify(k)})`);
 const chosen = (...names) => ({ id: "attach-input", value: "C:\\fakepath", files: names.map(n => ({ name: n, size: 2048 })) });
 
 test("the box attaches files, shows each with its name and a remove control, says why one is refused, and keeps the uploaded ones with the draft", async () => {
@@ -3801,7 +3804,7 @@ test("the box attaches files, shows each with its name and a remove control, say
   const input = chosen("shot é.png", "big.pdf");
   page.change(input);
   assert.equal(input.value, "", "the picker is emptied, so the same file can be picked again");
-  await drain();
+  await until("both uploads", () => uploads.filter(u => u.name).length === 2 && idle(page, "10")());
   assert.deepEqual(uploads.map(u => [u.name, u.type]), [["shot é.png", "application/octet-stream"], ["big.pdf", "application/octet-stream"]]);
   const top = page.el(".ctop").innerHTML;
   assert.match(top, /<span class="fname">shot é\.png<\/span><span class="fsize">2 KB<\/span><button type="button" class="x" data-unfile="7" aria-label="Remove shot é\.png">×<\/button>/);
@@ -3814,7 +3817,7 @@ test("the box attaches files, shows each with its name and a remove control, say
   // Text emptied keeps the files; a reload keeps them and asks yardd once whether it holds each.
   const ta = box(page, 10, ""); page.input(ta);
   const again = await liveAt("#needs/topic/10", posts, undefined, { fetch: liveFiles(posts, { upload, uploads }), store });
-  await drain();
+  await until("the probe of the kept file", () => uploads.some(u => u.head));
   assert.match(again.el("#thread").innerHTML + again.el(".ctop").innerHTML, /shot é\.png/);
   assert.deepEqual(uploads.filter(u => u.head), [{ head: "api/files/7", redirect: "manual" }]);
   // Files alone send a reply (D-319-1, 1), and what was sent leaves the draft.
@@ -3843,7 +3846,7 @@ test("a new thread needs text with its files; a reply with neither is not sent",
 test("a draft's file yardd no longer holds shows as gone with its remove control, and Send carries the rest", async () => {
   const posts = [], store = new Map([["yard.files.10", JSON.stringify([{ id: 5, name: "old.png", kind: "png", size: 1 }, { id: 6, name: "new.png", kind: "png", size: 1 }])]]);
   const page = await liveAt("#needs/topic/10", posts, undefined, { fetch: liveFiles(posts, { held: id => id !== 5 }), store });
-  await drain();
+  await until("the probe to find file 5 gone", () => page.run("goneFiles.has(5)"));
   page.run("syncComposer()");
   const top = page.el(".ctop").innerHTML;
   assert.match(top, /<li class="gone"><span class="fname">old\.png<\/span><span class="fwhy">is gone: [^<]+<\/span><button type="button" class="x" data-unfile="5" aria-label="Remove old\.png">/);
@@ -3861,7 +3864,7 @@ test("an eleventh file is refused in the page with the reason, and Send waits fo
   const ten = Array.from({ length: 10 }, (_, i) => ({ id: 100 + i, name: `f${i}.png`, kind: "png", size: 1 }));
   const page = await liveAt("#needs/topic/10", posts, undefined, { fetch: liveFiles(posts, { uploads, upload: () => [200, { id: 1, name: "x", kind: "png", size: 1 }] }), store: new Map([["yard.files.10", JSON.stringify(ten)]]) });
   page.change(chosen("eleven.png"));
-  await drain();
+  await until("the eleventh refused", () => page.run(`upFiles["10"].some(u => u.why)`));
   assert.match(page.el(".ctop").innerHTML, /<span class="fname">eleven\.png<\/span><span class="fwhy">not attached: a post takes at most 10 files<\/span>/);
   assert.equal(uploads.filter(u => u.name).length, 0, "nothing was uploaded");
   // An upload still out: Send says to wait and sends nothing.
@@ -3881,9 +3884,101 @@ test("a pasted image is attached; a paste that carries text is left to the box",
   assert.equal(withText.prevented, false);
   const pasted = page.fire("paste", { target: ta, clipboardData: { files: [image], getData: () => "" } });
   assert.equal(pasted.prevented, true);
-  await drain();
+  await until("the pasted image uploaded", () => uploads.length === 1 && idle(page, "10")());
   assert.deepEqual(uploads.map(u => [u.name, u.body]), [["image.png", image]]);
   assert.match(page.el(".ctop").innerHTML, /aria-label="Remove image\.png"/);
+});
+
+/* A reply whose request left and got no answer; yardd may have taken it. Reading thread 10 back shows the owner's post
+   when `took` holds {text, files}; `down` makes that read fail. */
+function lostReply(posts, world, uploads = []) {
+  const rest = liveFiles(posts, { uploads, upload: n => [200, { id: 7, name: n, kind: "png", size: 2048 }] });
+  return async (url, opt = {}) => {
+    const u = String(url).replace("https://yard.example/", "");
+    if (opt.method === "POST" && u === "api/topics/10/reply") { posts.push([u, JSON.parse(opt.body), false]); world.sent = true; throw new TypeError("connection lost"); }
+    if (world.sent && u === "api/topics/10") {
+      if (world.down) return { ok: false, status: 502, text: async () => "" };
+      const t = JSON.parse(await (await rest(url, opt)).text());
+      if (world.took) t.posts.push({ id: 9999, at: Date.now() + 1000, sender: "owner", kind: "reply", text: world.took.text, tags: [], cc: [], reply_to: null,
+        files: world.took.files.map(id => ({ id, name: "shot.png", kind: "png", size: 2048, width: 10, height: 10, removed: false, missing: false })) });
+      return { ok: true, status: 200, text: async () => JSON.stringify(t) };
+    }
+    return rest(url, opt);
+  };
+}
+const kept7 = new Map([["yard.files.10", JSON.stringify([{ id: 7, name: "shot.png", kind: "png", size: 2048 }])]]);
+
+test("a reply with files that got no answer is read back: a post with its text and file ids counts as sent", async () => {
+  const posts = [], world = { took: { text: "see", files: [7] } }, store = new Map(kept7);
+  const page = await liveAt("#needs/topic/10", posts, undefined, { fetch: lostReply(posts, world), store });
+  box(page, 10, "see");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  await until("the read-back", () => !page.run(`!!unsure["10"]`));
+  assert.equal(posts.length, 1, "nothing is sent again");
+  assert.equal(store.has("yard.files.10"), false, "the files it carried leave the draft");
+  assert.doesNotMatch(page.el(".cfoot").innerHTML, /may not have sent/);
+});
+
+test("a read-back that finds no matching post says it may not have sent, keeps the draft and its files, and offers Send again", async () => {
+  const posts = [], store = new Map(kept7);
+  // A post with the same text but another set of files is not this send.
+  const world = { took: { text: "see", files: [8] } };
+  const page = await liveAt("#needs/topic/10", posts, undefined, { fetch: lostReply(posts, world), store });
+  box(page, 10, "see");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  await until("the read-back", () => page.run(`unsure["10"] && unsure["10"].maybe`));
+  assert.match(page.el(".cfoot").innerHTML, /This may not have sent\./);
+  assert.equal(page.el("[data-send]").disabled, false, "Send is offered again");
+  assert.deepEqual(JSON.parse(store.get("yard.files.10")).map(f => f.id), [7], "the draft keeps its file");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  assert.deepEqual(posts.map(p => p[1].files), [[7], [7]], "the owner's press sends it again with the same files");
+});
+
+test("a read-back that cannot read keeps Send off and reads again on the next refresh", async () => {
+  const posts = [], world = { down: true, took: { text: "see", files: [7] } }, store = new Map(kept7);
+  const page = await liveAt("#needs/topic/10", posts, undefined, { fetch: lostReply(posts, world), store });
+  box(page, 10, "see");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  await until("the failed read", () => page.run(`unsure["10"] && unsure["10"].failed`));
+  assert.match(page.el(".cfoot").innerHTML, /This may not have sent\./);
+  assert.equal(page.el("[data-send]").disabled, true, "Send stays off");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  assert.equal(posts.length, 1, "a press sends nothing");
+  world.down = false;
+  await page.run("refresh()");
+  await until("the second read", () => !page.run(`!!unsure["10"]`));
+  assert.equal(posts.length, 1);
+  assert.equal(store.has("yard.files.10"), false, "found, so sent");
+});
+
+test("files picked together are all listed at once, so Send waits for each; one removed in flight does not let Send go ahead of the rest", async () => {
+  const posts = [], uploads = [], store = new Map();
+  let release; const hold = { "a.png": new Promise(r => { release = r; }) };
+  const ids = { "a.png": 1, "b.png": 2, "c.png": 3 };
+  const upload = n => [200, { id: ids[n], name: n, kind: "png", size: 1 }];
+  const page = await liveAt("#needs/topic/10", posts, undefined, { fetch: liveFiles(posts, { upload, uploads, hold }), store });
+  page.change(chosen("a.png", "b.png", "c.png"));
+  await until("the first upload under way", () => uploads.length === 1);
+  assert.equal(page.run(`upFiles["10"].length`), 3, "all three are listed as uploading");
+  // Remove the one in flight, then press Send: the other two have not uploaded, so Send waits.
+  await page.click({ dataset: { unup: page.run(`upFiles["10"][0].key`) } });
+  box(page, 10, "hi");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  assert.equal(page.el("#toast").textContent, "Wait for the files to finish uploading");
+  assert.equal(posts.length, 0);
+  release();
+  await until("the other two uploaded", () => uploads.length === 3 && idle(page, "10")());
+  assert.deepEqual(JSON.parse(store.get("yard.files.10")).map(f => f.id), [2, 3], "the one removed in flight is not kept");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  assert.deepEqual(posts.map(p => p[1].files), [[2, 3]]);
+  // A file removed before its turn is not uploaded.
+  const second = [];
+  const page2 = await liveAt("#needs/topic/10", posts, undefined, { fetch: liveFiles(posts, { upload, uploads: second, hold: { "a.png": new Promise(() => {}) } }) });
+  page2.change(chosen("a.png", "b.png"));
+  await until("a.png out", () => second.length === 1);
+  await page2.click({ dataset: { unup: page2.run(`upFiles["10"][1].key`) } });
+  assert.equal(page2.run(`upFiles["10"].length`), 1);
+  assert.equal(second.length, 1, "b.png was removed before its turn and is not uploaded");
 });
 
 test("a post draws its images in bounds from width and height, lazily, opening full size; any other file a row to the viewer; a removed or missing file says so", async () => {

@@ -150,6 +150,7 @@ async function refresh() {
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
       renderFoot();
+      Object.keys(unsure).forEach(k => { if (unsure[k].failed) readBack(k); });   // a read-back that could not read tries again
       if (![...names].some(n => errors[n])) retryPictures();   // yardd answered every read: a picture that failed may be asked for again
     } while (again);
   } finally { loading = false; }
@@ -205,9 +206,13 @@ async function oneUse(path, body) {
   if (j.assertion !== true) return { "X-Yard-Challenge": j.id };
   return { "X-Yard-Assertion": btoa(JSON.stringify(await passkey(j.publicKey))) };
 }
-/* Resolves to yardd's reply when it accepted the write, else false. */
+/* Resolves to yardd's reply when it accepted the write, else false. `noAnswer` is true after a false that came when the
+   request had left and nothing came back (a timeout, a lost connection): the write may have happened. */
+let noAnswer = false;
 async function send(path, body, done, signed, sheet) {
+  noAnswer = false;
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
+  let left = false;
   try {
     const url = new URL(`api/${path}`, location.href);
     let text = JSON.stringify(body);
@@ -219,7 +224,9 @@ async function send(path, body, done, signed, sheet) {
         if (h === null) throw new Error("not signed in");
         Object.assign(headers, h);
       }
+      left = true;
       const r = await fetch(url, { method: "POST", headers, body: text });
+      left = false;
       const j = await r.json().catch(() => ({}));
       if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
       // 409 confirm: a sheet that asked for it lists the reasons itself and asks again; any other write asks here.
@@ -236,7 +243,7 @@ async function send(path, body, done, signed, sheet) {
       refresh();
       return j;
     }
-  } catch (e) { toast(`Not sent: ${e.message}`); return false; }
+  } catch (e) { noAnswer = left; toast(`Not sent: ${e.message}`); return false; }
 }
 
 /* ---------- helpers ---------- */
@@ -1254,12 +1261,13 @@ function composerTop(c) {
   return h + boxFilesHtml(c) + panelHtml(c);
 }
 function composerFoot(c) {
-  const t = c.thread;
-  if (c.isNew) return `<p class="starts" hidden></p>`;
+  const t = c.thread, u = unsure[c.id];
+  const maybe = !u ? "" : u.reading ? `<p class="unsure">Checking whether it sent…</p>` : `<p class="unsure">This may not have sent.</p>`;
+  if (c.isNew) return `${maybe}<p class="starts" hidden></p>`;
   const { tags, cc } = namesOf(boxOf(c.id));
   const line = startsLine(t ? t.reading : [], tags, cc);
   const hint = t && t.reading.length ? `${andList(t.reading.map(r => nameOf(r.role)))} ${t.reading.length > 1 ? "are" : "is"} reading now.` : "";
-  return `<p class="starts"${line ? "" : " hidden"}>${esc(line)}</p>${hint ? `<p class="hint">${esc(hint)}</p>` : ""}`;
+  return `${maybe}<p class="starts"${line ? "" : " hidden"}>${esc(line)}</p>${hint ? `<p class="hint">${esc(hint)}</p>` : ""}`;
 }
 const sendLabel = () => state.pick ? "Send answer" : "Send";
 function composerHtml(c) {
@@ -1268,7 +1276,7 @@ function composerHtml(c) {
   return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
     <div class="row"><button type="button" class="attach" data-attach><span class="lbl">Attach</span></button><label hidden>Attach files<input type="file" id="attach-input" multiple></label>
     <textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Message, # a channel, or @ a role" : "Message, or @ a role"}">${esc(draft.get(c.id))}</textarea>
-    <button type="button" class="send" data-send="${esc(c.id)}">${sendLabel()}</button></div><div class="cfoot" id="cfoot" aria-live="polite">${composerFoot(c)}</div></form>`;
+    <button type="button" class="send" data-send="${esc(c.id)}"${held(c.id) ? " disabled" : ""}>${sendLabel()}</button></div><div class="cfoot" id="cfoot" aria-live="polite">${composerFoot(c)}</div></form>`;
 }
 /* Redraws the composer's changing parts, leaving the box and what is typed in it alone. */
 function syncComposer() {
@@ -1277,7 +1285,8 @@ function syncComposer() {
   const c = composerCtx();
   f.querySelector(".ctop").innerHTML = composerTop(c);
   f.querySelector(".cfoot").innerHTML = composerFoot(c);
-  f.querySelector("[data-send]").textContent = sendLabel();
+  const b = f.querySelector("[data-send]");
+  b.textContent = sendLabel(); b.disabled = held(c.id);
   fitBox();
 }
 function composerCtx() {
@@ -1811,16 +1820,23 @@ function boxFilesHtml(c) {
   return `<ul class="cfiles" aria-label="Files">${rows.join("")}</ul>`;
 }
 let upKey = 0;
-/* Uploads each file to the box `k`, the session alone, signing in once when yardd asks, as sendBytes does. */
+/* Every file picked is listed at once, as uploading, so Send waits for all of them; then each is uploaded in turn, the
+   session alone, signing in once when yardd asks, as sendBytes does. A file removed before its turn is not uploaded. */
 async function attachFiles(k, list) {
+  const queue = [];
   for (const file of Array.from(list || [])) {
     const u = { key: String(++upKey), name: file.name || "image", size: file.size };
     (upFiles[k] = upFiles[k] || []).push(u);
     const count = liveFiles(k).length + upFiles[k].filter(x => !x.why).length;
     if (count > FILE_MAX) u.why = `a post takes at most ${FILE_MAX} files`;
-    else if (FIXTURES) u.why = "fixtures: nothing was sent";
-    if (composerCtx().id === k) syncComposer();
-    if (u.why) continue;
+    else if (FIXTURES) {   // the page with fixtures sends nothing: the file is listed in the box, not uploaded
+      upFiles[k] = upFiles[k].filter(x => x !== u);
+      saveFiles(k, filesOf(k).concat({ id: 1e6 + Number(u.key), name: u.name, kind: "file", size: u.size }));
+    } else queue.push([u, file]);
+  }
+  if (composerCtx().id === k) syncComposer();
+  for (const [u, file] of queue) {
+    if (!(upFiles[k] || []).includes(u)) continue;   // removed while it waited
     try {
       for (let tried = false; ; tried = true) {
         const r = await fetch(new URL("api/files", location.href), { method: "POST", body: file,
@@ -2071,9 +2087,62 @@ document.addEventListener("mousedown", e => { if (e.target && e.target.closest &
 /* ---------- writes from the composer ---------- */
 const slugOf = name => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 const oneLine = s => s.trim() && !/\n/.test(s) && new TextEncoder().encode(s).length <= 140;
+/* ---------- a send that got no answer (console-api.md, "A send that got no answer"; D-319-1, 2) ----------
+   The draft stays, with its files, and Send is off until the page has read back whether yardd took it: a post by the
+   owner at or after the send, with the draft's text and the draft's set of file ids, means it did. Else "This may not
+   have sent." and Send is on again. A read that fails leaves Send off and is tried on the next refresh. */
+const unsure = {};   // box -> {text, files, started, path, thread, answer, mine, reading, failed, maybe}
+const held = k => !!unsure[k] && !unsure[k].maybe;
+const sameIds = (a, b) => a.length === b.length && a.every(id => b.includes(id));
+const sentPost = (p, u) => p.sender === "owner" && p.at >= u.started && sameIds((p.files || []).map(f => f.id), u.files)
+  && (u.answer ? p.kind === "answer" && (!u.text || String(p.text || "").trim().endsWith(u.text)) : String(p.text || "").trim() === u.text);
+async function readJSON(name) {
+  const r = await getJSON(source(name));
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return JSON.parse(await r.text());
+}
+/* The id of the thread holding the post the draft sent, or null; throws when yardd cannot be read. */
+async function findSent(u) {
+  const m = /^topics\/(\d+)\/reply$/.exec(u.path);
+  if (m || u.answer) { const t = await readJSON(`topics/${m ? m[1] : u.thread}`); return t.posts.some(p => sentPost(p, u)) ? t.id : null; }
+  // A new thread: the newest page of the owner's list, as the page reads it, then each thread that starts with the text.
+  const rows = (await readJSON("topics?all=1&state=any")).topics.filter(r => u.text.startsWith(String(r.root_text || "").trim())).slice(0, 5);
+  for (const r of rows) { const t = await readJSON(`topics/${r.id}`); if (t.posts[0] && sentPost(t.posts[0], u)) return t.id; }
+  return null;
+}
+const showUnsure = k => { if (composerCtx().id === k) syncComposer(); };
+async function readBack(k) {
+  const u = unsure[k];
+  if (!u || u.reading) return;
+  u.reading = true; u.failed = false; u.maybe = false; showUnsure(k);
+  let topic;
+  try { topic = await findSent(u); }
+  catch { u.reading = false; u.failed = true; showUnsure(k); return; }
+  u.reading = false;
+  if (topic == null) { u.maybe = true; showUnsure(k); if (u.files.length) probeFiles(k, true); return; }
+  delete unsure[k];
+  settleSent(u, topic);
+  refresh();
+}
+/* What a send that yardd took leaves behind: the files it carried, the draft if unchanged, the quote and the pick. */
+function settleSent(u, topic) {
+  const k = u.box;
+  saveFiles(k, filesOf(k).filter(f => !u.files.includes(f.id)));
+  // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
+  const box = $("#reply-text"), now = box && box.dataset.draft === k ? box.value : draft.get(k);
+  if (now.trim() === u.text) { draft.set(k, ""); if (box && box.dataset.draft === k) box.value = ""; }
+  // Clear what this request carried, and only if the owner is still in the composer it was sent from.
+  if (composerCtx().id === k) {
+    if (state.sel === u.mine.sel) state.sel = null;
+    if (state.pick && state.pick.key === u.mine.pick) state.pick = null;
+  }
+  if (u.isNew && topic != null) { state.continues = null; navigate(state.view, { kind: "topic", id: String(topic) }); }
+  else if (composerCtx().id === k) syncComposer();
+}
 async function sendComposer(b) {
   const c = composerCtx(), ta = $("#reply-text"), text = ta.value.trim();
-  if (b.disabled) return;
+  if (b.disabled || held(c.id)) return;
+  delete unsure[c.id];   // a press on Send after "This may not have sent." is the owner's word to send again
   if (uploading(c.id)) { toast("Wait for the files to finish uploading"); return; }
   const files = liveFiles(c.id).map(f => f.id);
   let path, body, done, signed = false;
@@ -2115,21 +2184,13 @@ async function sendComposer(b) {
   if (!text && path === "topics") { ta.focus(); toast("Write something first"); return; }   // a new thread with no topic to reply in
   if (files.length) body.files = files;
   b.disabled = true;
-  const mine = { sel: state.sel, pick: state.pick && state.pick.key };
+  const mine = { sel: state.sel, pick: state.pick && state.pick.key }, started = Date.now();
+  const u = { box: c.id, text, files, started, path, mine, isNew: !!c.isNew, answer: !!state.pick && !!c.thread, thread: c.thread && c.thread.id };
   const sent = await send(path, body, done, signed).finally(() => { b.disabled = false; });
+  if (!sent && noAnswer) { unsure[c.id] = u; await readBack(c.id); return; }
   // A send refused for its files: ask again which yardd still holds, so the gone ones show and the next Send carries the rest.
   if (!sent) { if (files.length) probeFiles(c.id, true); return; }
-  saveFiles(c.id, filesOf(c.id).filter(f => !files.includes(f.id)));
-  // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
-  const box = $("#reply-text"), now = box && box.dataset.draft === c.id ? box.value : draft.get(c.id);
-  if (now.trim() === text) { draft.set(c.id, ""); if (box && box.dataset.draft === c.id) box.value = ""; }
-  // Clear what this request carried, and only if the owner is still in the composer it was sent from.
-  if (composerCtx().id === c.id) {
-    if (state.sel === mine.sel) state.sel = null;
-    if (state.pick && state.pick.key === mine.pick) state.pick = null;
-  }
-  if (c.isNew && sent.topic != null) { state.continues = null; navigate(state.view, { kind: "topic", id: String(sent.topic) }); }
-  else if (composerCtx().id === c.id) syncComposer();
+  settleSent(u, sent.topic);
 }
 async function openWork() {
   const name = $("#nw-name").value.trim(), scope = $("#nw-scope").value.trim(), stream = $("#nw-stream").checked, keeper = $("#nw-keeper").value;

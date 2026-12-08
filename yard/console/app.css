@@ -231,6 +231,7 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .cfiles .fsize { color: var(--quiet); flex: none; }
 .cfiles .fwhy { color: var(--red); min-width: 0; }
 .cfiles .x { margin-left: auto; flex: none; }
+.cfoot .unsure { color: var(--red); margin: 0 0 4px; }
 /* Files in a post: images in a row that wraps, each at most 360px tall and the post's width, its box sized from its width
    and height before it loads; any other file a row with its kind, name and size. */
 .files { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; max-width: 100%; }

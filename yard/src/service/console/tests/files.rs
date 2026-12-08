@@ -721,3 +721,37 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
         "a blocked load is reported with its host: {blocked:?}"
     );
 }
+
+#[test]
+fn an_answer_with_a_refused_file_is_refused_whole_and_leaves_the_question_open() {
+    let (world, phone) = enrolled_with("files-answer", false);
+    let s = &phone.session;
+    let question = super::writes::root(
+        &world,
+        "surveyor",
+        "owner",
+        crate::store::PostKind::Question,
+        super::topics::Q95,
+    );
+    let path = format!("/api/questions/{question}/answer");
+    let (code, reply) = write(
+        &world,
+        s,
+        &path,
+        &json!({ "option": "A", "files": [999_999] }),
+    );
+    assert_eq!(
+        (code.as_str(), &reply["error"]),
+        ("400", &json!("files")),
+        "{reply}"
+    );
+    let open = world.store.topic(question).unwrap();
+    assert!(open.open, "the question stays open");
+    assert!(open.replies.is_empty(), "no answer was written");
+    // The same answer with its file is taken, and the file is on the answer.
+    let shot = uploaded(&world, s, "shot.png", &png(64, 64));
+    let (code, reply) = write(&world, s, &path, &json!({ "option": "A", "files": [shot] }));
+    assert_eq!(code, "200", "{reply}");
+    let read = topic(&world, s, question);
+    assert_eq!(read["posts"][1]["files"][0]["id"], shot);
+}
