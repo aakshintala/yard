@@ -645,7 +645,14 @@ fn browser_tools() -> Result<(PathBuf, PathBuf), String> {
     }
 }
 
-/// The first of: the file `var` names, a file called one of `names` on
+/// Whether `path` is a regular file the process may run.
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+/// The first executable of: the file `var` names, a file called one of `names` on
 /// `PATH`, one of `places` (a leading `~/` is `home`).
 fn find_tool(
     var: &str,
@@ -669,7 +676,7 @@ fn find_tool(
         .into_iter()
         .chain(on_path)
         .chain(usual)
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_executable(candidate))
         .ok_or_else(|| {
             format!(
                 "no {} (set {var}, or put it on PATH or in {})",
@@ -732,13 +739,9 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     let base = format!("http://{}", world.addr);
     let out = std::process::Command::new(&node)
         .arg(&script)
-        .args([
-            chrome.to_str().unwrap(),
-            &base,
-            &session,
-            &files.join(","),
-            work.to_str().unwrap(),
-        ])
+        .arg(&chrome)
+        .args([&base, &session, &files.join(",")])
+        .arg(&work)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -827,4 +830,20 @@ fn an_answer_with_a_refused_file_is_refused_whole_and_leaves_the_question_open()
     assert_eq!(code, "200", "{reply}");
     let read = topic(&world, s, question);
     assert_eq!(read["posts"][1]["files"][0]["id"], shot);
+}
+
+#[test]
+fn tool_discovery_skips_a_file_that_is_not_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("yard-find-tool-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = dir.join("plain");
+    let runs = dir.join("runs");
+    std::fs::write(&plain, "x").unwrap();
+    std::fs::write(&runs, "x").unwrap();
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!is_executable(&plain));
+    assert!(is_executable(&runs));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
