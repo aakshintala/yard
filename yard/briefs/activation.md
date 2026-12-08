@@ -65,7 +65,7 @@ A decision's first line is `Read at <sha>.`, the first 12 hex characters of the 
 
 ## Questions to the owner
 
-One question per post, as JSON: `title`, `context` (facts), `options` each argued at full strength in `for` and `against`, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
+One question per post, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it at full strength, and `recommendation` with why. `keep_list` is true for a matter kept for the owner.
 
 ```
 yard post --from switchyard --to owner --kind question --text-file question.json
@@ -73,8 +73,8 @@ yard post --from switchyard --to owner --kind question --text-file question.json
 
 ```json
 {"topic":"yard","keep_list":true,"title":"Pay $4 a month for lane disk?","context":["Builds fail"],
-"options":[{"key":"A","label":"Yes","recommended":true,"for":["No failed builds"],"against":["$4 a month"]},
-{"key":"B","label":"No","recommended":false,"for":["No spend"],"against":["Builds fail"]}],"recommendation":"A: failures cost more"}
+"options":[{"key":"A","label":"Yes","recommended":true,"body":["No failed builds, for $4 a month."]},
+{"key":"B","label":"No","recommended":false,"body":["No spend; builds keep failing."]}],"recommendation":"A: failures cost more"}
 ```
 
 ## What is not a lesson
