@@ -43,7 +43,7 @@ pub struct Thread {
     error: Option<String>,
     /// Bumped by each read of this thread; an older answer changes nothing.
     seq: u64,
-    reading: bool,
+    pub reading: bool,
     scroll: Rc<Cell<ScrollPos>>,
     /// Whether reaching the top may reveal more: not again until the view has left the top,
     /// since the frame after a reveal still reports the old place.
