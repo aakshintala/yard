@@ -237,6 +237,24 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .picker .tagit .lbl { color: var(--quiet); font-size: 14px; }
 .picker .ccit { background: none; border: 1px solid var(--rule); border-radius: 8px; padding: 4px 10px; font-size: 14px; color: var(--quiet); }
 
+.post > .question { grid-column: 2; }
+.post > .after { grid-column: 2; }
+/* An open thread, from 900px: one column at most 1,000px wide, centred in the pane, 28px from its sides when narrower
+   (Amendment 2026-12-07 (18)). The header's row, the posts, the stop bar and the box share its edges through their
+   padding, so their rules and scrollbars still run the pane's width; a percentage here is of the thread's width. */
+@media (min-width: 900px) {
+  .thread:has(> header.one) { --col-pad: max(28px, calc((100% - 1000px) / 2)); }
+  .thread:has(> header.one) > :is(header, .posts, .composer), .thread:has(> header.one) > #parkbar > .archbar, .thread:has(> header.one) > .archbar { padding-left: var(--col-pad); padding-right: var(--col-pad); }
+  /* app.js sets --sb, the posts' scrollbar; the gutter is kept whether or not the posts overflow, so --sb stays true when a post opens its detail. */
+  .thread:has(> header.one) > .posts { padding-right: max(0px, calc(var(--col-pad) - var(--sb, 0px))); scrollbar-gutter: stable; }
+  .thread:has(> header.one) .picker { left: var(--col-pad); }
+  .thread:has(> header.one) .posts > * { max-width: none; }
+  /* An event line starts where the posts' text does: after the 30px mark and its 12px gap. */
+  .thread:has(> header.one) .posts > .event { margin: 0 0 20px 42px; text-align: left; }
+  /* A question's card spans the column, under its post's mark and name. */
+  .post > .question { grid-column: 1 / -1; }
+}
+
 /* forms */
 .formbody { flex: 1; overflow: auto; padding: 22px 28px; }
 .formbody > * { max-width: 56ch; }
