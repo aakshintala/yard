@@ -12,8 +12,11 @@
      from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
    - at 390px text selected in a post shows Quote below the selection, and at 1280px above it; a selection over two posts
      shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too;
+   - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
-     typing @ opens the roles above the box, inside the page, and a press on one writes @<name>. */
+     typing @ opens the roles above the box, inside the page, and a press on one writes @<name>;
+   - at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, and a post that
+     arrives while it has focus is drawn and leaves its text, cursor and selection as they were. */
 const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -78,8 +81,9 @@ setTimeout(look, 100);
    newest post's end sits half its height below the composer, so its top shows and its end does not, and another arrives; "New messages" is pressed. Then the box is
    scrolled to the top, another arrives, and it is pressed again. What the reader sees is measured from the page's boxes,
    not the app's own state: the posts show between the sticky header (or the posts box's top) and the composer. Each step
-   waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time: the page draws a
-   post and decides where the box stands in one pass, so once the post is there the scroll has been decided. */
+   waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time; a post drawn, it
+   also waits until the scroll and the first post's place are the same on consecutive frames, as the page's own
+   correction and the browser's scroll anchoring can land in different frames. */
 const followHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -104,17 +108,24 @@ const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catc
   if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
 const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
 const grow = (label, then) => { const n = items().length; fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait(label, () => items().length > n, then); }); };
+/* Waits until read() gives the same value on consecutive animation frames (the page's own correction and the browser's
+   scroll anchoring can land in different frames), then calls then(). A frame is the iframe's next animation frame,
+   or 100 ms when no frame comes. */
+const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
+const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
+  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
 const scrollTo = (label, top, then) => { box().scrollTop = top; wait(label, () => Math.abs(box().scrollTop - Math.max(0, top)) <= 1, then); };
 /* A post arrives while the owner is scrolled up: record whether anything moved and the button, press it, wait until the
    newest post shows and the button is gone. */
-const behind = (key, then) => {
+const where = () => [pos(), items()[0].getBoundingClientRect().top, items().length];
+const behind = (key, then) => settle(where, () => {
   const before = pos(), first = items()[0].getBoundingClientRect().top;
-  grow(key + ": the new post", () => {
+  grow(key + ": the new post", () => settle(where, () => {
     out[key] = { moved: pos() !== before || items()[0].getBoundingClientRect().top !== first, newestInView: inView(newest()), button: button() };
     const b = D().querySelector("[data-newest]"); if (b) b.click();
     wait(key + ": the newest post after pressing", () => atNewest() && !button().shown, () => { out[key].pressed = true; then(); });
-  });
-};
+  }));
+});
 /* A Direct page pages by when a thread started: "Show older", pressed while scrolled up, brings in threads whose newest
    post is newer than any shown. No post arrived, so "New messages" stays hidden. The page is then unloaded: in fixtures
    mode every page of a Direct list is the same file, so a poll's re-read of the older pages would never reach the end. */
@@ -141,7 +152,8 @@ wait("the thread at its newest post", () => items().length > 10 && atNewest(), (
 </script>`;
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
-   changes through /anchor-step, and the page polls). After each, the first row on screen is the same row at the same place. */
+   changes through /anchor-step, and the page polls). After each, once the first row on screen and the scroll are the same on
+   consecutive frames, the first row on screen is the same row at the same place. */
 const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -159,11 +171,20 @@ const edge = () => { const p = posts().getBoundingClientRect(), head = D().query
 const first = () => { const t = edge(), all = items(), i = all.findIndex(e => e.getBoundingClientRect().bottom > t + 1);
   return { key: all[i].id || all[i].dataset.row, index: i, at: Math.round(all[i].getBoundingClientRect().top) }; };
 const height = i => items()[i].getBoundingClientRect().height;
+/* Waits until read() gives the same value on consecutive animation frames (the page's own correction and the browser's
+   scroll anchoring can land in different frames), then calls then(). A frame is the iframe's next animation frame,
+   or 100 ms when no frame comes. */
+const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
+const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
+  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
 const steps = [["top", n => items().length === n + 1], ["bottom", n => items().length === n - 1], ["grow", (n, h) => height(1) > h + 50]];
 const step = i => {
   if (i === steps.length) return done();
-  const [name, ok] = steps[i], before = first(), n = items().length, h = height(1);
-  fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => { out[name] = { before, after: first() }; step(i + 1); }); });
+  const [name, ok] = steps[i], where = () => [first(), box().scrollTop, items().length];
+  settle(where, () => {
+    const before = first(), n = items().length, h = height(1);
+    fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => settle(where, () => { out[name] = { before, after: first() }; step(i + 1); })); });
+  });
 };
 wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => {
   const b = box(); b.scrollTop = Math.round(b.scrollHeight / 2 - b.clientHeight / 2);
@@ -198,6 +219,55 @@ wait("the box and the roles", () => D().querySelector("#thread .composer textare
     out.after = { text: ta.value, panel: !!form.querySelector(".picker") };
     done();
   });
+});
+</script>`;
+
+/* The reply box while the owner types (Amendment 2026-12-05 (2)), in a thread or Direct at width w, with the fixture `f`
+   padded to more than a screen. Text of 1, 5 and 12 short lines is put in the box: its height in lines (less padding and
+   border) and whether it scrolls are read, and where the first post stands. Then two lines are typed, the box has focus
+   and a part of the text is selected, and a post arrives (/follow-grow, then a poll): the post is drawn and the box is
+   the same element, focused, with the same text, cursor and selection. */
+const typingHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = { heights: {} };
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const items = () => [...D().querySelectorAll('#thread #posts [id^="post-"], #thread #dm-posts .trow')];
+const put = (ta, text) => { ta.value = text; ta.setSelectionRange(text.length, text.length); ta.dispatchEvent(new (W().InputEvent)("input", { inputType: "insertText", bubbles: true })); };
+wait("the box and the posts", () => D().querySelector("#thread #reply-text") && items().length > 10, () => {
+  const ta = D().querySelector("#thread #reply-text"), cs = W().getComputedStyle(ta);
+  const extra = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"].reduce((a, k) => a + parseFloat(cs[k]), 0), line = parseFloat(cs.lineHeight);
+  put(ta, "");   // a draft another harness left in the shared profile, and the line under the box it brings, go first
+  for (const n of [1, 5, 12]) {
+    const first = items()[0].getBoundingClientRect().top;
+    put(ta, Array.from({ length: n }, (_, i) => "line " + (i + 1)).join("\\n"));
+    out.heights[n] = { lines: (ta.getBoundingClientRect().height - extra) / line, scrolls: ta.scrollHeight > ta.clientHeight + 1, moved: items()[0].getBoundingClientRect().top - first };
+  }
+  put(ta, "half a thought\\nand the rest of it");
+  ta.focus(); ta.setSelectionRange(5, 12, "forward");
+  const n = items().length;
+  fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait("the new post", () => items().length > n, () => {
+    const now = D().querySelector("#thread #reply-text");
+    out.arrived = { same: now === ta, focused: D().activeElement === ta, value: ta.value, start: ta.selectionStart, end: ta.selectionEnd, dir: ta.selectionDirection };
+    // Reopened from the list, a multi-line draft fills the box at once, though on the phone the column was hidden as it was drawn.
+    put(ta, Array.from({ length: 5 }, (_, i) => "draft " + (i + 1)).join("\\n"));
+    if (!"${hash}".includes("topic")) { put(ta, ""); return done(); }
+    const back = W().location.hash;
+    W().location.hash = "needs";
+    wait("the list", () => !D().querySelector("#thread #reply-text"), () => {
+      W().location.hash = back;
+      wait("the reopened box", () => D().querySelector("#thread #reply-text") && D().querySelector("#thread #reply-text").getClientRects().length, () => {
+        const t2 = D().querySelector("#thread #reply-text");
+        out.reopened = { lines: (t2.getBoundingClientRect().height - extra) / line, value: t2.value };
+        put(t2, ""); done();
+      });
+    });
+  }); });
 });
 </script>`;
 
@@ -298,6 +368,28 @@ wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) &
   });
 });
 </script>`;
+/* "All threads" over 45 threads (the fixture padded): 20 rows, then 40 and 45 after two presses of "Show older", which
+   is then gone (t-379). */
+const pagingHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#all"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), D = () => f.contentDocument, out = { counts: [] };
+const rows = () => D().querySelectorAll("#list [data-row]").length, more = () => D().querySelector("#list [data-list-older]");
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label + " after " + JSON.stringify(out)); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const press = (want, then) => { const b = more(); if (!b) return done("no Show older before " + want); b.click(); wait(want + " rows", () => rows() >= want, () => { out.counts.push(rows()); then(); }); };
+f.addEventListener("load", () => wait("the first page", () => rows() > 0 && more(), () => {
+  out.counts.push(rows()); out.label = more().textContent.trim();
+  press(40, () => press(45, () => setTimeout(() => { out.counts.push(rows()); out.gone = !more(); done(); }, 300)));
+}));
+</script>`;
+/* The thread fixture padded to 45 threads for the paging harness: 33 more, each with its own newest post. */
+function paddedThreads(d) {
+  const t = d.topics[0];
+  for (let i = 1; d.topics.length < 45; i++) d.topics.push({ ...t, id: 5000 + i, title: `Padded thread ${i}`, owes: [], unread: false, last_id: 10000 + i, last_at: t.last_at + i * 60000 });
+  return d;
+}
 /* A long thread, or a long Direct page, for the follow harness: the fixture padded to more than a screen, plus `added`. */
 const longText = i => `Post ${i}. ` + "A line of the thread that takes some room on the page, so that the thread is longer than a screen. ".repeat(4);
 const FOLLOW = {
@@ -341,6 +433,7 @@ function olderPage(d) {
   const farLog = [];
   const farUrl = `http://127.0.0.1:${far.address().port}`;
   const nearLog = [], added = {}, older = new Set(), anchorSteps = {};
+  let pad45 = false;
   const near = await serve((req, res) => {
     const url = new URL(req.url, "http://x");
     nearLog.push(url.pathname);
@@ -349,7 +442,9 @@ function olderPage(d) {
     if (url.pathname === "/anchor-step") { const f = url.searchParams.get("f"); (anchorSteps[f] = anchorSteps[f] || []).push(url.searchParams.get("s")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
+    if (url.pathname === "/paging.html") return res.writeHead(200, { "content-type": "text/html" }).end(pagingHarness(url.searchParams.get("w")));
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
+    if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
@@ -373,6 +468,7 @@ function olderPage(d) {
         text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
       body = JSON.stringify(d);
     }
+    if (pad45 && url.pathname === "/fixtures/threads.json") body = JSON.stringify(paddedThreads(JSON.parse(body)));
     if (FOLLOW[url.pathname] && older.delete(url.pathname)) body = JSON.stringify(olderPage(JSON.parse(body)));
     else if (FOLLOW[url.pathname]) body = JSON.stringify(anchored(FOLLOW[url.pathname], padded(FOLLOW[url.pathname], JSON.parse(body), added[url.pathname] || 0), anchorSteps[url.pathname] || []));
     res.writeHead(200, { "content-type": type }).end(body);
@@ -482,6 +578,19 @@ function olderPage(d) {
         }
       }
     }
+    // "All threads" pages at both widths (t-379).
+    for (const w of [390, 1280]) {
+      pad45 = true;
+      const o = await dump(`${base}/paging.html?w=${w}`, "--virtual-time-budget=20000");
+      pad45 = false;
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${w}px: the paging harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.deepEqual(v.counts, [20, 40, 45, 45], at + "All threads shows 20, then 40, then 45" + show);
+      assert.equal(v.label, "Show older", at + show);
+      assert.ok(v.gone, at + "after the last page Show older is gone" + show);
+    }
     // The header and a post's menu at both widths (Amendment 2026-12-07 (16)).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/menu.html?w=${w}`, "--virtual-time-budget=20000");
@@ -524,6 +633,7 @@ function olderPage(d) {
         assert.ok(v.second.value.startsWith(v.quoted.value) && /\n\n> [^\n]+\n\n$/.test(v.second.value) && v.second.box && /^Replying to Flywheel: /.test(v.second.replying), at + "a second quote goes after the first and the reply answers it" + show);
       }
     }
+    console.log("ok   headless Chrome: at 390px and 1280px All threads over 45 threads shows 20, then 40, then 45 after two presses of Show older, which is then gone");
     console.log("ok   headless Chrome: text selected in a post shows Quote below it at 390px and above it at 1280px, none over two posts; Quote writes it into the box, and the menu key offers it from 900px");
     // The box at both widths: the text and Send, no role control or chip; @ opens the roles above it (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
@@ -542,6 +652,28 @@ function olderPage(d) {
         assert.ok(v.after.text.endsWith("@design ") && !v.after.panel, at + "a press writes @design and closes the panel" + show);
       }
     }
+    // The box grows from two lines to eight and then scrolls; a post that arrives while it has focus leaves it as it was.
+    for (const w of [390, 1280]) {
+      for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["Direct", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
+        for (const k of Object.keys(added)) delete added[k];
+        older.clear();
+        const o = await dump(`${base}/typing.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`, "--virtual-time-budget=30000");
+        const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+        assert.ok(m && m[1], `${what} at ${w}px: the typing harness wrote a result`);
+        const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
+        assert.ok(!v.error, at + v.error + show);
+        for (const [n, want, scrolls] of [[1, 2, false], [5, 5, false], [12, 8, true]]) {
+          const h = v.heights[n];
+          assert.ok(Math.abs(h.lines - want) < 0.1, at + `${n} lines of text make a box ${want} lines high` + show);
+          assert.equal(h.scrolls, scrolls, at + `the box with ${n} lines ${scrolls ? "scrolls" : "does not scroll"}` + show);
+          assert.ok(Math.abs(h.moved) <= 1, at + `the posts stay where they were as the box takes ${n} lines` + show);
+        }
+        if (v.reopened) assert.ok(Math.abs(v.reopened.lines - 5) < 0.1, at + "a five-line draft reopened from the list fills a box five lines high" + show);
+        assert.ok(v.arrived.same && v.arrived.focused, at + "the post is drawn and the box keeps its focus" + show);
+        assert.deepEqual([v.arrived.value, v.arrived.start, v.arrived.end, v.arrived.dir], ["half a thought\nand the rest of it", 5, 12, "forward"], at + "the text, cursor and selection are as they were" + show);
+      }
+    }
+    console.log("ok   headless Chrome: at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, the posts staying put; a post that arrives while it has focus leaves its text, cursor and selection as they were");
     console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold the text and Send with no role control or chip, and @ opens the roles above the box");
     console.log("ok   headless Chrome: at 390px and 1280px the header is one row with a 120-byte title cut to one line, the title goes to the first block, and a focused post opens Reply and Copy text by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");

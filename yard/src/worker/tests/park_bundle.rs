@@ -1,0 +1,308 @@
+//! `yard park bundle` (parks.md section 3b): the taker of a `workflow_edit`
+//! park gets the park's commit as a bundle the runner on the ticket's host
+//! writes, whether the park holds a push or a close, by the socket's path or
+//! over the network API.
+
+use std::time::Duration;
+
+use super::*;
+use crate::ports::git::Git;
+use crate::service::LiveLanes;
+use crate::service::actor::{self, Actor};
+use crate::service::tokens::LaneTokens;
+use crate::types::{CommitSha, Timestamp};
+
+const REPO: &str = "example/widgets";
+
+/// A lane whose worktree, on the worker's host, holds a commit that edits
+/// a workflow and was pushed nowhere, parked `workflow_edit` at `step`.
+/// Returns yardd's lanes over that worker, a store routed by the config
+/// (so the park goes to switchyard, which holds `workflows`), and the
+/// commit.
+fn parked(name: &str, step: &str) -> (Lane, LiveLanes, Store, CommitSha) {
+    let lane = Lane::new(name, "true");
+    let store = Store::open_configured(&lane.config, Arc::new(SystemClock)).unwrap();
+    let worktree = lane.git.worktree(REPO, lane.ticket).unwrap();
+    let workflow = worktree.path.join(".github/workflows/ci.yml");
+    fs::create_dir_all(workflow.parent().unwrap()).unwrap();
+    fs::write(&workflow, "on: push\n").unwrap();
+    let commit = lane.git.commit(&worktree, "Edit the workflow").unwrap();
+    let branch = format!("yard/{}", lane.ticket);
+    if step == "push" {
+        let held = serde_json::json!({
+            "commit": commit,
+            "branch": branch,
+            "paths": [".github/workflows/ci.yml"],
+            "permissions": [],
+            "question": null,
+        });
+        store
+            .append_event(lane.ticket, crate::store::PUSH_HELD, &held)
+            .unwrap();
+    }
+    if step == "after_merge" {
+        // As the close does: an untracked file, and the commit it would
+        // save recorded when it parks.
+        fs::write(worktree.path.join("notes.txt"), "not committed\n").unwrap();
+        let saved = lane
+            .git
+            .closed_workflows(REPO, lane.ticket)
+            .unwrap()
+            .unwrap();
+        let held = serde_json::json!({
+            "commit": saved.commit,
+            "reference": format!("refs/yard/closed/{}", lane.ticket),
+            "paths": [".github/workflows/ci.yml"],
+        });
+        store
+            .append_event(lane.ticket, crate::store::CLOSE_HELD, &held)
+            .unwrap();
+    }
+    let park = serde_json::json!({
+        "step": step,
+        "reason": "workflow_edit",
+        "seen": "the push edits .github/workflows/ci.yml",
+        "logs": [],
+    });
+    store.append_event(lane.ticket, "parked", &park).unwrap();
+    assert_eq!(
+        store.open_park(lane.ticket).unwrap().unwrap().addressee,
+        "switchyard"
+    );
+    let lanes = LiveLanes {
+        config: lane.config.clone(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    (lane, lanes, store, commit)
+}
+
+fn switchyard() -> Actor {
+    Actor::Identity("role:switchyard".to_string())
+}
+
+/// What a fresh clone of the remote gets from the bundle at `out`: `git
+/// bundle verify` passes there, and the commit its one ref names.
+fn fetched(lane: &Lane, out: &Path, ticket: TicketId) -> (PathBuf, String) {
+    let fresh = lane.dir.join("fresh");
+    git(
+        &lane.dir,
+        &["clone", "--quiet", "remote.git", fresh.to_str().unwrap()],
+    );
+    git(
+        &fresh,
+        &["bundle", "verify", "--quiet", out.to_str().unwrap()],
+    );
+    let heads = git_out(&fresh, &["bundle", "list-heads", out.to_str().unwrap()]);
+    assert_eq!(heads.lines().count(), 1, "one ref: {heads}");
+    let one = format!("refs/yard/bundle/{ticket}");
+    assert!(heads.ends_with(&one), "{heads}");
+    git(
+        &fresh,
+        &[
+            "fetch",
+            "--quiet",
+            out.to_str().unwrap(),
+            &format!("{one}:refs/heads/got"),
+        ],
+    );
+    let got = git_out(&fresh, &["rev-parse", "refs/heads/got"]);
+    (fresh, got)
+}
+
+/// The worker's clone holds no ref of yard's after the bundle: the runner
+/// wrote none that stayed.
+fn no_yard_refs(lane: &Lane) {
+    let clone = lane.dir.join("worker/clones/example/widgets");
+    assert_eq!(git_out(&clone, &["for-each-ref", "refs/yard"]), "");
+}
+
+#[test]
+fn the_taker_of_a_held_push_gets_its_head_as_a_bundle_and_the_event_names_it() {
+    let (lane, lanes, store, commit) = parked("bundle-push", "push");
+    let ticket = lane.ticket;
+    let output =
+        crate::service::server::park_bundle(&store, &lanes, ticket, &switchyard()).unwrap();
+    let out = lane.dir.join("t.bundle");
+    let output = crate::cli::write_bundle(output, &out).unwrap();
+    assert_eq!(output.value["commit"], commit.0);
+    assert_eq!(output.value["ref"], format!("refs/heads/yard/{ticket}"));
+    assert!(output.value.get("bundle").is_none(), "{}", output.value);
+    assert!(output.text.starts_with(&commit.0), "{}", output.text);
+
+    // No remote ref holds the commit; the bundle carries it.
+    assert!(!on_remote(&lane.dir, &format!("refs/heads/yard/{ticket}")));
+    let (_, got) = fetched(&lane, &out, ticket);
+    assert_eq!(got, commit.0);
+    no_yard_refs(&lane);
+
+    let events = store.events(ticket).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.name, crate::store::PARK_BUNDLED);
+    assert_eq!(last.payload["commit"], commit.0);
+    assert_eq!(last.payload["by"], "switchyard");
+    // The park stands.
+    assert!(store.parked(ticket).unwrap());
+}
+
+#[test]
+fn a_close_park_bundles_what_the_close_saves_untracked_files_included() {
+    let (lane, lanes, store, head) = parked("bundle-close", "after_merge");
+    let ticket = lane.ticket;
+    let worktree = lane.git.worktree(REPO, ticket).unwrap();
+    let recorded = store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .find(|event| event.name == crate::store::CLOSE_HELD)
+        .unwrap()
+        .payload["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The worktree changes while parked: the taker still gets the commit
+    // the park holds.
+    fs::write(worktree.path.join("notes.txt"), "changed while parked\n").unwrap();
+    fs::write(worktree.path.join("more.txt"), "new\n").unwrap();
+    let output =
+        crate::service::server::park_bundle(&store, &lanes, ticket, &switchyard()).unwrap();
+    let out = lane.dir.join("closed.bundle");
+    let output = crate::cli::write_bundle(output, &out).unwrap();
+    assert_eq!(output.value["ref"], format!("refs/yard/closed/{ticket}"));
+    let (fresh, got) = fetched(&lane, &out, ticket);
+    assert_eq!(output.value["commit"], got);
+    assert_eq!(got, recorded);
+    // The saved commit: the worktree's files on top of its head.
+    assert_eq!(git_out(&fresh, &["rev-parse", &format!("{got}^")]), head.0);
+    assert_eq!(
+        git_out(&fresh, &["show", &format!("{got}:notes.txt")]),
+        "not committed"
+    );
+    no_yard_refs(&lane);
+    // The worktree is as it was: the file is still uncommitted.
+    assert_eq!(
+        git_out(&worktree.path, &["rev-parse", "HEAD"]),
+        head.0,
+        "the branch did not move"
+    );
+    let last = store.events(ticket).unwrap().pop().unwrap();
+    assert_eq!(last.name, crate::store::PARK_BUNDLED);
+    assert_eq!(last.payload["commit"], got);
+}
+
+#[test]
+fn a_caller_other_than_the_taker_is_refused_and_nothing_is_bundled() {
+    let (lane, lanes, store, _) = parked("bundle-not-taker", "push");
+    let ticket = lane.ticket;
+    for caller in [
+        Actor::Identity("role:flywheel".to_string()),
+        Actor::Identity(format!("lane:{ticket}")),
+        Actor::Admin,
+    ] {
+        let error = crate::service::server::park_bundle(&store, &lanes, ticket, &caller)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("the park's taker is switchyard"),
+            "{caller:?}: {error}"
+        );
+    }
+    assert!(
+        store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .all(|event| event.name != crate::store::PARK_BUNDLED)
+    );
+}
+
+/// The network API: an activation of the taker asks for the bundle by URL,
+/// and the bundle the worker's runner wrote on its host comes back in the
+/// answer.
+#[test]
+fn a_remote_hosts_bundle_comes_back_over_the_network_api() {
+    let (lane, lanes, store, commit) = parked("bundle-http", "push");
+    let ticket = lane.ticket;
+    let activation = crate::store::testing::running_activation(&store, "switchyard");
+    let token = "yard_role_bundletokenforthenetworkapi";
+    store
+        .issue_activation_token(
+            activation,
+            "switchyard",
+            &actor::hash(token),
+            Timestamp(i64::MAX),
+        )
+        .unwrap();
+    let listener = crate::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = crate::service::console::Console {
+        config: lane.config.clone(),
+        clock: Arc::new(SystemClock),
+        shared: lane.shared.clone(),
+        lanes: Arc::new(lanes),
+        timeout: Duration::from_secs(30),
+    };
+    std::thread::spawn(move || console.serve(listener));
+
+    let out = lane.dir.join("http.bundle");
+    let argv = [
+        "yard",
+        "park",
+        "bundle",
+        &ticket.to_string(),
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(argv).unwrap();
+    let mut request = crate::cli::request(&cli.command).unwrap();
+    // yardd is told no path.
+    assert!(
+        !serde_json::to_string(&request.command)
+            .unwrap()
+            .contains(out.to_str().unwrap())
+    );
+    request.token = Some(token.to_string());
+    let output = crate::service::server::ask_url(&format!("http://{addr}"), &request).unwrap();
+    crate::cli::write_bundle(output, &out).unwrap();
+    let (_, got) = fetched(&lane, &out, ticket);
+    assert_eq!(got, commit.0);
+    let last = store.events(ticket).unwrap().pop().unwrap();
+    assert_eq!(last.payload["by"], "switchyard");
+}
+
+/// The base branch holding the park's commit does not stop the bundle: a
+/// taker's clone may not have it, so the bundle carries it whole.
+#[test]
+fn a_commit_already_on_the_base_branch_is_still_bundled() {
+    let (lane, lanes, store, commit) = parked("bundle-on-base", "push");
+    let ticket = lane.ticket;
+    let worktree = lane.git.worktree(REPO, ticket).unwrap();
+    git(
+        &worktree.path,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(&worktree.path, &["fetch", "--quiet", "origin"]);
+    let output =
+        crate::service::server::park_bundle(&store, &lanes, ticket, &switchyard()).unwrap();
+    let out = lane.dir.join("onbase.bundle");
+    crate::cli::write_bundle(output, &out).unwrap();
+    let fresh = lane.dir.join("fresh-empty");
+    git(&lane.dir, &["init", "--quiet", fresh.to_str().unwrap()]);
+    git(
+        &fresh,
+        &["bundle", "verify", "--quiet", out.to_str().unwrap()],
+    );
+    let one = format!("refs/yard/bundle/{ticket}");
+    git(
+        &fresh,
+        &[
+            "fetch",
+            "--quiet",
+            out.to_str().unwrap(),
+            &format!("{one}:refs/heads/got"),
+        ],
+    );
+    assert_eq!(git_out(&fresh, &["rev-parse", "refs/heads/got"]), commit.0);
+}

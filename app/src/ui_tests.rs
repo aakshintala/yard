@@ -9,18 +9,53 @@ use std::time::{Duration, Instant};
 use rune::prefs::Prefs;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
+use crate::bundle::Info;
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
+use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
-use crate::ui::{self, Screen, State};
+use crate::ui::{self, Device, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
 pub(crate) const MAC: (f32, f32) = (1100.0, 720.0);
 pub(crate) const KEPT: &str = "https://yard.example.ts.net";
 
+pub(crate) const DAY: i64 = 86_400_000;
+/// The tests' clock: 2026-12-02 12:00:00 UTC.
+const NOW: i64 = 1_796_212_800_000;
+
+/// The tests' time zone, whatever the host's is.
+fn utc(ms: i64) -> rune::LocalTime {
+    rune::LocalTime::at_offset(ms, 0)
+}
+
+/// The device a size stands for, with `profile` and the tests' clock.
+fn device(size: (f32, f32), profile: Profile) -> Device {
+    Device {
+        phone: size == PHONE,
+        profile,
+        info: Info {
+            version: "7.8.9".into(),
+            commit: Some("abc123def456".into()),
+        },
+        now: || NOW,
+        zone: utc,
+    }
+}
+
 pub(crate) fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
-    let mut rt = ui::app(Arc::clone(fake) as _, prefs).headless_runtime(size, Env::new(false, 2.0));
+    runtime_with(fake, prefs, device(size, Profile::None), size)
+}
+
+fn runtime_with(
+    fake: &Arc<Fake>,
+    prefs: Prefs,
+    device: Device,
+    size: (f32, f32),
+) -> Runtime<State> {
+    let mut rt =
+        ui::app(Arc::clone(fake) as _, prefs, device).headless_runtime(size, Env::new(false, 2.0));
     rt.frame(0.0);
     rt
 }
@@ -132,8 +167,8 @@ fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
     format!("bg={} ink={}", hex(bg), hex(ink))
 }
 
-/// The drawing of a screen: each keyed element of the app and each text, with where it sits and
-/// the colours rendered there, in tree order.
+/// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
+/// with where it sits and the colours rendered there, in tree order.
 fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
         "field",
@@ -147,6 +182,12 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "home-error",
         "try-again",
         "change-address",
+        "profile-warning",
+        "about-row",
+        "about",
+        "about-version",
+        "about-commit",
+        "about-profile",
         "stub",
         "back",
         "stub-name",
@@ -170,15 +211,24 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "picture-line",
         "picture-owner",
         "mark-owner",
+        "channel",
+        "channel-list",
+        "compose",
+        "compose-text",
+        "compose-send",
+        "compose-panel",
+        "compose-line",
+        "new-replies",
     ];
+    // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("screen"))
-        .expect("the screen is keyed")
+        .find(|e| e.key.as_deref() == Some("kit-root"))
+        .expect("the kit's root is keyed")
         .rect;
     let (w, h, rgba) = rt
-        .capture_subtree_pixels("screen")
+        .capture_subtree_pixels("kit-root")
         .expect("the screen renders with no window")
         .to_rgba()
         .expect("the render has pixels");
@@ -409,8 +459,12 @@ impl Fetch for GatedFirst {
 #[test]
 fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     let gate = Arc::new(GatedFirst::new());
-    let mut rt =
-        ui::app(Arc::clone(&gate) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
+    let mut rt = ui::app(
+        Arc::clone(&gate) as _,
+        kept(KEPT),
+        device(PHONE, Profile::None),
+    )
+    .headless_runtime(PHONE, Env::new(false, 2.0));
     rt.frame(0.0);
     // The first read is held at the gate; the second is answered at once.
     rt.update(|st, _| ui::home::refresh(st));
@@ -429,8 +483,12 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
 #[test]
 fn an_answer_to_a_read_made_before_the_field_opened_changes_nothing() {
     let gate = Arc::new(GatedFirst::new());
-    let mut rt =
-        ui::app(Arc::clone(&gate) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
+    let mut rt = ui::app(
+        Arc::clone(&gate) as _,
+        kept(KEPT),
+        device(PHONE, Profile::None),
+    )
+    .headless_runtime(PHONE, Env::new(false, 2.0));
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     rt.update(|st, _| ui::field::change_address(st));
@@ -499,12 +557,157 @@ fn a_changed_address_that_cannot_be_saved_leaves_the_kept_one() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// Home, read and settled, on `size` with `profile`.
+fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime_with(&fake, kept(KEPT), device(size, profile), size);
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
 /// Home, read from the fixtures, at the bottom of the stack.
 fn home_ready(size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     rt
+}
+
+fn version_line() -> String {
+    "Version 7.8.9".to_owned()
+}
+
+fn commit_line() -> String {
+    "Commit abc123def456".to_owned()
+}
+
+#[test]
+fn about_opens_from_the_foot_of_home_on_the_iphone() {
+    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
+    assert!(has(&rt, "about-row"));
+    assert!(!has(&rt, "about-version"));
+    rt.click("about-row");
+    rt.frame(1.0 / 60.0);
+    let shown = texts(&rt);
+    assert!(shown.contains(&version_line()), "{shown:?}");
+    assert!(shown.contains(&commit_line()), "{shown:?}");
+    assert!(
+        shown.contains(&"Profile ends on 20 Jun 2027".to_owned()),
+        "{shown:?}"
+    );
+    compare(&mut rt, "about-phone");
+}
+
+#[test]
+fn the_about_row_scrolls_with_home_below_the_last_section() {
+    // Short enough that the Roles and Channels run past the bottom of the screen.
+    let short = (PHONE.0, 400.0);
+    let mut rt = runtime_with(
+        &Arc::new(Fake::console()),
+        kept(KEPT),
+        Device {
+            phone: true,
+            ..device(short, Profile::None)
+        },
+        short,
+    );
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    let list = rect(&rt, "home-list");
+    let about = rect(&rt, "about-row");
+    let last = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("channel-")))
+        .map(|e| e.rect[1] + e.rect[3])
+        .fold(0.0, f32::max);
+    assert!(
+        last > list[1] + list[3],
+        "the sections must overflow the list"
+    );
+    assert!(
+        about[1] >= last,
+        "About at {about:?} is above the last channel's foot {last}"
+    );
+}
+
+#[test]
+fn on_the_mac_about_opens_from_the_menu_not_from_home() {
+    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), MAC);
+    assert!(!has(&rt, "about-row"));
+    // The menu item's action.
+    rt.update(|st, _| ui::open_about(st));
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&version_line()));
+    compare(&mut rt, "about-mac");
+}
+
+#[test]
+fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
+    let mut rt = home_with(Profile::None, PHONE);
+    assert!(!has(&rt, "profile-warning"));
+    rt.click("about-row");
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&version_line()));
+    assert!(!has(&rt, "about-profile"));
+}
+
+#[test]
+fn a_profile_that_cannot_be_read_says_so_and_home_does_not_warn() {
+    let mut rt = home_with(Profile::Unreadable, PHONE);
+    assert!(!has(&rt, "profile-warning"));
+    rt.click("about-row");
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&"Profile: could not be read".to_owned()));
+}
+
+#[test]
+fn home_warns_from_fourteen_days_before_the_profile_ends() {
+    let rt = home_with(Profile::Ends(NOW + 15 * DAY), PHONE);
+    assert!(!has(&rt, "profile-warning"));
+
+    let mut rt = home_with(Profile::Ends(NOW + 14 * DAY), PHONE);
+    assert!(texts(&rt).contains(&"Profile ends in 14 days".to_owned()));
+    compare(&mut rt, "home-profile-ends-phone");
+    let mut rt = home_with(Profile::Ends(NOW + 3 * DAY), MAC);
+    assert!(texts(&rt).contains(&"Profile ends in 3 days".to_owned()));
+    compare(&mut rt, "home-profile-ends-mac");
+
+    let rt = home_with(Profile::Ends(NOW - 2 * DAY), PHONE);
+    assert!(texts(&rt).contains(&"Profile ended on 30 Nov 2026".to_owned()));
+}
+
+#[test]
+fn a_press_on_the_warning_opens_about() {
+    let mut rt = home_with(Profile::Ends(NOW + DAY), PHONE);
+    assert!(texts(&rt).contains(&"Profile ends tomorrow".to_owned()));
+    rt.click("profile-warning");
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&"Profile ends on 3 Dec 2026".to_owned()));
+}
+
+static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(NOW);
+
+#[test]
+fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
+    let fake = Arc::new(Fake::console());
+    let device = Device {
+        phone: true,
+        profile: Profile::Ends(NOW + 15 * DAY),
+        info: Info::unbundled(),
+        now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
+        zone: utc,
+    };
+    let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    assert!(!has(&rt, "profile-warning"));
+    CLOCK.store(NOW + DAY, std::sync::atomic::Ordering::SeqCst);
+    // What the periodic tick does: an update that changes nothing but draws again.
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&"Profile ends in 14 days".to_owned()));
 }
 
 fn open_stub(rt: &mut Runtime<State>, name: &'static str) {
@@ -599,8 +802,12 @@ impl Fetch for Owing {
 }
 
 fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
-    let mut rt =
-        ui::app(Arc::new(Owing(n)) as _, kept(KEPT)).headless_runtime(size, Env::new(false, 2.0));
+    let mut rt = ui::app(
+        Arc::new(Owing(n)) as _,
+        kept(KEPT),
+        device(size, Profile::None),
+    )
+    .headless_runtime(size, Env::new(false, 2.0));
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
@@ -678,16 +885,23 @@ fn a_mark_is_drawn_for_each_role() {
 #[test]
 fn a_row_opens_its_channel_role_page_or_thread() {
     let mut rt = home_ready(PHONE);
-    for (key, name) in [
-        ("channel-general", "General"),
-        ("channel-eval", "eval"),
-        ("role-surveyor", "Surveyor"),
-        ("bar-system", "System"),
-        ("bar-new", "New thread"),
+    for (key, name, stub) in [
+        ("channel-general", "General", false),
+        ("channel-eval", "eval", false),
+        ("role-surveyor", "Surveyor", false),
+        ("bar-system", "System", true),
+        ("bar-new", "New thread", true),
     ] {
         rt.click(key);
         rt.frame(1.0 / 60.0);
-        let shown = shown_stub(&mut rt).unwrap_or_default();
+        let shown = if stub {
+            shown_stub(&mut rt).unwrap_or_default()
+        } else {
+            read(&mut rt, |st| match st.top() {
+                Screen::Channel(c) => c.place.title(),
+                _ => String::new(),
+            })
+        };
         assert!(shown.eq_ignore_ascii_case(name), "{key} opened {shown}");
         assert_eq!(read(&mut rt, State::depth), 2);
         rt.click("back");
@@ -883,8 +1097,12 @@ fn unedited(_: &str, _: &mut serde_json::Value) {}
 
 /// Home over `fetch`, read once.
 fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
-    let mut rt =
-        ui::app(Arc::clone(fetch) as _, kept(KEPT)).headless_runtime(size, Env::new(false, 2.0));
+    let mut rt = ui::app(
+        Arc::clone(fetch) as _,
+        kept(KEPT),
+        device(size, Profile::None),
+    )
+    .headless_runtime(size, Env::new(false, 2.0));
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
@@ -1016,8 +1234,12 @@ fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
         open: Mutex::new(false),
         opened: Condvar::new(),
     });
-    let mut rt =
-        ui::app(Arc::clone(&slow) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
+    let mut rt = ui::app(
+        Arc::clone(&slow) as _,
+        kept(KEPT),
+        device(PHONE, Profile::None),
+    )
+    .headless_runtime(PHONE, Env::new(false, 2.0));
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     while slow.reads.load(Ordering::SeqCst) == 0 {

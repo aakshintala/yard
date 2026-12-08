@@ -29,7 +29,7 @@ use crate::ports::git::{Git, Worktree};
 use crate::types::{CommitSha, TicketId};
 
 /// Which commit a bundle carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outgoing {
     /// The worktree's head, for [`Git::push`].
@@ -38,6 +38,10 @@ pub enum Outgoing {
     Wip,
     /// What [`Git::save_closed`] saves; nothing when there is no worktree.
     Closed,
+    /// A commit the worktree already holds, which a close parked for its
+    /// taker recorded (`close.held`): the park gives that commit, not a new
+    /// snapshot of the worktree.
+    Commit(CommitSha),
 }
 
 /// The runner's reply to a `bundle` call.
@@ -117,15 +121,40 @@ impl LiveGit {
         ticket: TicketId,
         outgoing: Outgoing,
     ) -> Result<Option<Bundled>, PortError> {
+        self.bundle_with(repo, ticket, outgoing, false)
+    }
+
+    /// [`LiveGit::bundle`]; with `whole`, a commit the base branch holds
+    /// still comes as a bundle (of all its history), for a taker's clone
+    /// that may not have it.
+    pub fn bundle_with(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: Outgoing,
+        whole: bool,
+    ) -> Result<Option<Bundled>, PortError> {
         let worktree = self.located(&repo_path(repo)?, ticket);
         let path = &worktree.path;
-        if outgoing == Outgoing::Closed && !path.exists() {
+        if matches!(outgoing, Outgoing::Closed | Outgoing::Commit(_)) && !path.exists() {
             return Ok(None);
         }
         let commit = match outgoing {
             Outgoing::Head => self.head(path)?,
             Outgoing::Wip => self.wip_commit(&worktree)?,
             Outgoing::Closed => self.closed_commit(&worktree, ticket)?,
+            Outgoing::Commit(ref commit) => {
+                if commit.0.is_empty()
+                    || !commit.0.chars().all(|c| c.is_ascii_hexdigit())
+                    || !self.exists(path, &commit.0)?
+                {
+                    return Err(failed(format!(
+                        "{ticket}'s worktree does not hold commit {}",
+                        commit.0
+                    )));
+                }
+                commit.clone()
+            }
         };
         let target = match outgoing {
             Outgoing::Head => self.tracked(path, &worktree.branch)?,
@@ -133,7 +162,8 @@ impl LiveGit {
         };
         let base = format!("refs/remotes/{REMOTE}/{}", self.main);
         let have = self.exists(path, &base)?;
-        if have && self.contains(path, &commit.0, &base)? {
+        let held = have && self.contains(path, &commit.0, &base)?;
+        if held && !whole {
             return Ok(Some(Bundled {
                 commit,
                 target,
@@ -149,7 +179,7 @@ impl LiveGit {
             self.git(path, &["update-ref", &name, &commit.0])?;
             let file = super::path_text(&file)?;
             let mut args = vec!["bundle", "create", "--quiet", file, name.as_str()];
-            if have {
+            if have && !held {
                 args.extend(["--not", base.as_str()]);
             }
             let written = self.git(path, &args);
@@ -165,6 +195,56 @@ impl LiveGit {
             target,
             bundle: Some(STANDARD.encode(read?)),
         }))
+    }
+
+    /// [`Git::bundle_commit`]: `commit`, which the ticket's worktree of
+    /// `repo` must hold, as a bundle with the one ref [`bundle_ref`] at it,
+    /// leaving out what the base branch held when the clone last fetched
+    /// it. Nothing is pushed: the taker of a `workflow_edit` park fetches
+    /// it into its own clone (parks.md section 3b).
+    pub fn bundle_of(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Vec<u8>, PortError> {
+        let worktree = self.located(&repo_path(repo)?, ticket);
+        let path = &worktree.path;
+        if !path.exists() {
+            return Err(failed(format!("{ticket} has no worktree on this host")));
+        }
+        if commit.0.is_empty()
+            || !commit.0.chars().all(|c| c.is_ascii_hexdigit())
+            || !self.exists(path, &commit.0)?
+        {
+            return Err(failed(format!(
+                "{ticket}'s worktree does not hold commit {}",
+                commit.0
+            )));
+        }
+        let base = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let have = self.exists(path, &base)? && !self.contains(path, &commit.0, &base)?;
+        let git_dir = PathBuf::from(self.git(path, &["rev-parse", "--absolute-git-dir"])?);
+        let file = git_dir.join("yard-park-bundle");
+        let name = bundle_ref(ticket);
+        {
+            let _clone = self.lock_clone_of(&worktree)?;
+            self.git(path, &["update-ref", &name, &commit.0])?;
+            let file_text = super::path_text(&file)?;
+            let mut args = vec!["bundle", "create", "--quiet", file_text, name.as_str()];
+            if have {
+                args.extend(["--not", base.as_str()]);
+            }
+            let written = self.git(path, &args);
+            let deleted = self.git(path, &["update-ref", "-d", &name]);
+            // Read and remove the file under the lock too: the next request
+            // for this ticket writes the same file.
+            let read = written.and(deleted).and_then(|_| {
+                fs::read(&file).map_err(|error| failed(format!("{}: {error}", file.display())))
+            });
+            let _ = fs::remove_file(&file);
+            read
+        }
     }
 
     /// The worker's half, on an adapter whose `clones` root is the worker's

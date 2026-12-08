@@ -2872,6 +2872,32 @@ fn yard_run_through_the_service_goes_through_admission() {
     assert!(run_through(&world, "t-2").is_ok());
 }
 
+/// worker.md 6b: an explicit pass ends the wait the last pass ended in, as
+/// a tick's does: the second wait is a row of its own, and the time of the
+/// explicit pass is in neither.
+#[test]
+fn an_explicit_pass_ends_the_wait_the_last_pass_ended_in() {
+    let mut world = World::new("run-ends-wait");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(
+        world.store.open_wait(a).unwrap().unwrap().reason,
+        "ci_queued"
+    );
+
+    world.clock.advance(WAIT);
+    let again = run_through(&world, "t-1").unwrap();
+    assert_eq!(again.code, cli::EXIT_WAIT);
+
+    let rows: Vec<_> = (world.store.wait_rows(a).unwrap().into_iter())
+        .filter(|row| row.reason == "ci_queued")
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].ended_at, Some(rows[1].started_at), "{rows:?}");
+    assert!(rows[1].ended_at.is_none());
+}
+
 #[test]
 fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_runner_has() {
     let world = World::new("recover");
@@ -6037,8 +6063,9 @@ fn placed_on(world: &World, ticket: TicketId) -> Option<String> {
 }
 
 /// parks.md P2: a host whose worker drops holds the tickets placed there in
-/// one `host:<name>` condition, which `yard status` lists, alerts switchyard
-/// once after `alert_after_minutes`, and clears with one note on reconnect.
+/// one `host:<name>` condition, which `yard status` lists and which clears on
+/// reconnect. It raises no alert of its own: worker.md's host alert is the
+/// one (D-341-1).
 #[test]
 fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
     use yard::store::{PostFilter, PostKind};
@@ -6087,17 +6114,24 @@ fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
     world.clock.advance(Duration::from_secs(2 * 60));
     world.tick();
     world.tick();
-    let alerts = posts(&world, PostKind::Alert);
-    assert_eq!(alerts.len(), 1, "{alerts:?}");
-    // The board redacts host names: the alert says which condition, and
-    // `yard status` names the host.
-    assert!(alerts[0].starts_with("Wait host:"), "{alerts:?}");
-    assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
+    let waits = |world: &World, kind| {
+        posts(world, kind)
+            .into_iter()
+            .filter(|body| body.starts_with("Wait host:"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(waits(&world, PostKind::Alert), Vec::<String>::new());
+    assert_eq!(
+        world.ask(&["status"]).value["conditions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let _again = fake_worker(&world.shared, "far-host", &["example/widgets"]);
     world.tick();
-    let notes = posts(&world, PostKind::Note);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(waits(&world, PostKind::Note), Vec::<String>::new());
     let status = world.ask(&["status"]).value;
     assert_eq!(status["conditions"], json!([]));
 }
@@ -8123,6 +8157,81 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
     let _ = std::fs::remove_file(&charter);
 }
 
+/// Roles ticket R13: `yard activation cost --quality` prints, for the day,
+/// the rounds after the role's unpark with the rulings it counted, and the
+/// decision posts replaced by another role, by itself and by the owner,
+/// each with its ids; a bad `--day` is refused.
+#[test]
+fn activation_cost_quality_lists_each_figure_with_its_ids() {
+    let world = World::new("quality");
+    let id = world.ticket("ruled", TicketKind::Task);
+    let store = &world.store;
+    let event = |name: &str, payload: serde_json::Value| {
+        store.append_event(id, name, &payload).unwrap();
+    };
+    event("parked", json!({ "reason": "surveyor" }));
+    event("unparked", json!({ "by": "flywheel", "ruling": "D-1-1" }));
+    (0..3).for_each(|_| event("fix.done", json!({})));
+    event("merge.done", json!({}));
+    let decide = |sender: &str, replaces: Option<i64>| {
+        let new = yard::store::NewPost {
+            sender: sender.to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: yard::store::PostKind::Decision,
+            ticket: Some(id),
+            reply_to: None,
+            body: format!("{sender} rules."),
+        };
+        let reach = yard::store::NewReach {
+            replaces,
+            ..Default::default()
+        };
+        store.new_post_reaching(&new, Some(&reach)).unwrap().id
+    };
+    let [other, itself, owner] = [(); 3].map(|_| decide("flywheel", None));
+    decide("surveyor", Some(other));
+    decide("flywheel", Some(itself));
+    decide("owner", Some(owner));
+    let today = store.last_days(1).unwrap().remove(0);
+
+    let output = world.ask(&[
+        "activation",
+        "cost",
+        "--quality",
+        "--role",
+        "flywheel",
+        "--day",
+        &today,
+    ]);
+    let text = &output.text;
+    assert!(text.starts_with(&format!("flywheel {today}\n")), "{text}");
+    assert!(
+        text.contains("review rounds after a ruling, median 2 of 1: D-1-1 (2)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "replaced by another role or the owner within 7 days 2: P-{other} P-{owner}"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("replaced by itself (corrections) 1: P-{itself}")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("replaced by the owner 1: P-{owner}")),
+        "{text}"
+    );
+    assert!(text.contains("a D- ruling has no replace path"), "{text}");
+    assert_eq!(output.value[0]["rounds_median"], 2.0);
+    let error = refused(
+        &world,
+        &["activation", "cost", "--quality", "--day", "yesterday"],
+    );
+    assert!(error.contains("yesterday"), "{error}");
+}
+
 /// Roles ticket R14: a journal line is written only with an activation's
 /// token and stamped from it; a role's token reads only its own lines, and
 /// admin reads any.
@@ -8198,6 +8307,60 @@ fn a_journal_line_needs_an_activation_token_and_a_role_reads_only_its_own() {
     let shown = world.ask(&["journal", "show", "J-1"]);
     assert!(shown.text.starts_with("J-1 coordinator"), "{}", shown.text);
     let _ = std::fs::remove_file(&charter);
+}
+
+/// Roles ticket R18: a role's token searches and queries the store through
+/// yardd, and a lane's is refused both under every `enforce` value.
+#[test]
+fn a_role_searches_and_queries_the_store_and_a_lane_may_not() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("lookups-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let surveyor = role_token(&world, "surveyor");
+        let lane = lane_token(&world, a);
+        let note = [
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "the flaky check again",
+        ];
+        let Response::Ok(_) = ask_as(&world, &note, role_uid(), Some(&surveyor)) else {
+            panic!("{enforce}: the note was not posted");
+        };
+        let ask = |token: &str, args: &[&str]| ask_as(&world, args, role_uid(), Some(token));
+        match ask(&surveyor, &["search", "flaky", "--kind", "post"]) {
+            Response::Ok(output) => {
+                assert_eq!(output.value.as_array().unwrap().len(), 1, "{enforce}");
+                assert!(output.text.contains("[flaky]"), "{}", output.text);
+            }
+            refused => panic!("{enforce}: {refused:?}"),
+        }
+        match ask(&surveyor, &["query", "SELECT count(*) AS n FROM posts"]) {
+            Response::Ok(output) => assert_eq!(output.value["rows"], json!([[1]]), "{enforce}"),
+            refused => panic!("{enforce}: {refused:?}"),
+        }
+        match ask(&surveyor, &["query", "--schema"]) {
+            Response::Ok(output) => assert!(output.text.contains("journal_own: id, role")),
+            refused => panic!("{enforce}: {refused:?}"),
+        }
+        let why = refusal(ask(&surveyor, &["query", "SELECT * FROM tokens"]));
+        assert!(why.contains("identity table"), "{enforce}: {why}");
+        let why = refusal(ask(&surveyor, &["query", "SELECT * FROM journal"]));
+        assert!(why.contains("journal_own"), "{enforce}: {why}");
+        for args in [
+            &["search", "flaky"][..],
+            &["query", "SELECT 1"][..],
+            &["query", "--schema"][..],
+        ] {
+            let why = refusal(ask(&lane, args));
+            assert!(why.contains("search or query"), "{enforce} {args:?}: {why}");
+        }
+    }
 }
 
 /// Roles ticket R8: under identities enforcement an `improve` activation's
@@ -8610,7 +8773,7 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
     slots.set_gauges(Some(reading(40)));
     assert_eq!(world.tick(), [a]);
     assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
-    let notes = posts(&world, PostKind::Note);
+    let notes = posts(&world, PostKind::Closed);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(world.ask(&["status"]).value["conditions"], json!([]));
 }

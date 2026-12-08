@@ -3,7 +3,7 @@
 use rune::{El, TextEdit, Tx, col, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
-use super::{ORIGIN, Screen, State, home};
+use super::{Device, ORIGIN, Screen, State, home};
 use crate::address;
 use crate::client::{ReadError, nav};
 
@@ -80,7 +80,7 @@ pub fn change_address(st: &mut State) {
     super::reset(st, Screen::Field(Field::new(kept)));
 }
 
-pub fn view(field: &Field, k: &Kit, _back: bool) -> El {
+pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
     let input = TextInput::new(&field.edit)
         .placeholder("yard.example.ts.net")
         .label("Console address")

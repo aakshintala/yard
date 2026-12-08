@@ -1,19 +1,22 @@
 //! The app's screens: the list of them, the stack of open ones, and the choice of which to draw.
-//! Each screen is a file of its own under `src/ui/`.
+//! Each screen is a file of its own under `src/ui/`. The About sheet opens over any of them, and
+//! Home shows the warning that the profile ends (D-295-1).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use rune::prefs::Prefs;
-use rune::{App, AppHandle, AppSpec, Cx, El, Tx, col, el, row};
+use rune::{App, AppHandle, AppSpec, Cx, El, MenuItem, Tx, col, el, row, text};
 use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
-use rune_kit::{Kit, NavigationStack, NavigationStackState};
+use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState};
 
+use crate::bundle::{self, Info};
 use crate::client::{Fetch, Http, ReadError};
+use crate::profile::{self, Profile};
 
 /// The list of screens. Each line is `Variant: module`, where `src/ui/<module>.rs` holds
-/// `pub struct Variant` and `pub fn view(&Variant, &Kit, back: bool) -> El`; `back` is true when a
+/// `pub struct Variant` and `pub fn view(&Variant, &Kit, back: bool, &Device) -> El`; `back` is true when a
 /// screen is under it on the stack. A new screen adds one line here.
 macro_rules! screens {
     ($($variant:ident: $module:ident),* $(,)?) => {
@@ -25,15 +28,16 @@ macro_rules! screens {
             $($variant($module::$variant),)*
         }
 
-        fn draw(screen: &Screen, k: &Kit, back: bool) -> El {
+        fn draw(screen: &Screen, k: &Kit, back: bool, device: &Device) -> El {
             match screen {
-                $(Screen::$variant(s) => $module::view(s, k, back),)*
+                $(Screen::$variant(s) => $module::view(s, k, back, device),)*
             }
         }
     };
 }
 
 screens! {
+    Channel: channel,
     Field: field,
     Home: home,
     Needs: needs,
@@ -42,6 +46,7 @@ screens! {
     Stub: stub,
 }
 
+pub mod compose;
 pub mod mark;
 
 /// The app's identifier: where its settings are kept.
@@ -57,11 +62,43 @@ const RAIL_BESIDE: f32 = 1100.0;
 /// The left column's width.
 const LEFT: f32 = 300.0;
 
+/// What the app knows of the device it runs on.
+#[derive(Clone)]
+pub struct Device {
+    /// The iPhone, where About opens from a row at the foot of Home; on the Mac it opens from the
+    /// app's menu.
+    pub phone: bool,
+    /// The profile the app was installed with.
+    pub profile: Profile,
+    /// The version and commit the app's bundle records.
+    pub info: Info,
+    /// The clock, in milliseconds since 1970 UTC.
+    pub now: fn() -> i64,
+    /// The time zone its days are read in.
+    pub zone: profile::Zone,
+}
+
+impl Device {
+    /// This device: its platform and the profile in the app's own bundle.
+    pub fn this() -> Device {
+        Device {
+            phone: cfg!(target_os = "ios"),
+            profile: profile::embedded(),
+            info: bundle::embedded(),
+            now: profile::now_ms,
+            zone: profile::local,
+        }
+    }
+}
+
 pub struct State {
     fetch: Arc<dyn Fetch>,
     prefs: Prefs,
     /// Lands the answer of a read made off the UI thread. `None` only in a `--snap` run.
     handle: Option<AppHandle<State>>,
+    device: Device,
+    /// The About sheet is open.
+    pub about: bool,
     /// Bumped by every read; an answer to an older one changes nothing.
     attempt: u64,
     /// Reads whose answer has arrived, stale or not; lets a test wait for one.
@@ -98,7 +135,12 @@ fn stack(root: u64) -> NavigationStackState<u64> {
 
 impl State {
     /// The field when no origin is kept, else Home with the kept origin, unchecked.
-    pub fn new(fetch: Arc<dyn Fetch>, prefs: Prefs, handle: Option<AppHandle<State>>) -> State {
+    pub fn new(
+        fetch: Arc<dyn Fetch>,
+        prefs: Prefs,
+        device: Device,
+        handle: Option<AppHandle<State>>,
+    ) -> State {
         let screen = match prefs.get::<String>(ORIGIN) {
             Some(origin) => Screen::Home(home::Home::loading(origin)),
             None => Screen::Field(field::Field::new("")),
@@ -112,6 +154,8 @@ impl State {
             fetch,
             prefs,
             handle,
+            device,
+            about: false,
             attempt: 0,
             #[cfg(test)]
             landed: 0,
@@ -259,6 +303,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             // With no Home to read for (the address screen), the deadline still moves on.
             st.due = Some(now + home::EVERY);
             changed |= home::tick(st);
+            changed |= channel::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
@@ -277,6 +322,12 @@ pub(crate) fn when(at: i64) -> String {
     } else {
         crate::time::stamp(at)
     }
+}
+
+/// Opens the About sheet: from the app's menu on the Mac, from Home's foot on the iPhone, and
+/// from Home's warning.
+pub fn open_about(st: &mut State) {
+    st.about = true;
 }
 
 /// Makes a read off the UI thread with `get`, given the origin, and lands the answer with
@@ -311,6 +362,33 @@ fn read<T: Send + 'static>(
     }
 }
 
+/// The About sheet: the app's version, the commit it was built from, and the day its profile
+/// ends.
+fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
+    let line = |s: String, key: &str| text(s).font(k.ty.ui).color(k.c.text_base).key(key);
+    let mut body = col().gap(8.0).px(16.0).pb(16.0).child(line(
+        format!("Version {}", st.device.info.version),
+        "about-version",
+    ));
+    body = body.child(line(
+        format!(
+            "Commit {}",
+            st.device.info.commit.as_deref().unwrap_or("not recorded")
+        ),
+        "about-commit",
+    ));
+    if let Some(p) = profile::about_line(st.device.profile, (st.device.now)(), st.device.zone) {
+        body = body.child(line(p, "about-profile"));
+    }
+    Dialog::new("about", "About Yard")
+        .open(st.about)
+        .width(width.min(360.0) - 32.0)
+        .fit()
+        .child(body)
+        .on_close(|st: &mut State| st.about = false)
+        .build(k, layer);
+}
+
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(cx.system_dark());
     let [top, right, bottom, left] = cx.safe_area();
@@ -329,7 +407,9 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         .pl(left)
         .fill(k.c.bg_base)
         .child(inner);
-    rune_kit::root(body, Vec::new())
+    let mut layer = Vec::new();
+    about_sheet(st, &k, cx.window_size().0, &mut layer);
+    rune_kit::root(body, layer)
 }
 
 /// One screen at a time on Rune's stack, which slides and pops by the edge swipe.
@@ -337,9 +417,13 @@ fn narrow(st: &State, k: &Kit) -> El {
     let below = |id: &u64| st.nav.entries().first() != Some(id) && st.nav.entries().contains(id);
     NavigationStack::new("stack", &st.nav)
         .page(|id| {
-            NavigationPage::new(format!("s{id}"), "", draw(st.screen(*id), k, below(id)))
-                .hide_bar(true)
-                .background(k.c.bg_base)
+            NavigationPage::new(
+                format!("s{id}"),
+                "",
+                draw(st.screen(*id), k, below(id), &st.device),
+            )
+            .hide_bar(true)
+            .background(k.c.bg_base)
         })
         .bind(|st: &mut State| &mut st.nav)
         .build(k)
@@ -354,7 +438,7 @@ fn wide(st: &State, home: &home::Home, width: f32, k: &Kit) -> El {
     let place = at.map(|i| above[i]);
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {
-        (Some(s), Some(i)) => draw(s, k, i > 0),
+        (Some(s), Some(i)) => draw(s, k, i > 0, &st.device),
         _ => needs::view_home(home, k),
     };
     let system = matches!(place, Some(Screen::Stub(s)) if s.name == "System");
@@ -365,12 +449,12 @@ fn wide(st: &State, home: &home::Home, width: f32, k: &Kit) -> El {
             .h_full()
             .fill(k.c.bg_base)
             .border(1.0, k.c.border_muted)
-            .child(draw(t, k, true));
+            .child(draw(t, k, true, &st.device));
         if width >= RAIL_BESIDE {
             return row()
                 .w_full()
                 .h_full()
-                .child(home::column(home, k).w(LEFT))
+                .child(home::column(home, k, &st.device).w(LEFT))
                 .child(middle)
                 .child(drawn.w(RAIL));
         }
@@ -379,25 +463,52 @@ fn wide(st: &State, home: &home::Home, width: f32, k: &Kit) -> El {
     row()
         .w_full()
         .h_full()
-        .child(home::column(home, k).w(LEFT))
+        .child(home::column(home, k, &st.device).w(LEFT))
         .child(middle)
 }
 
 fn launch() -> State {
-    State::new(Arc::new(Http::new()), Prefs::open(APP_ID), None)
+    State::new(
+        Arc::new(Http::new()),
+        Prefs::open(APP_ID),
+        Device::this(),
+        None,
+    )
 }
 
-/// The app, reading through `fetch` and keeping its origin in `prefs`.
-pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs) -> App<State> {
+/// How often the app draws again with no one touching it, so that Home's profile line follows
+/// the clock: the day changing, the end passing.
+const CLOCK_TICK: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn keep_clock_fresh(handle: AppHandle<State>) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(CLOCK_TICK);
+            handle.update(|_, _| {});
+        }
+    });
+}
+
+/// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
+pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     let spec = AppSpec::<State> {
         min_size: Some((320.0, 480.0)),
         poll: Some(poll),
         ..AppSpec::new("Yard", (1100.0, 720.0), launch, view)
     };
-    let app = App::new(spec);
+    let mut app = App::new(spec);
+    if cfg!(target_os = "macos") {
+        app = app.menu_item(MenuItem::about("About Yard", |st: &mut State, _| {
+            open_about(st)
+        }));
+    }
     let handle = app.handle();
     let ready = handle.clone();
-    app.init(move || State::new(fetch, prefs, Some(handle)))
+    let clock = handle.clone();
+    app.init(move || State::new(fetch, prefs, device, Some(handle)))
         // A kept origin goes straight to Home, which reads once the first frame is up.
-        .on_ready(move |_| ready.update(|st, _| home::refresh(st)))
+        .on_ready(move |_| {
+            ready.update(|st, _| home::refresh(st));
+            keep_clock_fresh(clock.clone());
+        })
 }

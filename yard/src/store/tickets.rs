@@ -463,6 +463,8 @@ impl Store {
                  set_at = excluded.set_at, runs_asked_at = NULL",
             params![id.0, kind, issue, until, self.now().0],
         )?;
+        // A held ticket waits on no limit (worker.md section 6b).
+        self.end_open_wait(id)?;
         Ok(())
     }
 
@@ -1174,7 +1176,7 @@ impl Store {
     /// `milestones`, of its own milestone and that of every open ticket it
     /// blocks, through any number of edges. A ticket with no position in
     /// that set is absent, as is every ticket of a repo with no list.
-    fn effective_milestones(
+    pub fn effective_milestones(
         &self,
         milestones: &Milestones,
     ) -> Result<BTreeMap<TicketId, usize>, StoreError> {
@@ -1511,7 +1513,7 @@ impl Store {
     pub fn block(&self, ticket: TicketId, by: TicketId) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         self.ticket(ticket)?;
-        self.ticket(by)?;
+        let blocker = self.ticket(by)?;
         let cycle = ticket == by
             || tx.query_row(
                 "WITH RECURSIVE waits_on(id) AS (
@@ -1529,6 +1531,10 @@ impl Store {
             "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
             [ticket.0, by.0],
         )?;
+        // A blocked ticket waits on no limit (worker.md section 6b).
+        if blocker.state == TicketState::Open {
+            self.end_open_wait(ticket)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1586,6 +1592,7 @@ impl Store {
         // A ticket that ends parked (a settled round-limit park merges with
         // no `unparked`) has no park left to take.
         self.close_park(id, "closed: the ticket closed")?;
+        self.end_open_wait(id)?;
         let unblocked = {
             let mut statement = tx.prepare(
                 "SELECT deps.ticket_id FROM deps

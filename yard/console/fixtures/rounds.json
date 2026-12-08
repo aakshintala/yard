@@ -22,6 +22,29 @@
     }
   ],
   "description_notes": [],
+  "held": [
+    {
+      "host": "box",
+      "lane_secs": 0,
+      "median_secs": 602400,
+      "p90_secs": 602400,
+      "peak_tickets": 1,
+      "reason": "lane_cap",
+      "tickets": 1,
+      "total_secs": 602400
+    },
+    {
+      "host": "box",
+      "lane_secs": 900,
+      "median_secs": 900,
+      "p90_secs": 900,
+      "peak_tickets": 1,
+      "reason": "job_cap",
+      "tickets": 1,
+      "total_secs": 900
+    }
+  ],
+  "held_from": 90400000,
   "park_moves": [],
   "parks": [
     {
@@ -66,6 +89,7 @@
     "count": 2,
     "total": 3
   },
+  "unseen_secs": 0,
   "waits": [
     {
       "condition": "github",

@@ -109,6 +109,7 @@ impl CallError {
                 port,
                 wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),
                 message,
+                held_by: crate::ports::HeldBy::Port,
             },
             _ => PortError::Failed { port, message },
         }
@@ -249,6 +250,10 @@ pub enum GitCall {
     DeleteClosed {
         repo: String,
     },
+    /// What a close would save, and its workflow files (parks.md 3b).
+    ClosedWorkflows {
+        repo: String,
+    },
     /// Between the worker and its runner alone: write the commit a push or a
     /// save sends as a bundle, for the worker to push from its own
     /// repository (identities.md, ticket 16). The runner answers
@@ -256,6 +261,10 @@ pub enum GitCall {
     Bundle {
         repo: String,
         outgoing: Outgoing,
+        /// Carry the commit whole even when the base branch holds it: a
+        /// `yard park bundle` hands it to a clone that may lack it.
+        #[serde(default)]
+        whole: bool,
     },
 }
 
@@ -296,6 +305,7 @@ impl GitCall {
             | GitCall::State { .. }
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
+            | GitCall::ClosedWorkflows { .. }
             | GitCall::Bundle { .. } => None,
         }
     }
@@ -324,9 +334,10 @@ impl GitCall {
             GitCall::RemoveWorktree { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
+                | GitCall::ClosedWorkflows { .. }
                 | GitCall::DeleteClosed { .. }
                 | GitCall::Bundle {
-                    outgoing: Outgoing::Closed,
+                    outgoing: Outgoing::Closed | Outgoing::Commit(_),
                     ..
                 }
         )
@@ -1112,6 +1123,7 @@ mod tests {
                 port,
                 wait: std::time::Duration::from_secs(30),
                 message: message.clone(),
+                held_by: crate::ports::HeldBy::Port,
             },
             PortError::BranchMissing {
                 port,

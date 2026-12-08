@@ -1078,8 +1078,15 @@ impl Runner {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
-                GitCall::Bundle { repo, outgoing } => {
-                    json(serde_json::to_value(git.bundle(&repo, ticket, outgoing)?))
+                GitCall::Bundle {
+                    repo,
+                    outgoing,
+                    whole,
+                } => json(serde_json::to_value(
+                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                )),
+                GitCall::ClosedWorkflows { repo } => {
+                    json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))
                 }
                 // Every write to the remote goes from the worker's own
                 // repository, never from here, where a lane can write.

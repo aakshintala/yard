@@ -108,6 +108,24 @@ pub struct WorkflowFile {
     pub base: Option<String>,
 }
 
+/// What [`Git::workflow_files`] read: the remote branch's head it compared
+/// against (`None` when the branch is not on the remote) and every workflow
+/// file on the three sides.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowFiles {
+    pub remote: Option<CommitSha>,
+    pub files: Vec<WorkflowFile>,
+}
+
+/// What a close would save, read before it is pushed: the commit
+/// [`Git::save_closed`] would push and the workflow files at it, against
+/// the remote branch's head and the base branch (parks.md section 3b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedWorkflows {
+    pub commit: CommitSha,
+    pub files: Vec<WorkflowFile>,
+}
+
 /// What a ticket's worktree holds now, read before a job is stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeState {
@@ -323,8 +341,8 @@ pub trait Git {
     /// newest commit of main (`origin/<main>` as last fetched) that the head
     /// descends from, with its text at each: what decides whether a push
     /// edits a workflow (`docs/design/identities.md`, section 5, D-161-1).
-    /// In path order.
-    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError>;
+    /// In path order, with the remote branch's head as it was read.
+    fn workflow_files(&self, worktree: &Worktree) -> Result<WorkflowFiles, PortError>;
 
     /// The paths of `paths` that exist at main as the clone last fetched it
     /// (`origin/<main>`), in their order. No fetch.
@@ -411,6 +429,44 @@ pub trait Git {
     /// with success.
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
 
+    /// The commit [`Git::save_closed`] would push now, made as it makes it
+    /// and pushed nowhere, with every workflow file at it, at the head of the
+    /// remote branch the worktree pushes to (fetched first) and at the newest
+    /// commit of main its head descends from: the push step's compare, for a
+    /// close (parks.md section 3b). `None` when the ticket has no worktree.
+    fn closed_workflows(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+    ) -> Result<Option<ClosedWorkflows>, PortError> {
+        let _ = (repo, ticket);
+        Err(PortError::Failed {
+            port: "git",
+            message: "this git adapter cannot read what a close would save".to_string(),
+        })
+    }
+
+    /// A git bundle, as its bytes, holding one ref, [`bundle::bundle_ref`]
+    /// of the ticket, at `commit`, written in the ticket's worktree on the
+    /// host that holds it: what `yard park bundle` hands the taker of a
+    /// `workflow_edit` park (parks.md section 3b). It leaves out what the
+    /// base branch held when the clone last fetched it. An error when the
+    /// worktree does not hold `commit`.
+    ///
+    /// [`bundle::bundle_ref`]: live::bundle::bundle_ref
+    fn bundle_commit(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Vec<u8>, PortError> {
+        let _ = (repo, ticket, commit);
+        Err(PortError::Failed {
+            port: "git",
+            message: "this git adapter cannot write a bundle".to_string(),
+        })
+    }
+
     /// Put `saved`, the ticket's head saved under the [`wip_ref`] of its own
     /// branch, on the remote branch `branch`, from the repo's clone and with
     /// no worktree (move.md section 8). Never forces: a branch that holds
@@ -426,6 +482,24 @@ pub trait Git {
         Err(PortError::Failed {
             port: "git",
             message: "this git adapter cannot push a saved head".to_string(),
+        })
+    }
+
+    /// `yard park bundle` (parks.md section 3b): the commit `outgoing` names
+    /// in the ticket's worktree on its host, written by the runner as a git
+    /// bundle holding the one ref [`live::bundle::bundle_ref`], as the
+    /// worker's push step has it written (identities.md, ticket 16). Writes
+    /// no other ref and pushes nothing. `None` only for
+    /// [`live::bundle::Outgoing::Closed`] with no worktree.
+    fn park_bundle(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _outgoing: live::bundle::Outgoing,
+    ) -> Result<Option<live::bundle::Bundled>, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("this git adapter cannot bundle {ticket}'s commit"),
         })
     }
 }
