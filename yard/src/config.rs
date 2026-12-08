@@ -74,6 +74,10 @@ pub struct Config {
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
     pub parks: Parks,
+    /// What the session log removes, cuts and keeps
+    /// (`docs/design/harness.md`, section 3).
+    #[serde(default)]
+    pub session_log: SessionLog,
     /// Which role gets each alert a role acts on, and when the owner gets
     /// it instead (console-api.md Amendment 15).
     #[serde(default)]
@@ -137,6 +141,49 @@ impl Default for Waits {
     }
 }
 
+/// `[session_log]` (`docs/design/harness.md`, section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLog {
+    /// Days a run's events are kept. Its row stays after, with its counts;
+    /// a run of a ticket is kept at least 30 days after the ticket closes.
+    #[serde(default = "default_keep_days")]
+    pub keep_days: u64,
+    /// Regular expressions whose matches are removed from every event,
+    /// beside the built-in shapes.
+    #[serde(default)]
+    pub remove: Vec<String>,
+    /// A tool's input is cut at this many bytes.
+    #[serde(default = "default_tool_input_max_bytes")]
+    pub tool_input_max_bytes: usize,
+    /// A tool's result is cut to this many lines (and 2,000 bytes).
+    #[serde(default = "default_tool_result_max_lines")]
+    pub tool_result_max_lines: usize,
+}
+
+fn default_keep_days() -> u64 {
+    crate::session_log::KEEP_DAYS
+}
+
+fn default_tool_input_max_bytes() -> usize {
+    crate::session_log::TOOL_INPUT_MAX_BYTES
+}
+
+fn default_tool_result_max_lines() -> usize {
+    crate::session_log::TOOL_RESULT_MAX_LINES
+}
+
+impl Default for SessionLog {
+    fn default() -> SessionLog {
+        SessionLog {
+            keep_days: default_keep_days(),
+            remove: Vec::new(),
+            tool_input_max_bytes: default_tool_input_max_bytes(),
+            tool_result_max_lines: default_tool_result_max_lines(),
+        }
+    }
+}
+
 /// `[store]` (`docs/design/settings.md`): how long the store keeps what it
 /// records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -152,6 +199,17 @@ impl Default for StoreSettings {
     fn default() -> StoreSettings {
         StoreSettings {
             wait_days: default_wait_days(),
+        }
+    }
+}
+
+impl SessionLog {
+    /// What a supervisor applies, as an order carries it.
+    pub fn rules(&self) -> crate::session_log::LogRules {
+        crate::session_log::LogRules {
+            remove: self.remove.clone(),
+            tool_input_max_bytes: self.tool_input_max_bytes,
+            tool_result_max_lines: self.tool_result_max_lines,
         }
     }
 }
@@ -2653,6 +2711,11 @@ impl Config {
             .check_families()
             .map_err(serde::de::Error::custom)?;
         config.quota.check().map_err(serde::de::Error::custom)?;
+        for pattern in &config.session_log.remove {
+            regex::Regex::new(pattern).map_err(|error| {
+                serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
+            })?;
+        }
         if !(1..=90).contains(&config.store.wait_days) {
             return Err(serde::de::Error::custom(format!(
                 "[store] wait_days is {}: it is from 1 to 90",
@@ -2970,6 +3033,35 @@ mod tests {
             error.contains("[quota.providers.p1] limit_patterns"),
             "{error}"
         );
+    }
+
+    /// `[session_log]` takes its defaults when absent, its keys when set,
+    /// and refuses a `remove` pattern that does not compile.
+    #[test]
+    fn session_log_keys_load_and_a_bad_pattern_fails() {
+        let dir = Path::new("/tmp");
+        let config = Config::parse(&testing::text("yard.db"), dir).unwrap();
+        assert_eq!(config.session_log, SessionLog::default());
+        assert_eq!(config.session_log.keep_days, 90);
+        let set = format!(
+            "{}\n[session_log]\nkeep_days = 7\nremove = [\"corp-[0-9]+\"]\n\
+             tool_input_max_bytes = 100\ntool_result_max_lines = 3\n",
+            testing::text("yard.db")
+        );
+        let config = Config::parse(&set, dir).unwrap();
+        let rules = config.session_log.rules();
+        assert_eq!(config.session_log.keep_days, 7);
+        assert_eq!(rules.remove, ["corp-[0-9]+"]);
+        assert_eq!(
+            (rules.tool_input_max_bytes, rules.tool_result_max_lines),
+            (100, 3)
+        );
+        let bad = format!(
+            "{}\n[session_log]\nremove = [\"(\"]\n",
+            testing::text("yard.db")
+        );
+        let error = Config::parse(&bad, dir).unwrap_err().to_string();
+        assert!(error.contains("[session_log] remove"), "{error}");
     }
 
     /// Every `wake_on` form the example names, its own line included,

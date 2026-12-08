@@ -8333,6 +8333,60 @@ fn a_journal_line_needs_an_activation_token_and_a_role_reads_only_its_own() {
     let _ = std::fs::remove_file(&charter);
 }
 
+/// Roles ticket R18: a role's token searches and queries the store through
+/// yardd, and a lane's is refused both under every `enforce` value.
+#[test]
+fn a_role_searches_and_queries_the_store_and_a_lane_may_not() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("lookups-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let surveyor = role_token(&world, "surveyor");
+        let lane = lane_token(&world, a);
+        let note = [
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "the flaky check again",
+        ];
+        let Response::Ok(_) = ask_as(&world, &note, role_uid(), Some(&surveyor)) else {
+            panic!("{enforce}: the note was not posted");
+        };
+        let ask = |token: &str, args: &[&str]| ask_as(&world, args, role_uid(), Some(token));
+        match ask(&surveyor, &["search", "flaky", "--kind", "post"]) {
+            Response::Ok(output) => {
+                assert_eq!(output.value.as_array().unwrap().len(), 1, "{enforce}");
+                assert!(output.text.contains("[flaky]"), "{}", output.text);
+            }
+            refused => panic!("{enforce}: {refused:?}"),
+        }
+        match ask(&surveyor, &["query", "SELECT count(*) AS n FROM posts"]) {
+            Response::Ok(output) => assert_eq!(output.value["rows"], json!([[1]]), "{enforce}"),
+            refused => panic!("{enforce}: {refused:?}"),
+        }
+        match ask(&surveyor, &["query", "--schema"]) {
+            Response::Ok(output) => assert!(output.text.contains("journal_own: id, role")),
+            refused => panic!("{enforce}: {refused:?}"),
+        }
+        let why = refusal(ask(&surveyor, &["query", "SELECT * FROM tokens"]));
+        assert!(why.contains("identity table"), "{enforce}: {why}");
+        let why = refusal(ask(&surveyor, &["query", "SELECT * FROM journal"]));
+        assert!(why.contains("journal_own"), "{enforce}: {why}");
+        for args in [
+            &["search", "flaky"][..],
+            &["query", "SELECT 1"][..],
+            &["query", "--schema"][..],
+        ] {
+            let why = refusal(ask(&lane, args));
+            assert!(why.contains("search or query"), "{enforce} {args:?}: {why}");
+        }
+    }
+}
+
 /// Roles ticket R8: under identities enforcement an `improve` activation's
 /// token runs only the run's writes. `unpark` is refused, a topic to
 /// `owner` is opened and a topic to another role is refused; each refusal

@@ -453,6 +453,17 @@ wait_days = 90
 # [quota.providers.p1]
 # limit_patterns = ["rate_limit_error"]
 
+# The session log (docs/design/harness.md, section 3): what each run on a
+# builtin harness was told, wrote and ran, with secrets removed on the host
+# that ran it. remove adds patterns to the built-in shapes; one that does not
+# compile fails the load. A run's events go after keep_days, its row stays;
+# a run of a ticket still open, or closed under 30 days ago, is kept.
+# [session_log]
+# keep_days = 90
+# remove = ["corp-[0-9a-f]{32}"]
+# tool_input_max_bytes = 2000
+# tool_result_max_lines = 20
+
 # When a park nobody acts on reaches the owner (docs/design/parks.md,
 # section 4). While the park's taker has no running activation and no
 # `yard wait --for <taker>` open (or returned in the last 60 seconds), the

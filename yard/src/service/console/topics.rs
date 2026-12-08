@@ -511,19 +511,18 @@ impl Thread {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
 
-    /// Unread: open, not muted, the owner a member, and either no `reads`
-    /// row (a thread the owner never looked at is unread, whoever wrote
-    /// it: D-278-1 (2)) or a post newer than the owner's last look that
-    /// the owner did not write.
+    /// Unread: open, not muted, the owner a member, and a post newer than the
+    /// owner's last look (none when there is no `reads` row) that the owner
+    /// did not write. `event` posts are not in `topic.replies`. A new thread
+    /// holding only the owner's own post is read (D-214-4).
     fn unread(&self) -> bool {
+        let read = self.read.unwrap_or(0);
         self.topic.open
             && !self.muted
             && self.member(OWNER)
-            && self.read.is_none_or(|read| {
-                std::iter::once(&self.topic.root)
-                    .chain(&self.topic.replies)
-                    .any(|post| post.sender != OWNER && post.id > read)
-            })
+            && std::iter::once(&self.topic.root)
+                .chain(&self.topic.replies)
+                .any(|post| post.sender != OWNER && post.id > read)
     }
 }
 
@@ -916,6 +915,9 @@ pub fn direct(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(json!({
         "role": role,
+        // roles.md R17 opens each role's standing topic with the owner; until
+        // it lands no role has one, and the page keeps the old composer rule.
+        "standing": null,
         "topics": topics,
         "next_before": next_before,
         "activity": activity,

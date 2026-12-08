@@ -230,6 +230,7 @@ impl Dispatcher {
             eprintln!("yardd: sending the owner alerts their role left: {error}");
         }
         self.delete_old_saves(now);
+        self.keep_session_log();
         self.delete_old_spans(now);
         self.stop_again();
         self.read_local_gauges();
@@ -260,6 +261,56 @@ impl Dispatcher {
             });
         if let Err(error) = result {
             eprintln!("yardd: activations: {error}");
+        }
+    }
+
+    /// The session log (`docs/design/harness.md`, section 3) of the jobs
+    /// this host ran itself: the new events of each, as a worker sends a
+    /// lane host's. Then the events past `[session_log] keep_days` go.
+    fn keep_session_log(&self) {
+        let state = &self.config.jobs.state;
+        if let Ok(dirs) = std::fs::read_dir(state) {
+            for dir in dirs.flatten() {
+                let key = dir.file_name().to_string_lossy().into_owned();
+                if let Err(error) = self.read_local_log(&key, &dir.path()) {
+                    eprintln!("yardd: storing the session log of {key}: {error}");
+                }
+            }
+        }
+        if let Err(error) = self
+            .store
+            .prune_session_log(self.config.session_log.keep_days)
+        {
+            eprintln!("yardd: deleting old session log events: {error}");
+        }
+    }
+
+    /// Store the events of the job in `dir` past those stored, unless its
+    /// run has ended and so is whole.
+    fn read_local_log(&self, key: &str, dir: &std::path::Path) -> Result<(), String> {
+        let path = dir.join(crate::ports::job_runner::builtin::EVENTS);
+        if !path.is_file() || crate::worker::key_kind(key).is_none() {
+            return Ok(());
+        }
+        let run = self.store.session_run(key).map_err(|e| e.to_string())?;
+        if run.as_ref().is_some_and(|run| run.ended_at.is_some()) {
+            return Ok(());
+        }
+        let mut next = self.store.log_next(key).map_err(|e| e.to_string())?;
+        loop {
+            let (lines, eof) =
+                crate::ports::job_runner::builtin::read_events(dir, next, crate::worker::LOG_BATCH)
+                    .map_err(|e| e.to_string())?;
+            if lines.is_empty() {
+                return Ok(());
+            }
+            next = self
+                .store
+                .log_append(key, next, &lines)
+                .map_err(|e| e.to_string())?;
+            if eof {
+                return Ok(());
+            }
         }
     }
 
@@ -2844,6 +2895,51 @@ mod tests {
             repo.main_checks.clear();
         }
         (config, dir)
+    }
+
+    /// The tick stores the session log of a job this host ran itself, and
+    /// past `keep_days` a run of a closed ticket loses its events and keeps
+    /// its row while one of an open ticket keeps both.
+    #[test]
+    fn the_tick_stores_local_session_logs_and_deletes_old_ones() {
+        let (config, _dir) = config("session-log");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let open = ticket(&store, "open", &[]).id;
+        let closed = ticket(&store, "closed", &[]).id;
+        let key = |ticket: TicketId| format!("t-{}-build-1000-1", ticket.0);
+        for ticket in [open, closed] {
+            let dir = config.jobs.state.join(key(ticket));
+            std::fs::create_dir_all(&dir).unwrap();
+            let lines = [
+                serde_json::json!({"kind": "said", "at": 1_000, "text": "kept"}),
+                serde_json::json!({"kind": "end", "at": 1_001, "status": "DONE", "text": ""}),
+            ];
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(dir.join("events.jsonl"), text).unwrap();
+        }
+        store.close_ticket(closed).unwrap();
+        let dispatcher = Dispatcher::new(
+            config.clone(),
+            clock,
+            Arc::new(Failing),
+            Arc::new(Shared::new(1)),
+        )
+        .unwrap();
+        dispatcher.keep_session_log();
+        for ticket in [open, closed] {
+            let run = store.session_run(&key(ticket)).unwrap().unwrap();
+            assert_eq!(store.session_events(run.id).unwrap().len(), 2);
+        }
+        let days = config.session_log.keep_days + 1;
+        fake.advance(Duration::from_secs(days * 24 * 60 * 60));
+        dispatcher.keep_session_log();
+        let gone = store.session_run(&key(closed)).unwrap().unwrap();
+        assert!(store.session_events(gone.id).unwrap().is_empty());
+        assert_eq!(gone.events, 2);
+        let kept = store.session_run(&key(open)).unwrap().unwrap();
+        assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
     }
 
     /// With a cap of one, ticket A finishing and ticket B starting never
