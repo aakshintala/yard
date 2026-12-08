@@ -5780,7 +5780,7 @@ fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
             doc.unwrap_or_default()
         ));
     }
-    for post in store.ticket_decision_posts(ticket)?.iter().rev() {
+    for post in &store.amending_decision_posts(ticket)? {
         text.push_str(&format!(
             "- P-{} by {}: {}\n",
             post.id,
@@ -6153,6 +6153,103 @@ mod tests {
         let text = amendments(&store, id).unwrap();
         assert!(text.contains("Use the new crate."), "{text}");
         assert!(!text.contains("old crate"), "{text}");
+    }
+
+    /// roles.md section 2b (R19): a `repo` decision is major, so it is in
+    /// no lane's Amendments until its ratifier ratifies it, and the
+    /// decision it replaces is until then; an objected one is in none, and
+    /// a minor decision is in them from the moment it is recorded.
+    #[test]
+    fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
+        use crate::store::testing::{store, ticket};
+        use crate::store::{NewPost, NewReach, PostKind, ReachKind};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let post = |sender: &str, kind: PostKind, reply_to: Option<i64>, body: &str| NewPost {
+            sender: sender.to_string(),
+            addressee: (kind == PostKind::Decision).then(|| "flywheel".to_string()),
+            kind,
+            ticket: Some(id),
+            reply_to,
+            body: body.to_string(),
+        };
+        let repo = |replaces: Option<i64>| NewReach {
+            reach: Some(ReachKind::Repo),
+            doc: Some("docs/contracts.md".to_string()),
+            replaces,
+            repos: vec!["example/widgets".to_string()],
+            ..NewReach::default()
+        };
+        let ratify = |decision: i64| {
+            let body = format!("RATIFIED {decision}");
+            store
+                .new_post_headed(
+                    &post("flywheel", PostKind::Reply, Some(decision), &body),
+                    &[],
+                    &[],
+                    Some("Rule"),
+                )
+                .unwrap();
+        };
+        let decide = |body: &str, replaces: Option<i64>| {
+            store
+                .new_post_with(
+                    &post("surveyor", PostKind::Decision, None, body),
+                    &[],
+                    &[],
+                    Some("Decide"),
+                    (None, None),
+                    Some(&repo(replaces)),
+                )
+                .unwrap()
+                .id
+        };
+        let old = decide("Crates never depend on the CLI.", None);
+        assert_eq!(amendments(&store, id).unwrap(), "None.\n");
+        ratify(old);
+        assert!(
+            amendments(&store, id)
+                .unwrap()
+                .contains("never depend on the CLI")
+        );
+        let new = decide("Only the core crate may depend on the CLI.", Some(old));
+        let text = amendments(&store, id).unwrap();
+        assert!(text.contains("never depend on the CLI"), "{text}");
+        assert!(!text.contains("Only the core crate"), "{text}");
+        ratify(new);
+        let text = amendments(&store, id).unwrap();
+        assert!(!text.contains("never depend on the CLI"), "{text}");
+        assert!(text.contains("Only the core crate"), "{text}");
+        let objected = decide("No crate may depend on the CLI.", None);
+        let body = format!("OBJECTION {objected}\nToo wide.");
+        store
+            .new_post_headed(
+                &post("switchyard", PostKind::Reply, Some(objected), &body),
+                &[],
+                &[],
+                Some("Rule"),
+            )
+            .unwrap();
+        assert!(!amendments(&store, id).unwrap().contains("No crate may"));
+        let minor = store
+            .new_post_headed(
+                &post("surveyor", PostKind::Decision, None, "One more round."),
+                &[],
+                &[],
+                Some("Rule"),
+            )
+            .unwrap();
+        assert!(amendments(&store, id).unwrap().contains("One more round."));
+        let body = format!("OBJECTION {}", minor.id);
+        store
+            .new_post_headed(
+                &post("switchyard", PostKind::Reply, Some(minor.id), &body),
+                &[],
+                &[],
+                Some("Rule"),
+            )
+            .unwrap();
+        assert!(amendments(&store, id).unwrap().contains("One more round."));
     }
 
     /// parks.md section 3: `yard note` on a ticket that is not parked goes

@@ -1730,6 +1730,15 @@ Ticket 43 settled four points the rules left open.
 3. Media types: HTML is `text/html`, SVG is `image/svg+xml`, every other text kind `text/plain; charset=utf-8`. SVG is a text kind, served only in the viewer's frame, since it can hold script. The sandbox policy is for text kinds; an image and a PDF get `Content-Security-Policy: default-src 'none'; sandbox`.
 4. A bare host name is ASCII, two labels or more, each 1 to 63 characters of `a-z0-9-` not starting or ending with `-`, at most 253 characters, the last label not all digits. Uppercase, a trailing dot, a single label, an IP, non-ASCII, an empty entry, white space, a wildcard, a port, a scheme or a path stops `yardd` at start.
 
+### D-319-1: a reply of files alone, and the draft keeps its files
+
+Ticket 44 settled two points the rules left open.
+
+1. In a reply, files alone enable Send: a screenshot needs no words. `yardd` takes a reply, or an answer, with blank text when it carries a file, and still refuses one with neither. A new thread still needs text, because its first line is its title.
+2. A kept draft keeps its uploaded files with its text, in `yard.files.<box>` beside `yard.draft.<box>`, as `{id, name, kind, size}`. Leaving the thread, a reload, a refused send and an uncertain send lose nothing; only a send `yardd` accepted clears the files it carried, and emptying the text does not clear them. An upload under way or refused is the page's alone and is not kept. `yardd` drops an upload not put on a post within an hour, so the page asks `HEAD /api/files/{id}` for each kept file once a page load, and again after a send refused with `files`: a 404 shows that file as gone, with its remove control, and Send stays enabled and carries the rest. The read-back after an uncertain send (Amendment (17)) compares the text and the set of file ids: a post that matches both counts as sent. The page reads back at once, for a reply, an answer and a new thread alike, and offers Send again only after the read found no such post; a send's files are never put on a post apart from the post, so a refused file leaves the question open and the thread unwritten. Files picked together are all listed as uploading when picked, so Send waits for each.
+
+Rejected: keeping only the text and asking for the files again, which loses a pasted image that exists nowhere else. Rejected: refusing Send while a gone file is in the box, which makes the owner remove it before sending what is still held.
+
 ### 43. Files: stored, served and read
 
 Depends on 33.
@@ -2224,9 +2233,10 @@ Amendment 16 put the title in the pinned bar and again, in full, as the first bl
 
 | Item | Rule |
 |---|---|
-| The bar, from 900px | One row, pinned: the place, then the title, then the members, then one ⋯ control. The place is the thread's piece of work, or General, followed by " / ", and is a link to it. The title is on one line, cut with an ellipsis. The members are drawn as their marks, overlapping, the owner's mark first, followed by their count. Hovering or focusing them names every member, and pressing them opens that list |
+| The bar, from 900px | One row, pinned: the place, then the title, then the members, then one ⋯ control. The place is the thread's piece of work, or General, followed by " / ", and is a link to it. The title is on one line, cut with an ellipsis. The members are drawn as their marks, one for every member, overlapping, the owner's mark first, followed by their count. Hovering or focusing them names every member, and pressing them opens that list |
+| The place | A thread with work shows its piece of work. A thread with no work that is a Direct thread (the owner and one role) shows "<Role> / " and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows "General / " and links to General (D-382-1) |
 | The bar, below 900px | Back, the title cut to one line, and ⋯. The place and the members are the first lines of the ⋯ sheet |
-| ⋯ | The one control for the thread's actions, at every width. It opens the menu that is More's sheet below 900px: Rename, Move, Summarise, Mute (Unmute when muted) and Archive, each named as today. It has the accessible name "Thread actions" |
+| ⋯ | The one control for the thread's actions, at every width. It opens the menu that is More's sheet below 900px: Rename, Move, Summarise, Mute (Unmute when muted) and Archive, each named as today. It has the accessible name "Thread actions". Summarise is added to the menu by ticket 17 (Console 17, t-120), which builds its route; until it lands the menu has no Summarise item, placeholder or disabled (D-382-3) |
 | The whole title | Pressing the title in the bar shows the whole title, wrapped, in a panel under the bar. Pressing it again, Escape or scrolling closes the panel. The title is also the bar's tooltip |
 | How the bar looks | No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
 | The thread's first block | It holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them. It holds no title, no members and no "is next" |
@@ -2402,3 +2412,14 @@ Done when:
 - [ ] The expand control hides the channel and "Show the channel" brings it back; `?solo=1` restores it after a reload; the close control and Escape close the thread (tests).
 - [ ] At 1000px the thread pane covers the channel and the left column stays; at 390px nothing changes (tests).
 - [ ] Ticket 40's criteria on "Moving about", Needs you and the address pass here. `console/shots.sh` takes a channel at 1440px with no thread, with a thread, and with the thread by itself.
+
+## Opening and closing text that is cut short
+
+A long post shows its first 2,000 bytes and "Show more" (Amendment 2026-12-05 (2)); a code excerpt under "The whole change" shows its first lines and "<n> more lines" (Amendment 14). Opened, the control that closed it sat above the text it opened, so a reader at the end had to scroll back up to fold it (D-362-1).
+
+- The control that closes sits at the foot of the opened text. While the text is open nothing is drawn above it; while it is closed, "Show more" or "<n> more lines" sits after the first part, as before.
+- It reads "Show less", for posts and code excerpts alike.
+- On close, "Show more" (or "<n> more lines") is brought fully into the part of the thread that the sticky header and the composer do not cover, by the least scroll, at once and never smoothly; when it is already fully there nothing scrolls. It then has focus.
+- Each control is a button that carries `aria-expanded`: `false` on the one that opens, `true` on "Show less".
+
+A card from `yardd` keeps "Show the detail" and "Hide the detail" (Amendment 14, "The detail"): its detail is a fold that holds a command and log names, not text cut short, and this section does not change it.
