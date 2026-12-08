@@ -761,7 +761,15 @@ window.addEventListener("resize", () => { syncLock(); fitBox(); });
 /* The reply box grows with its text from two lines to eight, then scrolls, in a thread, a new thread and Direct
    (Amendment 2026-12-05 (2)): app.css holds the two bounds as its min and max height. The posts above stay scrolled to
    where they were as it grows. Called whenever the box's text changes or the box is drawn. */
+/* A classic scrollbar takes its width from the posts' content box, not from the header's or the box's. The column's right
+   padding gives that width back, so the posts end where the header does (Amendment 2026-12-07 (18)); overlay scrollbars
+   measure 0. app.css reads it as --sb. */
+function syncScrollbar() {
+  if (!canMeasure()) return;
+  for (const p of document.querySelectorAll("#thread > .posts")) p.style.setProperty("--sb", `${p.offsetWidth - p.clientWidth}px`);
+}
 function fitBox() {
+  syncScrollbar();
   const ta = $("#thread #reply-text");
   if (!ta || !canMeasure() || !ta.getClientRects().length) return;
   const posts = standPosts(), box = posts ? scrollBox(posts) : null, top = box ? box.scrollTop : 0;
