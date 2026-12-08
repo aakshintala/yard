@@ -677,7 +677,8 @@ fn find_tool(
         .into_iter()
         .chain(on_path)
         .chain(usual)
-        .find(|candidate| is_executable(candidate))
+        // The path goes to node as an argument, which only carries UTF-8.
+        .find(|candidate| candidate.to_str().is_some() && is_executable(candidate))
         .ok_or_else(|| {
             format!(
                 "no {} (set {var}, or put it on PATH or in {})",
@@ -847,4 +848,25 @@ fn tool_discovery_skips_a_file_that_is_not_executable() {
     assert!(!is_executable(&plain));
     assert!(is_executable(&runs));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A tool path that is not UTF-8 would reach node mangled; discovery passes
+/// it over for the next place instead of returning it.
+#[test]
+fn a_tool_path_that_is_not_utf8_is_passed_over() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("yard-find-tool-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad = dir.join(std::ffi::OsStr::from_bytes(b"tool\xff"));
+    std::fs::write(&bad, "").unwrap();
+    std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let good = dir.join("tool");
+    std::fs::write(&good, "").unwrap();
+    std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: a unique variable name no other test reads.
+    unsafe { std::env::set_var("YARD_TEST_FIND_TOOL", &bad) };
+    let found = find_tool("YARD_TEST_FIND_TOOL", &[], &[good.to_str().unwrap()], None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, Ok(good));
 }
