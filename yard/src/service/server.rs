@@ -716,14 +716,20 @@ impl Server {
                 command: JobCommand::Wait { job },
             } => {
                 let name = caller.actor.name();
-                let role = match &caller.actor {
-                    actor::Actor::Identity(identity) => actor::role_of(identity),
+                // Only an activation waits (harness.md, section 1): a role's
+                // token of no activation is refused, as `job run` refuses it.
+                let role = match (&caller.actor, &caller.token) {
+                    (actor::Actor::Identity(identity), Presented::Valid(token))
+                        if token.activation_id.is_some() =>
+                    {
+                        actor::role_of(identity)
+                    }
                     _ => None,
                 };
                 let Some(role) = role else {
                     return Err(CliError::Service(format!(
-                        "{name} may not wait for a helper job: only the role whose activation \
-                         started it does"
+                        "{name} may not wait for a helper job: only the activation of the role \
+                         that started it does, with the activation's own token"
                     )));
                 };
                 let store = Store::open_configured(&self.config, self.clock.clone())?;

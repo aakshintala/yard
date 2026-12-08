@@ -469,10 +469,48 @@ pub fn run_helper(
             return Err(format!("helper job {} {reason}", helper.id.0));
         }
     };
+    settle_started(store, jobs, &helper, &handle)
+}
+
+/// Record the handle of `helper`, whose job has just started, unless the
+/// helper was ended while its start was on its way: the activation ended and
+/// cancelled the row when the runner had no job to stop. Then the job is
+/// stopped, so it does not outlive its parent.
+fn settle_started(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    helper: &Helper,
+    handle: &JobHandle,
+) -> Result<Helper, String> {
     store
         .set_job_handle(helper.id, &handle.0)
         .map_err(|error| error.to_string())?;
-    store.helper(helper.id).map_err(|error| error.to_string())
+    let now = store.helper(helper.id).map_err(|error| error.to_string())?;
+    let running = store
+        .activation(now.parent)
+        .map_err(|error| error.to_string())?
+        .state
+        == ActivationState::Running;
+    if now.state.is_some() || !running {
+        jobs.stop(&helper.key).map_err(|error| error.to_string())?;
+        if now.state.is_none() {
+            let reason = format!("{CANCELLED}activation A-{} ended", now.parent);
+            store
+                .finish_helper(
+                    helper.id,
+                    JobState::Failed,
+                    "",
+                    (None, &Default::default()),
+                    Some(&reason),
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        return Err(format!(
+            "activation A-{} ended before helper job {} started: it was stopped",
+            now.parent, helper.id.0
+        ));
+    }
+    Ok(now)
 }
 
 /// Record the end of each of `activation`'s helper jobs that has ended.
@@ -498,8 +536,24 @@ fn poll_helper(
         Some(handle) => JobHandle(handle.clone()),
         None => match jobs.find(&helper.key).map_err(|error| error.to_string())? {
             Some(handle) => handle,
-            // Its start is still on its way.
-            None => return Ok(helper.clone()),
+            // Its start is still on its way, or was cut short: the service
+            // went down between the row and the start. A row this old with
+            // no job is a start that will never come.
+            None => {
+                let age = store.now().0 - helper.started_at.0;
+                if age < HELPER_START_GRACE.as_millis() as i64 {
+                    return Ok(helper.clone());
+                }
+                return store
+                    .finish_helper(
+                        helper.id,
+                        JobState::Failed,
+                        "",
+                        (None, &Default::default()),
+                        Some("failed: its start was interrupted, no job was ever started"),
+                    )
+                    .map_err(|error| error.to_string());
+            }
         },
     };
     match jobs
@@ -641,6 +695,10 @@ pub fn wait_helper(
         helper = store.helper(id).map_err(|error| error.to_string())?;
     }
 }
+
+/// How long a helper row may have no job at the runner before its start is
+/// taken as lost.
+const HELPER_START_GRACE: Duration = Duration::from_secs(120);
 
 /// How long one step of a wait for a helper blocks on its runner.
 const HELPER_SLICE: Duration = Duration::from_secs(1);
@@ -4187,6 +4245,46 @@ mod tests {
                 "{line}"
             );
             assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), before + 250);
+        }
+
+        #[test]
+        fn a_helper_whose_activation_ended_while_it_started_is_stopped() {
+            let (h, id) = running();
+            // The row is made; the activation ends and cancels it before the
+            // runner has the job.
+            let helper = h.store.new_helper("model-a").unwrap();
+            h.store.stop_activation(id).unwrap();
+            h.tick();
+            assert!(h.store.helper(helper.id).unwrap().cancelled());
+            let spec = h.jobs.started().pop().unwrap();
+            let handle = h.jobs.start(&helper.key, &spec).unwrap();
+            let error = settle_started(&h.store, &h.jobs, &helper, &handle).unwrap_err();
+            assert!(error.contains("ended before"), "{error}");
+            assert!(
+                h.jobs.stopped().contains(&helper.key),
+                "{:?}",
+                h.jobs.stopped()
+            );
+        }
+
+        #[test]
+        fn a_helper_row_whose_start_never_came_is_failed_not_waited_on_for_ever() {
+            let (h, id) = running();
+            let helper = h.store.new_helper("model-a").unwrap();
+            // A start still on its way is left alone.
+            poll_helpers(&h.store, &h.jobs, id).unwrap();
+            assert_eq!(h.store.helper(helper.id).unwrap().state, None);
+            // The service went down between the row and the start.
+            h.clock.advance(HELPER_START_GRACE + Duration::from_secs(1));
+            let ended = wait(&h, &helper);
+            assert_eq!(ended.state, Some(JobState::Failed));
+            let out = helper_output(&ended).unwrap();
+            assert_eq!(out.code, 1);
+            assert!(
+                out.notes[0].contains("start was interrupted"),
+                "{:?}",
+                out.notes
+            );
         }
 
         #[test]

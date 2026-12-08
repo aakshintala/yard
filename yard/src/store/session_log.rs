@@ -183,7 +183,9 @@ impl Store {
         let activation: Option<(String, Option<String>, Option<i64>)> = self
             .conn
             .query_row(
-                "SELECT role, model, ticket FROM activations WHERE key = ?1",
+                // A helper job is read as its parent activation is.
+                "SELECT role, model, ticket FROM activations
+                 WHERE key = ?1 OR id = (SELECT parent FROM jobs WHERE key = ?1)",
                 [job],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
