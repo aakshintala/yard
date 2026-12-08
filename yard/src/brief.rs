@@ -2629,6 +2629,26 @@ mod tests {
         }
     }
 
+    /// Section 10, Looking things up: the three layers, and an example of
+    /// each command.
+    #[test]
+    fn the_preamble_names_the_three_layers_and_an_example_of_each_lookup() {
+        let layers = PREAMBLE.split("## Looking things up\n\n").nth(1).unwrap();
+        let layers = &layers[..layers.find("\n## ").unwrap()];
+        for said in [
+            "- The store: ",
+            "- Your journal: ",
+            "- Session logs: ",
+            "`yard search flake --kind decision`",
+            "`yard query \"SELECT ",
+            "`yard journal add --text",
+            "`yard search --kind journal ",
+            "`yard session show <id>`",
+        ] {
+            assert!(layers.contains(said), "{said}");
+        }
+    }
+
     #[test]
     fn two_subjects_share_the_stable_part_and_only_an_always_lesson_changes_it() {
         let (store, clock) = store();

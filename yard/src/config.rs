@@ -63,6 +63,9 @@ pub struct Config {
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
+    /// How long the store keeps what it records.
+    #[serde(default)]
+    pub store: StoreSettings,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -71,6 +74,14 @@ pub struct Config {
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
     pub parks: Parks,
+    /// What the session log removes, cuts and keeps
+    /// (`docs/design/harness.md`, section 3).
+    #[serde(default)]
+    pub session_log: SessionLog,
+    /// Which role gets each alert a role acts on, and when the owner gets
+    /// it instead (console-api.md Amendment 15).
+    #[serde(default)]
+    pub alerts: Alerts,
     /// Required, but read as absent here so the error names the key: an
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
@@ -128,6 +139,83 @@ impl Default for Waits {
             ci_minutes: default_ci_minutes(),
         }
     }
+}
+
+/// `[session_log]` (`docs/design/harness.md`, section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLog {
+    /// Days a run's events are kept. Its row stays after, with its counts;
+    /// a run of a ticket is kept at least 30 days after the ticket closes.
+    #[serde(default = "default_keep_days")]
+    pub keep_days: u64,
+    /// Regular expressions whose matches are removed from every event,
+    /// beside the built-in shapes.
+    #[serde(default)]
+    pub remove: Vec<String>,
+    /// A tool's input is cut at this many bytes.
+    #[serde(default = "default_tool_input_max_bytes")]
+    pub tool_input_max_bytes: usize,
+    /// A tool's result is cut to this many lines (and 2,000 bytes).
+    #[serde(default = "default_tool_result_max_lines")]
+    pub tool_result_max_lines: usize,
+}
+
+fn default_keep_days() -> u64 {
+    crate::session_log::KEEP_DAYS
+}
+
+fn default_tool_input_max_bytes() -> usize {
+    crate::session_log::TOOL_INPUT_MAX_BYTES
+}
+
+fn default_tool_result_max_lines() -> usize {
+    crate::session_log::TOOL_RESULT_MAX_LINES
+}
+
+impl Default for SessionLog {
+    fn default() -> SessionLog {
+        SessionLog {
+            keep_days: default_keep_days(),
+            remove: Vec::new(),
+            tool_input_max_bytes: default_tool_input_max_bytes(),
+            tool_result_max_lines: default_tool_result_max_lines(),
+        }
+    }
+}
+
+/// `[store]` (`docs/design/settings.md`): how long the store keeps what it
+/// records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSettings {
+    /// Days a closed row of `ticket_waits` or `condition_spans` is kept:
+    /// from 1 to 90, the longest window `GET /api/rounds` takes.
+    #[serde(default = "default_wait_days")]
+    pub wait_days: u32,
+}
+
+impl Default for StoreSettings {
+    fn default() -> StoreSettings {
+        StoreSettings {
+            wait_days: default_wait_days(),
+        }
+    }
+}
+
+impl SessionLog {
+    /// What a supervisor applies, as an order carries it.
+    pub fn rules(&self) -> crate::session_log::LogRules {
+        crate::session_log::LogRules {
+            remove: self.remove.clone(),
+            tool_input_max_bytes: self.tool_input_max_bytes,
+            tool_result_max_lines: self.tool_result_max_lines,
+        }
+    }
+}
+
+fn default_wait_days() -> u32 {
+    90
 }
 
 /// `[quota]` (`docs/design/models.md`, section 2): the limit messages a
@@ -246,6 +334,71 @@ impl Default for Parks {
 
 fn default_absent_minutes() -> u32 {
     30
+}
+
+/// `[alerts]` (console-api.md Amendment 15): the role each of five alerts
+/// from `yardd` goes to, and how long it may go unanswered by that role
+/// before the owner gets it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alerts {
+    /// A host is down, and its disk, memory and harness conditions.
+    #[serde(default = "default_machines_role")]
+    pub host: String,
+    /// GitHub does not answer for a repo.
+    #[serde(default = "default_machines_role")]
+    pub github_repo: String,
+    /// A required check has been queued too long.
+    #[serde(default = "default_machines_role")]
+    pub ci_queued: String,
+    /// A role reached its day's token cap.
+    #[serde(default = "default_pacing_role")]
+    pub token_cap: String,
+    /// An activation ended badly twice.
+    #[serde(default = "default_machines_role")]
+    pub activation_failed: String,
+    /// Minutes an alert may go unanswered by its role before the owner gets
+    /// it. At least 1.
+    #[serde(default = "default_owner_after_minutes")]
+    pub owner_after_minutes: u32,
+}
+
+impl Default for Alerts {
+    fn default() -> Alerts {
+        Alerts {
+            host: default_machines_role(),
+            github_repo: default_machines_role(),
+            ci_queued: default_machines_role(),
+            token_cap: default_pacing_role(),
+            activation_failed: default_machines_role(),
+            owner_after_minutes: default_owner_after_minutes(),
+        }
+    }
+}
+
+impl Alerts {
+    /// Each role key with its name, as the settings name them.
+    pub fn roles(&self) -> [(&'static str, &str); 5] {
+        [
+            ("host", &self.host),
+            ("github_repo", &self.github_repo),
+            ("ci_queued", &self.ci_queued),
+            ("token_cap", &self.token_cap),
+            ("activation_failed", &self.activation_failed),
+        ]
+    }
+}
+
+fn default_machines_role() -> String {
+    "switchyard".to_string()
+}
+
+fn default_pacing_role() -> String {
+    "flywheel".to_string()
+}
+
+fn default_owner_after_minutes() -> u32 {
+    60
 }
 
 /// `[tickets]`: who hears of a ticket whose filer is not a role.
@@ -2174,6 +2327,7 @@ impl Config {
                 .console
                 .as_ref()
                 .and_then(|console| console.yardd_replies_to.clone()),
+            alerts: self.alerts.clone(),
             workflow_diff_max_lines: self
                 .console
                 .as_ref()
@@ -2408,6 +2562,17 @@ impl Config {
             .check_families()
             .map_err(serde::de::Error::custom)?;
         config.quota.check().map_err(serde::de::Error::custom)?;
+        for pattern in &config.session_log.remove {
+            regex::Regex::new(pattern).map_err(|error| {
+                serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
+            })?;
+        }
+        if !(1..=90).contains(&config.store.wait_days) {
+            return Err(serde::de::Error::custom(format!(
+                "[store] wait_days is {}: it is from 1 to 90",
+                config.store.wait_days
+            )));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -2502,6 +2667,18 @@ impl Config {
                  instructions and the roles' charters",
                 config.triage()
             )));
+        }
+        for (key, role) in config.alerts.roles() {
+            if !config.role_names().contains(&role) {
+                return Err(serde::de::Error::custom(format!(
+                    "[alerts] {key} = {role:?} names no configured role"
+                )));
+            }
+        }
+        if config.alerts.owner_after_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[alerts] owner_after_minutes is 0: it is at least 1",
+            ));
         }
         if let Some(console) = &config.console {
             if let Some(role) = &console.yardd_replies_to
@@ -2707,6 +2884,35 @@ mod tests {
             error.contains("[quota.providers.p1] limit_patterns"),
             "{error}"
         );
+    }
+
+    /// `[session_log]` takes its defaults when absent, its keys when set,
+    /// and refuses a `remove` pattern that does not compile.
+    #[test]
+    fn session_log_keys_load_and_a_bad_pattern_fails() {
+        let dir = Path::new("/tmp");
+        let config = Config::parse(&testing::text("yard.db"), dir).unwrap();
+        assert_eq!(config.session_log, SessionLog::default());
+        assert_eq!(config.session_log.keep_days, 90);
+        let set = format!(
+            "{}\n[session_log]\nkeep_days = 7\nremove = [\"corp-[0-9]+\"]\n\
+             tool_input_max_bytes = 100\ntool_result_max_lines = 3\n",
+            testing::text("yard.db")
+        );
+        let config = Config::parse(&set, dir).unwrap();
+        let rules = config.session_log.rules();
+        assert_eq!(config.session_log.keep_days, 7);
+        assert_eq!(rules.remove, ["corp-[0-9]+"]);
+        assert_eq!(
+            (rules.tool_input_max_bytes, rules.tool_result_max_lines),
+            (100, 3)
+        );
+        let bad = format!(
+            "{}\n[session_log]\nremove = [\"(\"]\n",
+            testing::text("yard.db")
+        );
+        let error = Config::parse(&bad, dir).unwrap_err().to_string();
+        assert!(error.contains("[session_log] remove"), "{error}");
     }
 
     /// Every `wake_on` form the example names, its own line included,
@@ -3797,6 +4003,20 @@ mod tests {
     }
 
     #[test]
+    fn store_wait_days_defaults_to_90_and_takes_1_to_90() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.store.wait_days, 90);
+        for (days, ok) in [(0, false), (1, true), (30, true), (90, true), (91, false)] {
+            let text = full.replace("wait_days = 90", &format!("wait_days = {days}"));
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.store.wait_days == days, "{days}"),
+                Err(error) => assert!(!ok && error.to_string().contains("wait_days"), "{days}"),
+            }
+        }
+    }
+
+    #[test]
     fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
         let full = testing::text("yard.db");
         let text = full
@@ -3966,6 +4186,53 @@ mod tests {
                 .contains("triage \"nobody\" is not a configured role"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
+        let text = testing::text("yard.db");
+        let alerts = Config::parse(&text, Path::new(""))
+            .unwrap()
+            .park_routing()
+            .alerts;
+        assert_eq!(alerts.host, "switchyard");
+        assert_eq!(alerts.github_repo, "switchyard");
+        assert_eq!(alerts.ci_queued, "switchyard");
+        assert_eq!(alerts.token_cap, "flywheel");
+        assert_eq!(alerts.activation_failed, "switchyard");
+        assert_eq!(alerts.owner_after_minutes, 60);
+        let set = format!(
+            "{text}\n[roles.machines]\n\n[alerts]\nhost = \"machines\"\ntoken_cap = \"surveyor\"\n\
+             owner_after_minutes = 5\n"
+        );
+        let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
+        assert_eq!(
+            (
+                alerts.host.as_str(),
+                alerts.token_cap.as_str(),
+                alerts.owner_after_minutes
+            ),
+            ("machines", "surveyor", 5)
+        );
+        for key in [
+            "host",
+            "github_repo",
+            "ci_queued",
+            "token_cap",
+            "activation_failed",
+        ] {
+            let bad = format!("{text}\n[alerts]\n{key} = \"nobody\"\n");
+            let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!(
+                    "[alerts] {key} = \"nobody\" names no configured role"
+                )),
+                "{error}"
+            );
+        }
+        let zero = format!("{text}\n[alerts]\nowner_after_minutes = 0\n");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("owner_after_minutes is 0"), "{error}");
     }
 
     #[test]

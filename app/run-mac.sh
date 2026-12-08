@@ -5,6 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 PROFILE="${PROFILE:-debug}"
 if [ "$PROFILE" = release ]; then cargo build --release; else cargo build; fi
+# The commit About shows, as install.py writes it.
+COMMIT=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+[ -z "$(git status --porcelain -- . 2>/dev/null)" ] || COMMIT="$COMMIT with changes"
 APP=target/Yard.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
@@ -20,6 +23,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
+  <key>YardCommit</key><string>$COMMIT</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

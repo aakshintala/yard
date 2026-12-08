@@ -12,6 +12,9 @@
      from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
    - at 390px text selected in a post shows Quote below the selection, and at 1280px above it; a selection over two posts
      shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too;
+   - at 2400px and 1280px a thread's header, posts, day lines, event lines, owed question and box share one column, at
+     most 1,000px and centred; an event line starts at the posts' text;
+   - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
      typing @ opens the roles above the box, inside the page, and a press on one writes @<name>;
    - at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, and a post that
@@ -80,8 +83,9 @@ setTimeout(look, 100);
    newest post's end sits half its height below the composer, so its top shows and its end does not, and another arrives; "New messages" is pressed. Then the box is
    scrolled to the top, another arrives, and it is pressed again. What the reader sees is measured from the page's boxes,
    not the app's own state: the posts show between the sticky header (or the posts box's top) and the composer. Each step
-   waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time: the page draws a
-   post and decides where the box stands in one pass, so once the post is there the scroll has been decided. */
+   waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time; a post drawn, it
+   also waits until the scroll and the first post's place are the same on consecutive frames, as the page's own
+   correction and the browser's scroll anchoring can land in different frames. */
 const followHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -106,17 +110,24 @@ const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catc
   if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
 const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
 const grow = (label, then) => { const n = items().length; fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait(label, () => items().length > n, then); }); };
+/* Waits until read() gives the same value on consecutive animation frames (the page's own correction and the browser's
+   scroll anchoring can land in different frames), then calls then(). A frame is the iframe's next animation frame,
+   or 100 ms when no frame comes. */
+const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
+const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
+  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
 const scrollTo = (label, top, then) => { box().scrollTop = top; wait(label, () => Math.abs(box().scrollTop - Math.max(0, top)) <= 1, then); };
 /* A post arrives while the owner is scrolled up: record whether anything moved and the button, press it, wait until the
    newest post shows and the button is gone. */
-const behind = (key, then) => {
+const where = () => [pos(), items()[0].getBoundingClientRect().top, items().length];
+const behind = (key, then) => settle(where, () => {
   const before = pos(), first = items()[0].getBoundingClientRect().top;
-  grow(key + ": the new post", () => {
+  grow(key + ": the new post", () => settle(where, () => {
     out[key] = { moved: pos() !== before || items()[0].getBoundingClientRect().top !== first, newestInView: inView(newest()), button: button() };
     const b = D().querySelector("[data-newest]"); if (b) b.click();
     wait(key + ": the newest post after pressing", () => atNewest() && !button().shown, () => { out[key].pressed = true; then(); });
-  });
-};
+  }));
+});
 /* A Direct page pages by when a thread started: "Show older", pressed while scrolled up, brings in threads whose newest
    post is newer than any shown. No post arrived, so "New messages" stays hidden. The page is then unloaded: in fixtures
    mode every page of a Direct list is the same file, so a poll's re-read of the older pages would never reach the end. */
@@ -143,7 +154,8 @@ wait("the thread at its newest post", () => items().length > 10 && atNewest(), (
 </script>`;
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
-   changes through /anchor-step, and the page polls). After each, the first row on screen is the same row at the same place. */
+   changes through /anchor-step, and the page polls). After each, once the first row on screen and the scroll are the same on
+   consecutive frames, the first row on screen is the same row at the same place. */
 const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -161,11 +173,20 @@ const edge = () => { const p = posts().getBoundingClientRect(), head = D().query
 const first = () => { const t = edge(), all = items(), i = all.findIndex(e => e.getBoundingClientRect().bottom > t + 1);
   return { key: all[i].id || all[i].dataset.row, index: i, at: Math.round(all[i].getBoundingClientRect().top) }; };
 const height = i => items()[i].getBoundingClientRect().height;
+/* Waits until read() gives the same value on consecutive animation frames (the page's own correction and the browser's
+   scroll anchoring can land in different frames), then calls then(). A frame is the iframe's next animation frame,
+   or 100 ms when no frame comes. */
+const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
+const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
+  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
 const steps = [["top", n => items().length === n + 1], ["bottom", n => items().length === n - 1], ["grow", (n, h) => height(1) > h + 50]];
 const step = i => {
   if (i === steps.length) return done();
-  const [name, ok] = steps[i], before = first(), n = items().length, h = height(1);
-  fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => { out[name] = { before, after: first() }; step(i + 1); }); });
+  const [name, ok] = steps[i], where = () => [first(), box().scrollTop, items().length];
+  settle(where, () => {
+    const before = first(), n = items().length, h = height(1);
+    fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => settle(where, () => { out[name] = { before, after: first() }; step(i + 1); })); });
+  });
 };
 wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => {
   const b = box(); b.scrollTop = Math.round(b.scrollHeight / 2 - b.clientHeight / 2);
@@ -200,6 +221,42 @@ wait("the box and the roles", () => D().querySelector("#thread .composer textare
     out.after = { text: ta.value, panel: !!form.querySelector(".picker") };
     done();
   });
+});
+</script>`;
+
+/* The thread's column at one width (Amendment 2026-12-07 (18)): the edges of the header's title and controls, a post, a
+   day line, an event line, the owed question's card and the box, against the pane's. */
+const columnHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#needs/topic/10"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const edges = e => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right }; };
+wait("the thread", () => D().querySelector("#posts .question.owed") && D().querySelector("#posts > .event") && D().querySelector("#thread .composer .row"), () => {
+  const d = D(), q = s => d.querySelector(s), post = q("#posts > .post:not(:has(.question))");
+  // A 15px classic scrollbar, as on Linux, whatever the platform draws; the pane is re-measured as the page does on a resize.
+  const st = d.createElement("style"); st.textContent = "::-webkit-scrollbar { width: 15px; height: 15px }"; d.head.appendChild(st);
+  f.contentWindow.dispatchEvent(new Event("resize"));
+  out.pane = edges(q("#thread"));
+  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one .tools")).right };
+  out.post = edges(post);
+  out.text = edges(post.querySelector(".who"));
+  out.day = edges(q("#posts > .day"));
+  out.event = edges(q("#posts > .event"));
+  out.eventAlign = getComputedStyle(q("#posts > .event")).textAlign;
+  out.question = edges(q("#posts .question.owed"));
+  out.box = edges(q("#thread .composer .row"));
+  // The posts grow past the screen with no resize and no call to fitBox, as when a post's detail is opened: the column holds.
+  f.style.height = "4000px"; f.contentWindow.dispatchEvent(new Event("resize"));
+  out.noScroll = q("#posts").scrollHeight <= q("#posts").clientHeight;
+  const spacer = d.createElement("div"); spacer.style.height = "6000px"; q("#posts").appendChild(spacer);
+  out.scrolls = q("#posts").scrollHeight > q("#posts").clientHeight;
+  out.grown = { post: edges(post), day: edges(q("#posts > .day")), event: edges(q("#posts > .event")), question: edges(q("#posts .question.owed")), header: out.header, box: edges(q("#thread .composer .row")) };
+  done();
 });
 </script>`;
 
@@ -349,6 +406,28 @@ wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) &
   });
 });
 </script>`;
+/* "All threads" over 45 threads (the fixture padded): 20 rows, then 40 and 45 after two presses of "Show older", which
+   is then gone (t-379). */
+const pagingHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#all"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), D = () => f.contentDocument, out = { counts: [] };
+const rows = () => D().querySelectorAll("#list [data-row]").length, more = () => D().querySelector("#list [data-list-older]");
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label + " after " + JSON.stringify(out)); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const press = (want, then) => { const b = more(); if (!b) return done("no Show older before " + want); b.click(); wait(want + " rows", () => rows() >= want, () => { out.counts.push(rows()); then(); }); };
+f.addEventListener("load", () => wait("the first page", () => rows() > 0 && more(), () => {
+  out.counts.push(rows()); out.label = more().textContent.trim();
+  press(40, () => press(45, () => setTimeout(() => { out.counts.push(rows()); out.gone = !more(); done(); }, 300)));
+}));
+</script>`;
+/* The thread fixture padded to 45 threads for the paging harness: 33 more, each with its own newest post. */
+function paddedThreads(d) {
+  const t = d.topics[0];
+  for (let i = 1; d.topics.length < 45; i++) d.topics.push({ ...t, id: 5000 + i, title: `Padded thread ${i}`, owes: [], unread: false, last_id: 10000 + i, last_at: t.last_at + i * 60000 });
+  return d;
+}
 /* A long thread, or a long Direct page, for the follow harness: the fixture padded to more than a screen, plus `added`. */
 const longText = i => `Post ${i}. ` + "A line of the thread that takes some room on the page, so that the thread is longer than a screen. ".repeat(4);
 const FOLLOW = {
@@ -392,6 +471,7 @@ function olderPage(d) {
   const farLog = [];
   const farUrl = `http://127.0.0.1:${far.address().port}`;
   const nearLog = [], added = {}, older = new Set(), anchorSteps = {};
+  let pad45 = false;
   const near = await serve((req, res) => {
     const url = new URL(req.url, "http://x");
     nearLog.push(url.pathname);
@@ -400,9 +480,11 @@ function olderPage(d) {
     if (url.pathname === "/anchor-step") { const f = url.searchParams.get("f"); (anchorSteps[f] = anchorSteps[f] || []).push(url.searchParams.get("s")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
+    if (url.pathname === "/paging.html") return res.writeHead(200, { "content-type": "text/html" }).end(pagingHarness(url.searchParams.get("w")));
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
+    if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
@@ -425,6 +507,7 @@ function olderPage(d) {
         text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
       body = JSON.stringify(d);
     }
+    if (pad45 && url.pathname === "/fixtures/threads.json") body = JSON.stringify(paddedThreads(JSON.parse(body)));
     if (FOLLOW[url.pathname] && older.delete(url.pathname)) body = JSON.stringify(olderPage(JSON.parse(body)));
     else if (FOLLOW[url.pathname]) body = JSON.stringify(anchored(FOLLOW[url.pathname], padded(FOLLOW[url.pathname], JSON.parse(body), added[url.pathname] || 0), anchorSteps[url.pathname] || []));
     res.writeHead(200, { "content-type": type }).end(body);
@@ -534,6 +617,40 @@ function olderPage(d) {
         }
       }
     }
+    // The thread's column (Amendment 2026-12-07 (18)): at 2,400px every part spans the same 1,000px, centred in the pane;
+    // at 1,280px the pane less 28px at each side. An event line starts at the posts' text; the owed question spans the column.
+    for (const w of [2400, 1280]) {
+      const o = await dump(`${base}/column.html?w=${w}`, "--virtual-time-budget=20000");
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m, `${w}px: the column harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      const pane = v.pane.right - v.pane.left, width = Math.min(1000, pane - 56), left = v.pane.left + (pane - width) / 2;
+      if (w === 2400) assert.ok(pane > 1100, at + "the pane is wider than the column" + show);
+      else assert.ok(pane < 1056, at + "the pane is narrower than the column and its padding" + show);
+      for (const k of ["header", "post", "day", "question", "box"]) {
+        assert.ok(Math.abs(v[k].left - left) <= 1 && Math.abs(v[k].right - (left + width)) <= 1, at + k + ` spans the column, ${left} to ${left + width}` + show);
+      }
+      assert.ok(Math.abs(v.event.left - v.text.left) <= 1 && v.event.right <= left + width + 1, at + "an event line starts at the posts' text" + show);
+      assert.equal(v.eventAlign, "left", at + "an event line is left-aligned" + show);
+      assert.ok(v.noScroll && v.scrolls, at + "the posts had no scrollbar, then overflow" + show);
+      for (const k of ["header", "post", "day", "question", "box"]) {
+        assert.ok(Math.abs(v.grown[k].left - left) <= 1 && Math.abs(v.grown[k].right - (left + width)) <= 1, at + k + ` still spans the column after the posts overflow, ${left} to ${left + width}` + show);
+      }
+    }
+    // "All threads" pages at both widths (t-379).
+    for (const w of [390, 1280]) {
+      pad45 = true;
+      const o = await dump(`${base}/paging.html?w=${w}`, "--virtual-time-budget=20000");
+      pad45 = false;
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${w}px: the paging harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.deepEqual(v.counts, [20, 40, 45, 45], at + "All threads shows 20, then 40, then 45" + show);
+      assert.equal(v.label, "Show older", at + show);
+      assert.ok(v.gone, at + "after the last page Show older is gone" + show);
+    }
     // The header and a post's menu at both widths (Amendment 2026-12-07 (16)).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/menu.html?w=${w}`, "--virtual-time-budget=20000");
@@ -576,6 +693,7 @@ function olderPage(d) {
         assert.ok(v.second.value.startsWith(v.quoted.value) && /\n\n> [^\n]+\n\n$/.test(v.second.value) && v.second.box && /^Replying to Flywheel: /.test(v.second.replying), at + "a second quote goes after the first and the reply answers it" + show);
       }
     }
+    console.log("ok   headless Chrome: at 390px and 1280px All threads over 45 threads shows 20, then 40, then 45 after two presses of Show older, which is then gone");
     console.log("ok   headless Chrome: text selected in a post shows Quote below it at 390px and above it at 1280px, none over two posts; Quote writes it into the box, and the menu key offers it from 900px");
     // The box at both widths: the text and Send, no role control or chip; @ opens the roles above it (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
@@ -616,6 +734,7 @@ function olderPage(d) {
       }
     }
     console.log("ok   headless Chrome: at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, the posts staying put; a post that arrives while it has focus leaves its text, cursor and selection as they were");
+    console.log("ok   headless Chrome: at 2400px a thread's header, posts, day lines, owed question and box share one centred 1,000px column, and at 1280px the pane less 28px a side; an event line starts at the posts' text");
     console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold the text and Send with no role control or chip, and @ opens the roles above the box");
     console.log("ok   headless Chrome: at 390px and 1280px the header is one row with a 120-byte title cut to one line, the title goes to the first block, and a focused post opens Reply and Copy text by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");

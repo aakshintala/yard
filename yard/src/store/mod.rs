@@ -4,6 +4,7 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod activations;
+pub mod alerts;
 mod archive;
 mod brief_facts;
 pub mod cards;
@@ -44,8 +45,11 @@ mod reviews;
 mod roles;
 mod rounds;
 mod runs;
+mod search;
 mod sends;
 mod service;
+mod session_log;
+pub use session_log::{SessionEvent, SessionRun};
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
@@ -54,6 +58,7 @@ mod tokens;
 mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
+mod waits;
 mod workflow_edits;
 mod workflow_question;
 mod works;
@@ -87,7 +92,9 @@ pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
-pub use experiment::{CostDay, Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
+pub use experiment::{
+    CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
+};
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
@@ -137,6 +144,10 @@ pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use search::{
+    IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
+    SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
+};
 pub use sends::{
     LANE, MESSAGE_DELIVERED, QueuedSend, RunningJob, author_side, frame, takes_decisions,
 };
@@ -151,7 +162,8 @@ pub use tickets::{
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
-pub use workflow_edits::{BranchHeads, PUSH_HELD, ParkCommit};
+pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting};
+pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -350,6 +362,10 @@ pub enum StoreError {
     /// A journal rule refused the call (roles.md, section 10).
     #[error("{0}")]
     Journal(String),
+    /// `yard search` or `yard query` refused or stopped the call
+    /// (roles.md, section 10, Looking things up).
+    #[error("{0}")]
+    Lookup(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
@@ -382,6 +398,10 @@ pub struct Store {
     /// A job end, and events, waiting for the next write fenced by its
     /// ticket's claim.
     ending: std::cell::RefCell<runs::Pending>,
+    /// Whether the job runner that starts activations is up, as the
+    /// dispatcher last said: an alert to a role it cannot start is not
+    /// reachable through an activation ([`Store::set_runner_up`]).
+    runner_up: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -513,6 +533,7 @@ impl Store {
             conn,
             clock,
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: ParkRouting::default(),
             hints: Default::default(),
             redactor: None,
@@ -1098,6 +1119,7 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -1424,6 +1446,7 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,

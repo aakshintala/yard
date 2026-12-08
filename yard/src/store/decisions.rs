@@ -201,7 +201,9 @@ impl Store {
         let mut before = before(&rows).map_err(refused)?;
         // A release of a `workflow_edit` park records the role's push
         // first, or refuses.
-        let pushed = self.release_workflow_edit(ticket, &rows).map_err(refused)?;
+        let pushed = self
+            .release_workflow_edit(ticket, &rows, false)
+            .map_err(refused)?;
         before.splice(0..0, pushed);
         let decision = self.insert_decision(ticket, kind, sentence, None, Some(by), None)?;
         for (name, payload) in before.into_iter().chain(events(&decision)) {
@@ -235,7 +237,7 @@ impl Store {
         refuse_spent_retry(ticket, by, &rows)?;
         ruling_needed(ticket, &rows)?;
         let pushed = self
-            .release_workflow_edit(ticket, &rows)
+            .release_workflow_edit(ticket, &rows, false)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
@@ -328,7 +330,7 @@ impl Store {
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
         let pushed = self
-            .release_workflow_edit(ticket, &rows)
+            .release_workflow_edit(ticket, &rows, true)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
         refuse_spent_retry(ticket, by, &rows)?;
         let spec_gap = open_park(&rows) == Some(ParkReason::SpecGap);

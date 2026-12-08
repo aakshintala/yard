@@ -245,8 +245,12 @@ pub fn authorize(
                 _ => refuse("set a ticket's holds"),
             },
         },
-        // pipeline.md, "Contract changes": every identity may read it.
-        Command::Events { .. } | Command::Status { .. } | Command::Pipeline { .. } => Ok(()),
+        // pipeline.md, "Contract changes": every identity may read it; so
+        // too where waiting went (worker.md section 6b).
+        Command::Events { .. }
+        | Command::Status { .. }
+        | Command::Pipeline { .. }
+        | Command::Waits { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
@@ -399,6 +403,13 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("forget a host"),
+        },
+        // Any role may hand yardd's alert to the owner (console-api.md
+        // Amendment 15).
+        Command::Alert { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("hand an alert on"),
         },
         // Turning review trust on is admin's alone (identities.md ticket 6).
         Command::Review { .. } => match who {
@@ -553,6 +564,13 @@ pub fn authorize(
             (_, Owner | Admin) => Ok(()),
             _ if role => Ok(()),
             _ => refuse("read the journal: only a role, the owner or admin may"),
+        },
+        // Looking things up (roles.md, section 10): a role's or the owner's
+        // token, never a lane's. The store holds a role to its own journal.
+        Command::Search { .. } | Command::Query { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("search or query the store: only a role, the owner or admin may"),
         },
         // A role's sessions are read by the roles, the owner and admin; a
         // reset is the session's role's or the owner's, which the store
@@ -720,6 +738,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Host { .. }
+            | Command::Alert { .. }
             | Command::Review { .. }
             | Command::Check { .. }
             | Command::Restart { .. }
@@ -756,6 +775,9 @@ pub fn always_applied(command: &Command) -> bool {
             // New with the journal (roles.md, section 10): a lane or a
             // stranger never reads a role's lines, whatever `enforce`.
             | Command::Journal { .. }
+            // New with search and query (roles.md, section 10): the same.
+            | Command::Search { .. }
+            | Command::Query { .. }
             // New with sessions (roles.md, section 10, R15).
             | Command::Session {
                 command: crate::cli::SessionCommand::List { .. }
@@ -988,6 +1010,23 @@ mod tests {
         row(&show, &facts, "yyyyy----");
         assert!(always_applied(&command(&search)));
         assert!(always_applied(&command(&show)));
+    }
+
+    /// Search and query are for a role, the owner or admin, under every
+    /// `enforce` value: a lane's token is refused both (roles.md, section 10).
+    #[test]
+    fn search_and_query_are_for_a_role_the_owner_or_admin_and_always_applied() {
+        let facts = holding();
+        let search = ["search", "flake", "--kind", "journal"];
+        let query = ["query", "SELECT 1"];
+        let schema = ["query", "--schema"];
+        //                         oasfslwru
+        row(&search, &facts, "yyyyy----");
+        row(&query, &facts, "yyyyy----");
+        row(&schema, &facts, "yyyyy----");
+        for words in [&search[..], &query[..], &schema[..]] {
+            assert!(always_applied(&command(words)));
+        }
     }
 
     #[test]

@@ -109,6 +109,9 @@ pub struct ParkRouting {
     /// role takes the ticket's open park: `[console] yardd_replies_to`, and
     /// when that is not set `unknown_filer` (console-api.md Amendment 14).
     pub yardd_replies_to: Option<String>,
+    /// `[alerts]`: the role each alert a role acts on goes to, and when the
+    /// owner gets it instead (console-api.md Amendment 15).
+    pub alerts: crate::config::Alerts,
     /// `[console] workflow_diff_max_lines`: the lines of a workflow file's
     /// diff a permissions question draws first.
     pub workflow_diff_max_lines: usize,
@@ -141,6 +144,7 @@ impl Default for ParkRouting {
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
             yardd_replies_to: None,
+            alerts: crate::config::Alerts::default(),
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
@@ -495,6 +499,11 @@ impl Store {
         row: &EventRow,
         after: AfterAppend,
     ) -> Result<(), StoreError> {
+        // A parked ticket waits on no limit: its stretch ends with the park
+        // (worker.md section 6b).
+        if stop_reason(&row.name, &row.payload).is_some() {
+            self.end_open_wait(row.ticket)?;
+        }
         match after {
             AfterAppend::Nothing => {
                 // A new head ends the failing-check card of the old one.
@@ -1634,6 +1643,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -1737,6 +1747,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            runner_up: std::cell::Cell::new(true),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -2041,11 +2052,20 @@ mod tests {
         let closing = ticket(&store, "Close it", &[]).id;
         let payload =
             json!({"step": "after_merge", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store
+            .append_event(
+                closing,
+                crate::store::CLOSE_HELD,
+                &json!({"commit": "abc123", "reference": "r", "paths": []}),
+            )
+            .unwrap();
         store.append_event(closing, "parked", &payload).unwrap();
         let got = store.park_commit(closing, "admin", true).unwrap();
         assert_eq!(got.taker, "owner");
-        assert_eq!(got.outgoing, Outgoing::Closed);
-        assert_eq!(got.held, None);
+        // The commit the close recorded, not a new snapshot.
+        let held = crate::types::CommitSha("abc123".to_string());
+        assert_eq!(got.outgoing, Outgoing::Commit(held.clone()));
+        assert_eq!(got.held, Some(held));
         assert_eq!(got.reference, format!("refs/yard/closed/{closing}"));
         assert!(store.park_commit(closing, "flywheel", false).is_err());
     }

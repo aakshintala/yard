@@ -347,6 +347,11 @@ fn start(
     store
         .set_activation_handle(row.id, &handle.0)
         .map_err(|error| error.to_string())?;
+    // The job is launched: this is a restart of what a failed-activation
+    // alert was about.
+    store
+        .activation_restarted(row.id)
+        .map_err(|error| error.to_string())?;
     // Every prompt stores the point it read the store at, the fixed part
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
@@ -2513,6 +2518,595 @@ mod tests {
         assert_eq!((today.misses_by_role, today.misses_by_others), (1, 1));
         let session = today.session.unwrap();
         assert_eq!((session.turns, session.cost_usd), (6, Some(1.5)));
+    }
+
+    /// console-api.md Amendment 15: the five alerts a role acts on.
+    mod role_alerts {
+        use super::*;
+        use crate::store::Post;
+        use crate::store::alerts::{AlertKind, Raise};
+        use crate::store::cards::Card;
+
+        /// [`harness`] with `[alerts]` set by `lines`.
+        fn routed(lines: &str) -> Harness {
+            harness(&format!("[alerts]\n{lines}\n"))
+        }
+
+        /// The alerts `yardd` wrote to `to`.
+        fn to(h: &Harness, to: &str) -> Vec<Post> {
+            let filter = PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(PostKind::Alert),
+                open_questions: false,
+            };
+            h.store
+                .read_posts(&filter)
+                .unwrap()
+                .into_iter()
+                .filter(|post| post.sender == "yardd" && post.addressee == to)
+                .collect()
+        }
+
+        fn card(first: &str) -> Card {
+            Card {
+                first: first.to_string(),
+                means: "One ticket waits.".to_string(),
+                act: vec!["Nothing is needed from you: switchyard has it.".to_string()],
+                evidence: vec!["Since 10:00".to_string()],
+                detail: None,
+                key: None,
+            }
+        }
+
+        fn raise(h: &Harness, kind: AlertKind, key: &str, ticket: Option<TicketId>) -> Post {
+            h.store
+                .raise_alert(Raise {
+                    kind,
+                    key: key.to_string(),
+                    card: card("Box has been unreachable since 10:00"),
+                    ticket,
+                    subject: None,
+                    away: None,
+                })
+                .unwrap()
+                .expect("an alert")
+        }
+
+        fn reply(h: &Harness, sender: &str, root: i64) -> Post {
+            let id = h.post(sender, "", PostKind::Reply, Some(root));
+            h.store.post(id).unwrap()
+        }
+
+        fn closing(h: &Harness, root: i64) -> Option<String> {
+            let topic = h.store.topic(root).unwrap();
+            (!topic.open).then(|| topic.replies.last().unwrap().body.clone())
+        }
+
+        #[test]
+        fn github_not_answering_goes_to_switchyard_without_the_owners_lines() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let t = ticket(&h.store, "a", &[]).id;
+            h.store.condition_hold("github:r", t).unwrap();
+            assert!(
+                h.store
+                    .condition_alert("github:r", 0, Some("down"))
+                    .unwrap()
+            );
+            let [alert] = to(&h, "switchyard").try_into().unwrap();
+            assert!(
+                alert.body.starts_with("GitHub has not answered for r for "),
+                "{}",
+                alert.body
+            );
+            assert!(!alert.body.contains("Nothing is needed"), "{}", alert.body);
+            assert!(to(&h, "owner").is_empty());
+        }
+
+        #[test]
+        fn a_check_queued_too_long_goes_to_switchyard_without_the_owners_lines() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let t = ticket(&h.store, "a", &[]).id;
+            h.store.condition_hold("ci-queued:r", t).unwrap();
+            assert!(
+                h.store
+                    .condition_alert("ci-queued:r", 0, Some("queued"))
+                    .unwrap()
+            );
+            let [alert] = to(&h, "switchyard").try_into().unwrap();
+            assert!(
+                alert.body.starts_with("CI has been queued for "),
+                "{}",
+                alert.body
+            );
+            assert!(!alert.body.contains("Nothing is needed"), "{}", alert.body);
+            assert!(to(&h, "owner").is_empty());
+            // The queued check clearing closes the role's topic with the
+            // clearing line.
+            assert!(h.store.condition_release("ci-queued:r", t).unwrap());
+            assert_eq!(
+                closing(&h, alert.id).as_deref(),
+                Some("Yard is no longer waiting on the queued CI for r")
+            );
+        }
+
+        #[test]
+        fn a_token_cap_goes_to_the_role_that_paces_the_work() {
+            let h = harness("max_tokens_per_day = 100\n[alerts]\ntoken_cap = \"switchyard\"");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            h.jobs.use_tokens(Some(100));
+            h.post("surveyor", ROLE, PostKind::Note, None);
+            let [first] = h.tick().try_into().unwrap();
+            h.store.stop_activation(first).unwrap();
+            h.tick();
+            h.post("surveyor", ROLE, PostKind::Note, None);
+            assert!(h.tick().is_empty());
+            let [alert] = to(&h, "switchyard").try_into().unwrap();
+            assert!(
+                alert
+                    .body
+                    .starts_with("Flywheel has used its tokens for today"),
+                "{}",
+                alert.body
+            );
+            assert!(to(&h, "owner").is_empty());
+            // The day turning ends it.
+            h.clock.advance(DAY);
+            h.store.close_token_caps().unwrap();
+            assert!(closing(&h, alert.id).is_some());
+        }
+
+        #[test]
+        fn an_activation_failing_twice_goes_to_switchyard() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            h.post("surveyor", ROLE, PostKind::Note, None);
+            h.tick();
+            h.tick();
+            assert!(h.tick().is_empty());
+            let [alert] = to(&h, "switchyard").try_into().unwrap();
+            assert!(
+                alert.body.starts_with("Flywheel failed twice on "),
+                "{}",
+                alert.body
+            );
+            assert!(to(&h, "owner").is_empty());
+        }
+
+        #[test]
+        fn the_roles_own_token_cap_goes_to_the_owner_at_once_saying_so() {
+            let h = harness("max_tokens_per_day = 100");
+            h.jobs.use_tokens(Some(100));
+            h.post("surveyor", ROLE, PostKind::Note, None);
+            let [first] = h.tick().try_into().unwrap();
+            h.store.stop_activation(first).unwrap();
+            h.tick();
+            h.post("surveyor", ROLE, PostKind::Note, None);
+            assert!(h.tick().is_empty());
+            let [card] = to(&h, "owner").try_into().unwrap();
+            assert!(
+                card.body
+                    .contains("This is about flywheel, which would have had it."),
+                "{}",
+                card.body
+            );
+            assert!(to(&h, ROLE).is_empty());
+        }
+
+        #[test]
+        fn a_role_with_activations_and_no_token_cap_is_not_there() {
+            let h = build("[alerts]\ngithub_repo = \"flywheel\"");
+            let card = raise(&h, AlertKind::GithubRepo, "github:r", None);
+            assert_eq!(card.addressee, "owner");
+            assert!(
+                card.body
+                    .contains("Flywheel would have had this and is not running."),
+                "{}",
+                card.body
+            );
+            assert!(h.rows().is_empty());
+        }
+
+        #[test]
+        fn a_running_role_gets_its_alert_as_a_root_and_one_activation() {
+            let h = routed("host = \"flywheel\"");
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(alert.addressee, ROLE);
+            assert!(to(&h, "owner").is_empty());
+            let mut members = h.store.members(alert.id).unwrap();
+            members.sort();
+            assert_eq!(members, ["flywheel", "yardd"]);
+            let [row] = h.rows().try_into().unwrap();
+            assert_eq!(row.subject, format!("post:{}", alert.id));
+            // The role's reply is accepted, and to yardd.
+            let answer = reply(&h, ROLE, alert.id);
+            assert_eq!(answer.reply_to, Some(alert.id));
+            assert_eq!(h.rows().len(), 1);
+        }
+
+        #[test]
+        fn a_role_the_job_runner_cannot_start_is_not_there() {
+            let h = routed("host = \"flywheel\"");
+            h.store.set_runner_up(false);
+            let card = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(card.addressee, "owner");
+            assert!(
+                card.body
+                    .contains("Flywheel would have had this and is not running."),
+                "{}",
+                card.body
+            );
+            assert!(h.rows().is_empty());
+            // A connected waiter still reaches it.
+            h.store.waiter_opened(ROLE, None).unwrap();
+            let alert = raise(&h, AlertKind::Host, "host other", None);
+            assert_eq!(alert.addressee, ROLE);
+        }
+
+        #[test]
+        fn a_role_whose_activations_failed_twice_and_were_not_restarted_is_not_there() {
+            let h = harness("[alerts]\nhost = \"flywheel\"\n");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let root = h.post("surveyor", ROLE, PostKind::Note, None);
+            h.tick();
+            h.tick();
+            assert!(h.tick().is_empty());
+            let [failed] = to(&h, "switchyard").try_into().unwrap();
+            assert!(failed.body.starts_with("Flywheel failed twice on "));
+            // Its budget is whole, yet it cannot start: the owner has it.
+            let card = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(card.addressee, "owner");
+            assert!(
+                card.body
+                    .contains("Flywheel would have had this and is not running."),
+                "{}",
+                card.body
+            );
+            // Closing the failed alert is not a restart: the owner still has it.
+            h.store
+                .close_topic(failed.id, "switchyard", Some("Fixed the charter"))
+                .unwrap();
+            let card = raise(&h, AlertKind::Host, "host other", None);
+            assert_eq!(card.addressee, "owner");
+            // Once the activation starts again on the subject, it can start.
+            h.post("owner", "", PostKind::Reply, Some(root));
+            h.jobs.hold(true);
+            assert_eq!(h.tick().len(), 1);
+            let alert = raise(&h, AlertKind::Host, "host third", None);
+            assert_eq!(alert.addressee, ROLE);
+        }
+
+        #[test]
+        fn a_start_that_launched_nothing_leaves_the_failed_alert_and_the_block_in_place() {
+            let h = harness("[alerts]\nhost = \"flywheel\"\n");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let root = h.post("surveyor", ROLE, PostKind::Note, None);
+            h.tick();
+            h.tick();
+            assert!(h.tick().is_empty());
+            let [failed] = to(&h, "switchyard").try_into().unwrap();
+            h.store
+                .close_topic(failed.id, "switchyard", Some("Fixed the charter"))
+                .unwrap();
+            // The activation starts again, but its job never launches.
+            h.post("owner", "", PostKind::Reply, Some(root));
+            h.jobs.fail_next_start(false);
+            assert!(h.tick().is_empty());
+            let card = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(card.addressee, "owner", "{}", card.body);
+            // A start that launches is the restart.
+            h.jobs.hold(true);
+            assert_eq!(h.tick().len(), 1);
+            let alert = raise(&h, AlertKind::Host, "host other", None);
+            assert_eq!(alert.addressee, ROLE);
+        }
+
+        #[test]
+        fn an_alert_to_a_role_that_wakes_on_alerts_starts_one_activation() {
+            let h = harness("wake_on = [\"post:alert\"]\n[alerts]\nhost = \"flywheel\"\n");
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(alert.addressee, ROLE);
+            let [row] = h.rows().try_into().unwrap();
+            assert_eq!(row.subject, format!("post:{}", alert.id));
+        }
+
+        #[test]
+        fn a_start_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
+            let h = harness("[alerts]\nactivation_failed = \"switchyard\"\n");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let root = h.post("owner", ROLE, PostKind::Note, None);
+            h.jobs
+                .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+            let [first] = h.tick().try_into().unwrap();
+            let [second] = h.tick().try_into().unwrap();
+            assert!(h.tick().is_empty());
+            assert_eq!(h.row(first).subject, format!("post:{root}"));
+            assert_eq!(h.row(second).subject, format!("post:{root}"));
+            let [failed] = to(&h, "switchyard").try_into().unwrap();
+            assert!(failed.body.starts_with("Flywheel failed twice on "));
+            // The owner's reply starts the role on the same subject, written
+            // as the topic: a topic and its root post are one.
+            h.post(ROLE, "", PostKind::Reply, Some(root));
+            h.post("owner", "", PostKind::Reply, Some(root));
+            h.jobs.hold(true);
+            let [third] = h.tick().try_into().unwrap();
+            assert_eq!(h.row(third).subject, format!("topic:{root}"));
+            assert!(closing(&h, failed.id).is_some());
+        }
+
+        #[test]
+        fn a_reply_after_the_sweep_read_its_list_restarts_the_time() {
+            let h = routed("host = \"flywheel\"");
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            let id = h.store.alert_of_post(alert.id).unwrap().unwrap().id;
+            h.clock.advance(Duration::from_secs(61 * 60));
+            // The alert was due when the sweep listed it; the role's reply
+            // committed before the sweep took the write lock.
+            reply(&h, ROLE, alert.id);
+            assert!(h.store.quiet_card(id, 60).unwrap().is_none());
+            assert!(to(&h, "owner").is_empty());
+            h.clock.advance(Duration::from_secs(61 * 60));
+            let card = h.store.quiet_card(id, 60).unwrap().expect("due again");
+            assert!(
+                card.body
+                    .contains("Flywheel has had this for 2 hours and last answered 1 hour ago."),
+                "{}",
+                card.body
+            );
+        }
+
+        #[test]
+        fn a_role_hands_its_alert_on_and_the_owners_reply_reaches_it() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(alert.addressee, "switchyard");
+            // Any role may hand it on; flywheel does.
+            let card = h
+                .store
+                .hand_alert(alert.id, ROLE, "the box needs hands")
+                .unwrap();
+            assert_eq!(card.addressee, "owner");
+            assert!(
+                card.body
+                    .starts_with("Box has been unreachable since 10:00"),
+                "{}",
+                card.body
+            );
+            assert!(
+                card.body
+                    .contains("Flywheel: the box needs hands One ticket waits."),
+                "{}",
+                card.body
+            );
+            assert!(
+                h.store
+                    .members(card.id)
+                    .unwrap()
+                    .contains(&ROLE.to_string())
+            );
+            let answer = reply(&h, "owner", card.id);
+            assert_eq!(answer.addressee, ROLE);
+            // The owner has it: a second hand-on is refused.
+            let again = h
+                .store
+                .hand_alert(alert.id, "switchyard", "still down")
+                .unwrap_err();
+            assert!(again.to_string().contains("already has"), "{again}");
+            // Not on any other post.
+            let note = h.post("surveyor", "switchyard", PostKind::Note, None);
+            let other = h.store.hand_alert(note, "switchyard", "x").unwrap_err();
+            assert!(other.to_string().contains("not an alert"), "{other}");
+        }
+
+        #[test]
+        fn a_hand_on_is_refused_once_the_cause_has_ended() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            assert_eq!(
+                h.store
+                    .end_alerts("host box", "Box is reachable again")
+                    .unwrap(),
+                1
+            );
+            let refused = h.store.hand_alert(alert.id, "switchyard", "x").unwrap_err();
+            assert!(refused.to_string().contains("has ended"), "{refused}");
+            assert!(to(&h, "owner").is_empty());
+        }
+
+        #[test]
+        fn the_owners_reply_on_a_card_about_a_parked_ticket_goes_to_the_parks_taker() {
+            let h = harness("");
+            let t = ticket(&h.store, "a", &[]).id;
+            h.park(t);
+            let taker = h.store.open_park(t).unwrap().expect("a park").addressee;
+            let card = raise(&h, AlertKind::ActivationFailed, "failed", Some(t));
+            assert_eq!(card.addressee, "owner");
+            // Neither the alert's role nor the reader with no park.
+            assert!(
+                !["switchyard", "surveyor"].contains(&taker.as_str()),
+                "{taker}"
+            );
+            assert_eq!(reply(&h, "owner", card.id).addressee, taker);
+        }
+
+        #[test]
+        fn a_quiet_role_sends_the_owner_the_card_once_after_the_time() {
+            let h = routed("host = \"flywheel\"\nowner_after_minutes = 60");
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            h.clock.advance(Duration::from_secs(30 * 60));
+            reply(&h, ROLE, alert.id);
+            // An hour from the alert, half an hour from the reply.
+            h.clock.advance(Duration::from_secs(31 * 60));
+            assert!(h.store.alert_owner_quiet(60).unwrap().is_empty());
+            h.clock.advance(Duration::from_secs(30 * 60));
+            let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+            assert!(
+                card.body
+                    .contains("Flywheel has had this for 1 hour and last answered 1 hour ago."),
+                "{}",
+                card.body
+            );
+            h.clock.advance(Duration::from_secs(2 * 60 * 60));
+            assert!(h.store.alert_owner_quiet(60).unwrap().is_empty());
+            assert_eq!(to(&h, "owner").len(), 1);
+        }
+
+        #[test]
+        fn a_role_that_never_answers_sends_it_on_and_an_ended_cause_does_not() {
+            let h = routed("host = \"flywheel\"\ngithub_repo = \"flywheel\"");
+            raise(&h, AlertKind::Host, "host box", None);
+            raise(&h, AlertKind::GithubRepo, "github:r", None);
+            h.store
+                .end_alerts("github:r", "GitHub answers again")
+                .unwrap();
+            h.clock.advance(Duration::from_secs(60 * 60));
+            let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+            assert!(
+                card.body
+                    .contains("Flywheel has had this for 1 hour and has not answered."),
+                "{}",
+                card.body
+            );
+        }
+
+        #[test]
+        fn the_cause_ending_closes_the_roles_topic_and_the_owners_card() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            let card = h
+                .store
+                .hand_alert(alert.id, "switchyard", "needs hands")
+                .unwrap();
+            h.store
+                .end_alerts("host box", "Box is reachable again")
+                .unwrap();
+            for root in [alert.id, card.id] {
+                assert_eq!(closing(&h, root).as_deref(), Some("Box is reachable again"));
+            }
+        }
+
+        #[test]
+        fn closing_a_failed_activation_alert_closes_the_owners_card() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let alert = raise(&h, AlertKind::ActivationFailed, "failed", None);
+            let card = h.store.hand_alert(alert.id, "switchyard", "look").unwrap();
+            h.store
+                .close_topic(alert.id, "switchyard", Some("Restarted it"))
+                .unwrap();
+            assert_eq!(closing(&h, card.id).as_deref(), Some("Restarted it"));
+            // Its time limit ends with it.
+            h.clock.advance(DAY);
+            assert!(h.store.alert_owner_quiet(60).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_roles_close_is_refused_while_yardd_sees_the_cause_open() {
+            let h = harness("max_tokens_per_day = 100\n[alerts]\ntoken_cap = \"switchyard\"");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let host = raise(&h, AlertKind::Host, "host box", None);
+            let cap = raise(&h, AlertKind::TokenCap, "token-cap flywheel 0", None);
+            let t = ticket(&h.store, "a", &[]).id;
+            h.store.condition_hold("main:r", t).unwrap();
+            h.store.condition_alert("main:r", 0, None).unwrap();
+            assert!(
+                h.store
+                    .condition_alert("main:r", 0, Some("Failed: ci."))
+                    .unwrap()
+            );
+            let [main] = to(&h, ROLE).try_into().unwrap();
+            for (root, by) in [
+                (host.id, "switchyard"),
+                (cap.id, "switchyard"),
+                (main.id, ROLE),
+            ] {
+                let refused = h.store.close_topic(root, by, None).unwrap_err();
+                assert!(refused.to_string().contains("still open"), "{refused}");
+            }
+            // The owner may.
+            h.store.close_topic(host.id, "owner", None).unwrap();
+            // A red main is a root its role replies on, and closes with the
+            // clearing line.
+            assert_eq!(reply(&h, ROLE, main.id).reply_to, Some(main.id));
+            assert!(h.store.condition_release("main:r", t).unwrap());
+            assert!(closing(&h, main.id).is_some());
+        }
+
+        #[test]
+        fn a_roles_close_is_accepted_on_a_failed_activation_or_tools_alert() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let failed = raise(&h, AlertKind::ActivationFailed, "failed", None);
+            h.store.close_topic(failed.id, "switchyard", None).unwrap();
+            let tools = h
+                .store
+                .new_post(&NewPost {
+                    sender: "yardd".to_string(),
+                    addressee: Some("switchyard".to_string()),
+                    kind: PostKind::Alert,
+                    ticket: None,
+                    reply_to: None,
+                    body: "tools_failed on box".to_string(),
+                })
+                .unwrap();
+            h.store.close_topic(tools.id, "switchyard", None).unwrap();
+        }
+
+        #[test]
+        fn the_idle_sweep_leaves_an_open_cause_alone() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            let card = h
+                .store
+                .hand_alert(alert.id, "switchyard", "needs hands")
+                .unwrap();
+            h.clock.advance(DAY * 60);
+            assert!(h.store.idle_close(1).unwrap().is_empty());
+            assert!(h.store.topic(alert.id).unwrap().open);
+            assert!(h.store.topic(card.id).unwrap().open);
+        }
+
+        #[test]
+        fn the_owner_closing_the_card_makes_no_new_one_and_the_end_writes_nothing_on_it() {
+            let h = harness("");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            let alert = raise(&h, AlertKind::Host, "host box", None);
+            let owners = h
+                .store
+                .hand_alert(alert.id, "switchyard", "needs hands")
+                .unwrap();
+            h.store
+                .close_topic(owners.id, "owner", Some("Seen"))
+                .unwrap();
+            assert!(h.store.topic(alert.id).unwrap().open);
+            h.clock.advance(DAY);
+            assert!(h.store.alert_owner_quiet(60).unwrap().is_empty());
+            let again = h.store.raise_alert(Raise {
+                kind: AlertKind::Host,
+                key: "host box".to_string(),
+                card: card("Box has been unreachable since 10:00"),
+                ticket: None,
+                subject: None,
+                away: None,
+            });
+            assert!(again.unwrap().is_none());
+            let replies = h.store.topic(owners.id).unwrap().replies.len();
+            h.store
+                .end_alerts("host box", "Box is reachable again")
+                .unwrap();
+            assert_eq!(h.store.topic(owners.id).unwrap().replies.len(), replies);
+            assert_eq!(
+                closing(&h, alert.id).as_deref(),
+                Some("Box is reachable again")
+            );
+            assert_eq!(to(&h, "owner").len(), 1);
+        }
     }
 
     // R15: sessions, boundary prompts and headlines (roles.md section 10).
