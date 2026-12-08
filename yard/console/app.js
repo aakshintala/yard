@@ -330,6 +330,11 @@ const mark = (n, sm) => {
   return `<span class="${cls} glyph${d.colour ? "" : " fixed"}" data-role="${esc(n)}"${roleStyle(n)} aria-hidden="true"><svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="${esc(d.path)}"/></svg>${pic}</span>`;
 };
 /* Load and error do not bubble: caught on the way down. A loaded picture hides the mark under it; a failed one goes. */
+/* Opening a long post hides its folded part: the class is set here, so no browser needs :has() (D-373-2). "toggle" does not bubble. */
+document.addEventListener("toggle", e => {
+  const d = e.target, fold = d && d.classList && d.classList.contains("longtext") ? d.previousElementSibling : null;
+  if (fold && fold.classList) fold.classList.toggle("opened", !!d.open);
+}, true);
 document.addEventListener("load", e => { const t = e.target; if (t && t.classList && t.classList.contains("pic")) t.parentNode.classList.add("pic-on"); }, true);
 document.addEventListener("error", e => {
   const t = e.target;
@@ -887,8 +892,10 @@ function tickHtml(p) {
   const label = (all ? lines : ["Sent", ...lines]).join("\n");
   return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
 }
-/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more".
-   A cut inside a fenced code block closes the fence before it and opens it again after, so both halves stay code. */
+/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, never inside a
+   character, and "Show more". "Show more" opens the whole body, rendered once as one Markdown document, never the rest as
+   a second piece: text after the cut stays in its list item, quote or fence (D-373-1). The folded part closes a fence the
+   cut falls in, so it renders as code; an open list or quote in it simply ends at the cut. */
 const TEXT_CUT = 2000, utf8 = s => new TextEncoder().encode(s).length;
 /* The fence still open at the end of the text, or null: { prefix, mark, line }. CommonMark: a fence of three or more
    backticks or tildes, indented at most three spaces, inside any depth of blockquote (the prefix of ">" markers); it
@@ -912,11 +919,10 @@ function longText(text, ids) {
   let n = 0, bytes = 0;
   for (const ch of text) { const b = utf8(ch); if (bytes + b > TEXT_CUT) break; bytes += b; n += ch.length; }
   const nl = text.lastIndexOf("\n", n - 1), cut = nl > 0 && text[n] !== "\n" ? nl : n;
-  let head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\n+/, "");
+  let head = text.slice(0, cut).replace(/\s+$/, "");
   const fence = openFence(head);
-  if (fence) { head += "\n" + fence.prefix + fence.mark; rest = fence.line + "\n" + rest; }
-  else rest = rest.replace(/^\s+/, "");
-  return `${mdHtml(head, ids, "text")}<details class="longtext"><summary><span class="more">Show more</span><span class="less">Show less</span></summary>${mdHtml(rest, ids, "text")}</details>`;
+  if (fence) head += "\n" + fence.prefix + fence.mark;
+  return `${mdHtml(head, ids, "text fold")}<details class="longtext"><summary><span class="more">Show more</span><span class="less">Show less</span></summary>${mdHtml(text, ids, "text")}</details>`;
 }
 /* Event lines: small, grey and centred. They are not posts, so they also end a run of one writer's posts. */
 const isLine = p => p.kind === "event" || p.kind === "closed";

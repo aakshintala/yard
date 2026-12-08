@@ -48,6 +48,21 @@ impl Store {
         Ok(())
     }
 
+    /// The GitHub API budget left for each App, as of the last call that
+    /// reported one: `(app, remaining, when)`, by App name.
+    pub fn github_budgets(&self) -> Result<Vec<(String, i64, Timestamp)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT g.app, g.remaining, g.at FROM github_calls g
+             JOIN (SELECT MAX(id) AS id FROM github_calls
+                   WHERE remaining IS NOT NULL GROUP BY app) l ON l.id = g.id
+             ORDER BY g.app",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, Timestamp(row.get(2)?)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Every call logged from `since` on, oldest first.
     pub fn github_calls(
         &self,
@@ -109,6 +124,37 @@ mod tests {
         assert_eq!(
             store.github_calls(since).unwrap(),
             [(since, call("/a", Some(200))), (since, call("/b", None)),]
+        );
+    }
+
+    #[test]
+    fn the_budget_of_each_app_is_its_last_call_that_reported_one() {
+        let (store, clock) = store();
+        assert!(store.github_budgets().unwrap().is_empty());
+        let budget = |app: &str, remaining: Option<i64>| GithubCall {
+            app: app.to_string(),
+            remaining,
+            ..call("/a", Some(200))
+        };
+        store
+            .record_github_call(&budget("agents", Some(4_000)))
+            .unwrap();
+        store
+            .record_github_call(&budget("switchyard", Some(900)))
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        let later = clock.now();
+        store
+            .record_github_call(&budget("agents", Some(3_999)))
+            .unwrap();
+        // A call GitHub did not answer leaves the last budget standing.
+        store.record_github_call(&budget("agents", None)).unwrap();
+        assert_eq!(
+            store.github_budgets().unwrap(),
+            [
+                ("agents".to_string(), 3_999, later),
+                ("switchyard".to_string(), 900, Timestamp(1_000)),
+            ]
         );
     }
 
