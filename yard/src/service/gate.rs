@@ -1464,7 +1464,7 @@ impl Gated<'_> {
             .cause(why.cause())
             .detail(why.to_string())
             .holding(true);
-        if let Err(error) = self.store.wait_set(ticket, &waiting) {
+        if let Err(error) = crate::dispatcher::write_wait(self.store, ticket, Some(&waiting)) {
             eprintln!("yardd: recording {ticket}'s wait for a build slot: {error}");
         }
     }
@@ -3134,7 +3134,8 @@ mod tests {
         let freer = {
             let slots = slots.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
+                // The start is queued for the slot, so its wait is noted.
+                slots.until_queued(1);
                 slots.free_key("x");
             })
         };
@@ -3156,5 +3157,40 @@ mod tests {
             [None],
             "the row was over before the launch"
         );
+    }
+
+    /// worker.md 6b: a build slot's wait that is noted after its ticket was
+    /// blocked, held or parked opens no row; one noted for a ticket that may
+    /// wait does.
+    #[test]
+    fn a_build_slot_wait_noted_for_a_ticket_that_stopped_waiting_opens_no_row() {
+        let held = Held::default();
+        let slots = Arc::new(BuildSlots::new(1));
+        let (store, _) = store();
+        store.start_yardd_run().unwrap();
+        store.yardd_ticked().unwrap();
+        let gated = gate(&held, &slots, &store, FOREVER);
+        let blocked = ticket(&store, "blocked", &[]).id;
+        let blocker = ticket(&store, "blocker", &[]).id;
+        store.block(blocked, blocker).unwrap();
+        let held_up = ticket(&store, "held", &[]).id;
+        store.hold(held_up, &crate::store::Hold::Sighting).unwrap();
+        let parked = ticket(&store, "parked", &[]).id;
+        store
+            .append_event(
+                parked,
+                "parked",
+                &serde_json::json!({"reason": "nothing_built", "step": "build"}),
+            )
+            .unwrap();
+        let waiting = ticket(&store, "waiting", &[]).id;
+
+        for id in [blocked, held_up, parked, waiting] {
+            gated.note_build_wait(id, &HeldBack::Full);
+        }
+        for id in [blocked, held_up, parked] {
+            assert_eq!(store.wait_rows(id).unwrap(), [], "{id}");
+        }
+        assert_eq!(store.wait_rows(waiting).unwrap().len(), 1);
     }
 }

@@ -874,6 +874,15 @@ impl Dispatcher {
         // A store error ends the scan, not the start of the tickets already
         // let in: each holds a running mark that only its pass clears.
         let scanned = (|| -> Result<(), StoreError> {
+            // A parked, held or blocked ticket waits on no limit: it has no
+            // row, and a pause gives it none. Launching paused is the first
+            // refusal admission meets, so it comes before a host's.
+            let paused_row = |id: TicketId| -> Result<Option<Waiting>, StoreError> {
+                Ok(match stands_down(&self.store, id, closing.contains(&id))? {
+                    true => None,
+                    false => Some(Waiting::new(Reason::Paused).holding(taking.contains(&id))),
+                })
+            };
             for (id, mut host) in candidates {
                 if !seen.insert(id) {
                     continue;
@@ -899,7 +908,11 @@ impl Dispatcher {
                     Some(on) if !self.config.hosts.contains_key(&on) => {
                         let why = not_in_hosts(id, &on);
                         if !backing_off {
-                            rows.push((id, Some(Waiting::new(Reason::Host).on(&on).detail(&why))));
+                            let row = match state.paused {
+                                true => paused_row(id)?,
+                                false => Some(Waiting::new(Reason::Host).on(&on).detail(&why)),
+                            };
+                            rows.push((id, row));
                         }
                         unplaced.insert(id, (ticket.repo.clone(), why));
                         continue;
@@ -917,7 +930,11 @@ impl Dispatcher {
                             Err(why) => {
                                 let placed = keys.get(&id).is_some_and(|key| !key.unplaced);
                                 if !backing_off {
-                                    rows.push((id, Some(why.waiting(placed))));
+                                    let row = match state.paused {
+                                        true => paused_row(id)?,
+                                        false => Some(why.waiting(placed)),
+                                    };
+                                    rows.push((id, row));
                                 }
                                 unplaced.insert(id, (ticket.repo.clone(), why.to_string()));
                                 continue;
@@ -954,13 +971,7 @@ impl Dispatcher {
                     continue;
                 }
                 if state.paused {
-                    // A parked, held or blocked ticket waits on no limit: it
-                    // has no row, and a pause gives it none.
-                    let row = match stands_down(&self.store, id, closing.contains(&id))? {
-                        true => None,
-                        false => Some(Waiting::new(Reason::Paused).holding(taking.contains(&id))),
-                    };
-                    rows.push((id, row));
+                    rows.push((id, paused_row(id)?));
                     continue;
                 }
                 // A ready ticket none of whose next steps' lists has quota to run
@@ -1011,11 +1022,7 @@ impl Dispatcher {
                     // again, and a job it starts is no wait), and one that
                     // took no lane waits on the tick until its job starts,
                     // now holding one.
-                    let row = match self.store.open_wait(id)? {
-                        Some(open) if open.holds_lane => None,
-                        _ => Some(Waiting::new(Reason::Tick).on(on).holding(true)),
-                    };
-                    rows.push((id, row));
+                    rows.push((id, admitted_row(&self.store, id, on)?));
                 }
                 if let Err(why) = admitted {
                     let why = why.to_string();
@@ -1050,11 +1057,7 @@ impl Dispatcher {
             if busy.contains(&id) {
                 continue;
             }
-            let written = match row {
-                Some(waiting) => self.store.wait_set(id, &waiting).map(|_| ()),
-                None => self.store.wait_end(id).map(|_| ()),
-            };
-            if let Err(error) = written {
+            if let Err(error) = write_wait(&self.store, id, row.as_ref()) {
                 eprintln!("yardd: recording why {id} waits: {error}");
             }
         }
@@ -2398,6 +2401,48 @@ impl Dispatcher {
 fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {
     Ok(stopped(&store.events(id)?).is_some()
         || (!closing && (store.is_held(id)? || !store.open_blockers(id)?.is_empty())))
+}
+
+/// The row of a ticket `admit` let in to run on `on`, with nothing holding
+/// it. The wait its last pass ended in is over: a ticket holding a lane has
+/// no row while its pass runs (it opens its own if it waits again, and a job
+/// it starts is no wait), and one that took no lane waits on the tick until
+/// its job starts, now holding one. The tick and `yard run` both write it,
+/// so an explicit pass ends the previous wait as a tick's does.
+pub(crate) fn admitted_row(
+    store: &Store,
+    id: TicketId,
+    on: &str,
+) -> Result<Option<Waiting>, StoreError> {
+    Ok(match store.open_wait(id)? {
+        Some(open) if open.holds_lane => None,
+        _ => Some(Waiting::new(Reason::Tick).on(on).holding(true)),
+    })
+}
+
+/// Make `row` the open row of `id`, or end its row when `row` is `None` or
+/// the ticket may not wait now: it is closed, parked, held or blocked. The
+/// check and the write are one transaction, so a ticket stopped between a
+/// scan or a callback deciding its row and this write keeps no open row
+/// (worker.md section 6b).
+pub(crate) fn write_wait(
+    store: &Store,
+    id: TicketId,
+    row: Option<&Waiting>,
+) -> Result<(), StoreError> {
+    store.joined(|| {
+        let open = store.ticket(id)?.state == TicketState::Open;
+        let closing = store.close_requested()?.contains(&id);
+        match row {
+            Some(waiting) if open && !stands_down(store, id, closing)? => {
+                store.wait_set(id, waiting)?;
+            }
+            _ => {
+                store.wait_end(id)?;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Record why the ticket waits after its pass (worker.md section 6b): a

@@ -579,3 +579,115 @@ fn a_pass_that_waits_after_its_ticket_was_blocked_opens_no_row() {
     assert!(rig.store.open_wait(id).unwrap().is_none());
     assert!(rig.rows(id).iter().all(|row| row.ended_at.is_some()));
 }
+
+/// A parked ticket whose host has no worker connected is refused as
+/// `Disconnected` before admission looks at its park: it waits on no limit,
+/// so the refusal opens no row.
+#[test]
+fn a_parked_ticket_on_a_disconnected_host_gets_no_row() {
+    let mut rig = rig("waits-parked-disconnected", 2);
+    let host = rig.config.service.host.clone();
+    rig.config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
+    rig.dispatcher = Dispatcher::new(
+        rig.config.clone(),
+        rig.clock.clone(),
+        rig.lanes.clone(),
+        rig.shared.clone(),
+    )
+    .unwrap();
+    let parked = rig.filler("parked");
+    let waiting = rig.filler("waiting");
+    rig.store
+        .append_event(
+            parked,
+            "parked",
+            &json!({"reason": "nothing_built", "step": "build"}),
+        )
+        .unwrap();
+
+    rig.tick();
+    rig.advance(10);
+    rig.tick();
+
+    assert_eq!(rig.rows(parked), [], "no row for a parked ticket");
+    assert_eq!(reasons(&rig.rows(waiting)), ["host"], "a waiting one has");
+}
+
+/// A row decided from a scan or a callback is written only while the ticket
+/// may still wait: one parked, held, blocked or closed since keeps none.
+#[test]
+fn a_row_written_for_a_ticket_that_stopped_waiting_is_not_opened() {
+    let mut rig = rig("waits-stale-write", 8);
+    rig.tick();
+    let waiting = Waiting::new(Reason::Github).holding(true);
+
+    let parked = ticket(&rig.store, "parked", &[]).id;
+    rig.store
+        .append_event(
+            parked,
+            "parked",
+            &json!({"reason": "nothing_built", "step": "build"}),
+        )
+        .unwrap();
+    let held = ticket(&rig.store, "held", &[]).id;
+    rig.store.hold(held, &crate::store::Hold::Sighting).unwrap();
+    let blocked = ticket(&rig.store, "blocked", &[]).id;
+    let blocker = ticket(&rig.store, "blocker", &[]).id;
+    rig.store.block(blocked, blocker).unwrap();
+    let closed = ticket(&rig.store, "closed", &[]).id;
+    rig.store.close_ticket(closed).unwrap();
+    let open = ticket(&rig.store, "open", &[]).id;
+
+    for id in [parked, held, blocked, closed, open] {
+        write_wait(&rig.store, id, Some(&waiting)).unwrap();
+    }
+    for id in [parked, held, blocked, closed] {
+        assert_eq!(rig.rows(id), [], "{id}");
+    }
+    assert_eq!(reasons(&rig.rows(open)), ["github"]);
+
+    // A row it had is ended, not kept.
+    write_wait(&rig.store, open, Some(&waiting)).unwrap();
+    rig.store
+        .append_event(
+            open,
+            "parked",
+            &json!({"reason": "nothing_built", "step": "build"}),
+        )
+        .unwrap();
+    write_wait(&rig.store, open, Some(&Waiting::new(Reason::Ci))).unwrap();
+    assert!(rig.store.open_wait(open).unwrap().is_none());
+}
+
+/// A pause set at the retry time of a pass's wait replaces its row with
+/// `paused`, also for a ticket whose host is down: pause is the first
+/// refusal admission meets.
+#[test]
+fn a_pause_at_the_retry_time_beats_a_host_refusal() {
+    let mut rig = rig("waits-paused-host", 1);
+    let id = ticket(&rig.store, "a", &[]).id;
+    rig.store
+        .append_event(id, PLACED, &json!({ "host": "gone" }))
+        .unwrap();
+    rig.tick();
+    assert_eq!(reasons(&rig.rows(id)), ["host"]);
+    rig.advance(1);
+    rig.store
+        .wait_set(id, &Waiting::new(Reason::Github))
+        .unwrap();
+    let retry = rig.clock.monotonic() + Duration::from_secs(100);
+    rig.shared.lock().not_before.insert(id, retry);
+    rig.shared.lock().paused = true;
+
+    rig.advance(50);
+    rig.tick();
+    assert_eq!(
+        reasons(&rig.rows(id)),
+        ["host", "github"],
+        "before the retry"
+    );
+
+    rig.advance(60);
+    rig.tick();
+    assert_eq!(reasons(&rig.rows(id)), ["host", "github", "paused"]);
+}

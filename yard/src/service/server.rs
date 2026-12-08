@@ -433,7 +433,7 @@ impl Server {
                         holder(&on)
                     )));
                 }
-                admit(
+                let on = admit(
                     &store,
                     &self.config,
                     &*self.lanes,
@@ -443,6 +443,10 @@ impl Server {
                     &mut Default::default(),
                 )?
                 .map_err(|reason| CliError::Service(format!("{ticket} not run: {reason}")))?;
+                // Let in: the wait its last pass ended in is over, as on a
+                // tick (worker.md section 6b).
+                let row = dispatcher::admitted_row(&store, *ticket, &on)?;
+                dispatcher::write_wait(&store, *ticket, row.as_ref())?;
                 drop(store);
                 let report = pass(
                     &*self.lanes,
