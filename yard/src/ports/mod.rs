@@ -8,6 +8,30 @@ pub mod git;
 pub mod github;
 pub mod job_runner;
 
+/// The limit a hold of `yardd`'s names, so the wait it ends in is recorded
+/// with its reason (`docs/design/worker.md`, section 6b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldBy {
+    /// The port's own limit: GitHub's rate limit, or a call `yardd` sends
+    /// back to be made again.
+    Port,
+    /// A build slot: `cause` is the fixed word for what held it, `detail`
+    /// its text with the figures.
+    BuildSlot { cause: &'static str, detail: String },
+    /// A host's job cap: `ahead` names the ticket a free slot is kept for
+    /// and the first key it is ahead on; `placed` whether this ticket holds
+    /// a claim.
+    JobCap {
+        ahead: Option<(crate::types::TicketId, &'static str)>,
+        placed: bool,
+        /// The host whose job slots refused: the review worker's for a
+        /// review routed there.
+        host: String,
+    },
+    /// A merge held while the repo's main is red.
+    MainRed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PortError {
     #[error("{port}: {operation} is not implemented yet")]
@@ -38,6 +62,9 @@ pub enum PortError {
         port: &'static str,
         wait: std::time::Duration,
         message: String,
+        /// The limit that held the call: [`HeldBy::Port`] but for `yardd`'s
+        /// own holds.
+        held_by: HeldBy,
     },
     /// The host's worker is not connected, or its connection dropped under
     /// the call. The caller can try the pass again once it reconnects.

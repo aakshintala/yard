@@ -26,6 +26,26 @@ fn token_cap_key(role: &str, day: &str) -> String {
     format!("{TOKEN_CAP}{role} {day}")
 }
 
+/// The key of the failed-activation alert of `role` on `subject`: the
+/// next activation that starts on it ends the alert.
+fn failed_key(role: &str, subject: Subject) -> String {
+    // A topic and its root post are one subject, as `session_before` and
+    // `queue_activation` read them: both are keyed as the topic.
+    let subject = match subject.kind {
+        SubjectKind::Post => Subject {
+            kind: SubjectKind::Topic,
+            ..subject
+        },
+        _ => subject,
+    };
+    format!("{}{subject}", failed_prefix(role))
+}
+
+/// What every failed-activation key of `role` starts with.
+pub(super) fn failed_prefix(role: &str) -> String {
+    format!("activation-failed {role} ")
+}
+
 /// The default `attach_stale_secs` (section 8).
 pub const ATTACH_STALE_SECS: u64 = 900;
 
@@ -418,7 +438,6 @@ impl Store {
         {
             return Ok(());
         }
-        self.wake_on_post(post)?;
         let subject = |kind| Subject::of(kind, Some(post.id));
         // A role with no daily budget is started only by the owner's post.
         let startable = |role: &str| {
@@ -427,15 +446,19 @@ impl Store {
                     || !self.routing.unbudgeted.iter().any(|name| name == role))
         };
         let addressed = startable(&post.addressee) && post.sender != post.addressee;
+        // A post addressed to a role that starts it as a `post` subject is
+        // one activation of it: its `wake_on` match adds none.
+        let owner_note = post.kind == PostKind::Note && post.sender == OWNER;
+        let starts_addressee = post.topic.is_none()
+            && addressed
+            && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision));
+        self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
         // The role an owner's note started as a `post` subject: its topic
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
         if post.topic.is_none() {
-            let owner_note = post.kind == PostKind::Note && post.sender == OWNER;
-            if addressed
-                && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision))
-            {
+            if starts_addressee {
                 self.queue_activation(
                     &post.addressee,
                     subject(SubjectKind::Post),
@@ -513,9 +536,9 @@ impl Store {
         Ok(())
     }
 
-    fn wake_on_post(&self, post: &Post) -> Result<(), StoreError> {
+    fn wake_on_post(&self, post: &Post, started: Option<&str>) -> Result<(), StoreError> {
         for (role, activating) in &self.routing.activating {
-            if post.sender == *role {
+            if post.sender == *role || started == Some(role.as_str()) {
                 continue;
             }
             let woken = activating.wake_on.iter().any(|written| {
@@ -909,8 +932,14 @@ impl Store {
                 "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
                 row.role
             ));
-            let card = card.keyed(&token_cap_key(&row.role, day));
-            self.write_card(PostKind::Alert, OWNER, None, None, &card)?;
+            self.raise_alert(super::alerts::Raise {
+                kind: super::alerts::AlertKind::TokenCap,
+                key: token_cap_key(&row.role, day),
+                card,
+                ticket: None,
+                subject: Some(row.role.clone()),
+                away: None,
+            })?;
         }
         Ok(Verdict::Capped)
     }
@@ -953,6 +982,18 @@ impl Store {
             let back = super::cards::tokens_back(role);
             self.close_topic(root, YARDD, Some(&back))?;
         }
+        for key in self.open_alert_keys(super::alerts::AlertKind::TokenCap)? {
+            let Some((role, day)) = key
+                .strip_prefix(TOKEN_CAP)
+                .and_then(|rest| rest.rsplit_once(' '))
+            else {
+                continue;
+            };
+            if day == &today[..10] {
+                continue;
+            }
+            self.end_alerts(&key, &super::cards::tokens_back(role))?;
+        }
         Ok(())
     }
 
@@ -993,6 +1034,24 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// The job of running activation `id` launched: a start on the subject
+    /// a failed-activation alert is about ends it, and an alert its role
+    /// closed no longer blocks the role. Not before the launch: a start
+    /// that fails before it is no restart (D-341-4).
+    pub fn activation_restarted(&self, id: i64) -> Result<(), StoreError> {
+        self.joined(|| {
+            let row = self.activation(id)?;
+            let back = format!("{} started again on this", super::cards::cap(&row.role));
+            let key = failed_key(&row.role, row.subject()?);
+            self.end_alerts(&key, &back)?;
+            self.conn.execute(
+                "UPDATE role_alerts SET closed_by = NULL WHERE key = ?1",
+                [key],
+            )?;
+            Ok(())
+        })
     }
 
     /// The ended activation of `row`'s session that `row` follows (section
@@ -1161,13 +1220,14 @@ impl Store {
                         "activation A-{id} of {} on {subject} ended {reason} twice in a row",
                         row.role
                     ));
-                    self.card_once(
-                        PostKind::Alert,
-                        OWNER,
-                        row.ticket,
-                        &format!("activation A-{id} "),
+                    self.raise_alert(super::alerts::Raise {
+                        kind: super::alerts::AlertKind::ActivationFailed,
+                        key: failed_key(&row.role, subject),
                         card,
-                    )?;
+                        ticket: row.ticket,
+                        subject: Some(row.role.clone()),
+                        away: None,
+                    })?;
                 }
                 false => {
                     if !attached {

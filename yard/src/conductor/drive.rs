@@ -178,11 +178,46 @@ impl<E: Into<ConductorError>> From<E> for Halt {
 
 /// The wait a rate limit from `port` is: GitHub's, which can be an outage,
 /// or `yardd`'s own hold of the call.
-fn limited(port: &str, wait: Duration) -> Wait {
+fn limited(port: &str, wait: Duration, held_by: crate::ports::HeldBy) -> Wait {
     match port {
         "github" => Wait::RateLimited(wait),
-        _ => Wait::Held(wait),
+        _ => Wait::Held(wait, held_by),
     }
+}
+
+/// The sighting of a required check queued on `head` that times the wait on
+/// it now, as [`Conductor`]'s queue clock reads `rows`: the last
+/// `ci.queued_seen` for that head with no `ci.queued_gone` for it after,
+/// recorded since the last record that began a wait on checks. A step of the
+/// ticket's own after the sighting (a review, a rerun, a merge of main) ends
+/// the stretch even where no pass saw the check leave the queue: a check
+/// queued after it is a new wait, timed from its own first sighting.
+pub fn queue_sighting<'a>(rows: &'a [EventRow], head: &str) -> Option<&'a EventRow> {
+    let begun = rows
+        .iter()
+        .rev()
+        .find(|row| begins_checks_wait(&row.name))
+        .map_or(0, |row| row.seq);
+    rows.iter()
+        .rev()
+        .find(|row| {
+            matches!(row.name.as_str(), QUEUED_SEEN | QUEUED_GONE)
+                && row.payload["head"].as_str() == Some(head)
+        })
+        .filter(|row| row.name == QUEUED_SEEN && row.seq > begun)
+}
+
+/// Whether the wait on the checks of the ticket's pushed head is a check
+/// queued, by the sighting [`queue_sighting`] gives: `ci_queued`, not `ci`
+/// (`docs/design/worker.md`, section 6b).
+pub fn checks_queued(rows: &[EventRow]) -> bool {
+    let events: Vec<Event> = rows
+        .iter()
+        .filter_map(|row| Event::from_row(row).ok())
+        .collect();
+    Facts::fold(&events)
+        .pushed
+        .is_some_and(|head| queue_sighting(rows, &head.0).is_some())
 }
 
 /// The records that begin a wait on a head's checks: a push, an adopted
@@ -326,11 +361,16 @@ impl Conductor<'_> {
             }
             let pr = match self.read_pr(ticket, &facts) {
                 Ok(pr) => pr,
-                Err(PortError::RateLimited { port, wait, .. }) => {
+                Err(PortError::RateLimited {
+                    port,
+                    wait,
+                    held_by,
+                    ..
+                }) => {
                     let step = next_step(Shape::from(ticket), &facts);
                     let outcome = Outcome::Wait {
                         step,
-                        on: limited(port, wait),
+                        on: limited(port, wait, held_by),
                     };
                     return Ok(Report { outcome, alerts });
                 }
@@ -451,10 +491,11 @@ impl Conductor<'_> {
                     Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
                         port,
                         wait,
+                        held_by,
                         ..
                     }))) => Outcome::Wait {
                         step,
-                        on: limited(port, wait),
+                        on: limited(port, wait, held_by),
                     },
                     // As a rate limit: the worker is away, the ticket is fine.
                     Err(Halt::Error(ConductorError::Port(PortError::HostDown { host }))) => {
@@ -598,7 +639,7 @@ impl Conductor<'_> {
             }
             // A pass that did not reach GitHub says nothing of an outage.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::NoTools(_) | Wait::PassRunning | Wait::Held(_),
+                on: Wait::HostDown(_) | Wait::NoTools(_) | Wait::PassRunning | Wait::Held(..),
                 ..
             } => {}
             // A pass that waited on an outage and gets past it saw GitHub
@@ -638,7 +679,7 @@ impl Conductor<'_> {
         if !matches!(
             outcome,
             Outcome::Wait {
-                on: Wait::MainRed(_) | Wait::Held(_),
+                on: Wait::MainRed(_) | Wait::Held(..),
                 ..
             }
         ) {
@@ -763,7 +804,7 @@ impl Conductor<'_> {
             }
             // A pass that never reached a job says nothing of quota.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_) | Wait::RateLimited(_),
+                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(..) | Wait::RateLimited(_),
                 ..
             } => return Ok(()),
             _ => None,
@@ -845,23 +886,7 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let rows = self.store.events(ticket)?;
-        // A step of the ticket's own after the sighting (a review, a rerun,
-        // a merge of main) ends the stretch even where no pass saw the check
-        // leave the queue: a check queued after it is a new wait, timed from
-        // its own first sighting.
-        let begun = rows
-            .iter()
-            .rev()
-            .find(|row| begins_checks_wait(&row.name))
-            .map_or(0, |row| row.seq);
-        let last = rows
-            .into_iter()
-            .rev()
-            .find(|row| {
-                matches!(row.name.as_str(), QUEUED_SEEN | QUEUED_GONE)
-                    && row.payload["head"].as_str() == Some(&head.0)
-            })
-            .filter(|row| row.name == QUEUED_SEEN && row.seq > begun);
+        let last = queue_sighting(&rows, &head.0).cloned();
         let payload = serde_json::json!({ "head": head.0 });
         Ok(match (queued, last) {
             (true, Some(seen)) => Some(seen.at),
@@ -4188,6 +4213,11 @@ impl Conductor<'_> {
             self.record_tools(job.id, &handle)?;
             break (job, handle);
         };
+        // A job runs, started now or found running after a restart: the
+        // ticket waits on nothing (worker.md section 6b).
+        if let Err(error) = self.store.wait_end(spec.ticket) {
+            eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
+        }
         let key = job.key.clone();
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
@@ -5617,6 +5647,68 @@ mod tests {
         ];
         assert_eq!(minute(wait_since(&rows)), Some(61));
         assert_eq!(wait_since(&[]), None);
+    }
+
+    /// worker.md 6b: a hold of `yardd`'s names its limit in the wait, a
+    /// full job cap and a red main among them; GitHub's limit names none.
+    #[test]
+    fn a_hold_of_yardds_names_its_limit_in_the_wait() {
+        use crate::ports::HeldBy;
+        let wait = Duration::from_secs(60);
+        let job_cap = HeldBy::JobCap {
+            ahead: None,
+            placed: true,
+            host: "mac".to_string(),
+        };
+        assert_eq!(
+            limited("yardd", wait, job_cap.clone()),
+            Wait::Held(wait, job_cap)
+        );
+        assert_eq!(
+            limited("yardd", wait, HeldBy::MainRed),
+            Wait::Held(wait, HeldBy::MainRed)
+        );
+        assert_eq!(
+            limited("github", wait, HeldBy::Port),
+            Wait::RateLimited(wait)
+        );
+    }
+
+    /// worker.md 6b: a checks wait is `ci_queued` from the sighting of a
+    /// queued check on the pass's head, in this visit to the step, until it
+    /// is seen gone. One from an earlier visit (before a rerun) or an
+    /// earlier head does not count.
+    #[test]
+    fn a_checks_wait_is_queued_only_by_a_sighting_on_this_head_and_visit() {
+        let row = |seq: i64, name: &str, payload: serde_json::Value| crate::store::EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload,
+            at: Timestamp(seq * 60_000),
+        };
+        let pushed = |commit: &str| serde_json::json!({ "commit": commit });
+        let head = |commit: &str| serde_json::json!({ "head": commit });
+        let mut rows = vec![row(1, "push.done", pushed("c1"))];
+        assert!(!checks_queued(&rows), "before the sighting it is ci");
+        rows.push(row(2, "ci.queued_seen", head("c1")));
+        assert!(checks_queued(&rows));
+        rows.push(row(3, "ci.queued_gone", head("c1")));
+        assert!(!checks_queued(&rows), "after the check left the queue");
+
+        let earlier_visit = [
+            row(1, "push.done", pushed("c1")),
+            row(2, "ci.queued_seen", head("c1")),
+            row(3, "wait_ci.rerun", serde_json::json!({})),
+        ];
+        assert!(!checks_queued(&earlier_visit));
+
+        let earlier_head = [
+            row(1, "push.done", pushed("c1")),
+            row(2, "ci.queued_seen", head("c1")),
+            row(3, "push.done", pushed("c2")),
+        ];
+        assert!(!checks_queued(&earlier_head));
     }
 
     /// An event that is no step of the ticket's own work starts no wait: a

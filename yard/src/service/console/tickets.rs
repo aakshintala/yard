@@ -316,6 +316,10 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "question": question,
         "decisions": decisions,
         "spend": Spent::of(&store.jobs(ticket.id)?),
+        // Why it waits now (worker.md section 6b), or null.
+        "waiting": store
+            .open_wait(ticket.id)?
+            .map_or(Value::Null, |waiting| waiting.json()),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);

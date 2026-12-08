@@ -394,6 +394,8 @@ An activation is one session `yardd` starts for one subject.
 
 A `note` from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
 
+An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role its members (console-api.md Amendment 15). It starts one `post` activation; the `topic` trigger does not fire for a root `yardd` wrote as an alert.
+
 ### The brief
 
 `yardd` assembles the brief from the store. It is the session's first prompt. Budgets, order within each part and cuts are in section 6.
