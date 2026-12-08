@@ -73,12 +73,14 @@ a { color: var(--owner); }
 /* A channel entry (Amendment 2026-12-07 (20), Spacing): 10px above and below; its text 15px, cut at three lines when the
    channel is at least 560px wide and at two below. */
 .threads, #dm-posts { container-type: inline-size; }
-.t { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); padding: 10px 18px; position: relative; }
+.t { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); padding: 10px 18px 10px 64px; position: relative; }
+.t > .mark { position: absolute; left: 18px; top: 10px; width: 34px; height: 34px; margin: 0; }
 .t:hover { background: #E8ECE5; }
 .t[aria-current="true"] { background: var(--sheet); }
 .t .title { display: block; font-weight: 700; font-size: 16px; line-height: 1.3; padding-right: 96px; overflow-wrap: anywhere; }
-.t .last { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; color: var(--quiet); font-size: 15px; margin-top: 3px; overflow-wrap: anywhere; }
-@container (min-width: 560px) { .t .last { -webkit-line-clamp: 3; line-clamp: 3; } }
+.t .root { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; font-size: 15px; margin-top: 3px; overflow-wrap: anywhere; }
+@container (min-width: 560px) { .t .root { -webkit-line-clamp: 3; line-clamp: 3; } }
+.t .last { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--quiet); font-size: 14px; margin-top: 3px; }
 .t .in { display: block; color: var(--quiet); font-size: 13px; margin-top: 5px; padding-right: 80px; }
 .t time { position: absolute; right: 18px; top: 11px; font-size: 13px; color: var(--quiet); }
 .t.ask { box-shadow: inset 5px 0 0 var(--lamp); }
@@ -150,7 +152,8 @@ a { color: var(--owner); }
 /* A day line (Amendment 2026-12-07 (20), Spacing): 12px, a hairline each side, 14px above and 4px below. */
 .day { text-align: center; color: var(--quiet); font-size: 12px; line-height: 1.3; margin: 14px 0 4px; display: flex; align-items: center; gap: 10px; }
 .day::before, .day::after { content: ""; flex: 1 1 0; border-top: 1px solid var(--rule); }
-.posts > :has(+ .day) { margin-bottom: 0; }   /* the day line's 14px is the space above it, not a post's 20px */
+.posts > :has(+ .day) { margin-bottom: 0; }
+.posts > .day + .post.cont { margin-top: 0; }   /* the day line's 14px is the space above it, not a post's 20px */
 .post:target { background: var(--ballast); border-radius: 10px; box-shadow: 0 0 0 8px var(--ballast); }
 .mark { width: 30px; height: 30px; border-radius: 7px; color: #fff; background: var(--role); font-weight: 700; font-size: 15px; display: grid; place-items: center; margin-top: 2px; }
 .mark.glyph { background: none; color: var(--role); }
@@ -316,6 +319,7 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
   .thread:has(> header.one) .posts > * { max-width: none; }
   /* An event line starts where the posts' text does: after the 30px mark and its 12px gap. */
   .thread:has(> header.one) .posts > .event { margin: 0 0 20px 42px; text-align: left; }
+  .thread:has(> header.one) .posts > .event:has(+ .day) { margin-bottom: 0; }
   /* A question's card spans the column, under its post's mark and name. */
   .post > .question { grid-column: 1 / -1; }
 }

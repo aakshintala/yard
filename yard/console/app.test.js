@@ -3464,6 +3464,10 @@ test("section headings in the left column, the lists and the channel follow Amen
   assert.match(rule(".threads header.sub"), /padding-top: 14px; padding-bottom: 6px;/);
   assert.match(rule(".work h2"), /margin: 12px 10px 4px;/, "with the column's 2px gap, 14px above and 6px below");
   assert.doesNotMatch(css, /padding-top: 26px/, "no heading keeps 26px above it");
+  assert.match(rule(".t .root"), /font-size: 15px;/, "the root text is 15px and cut at two lines");
+  assert.match(rule(".t > .mark"), /width: 34px; height: 34px;/, "a channel entry's mark is 34px");
+  assert.match(css, /\n  \.thread:has\(> header\.one\) \.posts > \.event:has\(\+ \.day\) \{ margin-bottom: 0; \}/, "an event line before a day line keeps no 20px under it");
+  assert.match(css, /\n\.posts > \.day \+ \.post\.cont \{ margin-top: 0; \}/, "a continued post right after a day line sits 4px below it");
 });
 
 test("the dark text overrides come after the light rules they override", () => {

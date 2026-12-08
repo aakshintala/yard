@@ -377,10 +377,10 @@ wait("the page", () => D().querySelector(${JSON.stringify(hash.includes("/topic/
   out.days = [...d.querySelectorAll("#posts > .day")].filter(shown).map(e => { const c = cs(e), b = cs(e, "::before"), a = cs(e, "::after"), p = prevShown(e), n = nextShown(e);
     return { size: c.fontSize, before: { line: b.borderTopWidth, style: b.borderTopStyle, w: parseFloat(b.width) }, after: { line: a.borderTopWidth, style: a.borderTopStyle, w: parseFloat(a.width) },
       above: p ? Math.round((box(e).top - box(p).bottom) * 10) / 10 : null, below: n ? Math.round((box(n).top - box(e).bottom) * 10) / 10 : null }; });
-  out.entries = [...d.querySelectorAll("#list .t")].filter(shown).map(t => { const kids = [...t.children].filter(k => shown(k) && k.tagName !== "TIME"), last = t.querySelector(".last"), lc = cs(last);
+  out.entries = [...d.querySelectorAll("#list .t")].filter(shown).map(t => { const kids = [...t.children].filter(k => shown(k) && k.tagName !== "TIME"), last = t.querySelector(".root"), lc = cs(last), mk = t.querySelector(":scope > .mark");
     return { above: Math.round((Math.min(...kids.map(k => box(k).top)) - box(t).top - parseFloat(cs(t).borderTopWidth)) * 10) / 10,
       below: Math.round((box(t).bottom - Math.max(...kids.map(k => box(k).bottom))) * 10) / 10,
-      size: lc.fontSize, clamp: lc.webkitLineClamp, lines: Math.round(box(last).height / parseFloat(lc.lineHeight) * 10) / 10, cut: last.scrollHeight > last.clientHeight + 1 }; });
+      mark: mk ? [box(mk).width, box(mk).height] : null, size: lc.fontSize, clamp: lc.webkitLineClamp, lines: Math.round(box(last).height / parseFloat(lc.lineHeight) * 10) / 10, cut: last.scrollHeight > last.clientHeight + 1 }; });
   out.listWidth = box(d.getElementById("list")).width;
   done();
 });
@@ -1061,7 +1061,8 @@ function olderPage(d) {
         assert.ok(w === 700 || v.listWidth < 560, at + "the channel is under 560px wide" + show);
         for (const e of v.entries) {
           assert.deepEqual([e.above, e.below], [10, 10], at + "10px above an entry's first line and below its last" + show);
-          assert.equal(e.size, "15px", at + "an entry's text is 15px" + show);
+          assert.equal(e.size, "15px", at + "an entry's root text is 15px" + show);
+          assert.deepEqual(e.mark, [34, 34], at + "an entry's mark is 34px" + show);
           assert.ok(e.clamp === String(lines) && e.lines <= lines + 0.05, at + `an entry's text is cut at ${lines} lines` + show);
         }
         if (lines === 2 && hash === "needs") assert.ok(v.entries.some(e => e.cut && Math.abs(e.lines - 2) < 0.05), at + "a long entry's text is cut at two lines" + show);
