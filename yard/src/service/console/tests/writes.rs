@@ -18,7 +18,7 @@ fn post_json(addr: SocketAddr, phone: &Authenticator, path: &str, body: &str) ->
     (status(&answer).to_string(), value)
 }
 
-fn root(world: &World, sender: &str, to: &str, kind: PostKind, body: &str) -> i64 {
+pub(super) fn root(world: &World, sender: &str, to: &str, kind: PostKind, body: &str) -> i64 {
     world
         .store
         .new_post(&NewPost {

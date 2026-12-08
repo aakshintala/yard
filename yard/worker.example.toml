@@ -16,8 +16,6 @@ host = "lane-host"
 token_file = "worker.token"
 # The yard binary, run as `yard supervise` to launch each job.
 yard = "/usr/local/bin/yard"
-# The delegate binary. A bare name is looked up on PATH.
-delegate = "delegate"
 # Where the worker keeps one dir per job.
 state = "worker-jobs"
 # The root of the per-lane temp dirs the check runs with.
@@ -58,12 +56,9 @@ worktrees = "worktrees"
 # can. Absent, or with no [tools] in yard.toml, jobs start unpinned.
 # tools = "/var/lib/yard-worker/tools"
 # Optional: the harnesses ([harness.<name>] in yard.toml) this host runs no
-# job on. yard does not read delegate's own settings: a harness that delegate
-# refuses here is refused here only by this list. Set it before any harness
-# in yard.toml is changed to via = "builtin". yardd offers this host no job
-# on a listed harness, and the runner refuses one on either path. Default
-# none.
-# refuse_harness = ["example-agent"]
+# job on. yardd offers this host no job on a listed harness, and the runner
+# refuses one. Default none.
+# refuse_harness = ["fiber"]
 # Optional: the directory of the worker's bare repositories, one per repo.
 # Every push and remote branch delete runs there, from a bundle the runner
 # writes, never in a lane's worktree or clone. Default `bare` in the lease's

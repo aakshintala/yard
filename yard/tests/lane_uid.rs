@@ -127,7 +127,7 @@ fn the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environm
     fs::write(
         &worker_file,
         "yardd = \"127.0.0.1:7979\"\nhost = \"lane-host\"\ntoken_file = \"worker.token\"\n\
-         yard = \"yard\"\ndelegate = \"delegate\"\nstate = \"lane/jobs\"\n\
+         yard = \"yard\"\nstate = \"lane/jobs\"\n\
          check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\n",
     )
     .unwrap();
@@ -355,7 +355,7 @@ fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_re
         &review_file,
         format!(
             "yardd = \"127.0.0.1:7979\"\nhost = \"worker:review\"\ntoken_file = \"review.token\"\n\
-             yard = \"yard\"\ndelegate = \"delegate\"\nstate = \"review/jobs\"\n\
+             yard = \"yard\"\nstate = \"review/jobs\"\n\
              check_tmp = \"review/tmp\"\nclones = \"review/clones\"\n\
              worktrees = \"review/worktrees\"\nreview = true\nremote = \"{}\"\n",
             dir.join("remote").display()

@@ -1017,7 +1017,39 @@ impl Store {
         asked: Option<&super::reach::NewReach>,
         quiet: bool,
     ) -> Result<Post, StoreError> {
-        self.write_post_seen(new, tags, cc, headline, (work, key), asked, quiet, None)
+        self.write_post_seen(
+            new,
+            tags,
+            cc,
+            headline,
+            (work, key),
+            asked,
+            quiet,
+            None,
+            &[],
+        )
+    }
+
+    /// [`Store::new_post_tagged`] with the uploads `files` put on the post
+    /// in the same transaction (console-api.md, Amendment 2026-12-06 (12)),
+    /// and `seen` checked as [`Store::write_post_seen`] does. A post that
+    /// carries files may have a blank body, as a reply of a screenshot alone
+    /// does (D-319-1, 1); without files a blank body is refused as ever.
+    pub fn new_post_files(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+        files: &[i64],
+        by: &str,
+        seen: Option<i64>,
+    ) -> Result<Post, StoreError> {
+        self.joined(|| {
+            let post =
+                self.write_post_seen(new, tags, cc, None, (None, None), None, false, seen, files)?;
+            self.attach_files(post.id, files, by)?;
+            Ok(post)
+        })
     }
 
     /// [`Store::write_post`], refused with [`StoreError::Stale`] when the
@@ -1025,7 +1057,9 @@ impl Store {
     /// `event` and not the writer's own (`yard post --seen`, contracts.md,
     /// Board). With no `seen`, a post from an activation is checked against
     /// what its session was shown ([`Store::activation_seen`]). A root post
-    /// is never refused as stale, and `seen` on one is refused.
+    /// is never refused as stale, and `seen` on one is refused. A blank body
+    /// is taken when `files` is not empty, as the caller puts them on the
+    /// post.
     #[allow(clippy::too_many_arguments)]
     pub fn write_post_seen(
         &self,
@@ -1037,6 +1071,7 @@ impl Store {
         asked: Option<&super::reach::NewReach>,
         quiet: bool,
         seen: Option<i64>,
+        files: &[i64],
     ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
         if quiet {
@@ -1064,7 +1099,7 @@ impl Store {
         for name in tags.iter().chain(cc) {
             check_name(name)?;
         }
-        if new.body.trim().is_empty() {
+        if new.body.trim().is_empty() && files.is_empty() {
             return Err(StoreError::BlankPost);
         }
         let tx = self.join()?;
@@ -3522,6 +3557,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -3574,6 +3610,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -4340,6 +4377,7 @@ mod thread_tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -4386,6 +4424,7 @@ mod thread_tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

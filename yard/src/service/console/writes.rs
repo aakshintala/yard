@@ -191,6 +191,9 @@ impl From<StoreError> for Refusal {
             StoreError::NoTicket(_) => 404,
             // A picture refused: `type`, `size` or `dimensions`.
             StoreError::Picture { code, reason } => return Refusal::coded(400, code, reason),
+            // The session log's readers refused it (harness.md section 3).
+            StoreError::SessionRefused(why) => return Refusal::coded(403, "forbidden", why),
+            StoreError::Lookup(why) => return Refusal::coded(400, "bad_request", why),
             // A file refused: 413 `size`, 404 for one not there, else 400
             // `kind` or `files`.
             StoreError::File { code, reason } => {
@@ -673,28 +676,23 @@ pub fn run(
                     quoted
                 }
             };
+            // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
             let post = store
-                .joined(|| {
-                    let post = store.write_post_seen(
-                        &NewPost {
-                            sender: OWNER.to_string(),
-                            addressee: None,
-                            kind: PostKind::Reply,
-                            ticket: None,
-                            reply_to: Some(reply_to),
-                            body: text,
-                        },
-                        &tags,
-                        &cc,
-                        None,
-                        (None, None),
-                        None,
-                        false,
-                        seen,
-                    )?;
-                    store.attach_files(post.id, &files, OWNER)?;
-                    Ok::<_, StoreError>(post)
-                })
+                .new_post_files(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: None,
+                        kind: PostKind::Reply,
+                        ticket: None,
+                        reply_to: Some(reply_to),
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                    &files,
+                    OWNER,
+                    seen,
+                )
                 .map_err(|error| match error {
                     StoreError::TopicClosed(_) => Refusal::coded(409, "closed", &error.to_string()),
                     // A reply written against a stale read of its thread.
