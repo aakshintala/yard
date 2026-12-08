@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use serde_json::json;
 use yard::conductor::{Conductor, Config, Outcome, ParkReason, Report};
+use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::job_runner::fake::FakeJobRunner;
-use yard::ports::PortError;
 use yard::ports::job_runner::{
     JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
 };
@@ -91,11 +91,7 @@ impl World {
         self.try_run(ticket, jobs).unwrap()
     }
 
-    fn try_run(
-        &self,
-        ticket: TicketId,
-        jobs: &dyn JobRunner,
-    ) -> Result<Report, String> {
+    fn try_run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Result<Report, String> {
         let conductor = Conductor {
             store: &self.store,
             github: &self.github,
@@ -497,8 +493,10 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
     let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
     std::fs::write(
         bin.join("questions.jsonl"),
-        line(json!({"type": "result", "is_error": false, "session_id": "s-1",
-            "result": text, "usage": {"input_tokens": 1, "output_tokens": 1}})),
+        line(
+            json!({"type": "result", "is_error": false, "session_id": "s-1",
+            "result": text, "usage": {"input_tokens": 1, "output_tokens": 1}}),
+        ),
     )
     .unwrap();
     let opening = line(json!({"type": "system", "subtype": "init",
@@ -581,7 +579,10 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
     let halted = world.try_run(ticket, &jobs);
 
     let stored = world.store.jobs(ticket).unwrap();
-    let build = stored.iter().find(|job| job.kind == JobKind::Build).unwrap();
+    let build = stored
+        .iter()
+        .find(|job| job.kind == JobKind::Build)
+        .unwrap();
     let stderr = std::fs::read_to_string(root.join("state").join(&build.key).join("stderr"))
         .unwrap_or_default();
     assert!(
@@ -589,6 +590,9 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         "the watchdog did not kill the build: {stderr}"
     );
     let halted = halted.err().unwrap_or_default();
-    assert!(halted.contains("no model configured for review jobs"), "{halted}");
+    assert!(
+        halted.contains("no model configured for review jobs"),
+        "{halted}"
+    );
     assert_eq!(build.state, Some(JobState::Succeeded), "{build:?}");
 }
