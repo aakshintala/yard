@@ -290,7 +290,8 @@ fn found(world: &World) {
 }
 
 /// Every table the commands write, as text: tokens are left out, which a
-/// request touches by being checked.
+/// request touches by being checked, and waiters, which a wait touches by
+/// being open.
 fn snapshot(world: &World) -> String {
     use rusqlite::types::ValueRef;
     let conn = rusqlite::Connection::open_with_flags(
@@ -305,7 +306,9 @@ fn snapshot(world: &World) -> String {
         .query_map([], |row| row.get(0))
         .unwrap()
         .map(Result::unwrap)
-        .filter(|name: &String| !name.starts_with("sqlite_") && name != "tokens")
+        .filter(|name: &String| {
+            !name.starts_with("sqlite_") && name != "tokens" && name != "waiters"
+        })
         .collect();
     let mut out = String::new();
     for name in names {

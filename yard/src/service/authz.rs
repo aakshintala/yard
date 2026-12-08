@@ -400,6 +400,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("forget a host"),
         },
+        // Any role may hand yardd's alert to the owner (console-api.md
+        // Amendment 15).
+        Command::Alert { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("hand an alert on"),
+        },
         // Turning review trust on is admin's alone (identities.md ticket 6).
         Command::Review { .. } => match who {
             Admin => Ok(()),
@@ -712,6 +719,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Host { .. }
+            | Command::Alert { .. }
             | Command::Review { .. }
             | Command::Check { .. }
             | Command::Restart { .. }
