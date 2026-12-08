@@ -63,21 +63,19 @@ fn let_owner_in(dir: &Path) {
     }
 }
 
-/// The `yard` binary, which runs the job supervisor, built if it is not
-/// there. Plain `cargo test` builds it beside the test binary's `deps` dir,
-/// but a run that builds the library's tests alone, as `cargo test --lib`
-/// does, leaves it out: then the first caller builds it with cargo, once per
-/// test process, so a test that starts it does not wait on a job that never
-/// starts.
+/// The `yard` binary, which runs the job supervisor, built current. Plain
+/// `cargo test` builds it beside the test binary's `deps` dir, but a run that
+/// builds the library's tests alone, as `cargo test --lib` does, leaves it
+/// out or stale: so the first caller runs cargo, once per test process (a
+/// no-op when the binary is current), and a test that starts it neither waits
+/// on a job that never starts nor runs an old supervisor.
 pub(crate) fn yard_binary() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BUILT
         .get_or_init(|| {
             let exe = std::env::current_exe().unwrap();
             let yard = exe.parent().unwrap().parent().unwrap().join("yard");
-            if !yard.exists() {
-                build_yard(&yard);
-            }
+            build_yard(&yard);
             yard
         })
         .clone()
@@ -282,6 +280,28 @@ mod tests {
                 .unwrap()
                 .success()
         );
+    }
+
+    /// A `yard` that exists but is stale is built again, not reused.
+    #[test]
+    fn an_existing_stale_yard_binary_is_rebuilt() {
+        let root = TempDir::new("yard-bin", "stale");
+        std::fs::write(root.join("CACHEDIR.TAG"), "").unwrap();
+        let profile = root.join("debug");
+        std::fs::create_dir_all(&profile).unwrap();
+        let yard = profile.join("yard");
+        std::fs::write(&yard, "stale").unwrap();
+        let cargo = root.join("cargo");
+        std::fs::write(
+            &cargo,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in --target-dir) d=$2; shift;; esac; shift; done\n\
+             printf fresh > \"$d/debug/yard\"\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        build_yard_with(cargo.as_os_str(), &yard);
+        assert_eq!(std::fs::read_to_string(&yard).unwrap(), "fresh");
     }
 
     #[test]
