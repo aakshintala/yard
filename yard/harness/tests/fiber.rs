@@ -261,6 +261,24 @@ fn a_clean_end() {
     assert!(matches!(events[0], Event::Told(_)));
     assert_eq!(events[1], Event::Session(SESSION.into()));
     assert!(events.contains(&Event::Usage(done.usage)));
+    // The model's text and the tool call with its result, as they happened.
+    let said_and_run: Vec<&Event> = events
+        .iter()
+        .filter(|e| matches!(e, Event::Said(_) | Event::Tool { .. }))
+        .collect();
+    assert_eq!(
+        said_and_run,
+        [
+            &Event::Said("I'll run echo hi now.".into()),
+            &Event::Tool {
+                name: "shell".into(),
+                input: r#"{"command":"echo hi"}"#.into(),
+                result: "hi\nExit code 0.\n".into(),
+                failed: false,
+            },
+            &Event::Said("DONE".into()),
+        ]
+    );
 
     let cmds = commands(&hub);
     let start = named(&cmds, "start")[0];
@@ -387,7 +405,11 @@ fn a_message_is_steered_into_the_running_turn() {
     let hub = hub(vec![Turn::Steer(stream("fiber-clean-end"))]);
     let handle = Handle::default();
     let mut sender = None;
+    let mut told = Vec::new();
     let done = harness::run(&spec(&hub), &handle, &mut |event| {
+        if let Event::Told(text) = event {
+            told.push(text.clone());
+        }
         if matches!(event, Event::Session(_)) && sender.is_none() {
             let handle = handle.clone();
             sender = Some(std::thread::spawn(move || handle.send("[yard] note n-1")));
@@ -395,6 +417,9 @@ fn a_message_is_steered_into_the_running_turn() {
     });
     assert_eq!(sender.unwrap().join().unwrap(), harness::Sent::Sent);
     assert_eq!(done.status, "DONE");
+    // The prompt, and the steer the hub applied.
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[1], "[yard] note n-1");
     let cmds = commands(&hub);
     let steer = named(&cmds, "steer");
     assert_eq!(steer.len(), 1);

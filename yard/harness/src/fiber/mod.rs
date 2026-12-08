@@ -94,6 +94,9 @@ pub enum HubEvent {
     Activity,
     /// The hub applied the steer the client sent with this id.
     Steered(String),
+    /// What the lines just folded add to the session log: the model's text
+    /// and the tool calls that completed.
+    Log(Vec<Event>),
 }
 
 pub type EventFn<'a> = &'a (dyn Fn(HubEvent) + Sync);
@@ -201,14 +204,22 @@ pub(crate) fn attempt(
         resume: spec.resume.clone(),
     };
     let hub::HubRun { control, drive } = hub::spawn_turn(request, socket);
+    let seen = Arc::new(Mutex::new(Seen {
+        last: clock.now(),
+        in_tool: false,
+        session: None,
+        compactions: Vec::new(),
+        log: Vec::new(),
+    }));
     // A message is sent to the running turn as a steer, and is given once
     // the hub applies it (harness.md section 2).
     let steers: Arc<Mutex<Steers>> = Arc::default();
     {
-        let (control, steers, inbox) = (
+        let (control, steers, inbox, seen) = (
             control.clone(),
             Arc::clone(&steers),
             Arc::clone(&handle.inbox),
+            Arc::clone(&seen),
         );
         handle.inbox.attach(Box::new(move |text| {
             let id = control
@@ -221,19 +232,13 @@ pub(crate) fn attempt(
                 .unwrap_or_else(|e| e.into_inner())
                 .sent(id, text);
             if applied {
-                inbox.given(text);
+                told(&inbox, &seen, text);
             }
             Ok(())
         }));
     }
     // What the driver thread saw: when a line last arrived, whether a tool
     // is running, and the session id once shown.
-    let seen = Arc::new(Mutex::new(Seen {
-        last: clock.now(),
-        in_tool: false,
-        session: None,
-        compactions: Vec::new(),
-    }));
     let mut compacted = 0;
     let done = Arc::new(AtomicBool::new(false));
     let mut ended = Ended::Exited;
@@ -241,6 +246,7 @@ pub(crate) fn attempt(
     let result = std::thread::scope(|scope| {
         let (seen_d, done_d) = (Arc::clone(&seen), Arc::clone(&done));
         let (inbox, steers) = (Arc::clone(&handle.inbox), Arc::clone(&steers));
+        let seen_told = Arc::clone(&seen);
         let driver = scope.spawn(move || {
             let on_hub = move |event: HubEvent| {
                 if let HubEvent::Steered(id) = event {
@@ -248,13 +254,17 @@ pub(crate) fn attempt(
                     // No lock is held across `given`: it takes the inbox's.
                     let text = steers.lock().unwrap_or_else(|e| e.into_inner()).applied(id);
                     if let Some(text) = text {
-                        inbox.given(&text);
+                        told(&inbox, &seen_told, &text);
                     }
                     return;
                 }
                 let mut s = seen_d.lock().unwrap_or_else(|e| e.into_inner());
                 match event {
                     HubEvent::Steered(_) => {}
+                    HubEvent::Log(events) => {
+                        s.last = clock.now();
+                        s.log.extend(events);
+                    }
                     HubEvent::Activity | HubEvent::Stderr => s.last = clock.now(),
                     HubEvent::Progress(p) => {
                         s.last = clock.now();
@@ -308,11 +318,6 @@ pub(crate) fn attempt(
         on(&Event::Session(id));
     }
     let out = outcome(result, spec.resume.as_deref(), ended);
-    // The hub's stream is not read for the model's text as it goes: its
-    // final text is what the model said.
-    if !out.text.is_empty() {
-        on(&Event::Said(out.text.clone()));
-    }
     if out.usage != Usage::default() {
         on(&Event::Usage(out.usage));
     }
@@ -324,6 +329,19 @@ struct Seen {
     in_tool: bool,
     session: Option<String>,
     compactions: Vec<u64>,
+    /// Log events not given to `on` yet.
+    log: Vec<Event>,
+}
+
+/// A steer the hub applied is given to the inbox; one that confirms a
+/// message sent to the run is also an event of the session log.
+fn told(inbox: &crate::inbox::Inbox, seen: &Mutex<Seen>, text: &str) {
+    if inbox.given(text) {
+        seen.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .log
+            .push(Event::Told(text.to_string()));
+    }
 }
 
 /// Give `on` the session the first time it is seen, and each compaction
@@ -335,9 +353,13 @@ fn report(
     compacted: &mut usize,
     on: &mut dyn FnMut(&Event),
 ) {
-    let (session, compactions) = {
-        let s = seen.lock().unwrap_or_else(|e| e.into_inner());
-        (s.session.clone(), s.compactions.clone())
+    let (session, compactions, log) = {
+        let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            s.session.clone(),
+            s.compactions.clone(),
+            std::mem::take(&mut s.log),
+        )
     };
     if shown.is_none()
         && let Some(id) = session
@@ -352,6 +374,9 @@ fn report(
         });
     }
     *compacted = compactions.len().max(*compacted);
+    for event in &log {
+        on(event);
+    }
 }
 
 fn crash(session_id: Option<String>, text: String) -> BackendResult {
@@ -488,6 +513,8 @@ struct ActionRecord {
     action_id: Option<String>,
     tool_name: Option<String>,
     command: Option<String>,
+    /// The call's arguments, as JSON.
+    input: Option<String>,
     resolution: Option<ActionResolution>,
     completion: Option<ActionCompletion>,
 }
@@ -529,6 +556,11 @@ struct FiberState {
     notice_no_model: Option<String>,
     /// Added here: the context size before each completed compaction.
     compactions: Vec<u64>,
+    /// Log events folded and not taken yet.
+    log: Vec<Event>,
+    /// The `text_completed` actions already logged, so a line seen twice
+    /// is said once.
+    said: std::collections::HashSet<String>,
 }
 
 impl FiberState {
@@ -556,6 +588,21 @@ impl FiberState {
                     cache_write_tokens: a.cache_write_tokens + t.cache_write_tokens,
                 }),
         )
+    }
+
+    /// The calls requested and not completed, as events with no result.
+    fn open_events(&self) -> Vec<Event> {
+        self.action_order
+            .iter()
+            .filter_map(|key| self.actions.get(key))
+            .filter(|r| r.requested && r.completion.is_none())
+            .map(|r| Event::Tool {
+                name: r.tool_name.clone().unwrap_or_default(),
+                input: r.input.clone().unwrap_or_default(),
+                result: String::new(),
+                failed: false,
+            })
+            .collect()
     }
 
     /// Tool calls requested and not yet completed.
@@ -707,6 +754,9 @@ fn record_request(ev: &serde_json::Value, state: &mut FiberState) {
         let payload = ev.get("payload");
         rec.tool_name = non_empty(payload, "name");
         rec.command = request_command(payload.and_then(|p| p.get("arguments")));
+        rec.input = payload
+            .and_then(|p| p.get("arguments"))
+            .map(serde_json::Value::to_string);
     }
 }
 
@@ -722,15 +772,25 @@ fn record_resolution(ev: &serde_json::Value, state: &mut FiberState) {
     }
 }
 
-fn record_completion(ev: &serde_json::Value, state: &mut FiberState) {
+/// The first completion of an action, as the call's log event.
+fn record_completion(ev: &serde_json::Value, state: &mut FiberState) -> Option<Event> {
     let rec = action_record(ev, state);
-    if rec.completion.is_none() {
-        let payload = ev.get("payload");
-        rec.completion = Some(ActionCompletion {
-            status: non_empty(payload, "status").unwrap_or_default(),
-            reason: non_empty(payload, "reason"),
-        });
+    if rec.completion.is_some() {
+        return None;
     }
+    let payload = ev.get("payload");
+    let status = non_empty(payload, "status").unwrap_or_default();
+    let event = rec.requested.then(|| Event::Tool {
+        name: rec.tool_name.clone().unwrap_or_default(),
+        input: rec.input.clone().unwrap_or_default(),
+        result: crate::claude::result_text(payload.and_then(|p| p.get("content"))),
+        failed: status != "completed",
+    });
+    rec.completion = Some(ActionCompletion {
+        status,
+        reason: non_empty(payload, "reason"),
+    });
+    event
 }
 
 /// Fold one stdout line into the state. Unparseable lines are ignored.
@@ -777,6 +837,10 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
         "text_completed" => {
             if let Some(text) = payload.and_then(|p| p.get("text")).and_then(|t| t.as_str()) {
                 let truncated: String = text.chars().take(200).collect();
+                let id = ev.get("action_id").and_then(|a| a.as_str()).unwrap_or("");
+                if !text.is_empty() && (id.is_empty() || state.said.insert(id.to_string())) {
+                    state.log.push(Event::Said(text.to_string()));
+                }
                 state.last_assistant = Some(truncated);
                 state.phase = Some("responding".into());
                 return true;
@@ -815,7 +879,8 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             changed
         }
         "tool_call_completed" => {
-            record_completion(&ev, state);
+            let logged = record_completion(&ev, state);
+            state.log.extend(logged);
             // The model is on its own again once no call is open: a stall
             // now is the idle window's, not the tool idle window's.
             if state.phase.as_deref() == Some("running_tool") && state.open_tool_calls() == 0 {
@@ -1127,6 +1192,44 @@ mod tests {
             handle_line(line.to_string().as_bytes(), &mut state);
         }
         state
+    }
+
+    /// The model's text and each tool call with its result become log
+    /// events once each; a call with no answer is one with no result.
+    #[test]
+    fn text_and_tool_calls_are_log_events_once_each() {
+        let said = json!({"kind":"text_completed","action_id":"a0","payload":{"text":"on it"}});
+        let call = |id: &str| json!({"kind":"tool_call_requested","action_id":id,"payload":{"name":"shell","arguments":{"command":"ls"}}});
+        let done = json!({"kind":"tool_call_completed","action_id":"a1","payload":{"status":"failed","content":[{"type":"text","text":"boom"}]}});
+        let state = fold(&[
+            said.clone(),
+            said,
+            call("a1"),
+            done.clone(),
+            done,
+            call("a2"),
+        ]);
+        assert_eq!(
+            state.log,
+            [
+                Event::Said("on it".into()),
+                Event::Tool {
+                    name: "shell".into(),
+                    input: r#"{"command":"ls"}"#.into(),
+                    result: "boom".into(),
+                    failed: true,
+                },
+            ]
+        );
+        assert_eq!(
+            state.open_events(),
+            [Event::Tool {
+                name: "shell".into(),
+                input: r#"{"command":"ls"}"#.into(),
+                result: String::new(),
+                failed: false,
+            }]
+        );
     }
 
     #[test]

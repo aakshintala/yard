@@ -155,7 +155,9 @@ impl Store {
             "UPDATE session_runs SET events = ?2, removed = removed + ?3,
                  ended_at = COALESCE(?4, ended_at),
                  session_id = COALESCE(session_id,
-                     (SELECT session_id FROM jobs WHERE key = session_runs.job))
+                     (SELECT session_id FROM jobs WHERE key = session_runs.job)),
+                 harness = COALESCE(harness,
+                     (SELECT harness FROM jobs WHERE key = session_runs.job))
              WHERE id = ?1",
             params![run.id, next as i64, removed, ended],
         )?;
@@ -465,6 +467,37 @@ mod tests {
         // A late repeat of a pruned run's batch stores nothing.
         assert_eq!(store.log_append(&of_closed, 0, &batch).unwrap(), 2);
         assert!(store.session_events(gone.id).unwrap().is_empty());
+    }
+
+    /// A job's session and harness are recorded with its result, which can
+    /// come after the last batch: the run's row takes them then, and a
+    /// batch sent after takes them too.
+    #[test]
+    fn a_run_stored_before_its_job_result_takes_the_session_and_harness() {
+        use crate::ports::job_runner::{JobKind, JobState, Usage};
+        let (store, _) = store();
+        let t = ticket(&store, "t", &[]);
+        let run = store.start_run(t.id, "host").unwrap();
+        let job = store.new_job(run, t.id, JobKind::Build).unwrap();
+        let end = [
+            json!({"kind": "said", "at": 1, "text": "x"}),
+            json!({"kind": "end", "at": 2, "status": "DONE", "text": ""}),
+        ];
+        // The whole run is stored while the job's row knows nothing.
+        assert_eq!(store.log_append(&job.key, 0, &end).unwrap(), 2);
+        let stored = store.session_run(&job.key).unwrap().unwrap();
+        assert_eq!((stored.session_id, stored.harness), (None, None));
+        let usage = Usage {
+            session_id: Some("sess-1".into()),
+            harness: Some("claude".into()),
+            ..Usage::default()
+        };
+        store
+            .finish_job_using(job.id, JobState::Succeeded, "log", None, &usage)
+            .unwrap();
+        let stored = store.session_run(&job.key).unwrap().unwrap();
+        assert_eq!(stored.session_id.as_deref(), Some("sess-1"));
+        assert_eq!(stored.harness.as_deref(), Some("claude"));
     }
 
     /// A ticket closed recently keeps its runs for 30 days after the close,

@@ -32,10 +32,6 @@ pub const KEEP_DAYS: u64 = 90;
 /// A run of a ticket is kept at least this long after the ticket closes.
 pub const KEEP_AFTER_CLOSE_DAYS: u64 = 30;
 
-/// An environment value shorter than this is not looked for: it would
-/// match ordinary text.
-const MIN_SECRET: usize = 8;
-
 /// What a supervisor applies to the events it writes: `[session_log]` as
 /// the order carries it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,33 +64,38 @@ impl Default for LogRules {
     }
 }
 
-/// The built-in shapes: a kind and its pattern. Where the pattern has a
-/// first group, only that group is removed (a `Bearer` header keeps its
-/// name). A prefix that names a token is looked for even inside a word, so
+/// The built-in shapes: a kind, its pattern, and whether only the pattern's
+/// first group is removed (a `Bearer` header keeps its name). A configured
+/// pattern always has its whole match removed. A prefix that names a token is looked for even inside a word, so
 /// one glued to the text before it is still found; a bare `sk-` needs a
 /// word's start, as it would match ordinary words otherwise.
-const SHAPES: &[(&str, &str)] = &[
+const SHAPES: &[(&str, &str, bool)] = &[
     (
         "pem",
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)",
+        false,
     ),
     (
         "github",
         r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})",
+        false,
     ),
     (
         "api_key",
         r"(?:sk-ant-[A-Za-z0-9_\-]{20,}|\bsk-[A-Za-z0-9_\-]{20,}|AIza[0-9A-Za-z_\-]{35}|xox[abprs]-[A-Za-z0-9\-]{10,})",
+        false,
     ),
-    ("bearer", r"(?i)\bbearer\s+([A-Za-z0-9._~+/=\-]{8,})"),
-    ("aws", r"(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("bearer", r"(?i)\bbearer\s+([A-Za-z0-9._~+/=\-]{8,})", true),
+    ("aws", r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", false),
 ];
 
 /// Removes secrets from a text.
 #[derive(Debug, Clone)]
 pub struct Redactor {
-    secrets: Vec<String>,
-    patterns: Vec<(String, Regex)>,
+    /// Every exact secret, as one alternation, the longest first.
+    secrets: Option<Regex>,
+    /// Kind, pattern, and whether only its first group is removed.
+    patterns: Vec<(String, Regex, bool)>,
     home: Option<String>,
 }
 
@@ -108,19 +109,38 @@ impl Redactor {
         home: Option<String>,
     ) -> Result<Redactor, regex::Error> {
         let mut patterns = Vec::new();
-        for (kind, pattern) in SHAPES {
-            patterns.push((kind.to_string(), Regex::new(pattern)?));
+        for (kind, pattern, by_group) in SHAPES {
+            patterns.push((kind.to_string(), Regex::new(pattern)?, *by_group));
         }
         for pattern in &rules.remove {
-            patterns.push(("pattern".to_string(), Regex::new(pattern)?));
+            patterns.push(("pattern".to_string(), Regex::new(pattern)?, false));
         }
+        // A tool's input is JSON, so a value is also looked for as it is
+        // spelt inside a JSON string.
         let mut secrets: Vec<String> = secrets
             .into_iter()
-            .filter(|s| s.len() >= MIN_SECRET)
+            .filter(|s| !s.is_empty())
+            .flat_map(|s| {
+                let json = serde_json::to_string(&s).unwrap_or_default();
+                let json = json[1..json.len().saturating_sub(1)].to_string();
+                [s, json]
+            })
+            .filter(|s| !s.is_empty())
             .collect();
-        // The longest first, so a value that holds another is removed whole.
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        // The longest first, so a value that holds another is removed whole
+        // (an alternation takes the first that matches).
+        secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         secrets.dedup();
+        let secrets = match secrets.is_empty() {
+            true => None,
+            false => Some(Regex::new(
+                &secrets
+                    .iter()
+                    .map(|s| regex::escape(s))
+                    .collect::<Vec<_>>()
+                    .join("|"),
+            )?),
+        };
         let home = home
             .map(|h| h.trim_end_matches('/').to_string())
             .filter(|h| h.len() > 1);
@@ -136,19 +156,23 @@ impl Redactor {
     pub fn remove(&self, text: &str) -> (String, u32) {
         let mut out = text.to_string();
         let mut removed = 0;
-        for secret in &self.secrets {
-            let found = out.matches(secret.as_str()).count() as u32;
+        // One pass over every secret, so no value is looked for inside a
+        // marker an earlier one left.
+        if let Some(secrets) = &self.secrets {
+            let found = secrets.find_iter(&out).count() as u32;
             if found > 0 {
-                out = out.replace(secret.as_str(), &marker("secret"));
+                out = secrets
+                    .replace_all(&out, regex::NoExpand(&marker("secret")))
+                    .into_owned();
                 removed += found;
             }
         }
-        for (kind, pattern) in &self.patterns {
+        for (kind, pattern, by_group) in &self.patterns {
             let mut found = 0;
             let replaced = pattern.replace_all(&out, |caps: &regex::Captures<'_>| {
                 found += 1;
                 let whole = caps.get(0).map_or("", |m| m.as_str());
-                match caps.get(1) {
+                match caps.get(1).filter(|_| *by_group) {
                     Some(part) => {
                         let start = part.start() - caps.get(0).map_or(0, |m| m.start());
                         format!(
@@ -202,7 +226,7 @@ pub fn secret_values<'a>(env: impl IntoIterator<Item = (&'a str, &'a str)>) -> V
     env.into_iter()
         .filter(|(name, _)| secret_name(name))
         .map(|(_, value)| value.to_string())
-        .filter(|value| value.len() >= MIN_SECRET)
+        .filter(|value| !value.is_empty())
         .collect()
 }
 
@@ -316,6 +340,11 @@ impl Writer {
                 );
                 let left_out =
                     (input.len() - kept_input.len()) + (result.len() - kept_result.len());
+                // A marker the cut took away is not one left: `removed`
+                // counts what the stored event shows.
+                let cut_markers = input[kept_input.len()..].matches("[removed:").count()
+                    + result[kept_result.len()..].matches("[removed:").count();
+                removed = removed.saturating_sub(cut_markers as u32);
                 json!({"kind": "tool", "at": at, "name": name, "text": kept_input,
                     "result": kept_result, "failed": failed, "left_out": left_out})
             }
@@ -487,6 +516,116 @@ mod tests {
         }
     }
 
+    /// A secret that spans lines is removed whole before the line cut: the
+    /// cut falls in the middle of it, and neither half is stored.
+    #[test]
+    fn a_multiline_secret_across_the_line_cut_is_removed_whole() {
+        let rules = LogRules {
+            remove: vec![r"(?s)corp-key-begin.*?corp-key-end".to_string()],
+            tool_result_max_lines: 3,
+            ..LogRules::default()
+        };
+        let mut log = writer(rules, &[], None);
+        let result = "a\nb\ncorp-key-begin\nFRAGMENT-one\nFRAGMENT-two\ncorp-key-end\nz";
+        let line = log
+            .line(
+                &harness::Event::Tool {
+                    name: "Bash".into(),
+                    input: String::new(),
+                    result: result.into(),
+                    failed: false,
+                },
+                1,
+            )
+            .unwrap();
+        assert_eq!(line["result"], "a\nb\n[removed:pattern]");
+        assert_eq!(line["removed"], 1);
+        let text = line.to_string();
+        assert!(
+            !text.contains("FRAGMENT") && !text.contains("corp-key"),
+            "{text}"
+        );
+    }
+
+    /// A configured pattern has its whole match removed, whatever groups it
+    /// has; only the built-in `Bearer` shape keeps what is outside its group.
+    #[test]
+    fn a_configured_pattern_removes_its_whole_match() {
+        let rules = LogRules {
+            remove: vec!["corp-(alpha|beta)-[0-9]+".to_string()],
+            ..LogRules::default()
+        };
+        let (out, n) = Redactor::new(&rules, Vec::new(), None)
+            .unwrap()
+            .remove("id corp-alpha-12345678 and Bearer abcdefgh12345");
+        assert_eq!(out, "id [removed:pattern] and Bearer [removed:bearer]");
+        assert_eq!(n, 2);
+    }
+
+    /// A secret environment value is removed whatever its length, and when
+    /// it is spelt as a JSON string holds it: a quote, a backslash or a
+    /// newline is escaped there.
+    #[test]
+    fn every_secret_value_is_removed_short_or_escaped() {
+        let tricky = "pa\"ss\\w\nd";
+        let mut log = writer(LogRules::default(), &["hunter2", tricky, "e"], None);
+        let input = json!({"command": format!("login {tricky} hunter2")}).to_string();
+        assert!(input.contains(r#"pa\"ss\\w\nd"#), "{input}");
+        let line = log
+            .line(
+                &harness::Event::Tool {
+                    name: "Bash".into(),
+                    input,
+                    result: format!("{tricky}\nhunter2"),
+                    failed: false,
+                },
+                1,
+            )
+            .unwrap();
+        // One pass: the one-letter value is not looked for inside a marker.
+        assert_eq!(
+            line["text"],
+            r#"{"command":"login [removed:secret] [removed:secret]"}"#
+        );
+        assert_eq!(line["result"], "[removed:secret]\n[removed:secret]");
+        assert_eq!(line["removed"], 4);
+        let said = log
+            .line(&harness::Event::Said("hunter2 here".into()), 2)
+            .unwrap();
+        assert_eq!(
+            said["text"],
+            "[removed:secret] h[removed:secret]r[removed:secret]"
+        );
+    }
+
+    /// A secret that lies wholly beyond a cut leaves no marker, so it is
+    /// not counted.
+    #[test]
+    fn a_removal_cut_away_is_not_counted() {
+        let rules = LogRules {
+            tool_input_max_bytes: 10,
+            tool_result_max_lines: 1,
+            ..LogRules::default()
+        };
+        let mut log = writer(rules, &[], None);
+        let input = format!("{} {}", "i".repeat(20), github());
+        let result = format!("first\n{}", github());
+        let line = log
+            .line(
+                &harness::Event::Tool {
+                    name: "Bash".into(),
+                    input,
+                    result,
+                    failed: false,
+                },
+                1,
+            )
+            .unwrap();
+        assert!(!line.to_string().contains("[removed:"), "{line}");
+        assert!(line.get("removed").is_none(), "{line}");
+        assert_eq!(log.removed, 0);
+    }
+
     /// A cut that would fall inside a marker falls before it.
     #[test]
     fn a_cut_never_splits_a_marker() {
@@ -518,11 +657,15 @@ mod tests {
         let env = [
             ("YARD_TOKEN", "abcdefgh12345"),
             ("GH_TOKEN", "short"),
+            ("EMPTY_TOKEN", ""),
             ("AWS_SECRET_ACCESS_KEY", "abcdefghijkl"),
             ("HOME", "/home/someone-long"),
             ("PATH", "/usr/bin:/bin:/usr/local/bin"),
         ];
-        assert_eq!(secret_values(env), ["abcdefgh12345", "abcdefghijkl"]);
+        assert_eq!(
+            secret_values(env),
+            ["abcdefgh12345", "short", "abcdefghijkl"]
+        );
     }
 
     #[test]

@@ -365,7 +365,7 @@ pub fn is_limit(text: &str) -> bool {
 
 /// A tool result's text: a string as it is, or the text items of a list,
 /// one per line. An item that is not text, such as an image, is named.
-fn result_text(content: Option<&Value>) -> String {
+pub(crate) fn result_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(items)) => items

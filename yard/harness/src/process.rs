@@ -157,7 +157,9 @@ pub(crate) fn attempt(
                     on(&ev);
                 }
                 for text in parser.take_given() {
-                    handle.inbox.given(&text);
+                    if handle.inbox.given(&text) {
+                        on(&Event::Told(text));
+                    }
                 }
                 if parser.take_turn_end() && !handle.inbox.turn_ended(parser.may_resume()) {
                     stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
