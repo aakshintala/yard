@@ -5404,6 +5404,66 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
 }
 
 #[test]
+fn a_question_option_takes_body_or_for_and_against_and_is_refused_with_neither_or_both() {
+    let world = World::new("board-question-options");
+    let path = &world.config_path;
+    let post = |option: serde_json::Value| {
+        let mut body = serde_json::from_str::<serde_json::Value>(&question("Tier?")).unwrap();
+        body["options"] = json!([option]);
+        cli::run(&cli(
+            path,
+            &[
+                "--direct",
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "owner",
+                "--kind",
+                "question",
+                "--text",
+                &body.to_string(),
+            ],
+        ))
+    };
+    let base = || json!({"key": "B", "label": "Wait", "recommended": false});
+    let with = |fields: serde_json::Value| {
+        let mut option = base();
+        option
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        option
+    };
+    for (bad, says) in [
+        (base(), "option B needs body"),
+        (with(json!({"for": ["Quick."]})), "option B needs body"),
+        (with(json!({"body": []})), "option B has an empty body"),
+        (
+            with(json!({"body": [], "for": ["Quick."], "against": ["Costly."]})),
+            "option B has an empty body",
+        ),
+        (
+            with(json!({"body": ["Prose."], "for": [], "against": []})),
+            "option B has both body and for/against",
+        ),
+        (
+            with(json!({"body": ["Prose."], "against": ["No."]})),
+            "option B has both body and for/against",
+        ),
+    ] {
+        let error = post(bad).unwrap_err().to_string();
+        assert!(error.contains(says), "{error}");
+    }
+    let read = cli::run(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
+    assert_eq!(read.text, "", "a refused question writes nothing");
+    let prose = with(json!({"body": ["First paragraph.", "Second paragraph."]}));
+    assert_eq!(post(prose).unwrap().text, "1");
+    let argued = with(json!({"for": ["Quick."], "against": ["Late."]}));
+    assert_eq!(post(argued).unwrap().text, "2");
+}
+
+#[test]
 fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     use std::io::{BufRead, Write};
     use yard::service::server::MAX_REQUEST;

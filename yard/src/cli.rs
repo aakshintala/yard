@@ -3202,11 +3202,11 @@ pub fn execute_store_on(
                 (None, None) => return Err(CliError::Usage("give --text or --text-file".into())),
             };
             if *kind == PostKind::Question {
-                QuestionBody::parse(&body).map_err(|error| {
+                QuestionBody::parse_new(&body).map_err(|error| {
                     CliError::Usage(format!(
                         "a question's body is a JSON object with topic, keep_list, title, \
-                         context, options (key, label, recommended, for, against) and \
-                         recommendation: {error}"
+                             context, options (key, label, recommended, and body, the option's \
+                             prose as paragraphs) and recommendation: {error}"
                     ))
                 })?;
             }
@@ -13290,6 +13290,15 @@ mod brief_posts {
         let json = &json[..json.find("```").unwrap()];
         let question = crate::store::QuestionBody::parse(json).unwrap();
         assert!(question.options.len() >= 2 && !question.recommendation.is_empty());
+        // Each option is argued in its body's prose; the example asks for no for or against (ticket 58).
+        question.check_options().unwrap();
+        assert!(
+            question
+                .options
+                .iter()
+                .all(|o| !o.body.is_empty() && o.for_.is_none() && o.against.is_none())
+        );
+        assert!(!activation.contains("`for` and `against`"));
     }
 
     #[test]
