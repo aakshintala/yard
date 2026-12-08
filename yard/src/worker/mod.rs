@@ -107,8 +107,6 @@ pub struct WorkerConfig {
     pub token_file: PathBuf,
     /// The `yard` binary, run as `yard supervise` to launch each job.
     pub yard: PathBuf,
-    /// The `delegate` binary. A bare name is looked up on `PATH`.
-    pub delegate: PathBuf,
     /// Where the worker keeps one dir per job.
     pub state: PathBuf,
     /// The root of the per-lane temp dirs the check runs with.
@@ -152,10 +150,8 @@ pub struct WorkerConfig {
     /// empty name says the harness has none: its jobs' skills are unpinned.
     #[serde(default)]
     pub skills: std::collections::BTreeMap<String, String>,
-    /// Optional: harness names this host runs no job on, whichever path the
-    /// harness takes (`docs/design/harness.md`, section 1). yard reads
-    /// nothing of `delegate`'s own settings: whoever sets a harness to
-    /// `builtin` writes the host's refusals here first. Default none.
+    /// Optional: harness names this host runs no job on
+    /// (`docs/design/harness.md`, section 1). Default none.
     #[serde(default)]
     pub refuse_harness: Vec<String>,
     /// Optional: the disks a build writes to besides the lanes disk, each
@@ -300,9 +296,6 @@ impl WorkerConfig {
         for disk in &mut config.disks {
             disk.path = base.join(&disk.path);
         }
-        if config.delegate.components().count() > 1 {
-            config.delegate = base.join(&config.delegate);
-        }
         Ok(config)
     }
 
@@ -330,7 +323,6 @@ impl WorkerConfig {
         LiveConfig {
             lease: Some(self.lease()),
             yard: self.yard.clone(),
-            delegate: self.delegate.clone(),
             path: None,
             state: self.state.clone(),
             briefs: PathBuf::new(),
@@ -466,18 +458,6 @@ pub fn bare_root(path: &Path) -> Result<(), WorkerError> {
         }
     }
     Ok(())
-}
-
-/// Whether the model job in `dir`, whose `delegate run` ended well, still
-/// runs: its supervisor holds the `delegate` job until that ends, so the job
-/// runs while the supervisor its `lock` names is alive.
-pub(crate) fn holding(dir: &Path) -> bool {
-    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
-    let kind = read("kind");
-    let model = !kind.trim().is_empty() && kind.trim() != JobKind::Check.to_string();
-    model
-        && read("exit").trim() == "0"
-        && crate::ports::job_runner::live::alive(read("lock").trim())
 }
 
 /// The ticket a job key names: `t-<n>` from `t-<n>-<kind>-...`.
@@ -1534,8 +1514,8 @@ impl Worker {
     }
 
     /// Make sure `version` is installed: install it again from the tools
-    /// repo the last deploy named, with this host's `delegate`. A version
-    /// whose `delegate` differs from today's cannot be made again.
+    /// repo the last deploy named. A version named with a `delegate` hash,
+    /// from before `delegate` left yard, cannot be made again.
     fn ensure(&self, link: &Link, version: &str) -> Result<(), String> {
         let root = self
             .config
@@ -1554,7 +1534,7 @@ impl Worker {
         let made = self.install(link, &repo, sha, None, &forbid)?;
         if made != version {
             return Err(format!(
-                "{repo} at {sha} with this host's delegate is {made}: the delegate changed"
+                "{repo} at {sha} is now version {made}: a version named with a delegate hash cannot be made again"
             ));
         }
         Ok(())
@@ -1600,10 +1580,7 @@ impl Worker {
                 sha,
             )?,
         };
-        let delegate = tools::delegate_path(&self.config.delegate)
-            .ok_or_else(|| format!("no delegate at {}", self.config.delegate.display()))?;
-        let bytes = fs::read(&delegate).map_err(|e| format!("{}: {e}", delegate.display()))?;
-        Tools::new(root).install(repo, sha, n, &tree, &bytes, forbid)
+        Tools::new(root).install(repo, sha, n, &tree, forbid)
     }
 
     /// A 1-hour GitHub token for `repo` from `yardd`, limited to reading

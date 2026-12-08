@@ -34,7 +34,7 @@ A new number in code that fits none of these is a review finding. contracts.md, 
 | Operating | The file gives the default; `yard set` gives the value in force | Any role, and admin | The next use: the next job, the next tick |
 | Kept | The file only | Admin, with `yard config reload` | At the reload |
 
-Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check` and `check_tests` commands, `[jobs] delegate`, `path` and `check_env`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's.
+Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check` and `check_tests` commands, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's.
 
 Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload.
 
@@ -130,7 +130,7 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 
 ## The other program's list
 
-Until harness.md ticket H10, yard starts model jobs through `delegate`, whose list of allowed models is compiled into it. That list is not yard's and is not changed here. Until H10 a host's `delegate` is a short wrapper that names the ruling for each model yard runs, and each lane host needs the same wrapper: INSTALL.md gains that line. With H10 the question ends, and which harness serves which model is `[harness.<name>]` in the file.
+Until harness.md ticket H10, yard started model jobs through `delegate`, whose list of allowed models was compiled into it, and each lane host needed a wrapper that named the ruling for each model. H10 ended that: yard starts every harness itself, and which harness serves which model is `[harness.<name>]` in the file.
 
 Rejected: a key that carries a ruling per model, passed by `yardd`. It is code for another program's guard, removed again by H10, to save copying nine lines to each host.
 
