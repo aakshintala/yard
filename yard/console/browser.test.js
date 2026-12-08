@@ -868,7 +868,7 @@ function olderPage(d) {
           }
         }
         ws.close();
-      } finally { proc.kill(); fs.rmSync(prof, { recursive: true, force: true }); }
+      } finally { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await Promise.race([gone, new Promise(r => setTimeout(r, 5000))]); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
       console.log("ok   headless Chrome: real Tab reaches Show more / the excerpt's control, and real Enter and Space open and close it");
     }
   } catch (e) { failed = e; }
