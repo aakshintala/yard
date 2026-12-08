@@ -160,7 +160,7 @@ fn le(bytes: &[u8], at: usize, len: usize) -> Option<u32> {
 }
 
 /// Width and height from the file's own header.
-fn dimensions(kind: PictureType, bytes: &[u8]) -> Option<(u32, u32)> {
+pub(super) fn dimensions(kind: PictureType, bytes: &[u8]) -> Option<(u32, u32)> {
     match kind {
         // The first chunk is IHDR: width and height, 4 bytes each, big-endian.
         PictureType::Png => {
@@ -222,7 +222,7 @@ fn dimensions(kind: PictureType, bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()
@@ -369,11 +369,13 @@ pub mod samples {
         out
     }
 
-    /// A GIF of a fine size: a wrong type.
+    /// A GIF of a fine size, with no image data: a wrong type.
     pub fn gif() -> Vec<u8> {
         let mut out = b"GIF89a".to_vec();
         out.extend(200u16.to_le_bytes());
         out.extend(200u16.to_le_bytes());
+        // The rest of the screen descriptor, then the trailer.
+        out.extend([0, 0, 0, 0x3b]);
         out
     }
 

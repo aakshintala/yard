@@ -123,6 +123,37 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
     checks
 }
 
+/// `files/` against the database (console-api.md, Amendment 2026-12-06
+/// (12)): a row whose bytes are gone fails, as after a move that left
+/// `files/` behind; hashes no row uses are a note, for `yard file purge`.
+/// Both are listed when both are found.
+fn files_check(database: &Path) -> Check {
+    let (missing, unused) = match crate::store::files_report(database) {
+        Ok(report) => report,
+        Err(error) => return Check::new("files", Err(error.to_string())),
+    };
+    let result = match missing.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "{} stored files are missing, their posts show them as missing: {}",
+            missing.len(),
+            missing.join(" ")
+        )),
+    };
+    let note = (!unused.is_empty()).then(|| {
+        format!(
+            "{} hashes no file uses, {} bytes; `yard file purge` lists them: {}",
+            unused.len(),
+            unused.values().sum::<u64>(),
+            unused.keys().cloned().collect::<Vec<_>>().join(" ")
+        )
+    });
+    Check {
+        note,
+        ..Check::new("files", result)
+    }
+}
+
 /// Every check: [`start_checks`], the App key files, each repo's clone and
 /// the programs `delegate` and the check start, looked up on the jobs'
 /// `PATH`.
@@ -150,6 +181,9 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     checks.push(Check::new("[jobs] delegate", delegate));
     for (name, harness) in &config.harness {
         checks.push(harness_check(name, harness, &path));
+    }
+    if config.database.exists() {
+        checks.push(files_check(&config.database));
     }
     for (name, repo) in &config.repos {
         let clone = git.check_clone(name).map_err(|error| error.to_string());
@@ -485,7 +519,13 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
                 None => writeln!(out, "ok   {}", check.name),
                 Some(note) => writeln!(out, "ok   {}: {note}", check.name),
             },
-            Some(problem) => writeln!(out, "FAIL {}: {problem}", check.name),
+            Some(problem) => {
+                let _ = writeln!(out, "FAIL {}: {problem}", check.name);
+                match &check.note {
+                    None => Ok(()),
+                    Some(note) => writeln!(out, "     {}: {note}", check.name),
+                }
+            }
         };
     }
     u8::from(checks.iter().any(|check| check.problem.is_some()))
