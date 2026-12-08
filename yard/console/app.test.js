@@ -1109,6 +1109,9 @@ test("keys: g then n, g or s switch view; the removed tabs' keys are gone", asyn
   assert.notEqual(act("r", true), "view:roles");
   assert.equal(act("j", false), "next");
   assert.equal(act("?", false), "help");
+  assert.equal(page.run(`keyAction({ key: "r" }, { typing: false, composer: false, sheet: false, g: false, touch: false, post: true })`), null, "D-389-1: r on a focused post does nothing");
+  assert.equal(act("r", false), "reply", "r off a post still writes in the open thread");
+  assert.match(fs.readFileSync(path.join(__dirname, "app.css"), "utf8"), /\.post\.marked, \.question\.marked \{/, "a folded question card takes the mark too");
   page.go("needs/topic/10"); await settle();
   page.key("Escape");
   assert.equal(page.ctx.location.hash, "needs");
@@ -3899,7 +3902,7 @@ test("a quote past 2,000 bytes as written is cut to at most 2,000 ending > …: 
   assert.equal(cut("short\n" + "日".repeat(1000)), "> short\n> …");
 });
 
-test("from 900px a right click anywhere on a post opens its menu at the pointer, with Quote only while text of the post is selected; under 900px the sheet has no Quote", async () => {
+test("from 900px a right click anywhere on a post opens its menu at the pointer, with Quote only while text of the post is selected; the sheet has the same rows (Quote too)", async () => {
   for (const wide of [true, false]) {
     const at = wide ? "1280px" : "390px";
     const { page } = await menuAt("#needs/topic/10", [], wide);
@@ -3907,7 +3910,7 @@ test("from 900px a right click anywhere on a post opens its menu at the pointer,
     select(page, "Written up as a design change.", 14);
     focusPost(page, 14);
     assert.ok(page.key("ContextMenu").prevented, `${at}: the menu key opens the post's menu`);
-    if (!wide) { assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Copy link", "Cancel"], at); page.el("#sheet").close(); continue; }
+    if (!wide) { assert.deepEqual(sheetActions(page), ["Quote", "Reply", "Copy text", "Copy link", "Cancel"], at); page.el("#sheet").close(); continue; }
     assert.deepEqual(menuRows(page), ["Quote Q", "Reply R", "Copy text Ctrl+C", "Copy link"], at);
     page.key("Escape");
     // Shift+F10 is the menu key's twin; the Quote it offers writes the selection.

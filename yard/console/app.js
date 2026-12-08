@@ -2024,14 +2024,14 @@ function rowSheet(id) {
 /* A post's menu (Amendment 2026-12-07 (20), "A post's actions"). From 900px it is a menu beside the post: at the pointer
    for a right click, under the bar's ⋯ for ⋯, the menu key or Shift+F10, kept inside the window. Under 900px a long press,
    the menu key or Shift+F10 open the same rows as a sheet of compact rows. Rows: Quote, only when text in the post is
-   selected (and only from 900px: under it the Quote control beside the selection offers it), Reply, Copy text, Copy link. */
+   selected, at every width, Reply, Copy text, Copy link. */
 const postIn = id => { const t = state.open && state.open.kind === "topic" ? data[`topics/${state.open.id}`] : null; return t ? { t, p: t.posts.find(p => String(p.id) === String(id)) } : null; };
 const MAC = () => /Mac|iPhone|iPad/.test((typeof navigator !== "undefined" && (navigator.platform || navigator.userAgent)) || "");
 /* The rows of a post's menu, in order: [what, label, key, data attribute], or null for a post that has none. */
 function postRows(id) {
   const o = postIn(id);
   if (!o || !o.p || o.p.kind === "event" || o.p.kind === "closed") return null;
-  const q = wide() ? selectedQuote() : null;
+  const q = selectedQuote();
   sheetQuote = q && String(q.pid) === String(o.p.id) ? q : null;
   const pid = esc(o.p.id);
   return [sheetQuote ? ["quote", "Quote", "Q", `data-quote="sheet"`] : null,
@@ -2164,8 +2164,9 @@ function jumpTo() {
   jumpTo.h = setTimeout(() => {
     const m = state.marked;
     state.marked = null;
-    const e = m && document.querySelector(`#post-${m.id}`);
+    const e = m && (document.querySelector(`#post-${m.id}`) || document.querySelector(`[data-answer="${m.id}"]`));
     if (e && e.classList) e.classList.toggle("marked", false);
+    if (el && el.classList) el.classList.toggle("marked", false);
   }, MARK_MS);
 }
 const rowTopic = id => [data[listSource()], listOlder.name === listSource() ? listOlder : null, data[`topics/${id}`]].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
@@ -2764,7 +2765,7 @@ function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, 
   if (typing || sheet || e.metaKey || e.ctrlKey || e.altKey) return null;
   if (g && G_VIEWS[e.key]) return `view:${G_VIEWS[e.key]}`;
   if (g && e.key === "t") return "ticket";
-  return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: "reply", "?": "help" }[e.key] || null;
+  return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: post ? null : "reply", "?": "help" }[e.key] || null;
 }
 const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !["radio", "checkbox", "button"].includes(el.type)) || el.isContentEditable);
 /* The id of the post that has focus itself, or null: a control inside a post keeps its own keys. */

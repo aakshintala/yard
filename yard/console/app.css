@@ -197,7 +197,7 @@ details:not([open]) summary .less { display: none; }
 .srow:first-child { border-top: 0; }
 .acts.rows .new[data-sheet] { margin-top: 12px; align-self: flex-end; }
 /* A post a post's address opened: marked for 2 seconds. */
-.post.marked { background: var(--lamp-soft); box-shadow: 0 0 0 8px var(--lamp-soft); }
+.post.marked, .question.marked { background: var(--lamp-soft); box-shadow: 0 0 0 8px var(--lamp-soft); }
 .post:focus-visible { outline-offset: 6px; border-radius: 6px; }
 /* Quote, beside text selected in a post: placed by the page, below the selection under 900px and above it from 900px. */
 .quotebtn { position: fixed; z-index: 5; min-height: 44px; padding: 0 16px; border: 1px solid var(--rule); border-radius: 22px; background: var(--sheet); color: var(--ink); font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .18); }
