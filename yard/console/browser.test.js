@@ -362,10 +362,10 @@ wait("the thread", () => D().getElementById("post-14") && D().querySelector("#th
           people.focus();
           const tip = people.querySelector(".tip");
           out.people = { focused: D().activeElement === people, tip: seen(tip) ? tip.textContent : null, label: people.getAttribute("aria-label") };
-          // Enter on a focused button: the page must leave the keydown alone, and the browser then presses the button.
+          // Enter on the focused marks, as a key and not a click: the page takes the key (so the browser's own press does not
+          // open the list a second time) and the list opens.
           const enter = people.dispatchEvent(new (W().KeyboardEvent)("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-          out.people.enter = enter;
-          if (enter) people.click();
+          out.people.enter = !enter && D().getElementById("sheet").open;
           out.people.marks = people.querySelectorAll(".mark").length;
           out.people.list = [...D().querySelectorAll("#sheet .peoplelist li")].map(li => li.textContent.trim());
           D().getElementById("sheet").close();
@@ -722,7 +722,7 @@ function olderPage(d) {
       const names = "You, Surveyor, Design, Switchyard, Flywheel and Coordinator";
       if (w >= 900) {
         assert.ok(v.people.focused && v.people.tip === names && v.people.label === `6 members: ${names}`, at + "focusing the marks names every member" + show);
-        assert.ok(v.people.enter && v.people.marks === 6, at + "Enter is left to the button, and the bar draws all six marks" + show);
+        assert.ok(v.people.enter && v.people.marks === 6, at + "Enter on the focused marks opens the list, and the bar draws all six marks" + show);
         assert.deepEqual(v.people.list, names.replace(" and ", ", ").split(", "), at + "pressing them lists the members" + show);
       }
       assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Mute,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);

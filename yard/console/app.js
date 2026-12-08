@@ -2340,6 +2340,8 @@ document.addEventListener("contextmenu", e => {
 let gAt = 0;
 document.addEventListener("keydown", e => {
   const a = document.activeElement;
+  // The marks open the member list on Enter and Space: the page presses them itself, so the key is one the page can test.
+  if ((e.key === "Enter" || e.key === " ") && a && a.matches && a.matches("button[data-people]") && !e.repeat) { e.preventDefault(); peopleSheet(a.dataset.people); return; }
   const post = focusedPost(a);
   const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel, ticketBox: !!a && a.id === "gt-num" });
   gAt = 0;
