@@ -7,8 +7,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Answer, Console, FILES, FILES_ONE, Request, SEALED_CSP, VIEWER, VIEWER_CSP, passkey, topics,
-    writes,
+    Answer, Console, FILES, FILES_ONE, Request, SEALED_CSP, VIEWER, VIEWER_CSP, VIEWER_SIGN_IN_CSP,
+    passkey, topics, writes,
 };
 use crate::store::{FileKind, FileRow, Store, StoreError};
 
@@ -188,15 +188,20 @@ impl Console {
         };
         let row = match self.served(request, id) {
             Ok(row) => row,
-            // The passkey sign-in on this page is ticket 44's.
+            // No session: sign in with the passkey here, then the page reloads.
             Err(answer) if answer.status == 401 => {
-                return page(
+                let mut answer = page(
                     401,
                     "Sign in",
-                    "<h1>Sign in to the console, then open this file again.</h1>\
-                     <p style=\"margin:0 14px\"><a href=\"/\">Open the console</a></p>"
+                    "<h1>Sign in to open this file.</h1>\
+                     <p style=\"margin:0 14px\"><button id=\"signin\" type=\"button\">\
+                     Sign in with your passkey</button></p>\
+                     <p id=\"status\" role=\"status\" style=\"margin:10px 14px\"></p>\
+                     <script src=\"/viewer.js\"></script>"
                         .to_string(),
                 );
+                answer.csp = Some(VIEWER_SIGN_IN_CSP.to_string());
+                return answer;
             }
             Err(answer) if answer.status == 404 => {
                 return page(404, "Not found", "<h1>This file is not here.</h1>".into());

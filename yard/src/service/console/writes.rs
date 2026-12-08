@@ -659,7 +659,8 @@ pub fn run(
                     quoted
                 }
             };
-            let post = store.new_post_tagged(
+            // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
+            let post = store.new_post_files(
                 &NewPost {
                     sender: OWNER.to_string(),
                     addressee: None,
@@ -670,8 +671,9 @@ pub fn run(
                 },
                 &tags,
                 &cc,
+                &files,
+                OWNER,
             )?;
-            store.attach_files(post.id, &files, OWNER)?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),
