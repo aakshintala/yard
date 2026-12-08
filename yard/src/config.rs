@@ -74,6 +74,10 @@ pub struct Config {
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
     pub parks: Parks,
+    /// What the session log removes, cuts and keeps
+    /// (`docs/design/harness.md`, section 3).
+    #[serde(default)]
+    pub session_log: SessionLog,
     /// Which role gets each alert a role acts on, and when the owner gets
     /// it instead (console-api.md Amendment 15).
     #[serde(default)]
@@ -137,6 +141,49 @@ impl Default for Waits {
     }
 }
 
+/// `[session_log]` (`docs/design/harness.md`, section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionLog {
+    /// Days a run's events are kept. Its row stays after, with its counts;
+    /// a run of a ticket is kept at least 30 days after the ticket closes.
+    #[serde(default = "default_keep_days")]
+    pub keep_days: u64,
+    /// Regular expressions whose matches are removed from every event,
+    /// beside the built-in shapes.
+    #[serde(default)]
+    pub remove: Vec<String>,
+    /// A tool's input is cut at this many bytes.
+    #[serde(default = "default_tool_input_max_bytes")]
+    pub tool_input_max_bytes: usize,
+    /// A tool's result is cut to this many lines (and 2,000 bytes).
+    #[serde(default = "default_tool_result_max_lines")]
+    pub tool_result_max_lines: usize,
+}
+
+fn default_keep_days() -> u64 {
+    crate::session_log::KEEP_DAYS
+}
+
+fn default_tool_input_max_bytes() -> usize {
+    crate::session_log::TOOL_INPUT_MAX_BYTES
+}
+
+fn default_tool_result_max_lines() -> usize {
+    crate::session_log::TOOL_RESULT_MAX_LINES
+}
+
+impl Default for SessionLog {
+    fn default() -> SessionLog {
+        SessionLog {
+            keep_days: default_keep_days(),
+            remove: Vec::new(),
+            tool_input_max_bytes: default_tool_input_max_bytes(),
+            tool_result_max_lines: default_tool_result_max_lines(),
+        }
+    }
+}
+
 /// `[store]` (`docs/design/settings.md`): how long the store keeps what it
 /// records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -152,6 +199,17 @@ impl Default for StoreSettings {
     fn default() -> StoreSettings {
         StoreSettings {
             wait_days: default_wait_days(),
+        }
+    }
+}
+
+impl SessionLog {
+    /// What a supervisor applies, as an order carries it.
+    pub fn rules(&self) -> crate::session_log::LogRules {
+        crate::session_log::LogRules {
+            remove: self.remove.clone(),
+            tool_input_max_bytes: self.tool_input_max_bytes,
+            tool_result_max_lines: self.tool_result_max_lines,
         }
     }
 }
@@ -891,6 +949,23 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// The largest file a post may carry, in bytes (console-api.md,
+    /// Amendment 2026-12-06 (12)). Default 10 MB.
+    #[serde(default = "file_max_bytes")]
+    pub file_max_bytes: u64,
+    /// The most `files/` may hold, in bytes. Default 5 GB.
+    #[serde(default = "files_max_total_bytes")]
+    pub files_max_total_bytes: u64,
+    /// The kinds of file a post takes, by word: `png`, `jpeg`, `webp`,
+    /// `gif`, `pdf`, `html`, `svg`, `markdown`, `csv`, `json`, `text`.
+    /// Default all of them.
+    #[serde(default = "file_kinds", deserialize_with = "file_kinds_of")]
+    pub file_kinds: Vec<crate::store::FileKind>,
+    /// The hosts a file shown in the viewer may load scripts, styles and
+    /// fonts from, over https, matched exactly: each a bare host name
+    /// ([`check_host_name`]). Default `cdnjs.cloudflare.com`.
+    #[serde(default = "file_script_hosts", deserialize_with = "script_hosts")]
+    pub file_script_hosts: Vec<String>,
     /// The time zone, an IANA name such as `Europe/Berlin`, that the times
     /// on a card from `yardd` are written in (console-api.md Amendment 14).
     /// Absent, the time zone of the host `yardd` runs on. `yardd` refuses to
@@ -902,6 +977,97 @@ pub struct Console {
     /// console's passkey (app.md, Sign-in). Empty, that path is 404.
     #[serde(default)]
     pub app_ids: Vec<String>,
+}
+
+fn file_max_bytes() -> u64 {
+    crate::store::FileLimits::default().max_bytes
+}
+
+fn files_max_total_bytes() -> u64 {
+    crate::store::FileLimits::default().max_total
+}
+
+fn file_kinds() -> Vec<crate::store::FileKind> {
+    crate::store::FileKind::ALL.to_vec()
+}
+
+/// `[console] file_script_hosts` when none is given.
+pub const DEFAULT_FILE_SCRIPT_HOSTS: &[&str] = &["cdnjs.cloudflare.com"];
+
+fn file_script_hosts() -> Vec<String> {
+    DEFAULT_FILE_SCRIPT_HOSTS
+        .iter()
+        .map(|host| host.to_string())
+        .collect()
+}
+
+fn file_kinds_of<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<crate::store::FileKind>, D::Error> {
+    use serde::de::Error;
+    Vec::<String>::deserialize(deserializer)?
+        .iter()
+        .map(|word| {
+            crate::store::FileKind::from_word(word).ok_or_else(|| {
+                D::Error::custom(format!(
+                    "[console] file_kinds holds {word:?}, not a kind: the kinds are {}",
+                    crate::store::FileKind::ALL
+                        .map(|kind| kind.word())
+                        .join(", ")
+                ))
+            })
+        })
+        .collect()
+}
+
+fn script_hosts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    use serde::de::Error;
+    let hosts = Vec::<String>::deserialize(deserializer)?;
+    for host in &hosts {
+        check_host_name(host).map_err(|why| {
+            D::Error::custom(format!(
+                "[console] file_script_hosts holds {host:?}, not a bare host name: {why}"
+            ))
+        })?;
+    }
+    Ok(hosts)
+}
+
+/// A bare host name (console-api.md, Amendment D-318-1, part 4): ASCII; two
+/// or more labels joined by dots; each label 1 to 63 of `a-z`, `0-9` and
+/// `-`, not starting or ending with `-`; at most 253 in all; the last label
+/// not all digits. Else why not.
+pub fn check_host_name(host: &str) -> Result<(), String> {
+    if host.is_empty() {
+        return Err("it is empty".into());
+    }
+    if host.len() > 253 {
+        return Err("it is longer than 253 characters".into());
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return Err("it is a single label".into());
+    }
+    for label in &labels {
+        if label.is_empty() || label.len() > 63 {
+            return Err("each label is 1 to 63 characters".into());
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("a label holds only a-z, 0-9 and -".into());
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err("a label neither starts nor ends with -".into());
+        }
+    }
+    if labels[labels.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
+        return Err("its last label is all digits, as an address's is".into());
+    }
+    Ok(())
 }
 
 /// `[console] workflow_diff_max_lines` when none is given.
@@ -1779,12 +1945,11 @@ impl App {
     }
 }
 
-/// How jobs run: `delegate` for model jobs, the repo's check for the check.
+/// How jobs run: model jobs in their harness (`[harness.<name>]`), the
+/// repo's check for the check.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Jobs {
-    /// The `delegate` binary. A bare name is looked up on `PATH`.
-    pub delegate: PathBuf,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
     /// The brief templates, one `<kind>.md` per model job kind.
@@ -1804,11 +1969,11 @@ pub struct Jobs {
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
     pub check_env: Vec<String>,
-    /// The `PATH` `delegate` and the check run with, and a bare `delegate`
-    /// is looked up on. Absent, yardd's own.
+    /// The `PATH` model jobs and the check run with, and a bare harness
+    /// program is looked up on. Absent, yardd's own.
     #[serde(default)]
     pub path: Option<String>,
-    /// How long a `builtin` harness may give no output before it is
+    /// How long a harness may give no output before it is
     /// stopped. At least 1.
     #[serde(default = "default_idle_secs")]
     pub idle_secs: u64,
@@ -1826,7 +1991,7 @@ fn default_tool_idle_secs() -> u64 {
 }
 
 /// `[harness.<name>]`: a program model jobs run in, and the models it
-/// serves.
+/// serves. Its name is one yard has a driver for.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Harness {
@@ -1834,9 +1999,6 @@ pub struct Harness {
     pub program: String,
     /// The model names it serves, or prefixes of them.
     pub models: Vec<String>,
-    /// Which path its jobs take. Absent, `delegate`.
-    #[serde(default)]
-    pub via: Via,
     /// Whether its jobs get the caller's environment. A helper job refuses
     /// a harness that does not (`docs/design/harness.md`, section 1).
     #[serde(default = "yes")]
@@ -1855,16 +2017,6 @@ impl Harness {
             .iter()
             .any(|prefix| model.starts_with(prefix.as_str()))
     }
-}
-
-/// How a harness's jobs run: through `delegate run`, or held by
-/// `yard supervise` itself.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Via {
-    #[default]
-    Delegate,
-    Builtin,
 }
 
 /// The models each kind of model job runs on (`docs/design/models.md`,
@@ -2297,6 +2449,12 @@ impl Config {
                 .flatten()
                 .map(|(name, role)| (name.clone(), role.attach_stale_secs))
                 .collect(),
+            charters: self
+                .roles
+                .iter()
+                .flatten()
+                .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
+                .collect(),
         }
     }
 
@@ -2337,6 +2495,47 @@ impl Config {
                 )
             })
             .collect()
+    }
+
+    /// What an upload may be: `[console]`'s file settings, or their
+    /// defaults with no console, and the floor of the disk `files/` is on:
+    /// the `[[disks]]` entry, of a host that runs in `yardd` (no
+    /// `worker_token`), whose path holds the database, else the lanes disk's
+    /// floor. A worker host's disks are another machine's.
+    pub fn file_limits(&self) -> crate::store::FileLimits {
+        let dir = self.database.parent().unwrap_or(Path::new(""));
+        let floor_gb = self
+            .hosts
+            .values()
+            .filter(|host| host.worker_token.is_none())
+            .flat_map(|host| &host.disks)
+            .filter(|disk| dir.starts_with(&disk.path))
+            .max_by_key(|disk| disk.path.components().count())
+            .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+                disk.min_free_gb
+            });
+        let defaults = crate::store::FileLimits {
+            floor_bytes: floor_gb * 1_000_000_000,
+            ..Default::default()
+        };
+        match &self.console {
+            Some(console) => crate::store::FileLimits {
+                max_bytes: console.file_max_bytes,
+                max_total: console.files_max_total_bytes,
+                kinds: console.file_kinds.iter().copied().collect(),
+                ..defaults
+            },
+            None => defaults,
+        }
+    }
+
+    /// `[console] file_script_hosts`, or its default with no console.
+    pub fn file_script_hosts(&self) -> Vec<String> {
+        self.console
+            .as_ref()
+            .map_or_else(file_script_hosts, |console| {
+                console.file_script_hosts.clone()
+            })
     }
 
     /// `[console] triage`, or `surveyor` with no console.
@@ -2505,6 +2704,11 @@ impl Config {
             .check_families()
             .map_err(serde::de::Error::custom)?;
         config.quota.check().map_err(serde::de::Error::custom)?;
+        for pattern in &config.session_log.remove {
+            regex::Regex::new(pattern).map_err(|error| {
+                serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
+            })?;
+        }
         if !(1..=90).contains(&config.store.wait_days) {
             return Err(serde::de::Error::custom(format!(
                 "[store] wait_days is {}: it is from 1 to 90",
@@ -2552,10 +2756,6 @@ impl Config {
         }
         if let Some(path) = &mut config.client.token_file {
             resolve(path);
-        }
-        // A bare `delegate` is looked up on `PATH`, not beside the file.
-        if jobs.delegate.components().count() > 1 {
-            resolve(&mut jobs.delegate);
         }
         if let Some(tools) = &config.tools {
             if !config.repos.contains_key(&tools.repo) {
@@ -2678,13 +2878,12 @@ impl Config {
     }
 
     /// Every model of every list, `[models]` and the roles', is served by
-    /// exactly one harness, and a `builtin` harness is one yard can drive.
+    /// exactly one harness, and every harness is one yard can drive.
     fn check_harnesses(&self) -> Result<(), String> {
-        for (name, harness) in &self.harness {
-            if harness.via == Via::Builtin && harness::Driver::named(name).is_none() {
+        for name in self.harness.keys() {
+            if harness::Driver::named(name).is_none() {
                 return Err(format!(
-                    "[harness.{name}] via = \"builtin\": yard has no driver for harness \
-                     {name:?} (it drives {}); use via = \"delegate\"",
+                    "[harness.{name}]: yard has no driver for harness {name:?} (it drives {})",
                     harness::Driver::NAMES.join(", ")
                 ));
             }
@@ -2824,6 +3023,35 @@ mod tests {
         );
     }
 
+    /// `[session_log]` takes its defaults when absent, its keys when set,
+    /// and refuses a `remove` pattern that does not compile.
+    #[test]
+    fn session_log_keys_load_and_a_bad_pattern_fails() {
+        let dir = Path::new("/tmp");
+        let config = Config::parse(&testing::text("yard.db"), dir).unwrap();
+        assert_eq!(config.session_log, SessionLog::default());
+        assert_eq!(config.session_log.keep_days, 90);
+        let set = format!(
+            "{}\n[session_log]\nkeep_days = 7\nremove = [\"corp-[0-9]+\"]\n\
+             tool_input_max_bytes = 100\ntool_result_max_lines = 3\n",
+            testing::text("yard.db")
+        );
+        let config = Config::parse(&set, dir).unwrap();
+        let rules = config.session_log.rules();
+        assert_eq!(config.session_log.keep_days, 7);
+        assert_eq!(rules.remove, ["corp-[0-9]+"]);
+        assert_eq!(
+            (rules.tool_input_max_bytes, rules.tool_result_max_lines),
+            (100, 3)
+        );
+        let bad = format!(
+            "{}\n[session_log]\nremove = [\"(\"]\n",
+            testing::text("yard.db")
+        );
+        let error = Config::parse(&bad, dir).unwrap_err().to_string();
+        assert!(error.contains("[session_log] remove"), "{error}");
+    }
+
     /// Every `wake_on` form the example names, its own line included,
     /// parses.
     #[test]
@@ -2944,7 +3172,6 @@ mod tests {
             Some(PathBuf::from("etc/keys/agents.pem"))
         );
         let jobs = &config.jobs;
-        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
         assert_eq!(jobs.state, PathBuf::from("etc/jobs"));
         assert_eq!(jobs.briefs, PathBuf::from("etc/briefs"));
         assert_eq!(jobs.check_tmp, PathBuf::from("etc/tmp"));
@@ -2991,9 +3218,6 @@ mod tests {
 
         let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
         assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
-        let text = testing::text("yard.db").replacen("\"delegate\"", "\"bin/delegate\"", 1);
-        let beside = Config::parse(&text, Path::new("etc")).unwrap();
-        assert_eq!(beside.jobs.delegate, PathBuf::from("etc/bin/delegate"));
     }
 
     #[test]
@@ -3330,14 +3554,14 @@ mod tests {
         serve_all(&format!("{}{body}\n{}", &text[..start], &text[end..]))
     }
 
-    /// `text` with the example's second harness serving every model these
+    /// `text` with the example's claude harness serving every model these
     /// tests name.
     fn serve_all(text: &str) -> String {
-        let models = "models = [\"model-a\", \"model-b\"]";
+        let models = "models = [\"claude-\", \"model-a\", \"model-b\"]";
         assert!(text.contains(models));
         text.replacen(
             models,
-            "models = [\"model-\", \"a\", \"b\", \"c\", \"d\", \"m1\", \"m2\", \"n\", \"q\", \"s\", \"role-\"]",
+            "models = [\"claude-\", \"model-\", \"a\", \"b\", \"c\", \"d\", \"m1\", \"m2\", \"n\", \"q\", \"s\", \"role-\"]",
             1,
         )
     }
@@ -3533,7 +3757,7 @@ mod tests {
     }
 
     /// The shipped example serves every model it lists, each by one
-    /// harness, and the claude harness goes through delegate.
+    /// harness.
     #[test]
     fn the_example_serves_every_model_it_lists() {
         let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
@@ -3552,27 +3776,19 @@ mod tests {
         let (name, claude) = config.harness_for("claude-opus-5-5").unwrap();
         assert_eq!(name, "claude");
         assert_eq!(claude.program, "claude");
-        assert_eq!(claude.via, Via::Delegate);
         assert!(claude.carries_env);
         // Its sessions run in a daemon that does not get the job's
         // environment.
         let (name, fiber) = config.harness_for("fiber/provider/model").unwrap();
         assert_eq!(name, "fiber");
         assert!(!fiber.carries_env);
-        let builtin = testing::text("yard.db").replacen(
-            "models = [\"fiber/\"]\nvia = \"delegate\"",
-            "models = [\"fiber/\"]\nvia = \"builtin\"",
-            1,
-        );
-        let config = Config::parse(&builtin, Path::new("")).unwrap();
-        assert_eq!(config.harness["fiber"].via, Via::Builtin);
     }
 
     #[test]
     fn a_model_no_harness_serves_fails_to_load() {
         let text = testing::text("yard.db").replacen(
-            "models = [\"model-a\", \"model-b\"]",
-            "models = [\"model-a\"]",
+            "models = [\"claude-\", \"model-a\", \"model-b\"]",
+            "models = [\"claude-\", \"model-a\"]",
             1,
         );
         let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
@@ -3584,40 +3800,45 @@ mod tests {
 
     #[test]
     fn a_model_two_harnesses_serve_fails_naming_both() {
-        let text = testing::text("yard.db")
-            + "\n[harness.other]\nprogram = \"other\"\nmodels = [\"model-\"]\n";
-        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
-        assert!(error.contains("model \"model-a\""), "{error}");
-        assert!(error.contains("[harness.example-agent]"), "{error}");
-        assert!(error.contains("[harness.other]"), "{error}");
-    }
-
-    /// A delegate harness takes any name; builtin only one yard drives.
-    #[test]
-    fn builtin_needs_a_driver_and_delegate_takes_any_name() {
-        let full = testing::text("yard.db");
-        let builtin = full.replacen(
-            "program = \"example-agent\"",
-            "program = \"example-agent\"\nvia = \"builtin\"",
+        let text = testing::text("yard.db").replacen(
+            "models = [\"fiber/\"]",
+            "models = [\"fiber/\", \"model-\"]",
             1,
         );
-        let error = Config::parse(&builtin, Path::new(""))
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("model \"model-a\""), "{error}");
+        assert!(error.contains("[harness.claude]"), "{error}");
+        assert!(error.contains("[harness.fiber]"), "{error}");
+    }
+
+    /// A harness is one yard drives: any other name fails the load, and
+    /// a `via` key is no longer read.
+    #[test]
+    fn a_harness_yard_has_no_driver_for_fails_to_load() {
+        let full = testing::text("yard.db");
+        let other = full
+            + "\n[harness.example-agent]\nprogram = \"example-agent\"\nmodels = [\"other-\"]\n";
+        let error = Config::parse(&other, Path::new(""))
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("[harness.example-agent] via = \"builtin\""),
+            error.contains("[harness.example-agent]: yard has no driver for harness"),
             "{error}"
         );
-        let claude = full.replacen("via = \"delegate\"", "via = \"builtin\"", 1);
-        let config = Config::parse(&claude, Path::new("")).unwrap();
-        assert_eq!(config.harness["claude"].via, Via::Builtin);
-        let renamed = full.replacen("[harness.example-agent]", "[harness.\"Any Name 2\"]", 1);
-        assert!(
-            Config::parse(&renamed, Path::new(""))
-                .unwrap()
-                .harness
-                .contains_key("Any Name 2")
+        assert!(error.contains("claude, fiber"), "{error}");
+        let via = testing::text("yard.db").replacen(
+            "program = \"claude\"",
+            "program = \"claude\"\nvia = \"builtin\"",
+            1,
         );
+        let error = Config::parse(&via, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("unknown field `via`"), "{error}");
+        let delegate =
+            testing::text("yard.db").replacen("[jobs]", "[jobs]\ndelegate = \"delegate\"", 1);
+        let error = Config::parse(&delegate, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown field `delegate`"), "{error}");
     }
 
     #[test]
@@ -4167,6 +4388,85 @@ mod tests {
     }
 
     #[test]
+    fn file_settings_default_and_a_host_that_is_not_bare_stops_the_load() {
+        let text = testing::text("yard.db");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let config = Config::parse(&on, Path::new("")).unwrap();
+        let console = config.console.clone().unwrap();
+        assert_eq!(console.file_script_hosts, vec!["cdnjs.cloudflare.com"]);
+        assert_eq!(console.file_kinds.len(), 11);
+        let limits = config.file_limits();
+        assert_eq!(
+            (limits.max_bytes, limits.max_total),
+            (10_000_000, 5_000_000_000)
+        );
+        let set = format!(
+            "{on}file_max_bytes = 5\nfile_kinds = [\"png\", \"html\"]\n\
+             file_script_hosts = [\"cdnjs.cloudflare.com\", \"xn--bcher-kva.example\", \"a-1.b2.io\"]\n"
+        );
+        let limits = Config::parse(&set, Path::new("")).unwrap().file_limits();
+        assert_eq!((limits.max_bytes, limits.kinds.len()), (5, 2));
+        let empty = format!("{on}file_script_hosts = []\n");
+        assert!(
+            Config::parse(&empty, Path::new(""))
+                .unwrap()
+                .file_script_hosts()
+                .is_empty()
+        );
+        let kind = format!("{on}file_kinds = [\"exe\"]\n");
+        let error = Config::parse(&kind, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("not a kind"), "{error}");
+        for bad in [
+            "CDN.example.com",
+            "cdn.example.com.",
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "::1",
+            "bücher.example",
+            "",
+            "cdn .example.com",
+            " cdn.example.com",
+            "*.example.com",
+            "cdn.example.com:443",
+            "https://cdn.example.com",
+            "cdn.example.com/x",
+            "-a.example.com",
+            "a-.example.com",
+            "a..example.com",
+        ] {
+            let hosts = format!("{on}file_script_hosts = [{bad:?}]\n");
+            let error = Config::parse(&hosts, Path::new(""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("not a bare host name"), "{bad:?}: {error}");
+        }
+        let long = format!("{}.com", "a".repeat(64));
+        assert!(check_host_name(&long).is_err());
+        let longest = vec!["a".repeat(63); 4].join(".");
+        assert!(check_host_name(&longest).is_err(), "255 characters");
+    }
+
+    #[test]
+    fn the_upload_floor_is_the_service_hosts_not_a_workers() {
+        let mut config = Config::parse(&testing::text("/data/yard.db"), Path::new("")).unwrap();
+        let disk = |gb| crate::gauges::DiskFloor {
+            path: PathBuf::from("/data"),
+            min_free_gb: gb,
+        };
+        let host = |token: Option<&str>, gb| Host {
+            worker_token: token.map(PathBuf::from),
+            disks: vec![disk(gb)],
+            ..config.hosts["lane-host"].clone()
+        };
+        let service = host(None, 20);
+        let worker = host(Some("keys/other.token"), 0);
+        config.hosts.insert("a-service".into(), service);
+        config.hosts.insert("z-worker".into(), worker);
+        assert_eq!(config.file_limits().floor_bytes, 20_000_000_000);
+    }
+
+    #[test]
     fn the_owners_time_zone_is_a_name_or_absent() {
         let text = testing::text("yard.db");
         let console =
@@ -4449,7 +4749,6 @@ mod tests {
             assert!(path.is_absolute(), "{}", path.display());
             assert_eq!(*path, dir.join(relative));
         }
-        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
     }
 
     #[test]

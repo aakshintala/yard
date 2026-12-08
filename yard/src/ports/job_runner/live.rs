@@ -1,4 +1,4 @@
-//! The real job runner. Every job, a `delegate` model job or the local check,
+//! The real job runner. Every job, a model job or the local check,
 //! is launched by its own supervisor (`yard supervise`, see [`supervise`]):
 //! a detached process that takes the job's lock, runs the command, enforces
 //! the timeout and records how it ended. This process only starts
@@ -15,10 +15,10 @@
 //!   verify job may only report these as open.
 //!
 //! The supervisor writes `lock`, `stdout`, `stderr` and `exit` (see
-//! [`supervise`]); its own errors go to `supervise.log`. For a model job,
-//! `stdout` holds the `delegate run` output, whose first line is the job id;
-//! once the job has ended this runner writes its final text, raw, to `text`,
-//! which is the job's log. For a check, `stdout` holds the check's output and
+//! [`supervise`]); its own errors go to `supervise.log`. A model job's
+//! supervisor holds its harness itself and keeps the result in `record.json`
+//! (see [`builtin`]); once the job has ended this runner writes its final
+//! text to `text`, which is the job's log. For a check, `stdout` holds the check's output and
 //! is its log, and `worktree` the lane it ran in. A failed check that names
 //! failing tests runs them again in `<key>-base` when the repo sets
 //! `check_tests`: a detached worktree at the base branch's tip, removed once
@@ -27,8 +27,8 @@
 //! A supervisor that died with no `exit` written leaves a job that may still
 //! run. Before it is recorded as `lost`, and so before the ticket can start
 //! another, this runner kills every process in the supervisor's session, whose
-//! id is the pid in `lock`, and sees the session empty, cancels the `delegate` job if its id was recorded and sees it
-//! stopped, and removes the check's temp dir.
+//! id is the pid in `lock`, and sees the session empty, and removes the
+//! check's temp dir.
 //!
 //! [`supervise`]: super::supervise
 
@@ -37,7 +37,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -55,7 +55,7 @@ use super::{
     JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, QuotaView,
     Quote, Usage,
 };
-use crate::config::{Harness, Via};
+use crate::config::Harness;
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::{FailedTestPattern, failed_tests};
@@ -70,16 +70,6 @@ const CACHE_READ_TOKENS: &str = "/result/usage/cacheReadTokens";
 const CACHE_WRITE_TOKENS: &str = "/result/usage/cacheWriteTokens";
 const COST_USD: &str = "/result/costUsd";
 const COST_ESTIMATED: &str = "/result/costEstimated";
-const BACKEND: &str = "/result/backend";
-const DURATION_MS: &str = "/result/durationMs";
-/// The total a job still running has used so far: `delegate watch` prints
-/// the record with this field on its timeout exit.
-const PROGRESS_TOKENS: &str = "/progress/tokensSoFar";
-
-/// `delegate watch` exits 0 when every job has ended and 1 when `--timeout`
-/// ran out with a job still `RUNNING`. Any other code is an error.
-const WATCH_TIMED_OUT: i32 = 1;
-const RUNNING: &str = "RUNNING";
 
 /// The environment names a check inherits. Everything else in this process's
 /// environment, which may hold secrets, is left out.
@@ -193,14 +183,12 @@ const CTL_STOP_WAIT: Duration = Duration::from_secs(15);
 /// How long a lost job's session has to end after each signal.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
-/// Every job record field this adapter reads, as JSON pointers into the record
-/// `delegate watch` prints. The only other `delegate` output it reads: `run`
-/// prints the job id on its first stdout line, `watch --timeout` exits 0 once
-/// the job has ended and 1 on a timeout, and `status` prints `<id>: <STATE>`
-/// first, which says whether a job that did not end is still running.
-/// Of these, the cache counts and the cost are optional: a record without
-/// them, or with one that is malformed, leaves that field unknown.
-pub const RECORD_FIELDS: [&str; 11] = [
+/// Every field of a model job's result this adapter reads, as JSON pointers
+/// into the `record.json` its supervisor writes (see [`builtin`]), beside
+/// the harness facts under `/yard`. Of these, the cache counts and the cost
+/// are optional: a record without them, or with one that is malformed,
+/// leaves that field unknown.
+pub const RECORD_FIELDS: [&str; 8] = [
     STATUS,
     TEXT,
     INPUT_TOKENS,
@@ -209,9 +197,6 @@ pub const RECORD_FIELDS: [&str; 11] = [
     CACHE_WRITE_TOKENS,
     COST_USD,
     COST_ESTIMATED,
-    BACKEND,
-    DURATION_MS,
-    PROGRESS_TOKENS,
 ];
 
 /// The fenced block a review job ends with:
@@ -236,7 +221,7 @@ pub const DESCRIPTION_LINE: &str = "DESCRIPTION:";
 /// The model a kind of job runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
-    /// A `delegate models` id, such as `fiber/codex/gpt-6-luna`.
+    /// A model id as its harness takes it, such as `fiber/codex/gpt-6-luna`.
     pub model: String,
     /// `low`, `medium`, `high`, `xhigh` or `max`; the model's default when
     /// absent.
@@ -253,7 +238,7 @@ pub struct Model {
 }
 
 impl Model {
-    /// The entry as `delegate --model` takes it: `<model>:<effort>`.
+    /// The entry as an order carries it: `<model>:<effort>`.
     fn name(&self) -> String {
         match &self.effort {
             Some(effort) => format!("{}:{effort}", self.model),
@@ -266,10 +251,8 @@ impl Model {
 pub struct LiveConfig {
     /// The `yard` binary, run as `yard supervise` to launch each job.
     pub yard: PathBuf,
-    /// The `delegate` binary: a bare name is looked up on `path`.
-    pub delegate: PathBuf,
-    /// The `PATH` `delegate` and the check run with: this process's own when
-    /// `None`.
+    /// The `PATH` model jobs and the check run with: this process's own
+    /// when `None`.
     pub path: Option<OsString>,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
@@ -379,6 +362,8 @@ pub struct Harnesses {
     pub idle_secs: u64,
     pub tool_idle_secs: u64,
     pub refuse: Vec<String>,
+    /// `[session_log]`'s removals and cuts.
+    pub session_log: crate::session_log::LogRules,
 }
 
 impl Harnesses {
@@ -390,11 +375,11 @@ impl Harnesses {
         Some(HarnessOrder {
             name: name.clone(),
             program: harness.program.clone(),
-            builtin: harness.via == Via::Builtin,
             model: model.to_string(),
             effort: effort.map(String::from),
             idle_secs: self.idle_secs,
             tool_idle_secs: self.tool_idle_secs,
+            session_log: self.session_log.clone(),
         })
     }
 }
@@ -405,8 +390,6 @@ pub struct HarnessOrder {
     /// Its `[harness.<name>]`.
     pub name: String,
     pub program: String,
-    /// `via = "builtin"`: `yard supervise` holds it, not `delegate`.
-    pub builtin: bool,
     /// The model, without its effort.
     pub model: String,
     /// The entry's effort, which the harness is started with.
@@ -414,6 +397,10 @@ pub struct HarnessOrder {
     pub effort: Option<String>,
     pub idle_secs: u64,
     pub tool_idle_secs: u64,
+    /// `[session_log]`'s removals and cuts, which the supervisor applies to
+    /// the events it writes. The defaults in older orders.
+    #[serde(default)]
+    pub session_log: crate::session_log::LogRules,
 }
 
 /// A `--model` argument as the model and the `:<effort>` an entry may add.
@@ -451,7 +438,7 @@ pub struct Order {
     /// the job dir, before it is cancelled and fails. `None`: no limit.
     #[serde(default)]
     pub job_timeout_ms: Option<u64>,
-    /// The key of an ended model job on this host whose `delegate` session
+    /// The key of an ended model job on this host whose harness session
     /// this job resumes with `prompt`, instead of starting a new session.
     #[serde(default)]
     pub resume: Option<String>,
@@ -485,8 +472,8 @@ pub struct Order {
     /// its own, which the job then runs in. `None` for every other job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewOrder>,
-    /// A model job's harness. `None` in older orders, and for a model no
-    /// configured harness serves: such a job runs through `delegate`.
+    /// A model job's harness. A model job whose order names none does not
+    /// start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessOrder>,
 }
@@ -601,13 +588,6 @@ fn read(path: &Path) -> Result<Option<String>, PortError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         read => read.map(Some).map_err(io_failed(path)),
     }
-}
-
-/// What `delegate watch` printed for an ended job: the record, or the raw
-/// output when it is not JSON.
-struct Watched {
-    record: Option<Value>,
-    raw: String,
 }
 
 /// The environment a check gets from its `check_env` entries, after the
@@ -740,7 +720,7 @@ impl LiveJobRunner {
         &self.config.state
     }
 
-    /// The `PATH` `delegate` and the check run with, when one is configured.
+    /// The `PATH` model jobs and the check run with, when one is configured.
     pub fn path(&self) -> Option<&std::ffi::OsStr> {
         self.config.path.as_deref()
     }
@@ -754,16 +734,6 @@ impl LiveJobRunner {
         let text = read(&path)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
         serde_json::from_value(Value::String(text.trim().to_string()))
             .map_err(|_| failed(format!("{}: not a job kind: {text}", path.display())))
-    }
-
-    /// A `delegate` command: `args`, no stdin, and the configured `PATH`.
-    fn delegate(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.config.delegate);
-        command.args(args).stdin(Stdio::null());
-        if let Some(path) = &self.config.path {
-            command.env("PATH", path);
-        }
-        command
     }
 
     /// The pick over the list of `spec`'s kind at its tier. `None` for a
@@ -846,68 +816,33 @@ impl LiveJobRunner {
         command
     }
 
-    /// The supervisor command for a model job: `delegate run` with the
-    /// prompt in the job dir.
+    /// The supervisor command for a model job: `yard supervise --builtin`,
+    /// which starts and holds the order's harness itself.
     fn model_command(
         &self,
         kind: JobKind,
         dir: &Path,
         order: &Order,
     ) -> Result<Command, PortError> {
-        let model = order
-            .model
-            .as_deref()
-            .ok_or_else(|| failed(format!("the order for a {kind} job names no model")))?;
-        let prompt = dir.join("prompt.md");
-        // A pinned job runs the `delegate` its version holds, through its
-        // link, so a retool moves it too.
-        let delegate = match &order.tools {
-            Some(_) => dir.join(TOOLS_LINK).join("bin").join("delegate"),
-            None => self.config.delegate.clone(),
-        };
+        if order.model.is_none() {
+            return Err(failed(format!("the order for a {kind} job names no model")));
+        }
+        harness_of(order)?;
         let mut command = self.supervisor(dir);
         if let Some(limit) = order.job_timeout_ms {
             command.arg("--job-timeout-ms").arg(limit.to_string());
         }
-        if is_builtin(order) {
-            // The supervisor reads the order and the resumed job's session
-            // from the job dirs itself.
-            if let Some(from) = &order.resume {
-                self.resumable_id(from, true)?;
-            }
-            command.arg("--builtin");
-            if self.config.own_uid_sends {
-                command.arg("--own-uid-sends");
-            }
-            if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
-                command.arg("--send-socket").arg(sends.join(key));
-            }
-        } else {
-            // What watches and cancels the job is never its pinned version
-            // (`docs/design/worker.md`, section 9): the supervisor holds the
-            // job with the host's own `delegate`, by a path no link moves.
-            command.arg("--control").arg(self.control_delegate());
-            match &order.resume {
-                // `delegate resume` takes no `--cwd`: the session keeps its own,
-                // and the supervisor runs where the job's worktree is.
-                Some(from) => {
-                    let id = self.resumable_id(from, false)?;
-                    command
-                        .arg("--cwd")
-                        .arg(&order.worktree)
-                        .arg("--")
-                        .arg(&delegate)
-                        .args(["resume", &id, "--model", model]);
-                }
-                None => {
-                    command
-                        .arg("--")
-                        .arg(&delegate)
-                        .args(["run", "--model", model, "--cwd"])
-                        .arg(&order.worktree);
-                }
-            }
-            command.arg("--prompt-file").arg(&prompt);
+        // The supervisor reads the order and the resumed job's session from
+        // the job dirs itself.
+        if let Some(from) = &order.resume {
+            self.resumable_id(from)?;
+        }
+        command.arg("--builtin");
+        if self.config.own_uid_sends {
+            command.arg("--own-uid-sends");
+        }
+        if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
+            command.arg("--send-socket").arg(sends.join(key));
         }
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
@@ -919,26 +854,6 @@ impl LiveJobRunner {
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
         self.tools_env(&mut command, dir, skills);
         Ok(command)
-    }
-
-    /// The host's own `delegate`, as a path: a bare name is looked up on
-    /// the runner's `PATH` here, since a pinned job's `PATH` starts with its
-    /// version's `bin`, which holds another `delegate`.
-    fn control_delegate(&self) -> PathBuf {
-        let configured = &self.config.delegate;
-        if configured.components().count() > 1 {
-            return configured.clone();
-        }
-        let path = self
-            .config
-            .path
-            .clone()
-            .or_else(|| std::env::var_os("PATH"))
-            .unwrap_or_default();
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(configured))
-            .find(|candidate| candidate.is_file())
-            .unwrap_or_else(|| configured.clone())
     }
 
     /// Point `command` at the tools of the job whose dir is `dir`, when it
@@ -1127,8 +1042,7 @@ impl LiveJobRunner {
     }
 
     /// Stop the supervisor's session and what it started: kill the session
-    /// and see it empty, then remove a check's temp dir, or cancel a model
-    /// job's `delegate` job and see it stopped. Then, unless the supervisor
+    /// and see it empty, then remove a check's temp dir. Then, unless the supervisor
     /// wrote `exit`, record `ended` with `note`. Any step that fails is an
     /// error and nothing is recorded.
     ///
@@ -1143,8 +1057,8 @@ impl LiveJobRunner {
             }
             return supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit));
         }
-        let builtin = self.builtin(key)?;
-        if builtin && read(&exit)?.is_none() && builtin::stop(&dir) {
+        let model = self.kind(key)? != JobKind::Check;
+        if model && read(&exit)?.is_none() && builtin::stop(&dir) {
             // Asked to stop, the supervisor stops its harness and records
             // the end; its session is killed after, if it has not.
             let until = Instant::now() + CTL_STOP_WAIT;
@@ -1155,13 +1069,11 @@ impl LiveJobRunner {
         if read(&exit)?.is_none() {
             stop_session(lock)?;
         }
-        if self.kind(key)? == JobKind::Check {
+        // A model job's harness ran in the supervisor's session: nothing
+        // else to stop.
+        if !model {
             let tmp = self.config.check_tmp.join(key);
             supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
-        } else if builtin {
-            // The harness ran in the supervisor's session: nothing else to stop.
-        } else if let Some(id) = self.delegate_id(key)? {
-            self.cancel(&id)?;
         }
         // The supervisor may have written `exit` just before it was stopped.
         if read(&exit)?.is_some() {
@@ -1171,48 +1083,15 @@ impl LiveJobRunner {
         supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))
     }
 
-    /// Cancel the `delegate` job `id` and confirm from its record that it no
-    /// longer runs.
-    fn cancel(&self, id: &str) -> Result<(), PortError> {
-        // Its exit code is not trusted: the state read after it decides.
-        let _ = self
-            .delegate(&["cancel", id])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(io_failed(&self.config.delegate))?;
-        match self.job_state(id)?.as_str() {
-            RUNNING => Err(failed(format!("delegate job {id} still runs after cancel"))),
-            _ => Ok(()),
-        }
-    }
-
-    /// The `delegate` job id of a model job whose `delegate run` succeeded.
-    fn delegate_id(&self, key: &str) -> Result<Option<String>, PortError> {
-        let stdout = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
-        let id = stdout.lines().next().unwrap_or("").trim();
-        Ok((!id.is_empty()).then(|| id.to_string()))
-    }
-
-    /// The id a job resuming the ended model job `key` continues, when its
-    /// session can be resumed: for a `builtin` resume the harness's session
-    /// id that job's stream showed, else the id its `delegate run` printed.
-    fn resumable_id(&self, key: &str, builtin: bool) -> Result<String, PortError> {
+    /// The harness session id a job resuming the ended model job `key`
+    /// continues, when its stream showed one.
+    fn resumable_id(&self, key: &str) -> Result<String, PortError> {
         check_key(key)?;
-        let id = match (self.kind(key)?, builtin) {
-            (JobKind::Check, _) => None,
-            (_, true) => builtin::session(&self.dir(key)),
-            (_, false) => self.delegate_id(key)?,
+        let id = match self.kind(key)? {
+            JobKind::Check => None,
+            _ => builtin::session(&self.dir(key)),
         };
-        let what = if builtin { "harness" } else { "delegate" };
-        id.ok_or_else(|| failed(format!("job {key} has no {what} session to resume")))
-    }
-
-    /// Whether the job `key` runs on a `builtin` harness, as its order says.
-    fn builtin(&self, key: &str) -> Result<bool, PortError> {
-        let order = read(&self.dir(key).join(ORDER))?;
-        let order: Option<Order> = order.and_then(|text| serde_json::from_str(&text).ok());
-        Ok(order.as_ref().is_some_and(is_builtin))
+        id.ok_or_else(|| failed(format!("job {key} has no harness session to resume")))
     }
 
     /// The ids of the findings the job `key` was sent.
@@ -1224,107 +1103,21 @@ impl LiveJobRunner {
         Ok(ids.into_iter().map(FindingId).collect())
     }
 
-    /// The model job's `delegate` id once `delegate run` has ended well,
-    /// `Err(state)` when the job is already decided without one.
-    fn model_id(
+    /// The model job's record once it has ended, waiting at most `timeout`:
+    /// `None` while it runs, `Err(state)` when it is decided without one.
+    /// The record is the one its supervisor kept.
+    fn ended_record(
         &self,
         key: &str,
         timeout: Duration,
-    ) -> Result<Option<Result<String, JobState>>, PortError> {
+    ) -> Result<Option<Result<Option<Value>, JobState>>, PortError> {
         let Some(ended) = self.supervised(key, timeout)? else {
             return Ok(None);
         };
         if ended.trim() != "0" {
             return Ok(Some(Err(JobState::Failed)));
         }
-        Ok(Some(self.delegate_id(key)?.ok_or(JobState::Failed)))
-    }
-
-    /// The model job's result once it has ended, waiting at most `timeout`:
-    /// `None` while it runs, `Err(state)` when it is decided without one. A
-    /// `builtin` job's is the record its supervisor kept; a `delegate` one's
-    /// is what `delegate watch` printed.
-    fn ended_record(
-        &self,
-        key: &str,
-        timeout: Duration,
-    ) -> Result<Option<Result<Watched, JobState>>, PortError> {
-        if self.builtin(key)? {
-            let Some(ended) = self.supervised(key, timeout)? else {
-                return Ok(None);
-            };
-            if ended.trim() != "0" {
-                return Ok(Some(Err(JobState::Failed)));
-            }
-            let record = builtin::read_record(&self.dir(key));
-            let raw = String::new();
-            return Ok(Some(Ok(Watched { record, raw })));
-        }
-        let begun = Instant::now();
-        Ok(match self.model_id(key, timeout)? {
-            None => None,
-            Some(Err(state)) => Some(Err(state)),
-            Some(Ok(id)) => self
-                .watch(&id, timeout.saturating_sub(begun.elapsed()))?
-                .map(Ok),
-        })
-    }
-
-    /// Wait up to `timeout` for a `delegate` job and return what `watch`
-    /// printed, or `None` while it still runs.
-    ///
-    /// `delegate watch` exits 0 when the job has ended and 1 on a timeout. A
-    /// timeout is not taken as "running" on the exit code alone: the job's own
-    /// state is read from `delegate status`, and a job that has ended is
-    /// watched once more, which returns at once. Never loops.
-    fn watch(&self, id: &str, timeout: Duration) -> Result<Option<Watched>, PortError> {
-        let seconds = timeout.as_millis().div_ceil(1000).max(1).to_string();
-        let out = self.watch_once(id, &seconds)?;
-        match out.status.code() {
-            Some(0) => Ok(Some(watched(&out.stdout))),
-            Some(WATCH_TIMED_OUT) => {
-                let state = self.job_state(id)?;
-                if state == RUNNING {
-                    return Ok(None);
-                }
-                let again = self.watch_once(id, "1")?;
-                match again.status.code() {
-                    Some(0) => Ok(Some(watched(&again.stdout))),
-                    code => Err(failed(format!(
-                        "delegate watch {id}: exit {code:?} though the job is {state}"
-                    ))),
-                }
-            }
-            _ => Err(watch_error(id, &out)),
-        }
-    }
-
-    fn watch_once(&self, id: &str, seconds: &str) -> Result<Output, PortError> {
-        self.delegate(&["watch", id, "--timeout", seconds])
-            // Under Claude Code `delegate watch` ignores `--timeout`, which
-            // would hold the claim unrenewed until the job ends.
-            .env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_CODE_ENTRYPOINT")
-            .output()
-            .map_err(io_failed(&self.config.delegate))
-    }
-
-    /// The state `delegate status` prints for the job: `RUNNING`, `DONE`, ...
-    fn job_state(&self, id: &str) -> Result<String, PortError> {
-        let out = self
-            .delegate(&["status", id])
-            .output()
-            .map_err(io_failed(&self.config.delegate))?;
-        if !out.status.success() {
-            return Err(failed(format!("delegate status {id}: {}", stderr_of(&out))));
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let prefix = format!("{id}: ");
-        let line = text.lines().find_map(|line| line.strip_prefix(&prefix));
-        let state = line.and_then(|line| line.split_whitespace().next());
-        state
-            .map(str::to_string)
-            .ok_or_else(|| failed(format!("delegate status {id}: no state in {text:?}")))
+        Ok(Some(Ok(builtin::read_record(&self.dir(key)))))
     }
 
     /// The findings a verify job was sent; nothing is needed for other kinds.
@@ -1502,6 +1295,7 @@ impl LiveJobRunner {
         let mut order = self.prepare_order(spec, refused)?;
         if let Some(model) = &order.model {
             order.harness = self.config.harness.serving(model);
+            harness_of(&order)?;
         }
         refuse(&order, refused, "the job")?;
         Ok(order)
@@ -1614,7 +1408,7 @@ impl LiveJobRunner {
             // leaves no inputs behind, so the fresh start under this key is
             // not bound to the resume's order.
             if let Some(from) = &order.resume {
-                self.resumable_id(from, is_builtin(order))?;
+                self.resumable_id(from)?;
             }
             self.write_order(key, order)?;
         }
@@ -1895,32 +1689,21 @@ fn refuse(order: &Order, refused: &[String], job: &str) -> Result<(), PortError>
     }
 }
 
-/// Whether the order names a `builtin` harness.
-fn is_builtin(order: &Order) -> bool {
-    order
-        .harness
-        .as_ref()
-        .is_some_and(|harness| harness.builtin)
+/// The harness a model job's order names: one that names none, such as
+/// an order from before every harness was held by yard, does not start.
+fn harness_of(order: &Order) -> Result<&HarnessOrder, PortError> {
+    order.harness.as_ref().ok_or_else(|| {
+        let model = order.model.as_deref().unwrap_or_default();
+        failed(format!(
+            "the order for a {} job names no harness for model {model}: no harness serves it",
+            order.kind
+        ))
+    })
 }
 
 /// The key of a failed check's base run.
 fn base_key(key: &str) -> String {
     format!("{key}{BASE_SUFFIX}")
-}
-
-fn watched(stdout: &[u8]) -> Watched {
-    Watched {
-        record: serde_json::from_slice(stdout).ok(),
-        raw: String::from_utf8_lossy(stdout).into_owned(),
-    }
-}
-
-fn stderr_of(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).trim().to_string()
-}
-
-fn watch_error(id: &str, out: &Output) -> PortError {
-    failed(format!("delegate watch {id}: {}", stderr_of(out)))
 }
 
 /// Whether the process a `lock` file names, `<pid> <start time>`, still runs:
@@ -2263,7 +2046,7 @@ fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
 
 /// The JSON in the fenced block tagged `tag`, when the text holds exactly one
 /// such block and nothing follows it but blank lines and at most one
-/// `STATUS: <WORD>` line, which `delegate` tells every model to end with. An
+/// `STATUS: <WORD>` line, which the harness layer tells every model to end with. An
 /// example block before a different conclusion, two blocks, or anything else
 /// after the block, is no output.
 fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -2657,7 +2440,6 @@ fn usage(record: &Value) -> Usage {
             .and_then(Value::as_f64)
             .filter(|cost| cost.is_finite() && *cost >= 0.0),
         cost_estimated: record.pointer(COST_ESTIMATED).and_then(Value::as_bool),
-        // Only a `builtin` job's record has these.
         session_id: string("/yard/sessionId"),
         harness: string("/yard/harness"),
         harness_version: string("/yard/harnessVersion"),
@@ -2670,18 +2452,14 @@ fn usage(record: &Value) -> Usage {
             .pointer("/yard/sendsRefused")
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok()),
-        // Claude Code reports a resumed session's cost so far; every other
-        // harness `delegate` runs reports the run's own (P-467, read from
-        // the job records of resumed sessions).
-        cost_per_session: record
-            .pointer(BACKEND)
-            .and_then(Value::as_str)
-            .map(|backend| backend == "claude"),
-        duration_ms: count(DURATION_MS),
+        // The harness layer keeps a run's own cost apart from a resumed
+        // session's earlier runs, and times no run: these were `delegate`'s.
+        cost_per_session: None,
+        duration_ms: None,
     }
 }
 
-/// A job succeeded only when `delegate` printed a record that says `DONE` or
+/// A job succeeded only when its record says `DONE` or
 /// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
 /// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
 /// token count, if it has one, is well formed. Anything else failed: never a
@@ -2921,10 +2699,10 @@ impl JobRunner for LiveJobRunner {
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
-        self.resumable_id(&job.0, false).is_ok() || self.resumable_id(&job.0, true).is_ok()
+        self.resumable_id(&job.0).is_ok()
     }
 
-    /// A new job under `key` that runs `delegate resume` on `from`'s session
+    /// A new job under `key` that resumes `from`'s harness session
     /// with `prompt`. It is a job of `spec`'s kind in every other way: its
     /// model, findings and timeout come from `spec`.
     fn resume(
@@ -2950,8 +2728,8 @@ impl JobRunner for LiveJobRunner {
         Ok(found.then(|| JobHandle(key.to_string())))
     }
 
-    /// Stops it as a lost job is stopped (see the module docs). A model job
-    /// whose `delegate run` has ended still has its `delegate` job cancelled.
+    /// Stops it as a lost job is stopped (see the module docs): a model job
+    /// is asked to stop on its `ctl` first.
     ///
     /// A job dir with no lock may have a supervisor on its way that has not
     /// locked yet. The stop takes the lock first, with [`STOPPED`] in it, so
@@ -3001,9 +2779,9 @@ impl JobRunner for LiveJobRunner {
         let ended = match self.ended_record(key, timeout)? {
             None => None,
             Some(Err(state)) => return Ok(Some(state)),
-            Some(Ok(watched)) => Some(watched),
+            Some(Ok(record)) => Some(record),
         };
-        let Some(watched) = ended else {
+        let Some(record) = ended else {
             return match self.time_left(key)? {
                 Some(Duration::ZERO) => self.time_out(key).map(Some),
                 _ => Ok(None),
@@ -3013,51 +2791,34 @@ impl JobRunner for LiveJobRunner {
             return self.time_out(key).map(Some);
         }
         let sent = self.sent_for(kind, key)?;
-        Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))
+        Ok(Some(record_state(kind, record.as_ref(), &sent)))
     }
 
-    /// A builtin job's supervisor is reached on its `ctl`; a job through
-    /// `delegate` takes no message mid-run, and a host with `send_mid_run`
-    /// false takes none.
+    /// A model job's supervisor is reached on its `ctl`; a check takes no
+    /// message, and a host with `send_mid_run` false takes none.
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         let key = job.0.as_str();
         check_key(key)?;
-        if !self.send_mid_run || !self.builtin(key)? {
+        if !self.send_mid_run || self.kind(key)? == JobKind::Check {
             return Ok(harness::Sent::Ended);
         }
         builtin::send(&self.dir(key), text).map_err(|e| failed(format!("send to {key}: {e}")))
     }
 
-    /// A model job's total so far, from the record `delegate watch` prints
-    /// on its timeout exit while the job runs, or the final one when it has
-    /// ended. `None` for a check, a job with no `delegate` id yet and a
-    /// record that gives none.
+    /// A model job's total so far, from what its supervisor has written:
+    /// the record once the job has ended, else the usage of the turns so
+    /// far. `None` for a check and while no turn has reported any.
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let key = job.0.as_str();
         check_key(key)?;
         if self.kind(key)? == JobKind::Check {
             return Ok(None);
         }
-        if self.builtin(key)? {
-            let dir = self.dir(key);
-            return Ok(match builtin::read_record(&dir) {
-                Some(record) => tokens(&record).ok().flatten(),
-                None => builtin::tokens_so_far(&dir),
-            });
-        }
-        let Some(id) = self.delegate_id(key)? else {
-            return Ok(None);
-        };
-        let out = self.watch_once(&id, "1")?;
-        let record = watched(&out.stdout).record;
-        match (out.status.code(), record) {
-            (Some(0), Some(record)) => Ok(tokens(&record).ok().flatten()),
-            (Some(WATCH_TIMED_OUT), Some(record)) => {
-                Ok(record.pointer(PROGRESS_TOKENS).and_then(Value::as_u64))
-            }
-            (Some(0 | WATCH_TIMED_OUT), None) => Ok(None),
-            _ => Err(watch_error(&id, &out)),
-        }
+        let dir = self.dir(key);
+        Ok(match builtin::read_record(&dir) {
+            Some(record) => tokens(&record).ok().flatten(),
+            None => builtin::tokens_so_far(&dir),
+        })
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
@@ -3099,25 +2860,23 @@ impl JobRunner for LiveJobRunner {
                 },
             });
         }
-        let watched = match self.ended_record(key, Duration::ZERO)? {
+        let record = match self.ended_record(key, Duration::ZERO)? {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");
-                // A stopped, timed out or lease-lost builtin job still has
-                // the turns it ran: its supervisor kept them in the record.
-                if self.builtin(key)?
-                    && let Some(record) = builtin::read_record(&dir)
-                {
+                // A stopped, timed out or lease-lost job still has the turns
+                // it ran: its supervisor kept them in the record.
+                if let Some(record) = builtin::read_record(&dir) {
                     result.tokens = tokens(&record).ok().flatten();
                     result.usage = usage(&record);
                 }
                 return Ok(result);
             }
-            Some(Ok(watched)) => watched,
+            Some(Ok(record)) => record,
         };
         let timed_out = read(&dir.join(TIMED_OUT))?;
-        let record = watched.record.as_ref();
-        let kept = record.and_then(text).unwrap_or(&watched.raw);
+        let record = record.as_ref();
+        let kept = record.and_then(text).unwrap_or_default();
         let kept = match &timed_out {
             Some(note) => format!("{kept}\n{note}"),
             None => kept.to_string(),
@@ -3173,8 +2932,7 @@ impl JobRunner for LiveJobRunner {
             tokens: record.and_then(|record| tokens(record).ok().flatten()),
             usage: record.map(usage).unwrap_or_default(),
             output: output.unwrap_or(JobOutput::None),
-            // A builtin harness's error or limit message is in `stderr`
-            // alone; the job's text never holds it.
+            // The harness's error or limit message is in `stderr` alone; the job's text never holds it.
             errors: dir
                 .join("stderr")
                 .is_file()

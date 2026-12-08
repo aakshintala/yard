@@ -63,18 +63,24 @@ pub(super) fn permissions_question(
             key: APPROVE.to_string(),
             label: "Approve the push".to_string(),
             recommended: nothing_widens,
-            for_: vec![
+            body: Vec::new(),
+            for_: Some(vec![
                 "The holder of the `workflows` grant pushes it, and the ticket goes on."
                     .to_string(),
-            ],
-            against: widened.iter().cloned().collect(),
+            ]),
+            against: Some(widened.iter().cloned().collect()),
         },
         QuestionOption {
             key: "B".to_string(),
             label: "Do not approve".to_string(),
             recommended: false,
-            for_: vec!["The workflow keeps the permissions it has now.".to_string()],
-            against: vec!["The ticket stays stopped until its change is reworked.".to_string()],
+            body: Vec::new(),
+            for_: Some(vec![
+                "The workflow keeps the permissions it has now.".to_string(),
+            ]),
+            against: Some(vec![
+                "The ticket stays stopped until its change is reworked.".to_string(),
+            ]),
         },
     ];
     let recommendation = match nothing_widens {
@@ -601,8 +607,22 @@ mod tests {
                 .recommendation
                 .starts_with("Yard recommends nothing")
         );
-        assert_eq!(question.options[0].against, ["Widens: contents."]);
-        assert!(!question.options[1].for_.is_empty() && !question.options[1].against.is_empty());
+        assert_eq!(
+            question.options[0].against.as_deref().unwrap(),
+            ["Widens: contents."]
+        );
+        assert!(
+            question.options[1]
+                .for_
+                .as_ref()
+                .is_some_and(|f| !f.is_empty())
+        );
+        assert!(
+            question.options[1]
+                .against
+                .as_ref()
+                .is_some_and(|a| !a.is_empty())
+        );
         let diff = &question.diffs[0];
         assert_eq!(diff.path, PATH);
         assert!(

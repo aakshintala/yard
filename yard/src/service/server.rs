@@ -948,6 +948,13 @@ impl Server {
                     .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared))
                     .with_branch_heads(super::branch_heads(self.lanes.clone()))
                     .with_caller(&caller.actor.name());
+                // A lane's reads of the session log are held to the job its
+                // token names (harness.md section 3).
+                if let Presented::Valid(token) = &caller.token
+                    && let Some(job) = token.scope.get("job").and_then(|job| job.as_str())
+                {
+                    store = store.with_caller_job(job);
+                }
                 // A post an activation writes names it (D-170-1, 1).
                 if let Presented::Valid(token) = &caller.token
                     && let Some(activation) = token.activation_id
@@ -1628,6 +1635,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
+        // A post's files go up in chunks first and travel as ids.
+        Command::Post { files, .. } if !files.is_empty() => Some("file"),
+        Command::File {
+            command: crate::cli::FileCommand::Get { .. },
+        } => Some("out"),
+        Command::File { .. } => None,
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => text_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
@@ -1854,6 +1867,15 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Role {
             command:
                 crate::cli::RoleCommand::Mark { by, .. } | crate::cli::RoleCommand::Picture { by, .. },
+        }
+        | Command::File {
+            command:
+                crate::cli::FileCommand::Get { by, .. }
+                | crate::cli::FileCommand::Rm { by, .. }
+                | crate::cli::FileCommand::Begin { by, .. }
+                | crate::cli::FileCommand::Chunk { by, .. }
+                | crate::cli::FileCommand::End { by, .. }
+                | crate::cli::FileCommand::Read { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),

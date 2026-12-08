@@ -1,17 +1,19 @@
-//! A model job on a `builtin` harness (`docs/design/harness.md`, section 1):
-//! `yard supervise --builtin` starts and holds the harness through the
-//! `harness` crate, in place of running `delegate run`.
+//! A model job (`docs/design/harness.md`, section 1): `yard supervise
+//! --builtin` starts and holds its harness through the `harness` crate.
 //!
 //! In the job dir, beside what every supervisor writes:
 //! - `session`: the harness's session id, written when the stream first
 //!   shows it. A resume reads it from the job it continues.
-//! - `events.jsonl`: one line per event. Until H7 only `usage`, what each
-//!   turn of the model added (its first count, then the growth of a repeat
-//!   of its message, so the lines sum to the run's usage), and `end`, with
-//!   the outcome alone.
-//! - `record.json`: the result, in the shape of `delegate`'s record, so the
-//!   runner reads both paths alike, with the run's harness facts under
-//!   `/yard`.
+//! - `events.jsonl`: one line per event of the session log
+//!   (`docs/design/harness.md`, section 3): `told`, `said`, `tool`,
+//!   `compacted`, `usage` (what each turn of the model added: its first
+//!   count, then the growth of a repeat of its message, so the lines sum to
+//!   the run's usage) and `end`, with the outcome and the harness's own
+//!   message. Each line's secrets are removed before it is written
+//!   ([`crate::session_log`]); a line that removed any says how many in
+//!   `removed`. The worker sends the lines to `yardd`.
+//! - `record.json`: the result (`status`, and `result` with the text,
+//!   usage and cost), with the run's harness facts under `/yard`.
 //! - `ctl`: a Unix socket the supervisor listens on while the harness runs,
 //!   mode 0660 so the worker's group reaches it. A line `stop` stops the
 //!   run. A line `send <text>` gives the session a message (the text is a
@@ -24,12 +26,13 @@
 //!   worker and the jobs are one user; a refused one is closed unanswered
 //!   and counted in the record's `/yard/sendsRefused`.
 //!
-//! The harness's own error or limit message goes to `stderr` and nowhere
-//! else: unredacted text is never written to the other files.
+//! The harness's own error or limit message goes to `stderr` as it is, and
+//! to the `end` event with its secrets removed: unredacted text is never
+//! written to the other files.
 //!
 //! The harness gets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN`, set to the
-//! job's key: the older ticket tools refuse to run where they are set, as
-//! they do under `delegate`.
+//! job's key: the older ticket tools refuse to run where they are set, while
+//! they are installed on a lane host.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
@@ -45,6 +48,7 @@ use serde_json::{Value, json};
 
 use super::live::{ORDER, Order};
 use super::supervise::{self, LEASE_CHECK, LOST, STOPPED, TIMED_OUT};
+use crate::session_log;
 
 /// The file the result is kept in.
 pub const RECORD: &str = "record.json";
@@ -79,8 +83,7 @@ pub fn run(
     let picked = order
         .harness
         .as_ref()
-        .filter(|h| h.builtin)
-        .ok_or_else(|| invalid("the order names no builtin harness".into()))?;
+        .ok_or_else(|| invalid("the order names no harness".into()))?;
     let driver = harness::Driver::named(&picked.name)
         .ok_or_else(|| invalid(format!("yard has no driver for harness {:?}", picked.name)))?;
     let resume = match &order.resume {
@@ -120,6 +123,8 @@ pub fn run(
         .create(true)
         .open(dir.join(EVENTS))?;
 
+    let mut log = writer(&order, picked)?;
+
     let handle = Handle::default();
     let lost = Arc::new(AtomicBool::new(false));
     if let Some(lease) = lease {
@@ -149,21 +154,17 @@ pub fn run(
     // so its usage is kept, but it does not end as a success, since a
     // resume would find no session or an account short of turns.
     let mut unwritten: Option<io::Error> = None;
-    let finished = harness::run(&spec, &handle, &mut |event| match event {
-        Event::Session(id) => {
-            if let Err(error) = supervise::write_atomic(&session, id) {
-                unwritten.get_or_insert(error);
-            }
+    let finished = harness::run(&spec, &handle, &mut |event| {
+        if let Event::Session(id) = event
+            && let Err(error) = supervise::write_atomic(&session, id)
+        {
+            unwritten.get_or_insert(error);
         }
-        Event::Usage(usage) => {
-            let line = json!({"kind": "usage", "input": usage.input, "output": usage.output,
-                "cache_read": usage.cache_read, "cache_write": usage.cache_write});
-            if let Err(error) = writeln!(events, "{line}") {
-                unwritten.get_or_insert(error);
-            }
+        if let Some(line) = log.line(event, now_ms())
+            && let Err(error) = writeln!(events, "{line}")
+        {
+            unwritten.get_or_insert(error);
         }
-        // Kept from H7, with the rest of the session log.
-        Event::Compacted { .. } => {}
     });
     let _ = fs::remove_file(dir.join(CTL));
     if let Some(path) = send_socket {
@@ -200,8 +201,9 @@ pub fn run(
         &dir.join(RECORD),
         &record(&finished, &picked.name, refused.load(Ordering::SeqCst)).to_string(),
     )?;
-    let end = json!({"kind": "end", "status": finished.status, "ended": ended_name(finished.last.ended),
+    let outcome = json!({"status": finished.status, "ended": ended_name(finished.last.ended),
         "limit": finished.last.limit, "retries": finished.retries});
+    let end = log.end(now_ms(), outcome, finished.last.error.as_deref());
     if let Err(error) = writeln!(events, "{end}") {
         unwritten.get_or_insert(error);
     }
@@ -224,6 +226,37 @@ pub fn run(
     }
 }
 
+/// The writer of the job's events: `[session_log]` as the order carries
+/// it, every secret value of the environment the harness runs with, and the
+/// home directory of the job's user.
+fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<session_log::Writer> {
+    // `vars` would panic on a value that is not UTF-8: such a one is skipped.
+    let own: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    let mut secrets = session_log::secret_values(
+        own.iter()
+            .chain(order.env.iter())
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    );
+    if let Some(token) = &order.token {
+        secrets.push(token.0.clone());
+    }
+    let home = std::env::var("HOME").ok();
+    let redactor = session_log::Redactor::new(&picked.session_log, secrets, home)
+        .map_err(|e| invalid(format!("[session_log] remove: {e}")))?;
+    Ok(session_log::Writer::new(
+        redactor,
+        picked.session_log.clone(),
+    ))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 fn ended_name(ended: Ended) -> &'static str {
     match ended {
         Ended::Exited => "exited",
@@ -234,7 +267,7 @@ fn ended_name(ended: Ended) -> &'static str {
     }
 }
 
-/// The result in `delegate`'s record shape. Its text is the final text
+/// The result as `record.json` keeps it. Its text is the final text
 /// alone: the harness's error message is never in it.
 fn record(finished: &Finished, harness: &str, sends_refused: u32) -> Value {
     let usage = &finished.usage;
@@ -437,6 +470,38 @@ pub fn tokens_so_far(dir: &Path) -> Option<u64> {
         }
     }
     total
+}
+
+/// The whole lines of the `events.jsonl` in `dir` from line `from` on: at
+/// least one, and no more once `max` bytes are read, and whether none
+/// follow them. A line still being written, with no newline yet, is left
+/// for the next read; one that is not JSON keeps its number as an
+/// `unreadable` event. No file is no lines.
+pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
+    let text = match fs::read(dir.join(EVENTS)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let whole = text
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |at| at + 1);
+    let mut lines = Vec::new();
+    let mut bytes = 0u64;
+    let complete = text[..whole].split_inclusive(|b| *b == b'\n');
+    for line in complete.skip(usize::try_from(from).unwrap_or(usize::MAX)) {
+        if !lines.is_empty() && bytes >= max {
+            return Ok((lines, false));
+        }
+        bytes += line.len() as u64;
+        let line = &line[..line.len() - 1];
+        lines.push(
+            serde_json::from_slice(line)
+                .unwrap_or_else(|_| json!({"kind": "unreadable", "text": ""})),
+        );
+    }
+    Ok((lines, true))
 }
 
 /// The result `run` kept, when it has written one.

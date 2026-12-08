@@ -298,6 +298,8 @@ impl Listener {
             self.apply_ceiling(&host);
             self.reserve(&host, connection.clone(), jobs);
         }
+        // Opened at the first `log.append`, and kept for the connection.
+        let mut log_store: Option<Store> = None;
         loop {
             let read = read_message(&mut reader, MAX_LINE);
             // The review worker's token is checked at register and again at
@@ -322,6 +324,16 @@ impl Listener {
                         self.shared.slots(&host).set_gauges(gauges);
                     }
                 }
+                Ok(Some(Message::LogAppend { job, from, events })) => {
+                    match self.log_append(&mut log_store, &host, &job, from, &events) {
+                        Ok(next) => {
+                            let _ = connection.send(&Message::LogNext { job, next });
+                        }
+                        Err(error) => {
+                            eprintln!("yardd: storing {host}'s session log of {job}: {error}")
+                        }
+                    }
+                }
                 Ok(Some(message)) => {
                     let capacity = matches!(message, Message::Capacity { .. });
                     connection.receive(message);
@@ -337,6 +349,48 @@ impl Listener {
             }
         }
         self.shared.workers.remove(&connection);
+    }
+
+    /// Store a `log.append` from `host`'s worker (`docs/design/harness.md`,
+    /// section 3) and return the number its next batch for `job` must start
+    /// at. A batch with no events only asks for that number. A job the store
+    /// records on another host is refused: one worker never writes another
+    /// host's log. The review worker's jobs are recorded on the lane's host,
+    /// so it may write the log of a review side job only.
+    fn log_append(
+        &self,
+        store: &mut Option<Store>,
+        host: &str,
+        job: &str,
+        from: u64,
+        events: &[serde_json::Value],
+    ) -> Result<u64, String> {
+        if store.is_none() {
+            let opened = Store::open_configured(&self.config, Arc::new(SystemClock))
+                .map_err(|e| e.to_string())?;
+            *store = Some(opened);
+        }
+        let Some(store) = store.as_ref() else {
+            return Err("no store".to_string());
+        };
+        let kind = key_kind(job).ok_or_else(|| format!("{job} is not a job's key"))?;
+        let review_side = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
+        let ran_on = store.job_host(job).map_err(|e| e.to_string())?;
+        let theirs = match (host == REVIEW_WORKER, ran_on) {
+            (true, _) => review_side,
+            (false, Some(ran_on)) => ran_on == host,
+            // An activation runs on `[service] host`; any other job the
+            // store does not know is not this worker's to write.
+            (false, None) => kind == JobKind::Activation && host == self.config.service.host,
+        };
+        if !theirs {
+            return Err(format!("{job} did not run on {host}"));
+        }
+        let stored = match events.is_empty() {
+            true => store.log_next(job),
+            false => store.log_append(job, from, events),
+        };
+        stored.map_err(|e| e.to_string())
     }
 
     /// The keys of `jobs`, as a `register` lists them, that the worker must

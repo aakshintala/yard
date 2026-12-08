@@ -144,8 +144,6 @@ app_id = 2
 key_path = "keys/reviewer.pem"
 
 [jobs]
-# The delegate binary. A bare name is looked up on PATH.
-delegate = "delegate"
 # Where the job runner keeps one dir per job.
 state = "jobs"
 # The brief templates, one <kind>.md per model job kind (yard/briefs).
@@ -160,11 +158,11 @@ job_timeout_secs = 14400
 # Optional: environment names the check inherits besides PATH, HOME, USER,
 # LANG, CARGO_HOME and RUSTUP_HOME. Default none.
 check_env = []
-# Optional: the PATH delegate and the check run with, and a bare delegate
-# is looked up on. Default yardd's own, which under systemd has neither
+# Optional: the PATH model jobs and the check run with, and a bare harness
+# program is looked up on. Default yardd's own, which under systemd has neither
 # rustup's cargo nor anything outside the system directories.
 # path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
-# Optional: how long a model job on a builtin harness may give no output
+# Optional: how long a model job's harness may give no output
 # before it is stopped and fails, in seconds. Default 300.
 # idle_secs = 300
 # Optional: the same while a tool the model called runs. Default 1800.
@@ -173,33 +171,26 @@ check_env = []
 # The program each model's jobs run in. Every model of every list, the
 # model steps below and the roles' own, is served by exactly one harness:
 # its name, or a prefix of it, is in that harness's models.
-# via: "delegate" (the default) runs the job through `delegate run`;
-# "builtin" has `yard supervise` start and hold the harness itself, which
-# yard can do for "claude" and "fiber" only. Before you set via = "builtin", write the
-# harnesses each lane host must not run into that host's worker.toml
-# refuse_harness (deploy/INSTALL.md): a builtin job does not pass through
-# delegate's own refusals.
+# `yard supervise` starts and holds the harness itself, which yard can do
+# for "claude" and "fiber" only: a harness of any other name fails the load.
+# A host that must not run a harness lists it in its worker.toml
+# refuse_harness (deploy/INSTALL.md).
 # Optional: carries_env = false marks a harness whose jobs do not get the
 # caller's environment. Default true.
+# The lists below name placeholder models, model-a and model-b, which claude
+# serves here: name your own.
 [harness.claude]
 program = "claude"
-models = ["claude-"]
-via = "delegate"
-# via = "builtin"
-
-[harness.example-agent]
-program = "example-agent"
-models = ["model-a", "model-b"]
+models = ["claude-", "model-a", "model-b"]
 
 # Fiber's sessions run in its hub, a daemon reached over a socket
 # ($FIBER_HOME/run/hub), so they do not get the job's environment.
 [harness.fiber]
 program = "fiber"
 models = ["fiber/"]
-via = "delegate"
 carries_env = false
 
-# The models per model job kind, as `delegate models` ids, with an optional
+# The models per model job kind, as the harness takes them, with an optional
 # effort (low, medium, high, xhigh or max) and the model's family. A step is
 # an ordered list, the first entry the one wanted: a job takes the first
 # entry the family rules allow. One table is a list of one. A step may
@@ -345,6 +336,16 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# Files on a post: the largest file and the most files/ holds, in bytes,
+# and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
+# json, text; default all).
+# file_max_bytes = 10000000
+# files_max_total_bytes = 5000000000
+# file_kinds = ["png", "jpeg", "webp", "gif", "pdf", "html", "svg", "markdown", "csv", "json", "text"]
+# The hosts a file in the viewer may load scripts, styles and fonts from,
+# over https: bare host names, matched exactly. Anything else stops yardd
+# at start. An empty list lets a page load nothing.
+# file_script_hosts = ["cdnjs.cloudflare.com"]
 # The time zone, an IANA name, that the times on a card to the owner are
 # written in. yardd refuses to start on a name the system's zone database
 # lacks. Absent, the zone of the host yardd runs on.
@@ -442,6 +443,17 @@ wait_days = 90
 # backoff_minutes = 30
 # [quota.providers.p1]
 # limit_patterns = ["rate_limit_error"]
+
+# The session log (docs/design/harness.md, section 3): what each run on a
+# builtin harness was told, wrote and ran, with secrets removed on the host
+# that ran it. remove adds patterns to the built-in shapes; one that does not
+# compile fails the load. A run's events go after keep_days, its row stays;
+# a run of a ticket still open, or closed under 30 days ago, is kept.
+# [session_log]
+# keep_days = 90
+# remove = ["corp-[0-9a-f]{32}"]
+# tool_input_max_bytes = 2000
+# tool_result_max_lines = 20
 
 # When a park nobody acts on reaches the owner (docs/design/parks.md,
 # section 4). While the park's taker has no running activation and no
