@@ -153,43 +153,56 @@ impl Redactor {
 
     /// `text` with every secret replaced by `[removed:<kind>]`, and how
     /// many were. The home directory becomes `~` and is not counted.
+    ///
+    /// Every kind is matched against `text` as it came, and the ranges are
+    /// merged, so one removal cannot break the prefix another looks for: a
+    /// short exact secret inside a token removes the whole token. A merged
+    /// range is one removal, named for the widest range in it.
     pub fn remove(&self, text: &str) -> (String, u32) {
-        let mut out = text.to_string();
-        let mut removed = 0;
-        // One pass over every secret, so no value is looked for inside a
-        // marker an earlier one left.
+        // Start, end and kind of each range to remove.
+        let mut found: Vec<(usize, usize, &str)> = Vec::new();
         if let Some(secrets) = &self.secrets {
-            let found = secrets.find_iter(&out).count() as u32;
-            if found > 0 {
-                out = secrets
-                    .replace_all(&out, regex::NoExpand(&marker("secret")))
-                    .into_owned();
-                removed += found;
-            }
+            found.extend(
+                secrets
+                    .find_iter(text)
+                    .map(|m| (m.start(), m.end(), "secret")),
+            );
         }
         for (kind, pattern, by_group) in &self.patterns {
-            let mut found = 0;
-            let replaced = pattern.replace_all(&out, |caps: &regex::Captures<'_>| {
-                found += 1;
-                let whole = caps.get(0).map_or("", |m| m.as_str());
-                match caps.get(1).filter(|_| *by_group) {
-                    Some(part) => {
-                        let start = part.start() - caps.get(0).map_or(0, |m| m.start());
-                        format!(
-                            "{}{}{}",
-                            &whole[..start],
-                            marker(kind),
-                            &whole[start + part.len()..]
-                        )
-                    }
-                    None => marker(kind),
+            for caps in pattern.captures_iter(text) {
+                if let Some(m) = caps.get(1).filter(|_| *by_group).or_else(|| caps.get(0)) {
+                    found.push((m.start(), m.end(), kind));
                 }
-            });
-            if found > 0 {
-                out = replaced.into_owned();
-                removed += found;
             }
         }
+        // Earliest first; of two from one start, the wider.
+        found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        let mut merged: Vec<(usize, usize, &str)> = Vec::new();
+        let mut widest = 0;
+        for (start, end, kind) in found {
+            match merged.last_mut() {
+                Some(last) if start < last.1 => {
+                    if end - start > widest {
+                        widest = end - start;
+                        last.2 = kind;
+                    }
+                    last.1 = last.1.max(end);
+                }
+                _ => {
+                    widest = end - start;
+                    merged.push((start, end, kind));
+                }
+            }
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for (start, end, kind) in &merged {
+            out.push_str(&text[at..*start]);
+            out.push_str(&marker(kind));
+            at = *end;
+        }
+        out.push_str(&text[at..]);
+        let removed = merged.len() as u32;
         if let Some(home) = &self.home {
             out = portable_home(&out, home);
         }
@@ -596,6 +609,20 @@ mod tests {
             said["text"],
             "[removed:secret] h[removed:secret]r[removed:secret]"
         );
+    }
+
+    /// A short exact secret inside a built-in token cannot break the
+    /// token's prefix: the ranges are merged and the whole token goes.
+    #[test]
+    fn a_short_secret_inside_a_token_does_not_save_the_token() {
+        let mut log = writer(LogRules::default(), &["p"], None);
+        let token = github();
+        let line = log
+            .line(&harness::Event::Said(format!("use {token} now")), 1)
+            .unwrap();
+        assert_eq!(line["text"], "use [removed:github] now");
+        assert_eq!(line["removed"], 1);
+        assert!(!line.to_string().contains("A1b2C3d4E5"), "{line}");
     }
 
     /// A secret that lies wholly beyond a cut leaves no marker, so it is
