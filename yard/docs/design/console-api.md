@@ -2411,3 +2411,14 @@ Done when:
 - [ ] The expand control hides the channel and "Show the channel" brings it back; `?solo=1` restores it after a reload; the close control and Escape close the thread (tests).
 - [ ] At 1000px the thread pane covers the channel and the left column stays; at 390px nothing changes (tests).
 - [ ] Ticket 40's criteria on "Moving about", Needs you and the address pass here. `console/shots.sh` takes a channel at 1440px with no thread, with a thread, and with the thread by itself.
+
+## Opening and closing text that is cut short
+
+A long post shows its first 2,000 bytes and "Show more" (Amendment 2026-12-05 (2)); a code excerpt under "The whole change" shows its first lines and "<n> more lines" (Amendment 14). Opened, the control that closed it sat above the text it opened, so a reader at the end had to scroll back up to fold it (D-362-1).
+
+- The control that closes sits at the foot of the opened text. While the text is open nothing is drawn above it; while it is closed, "Show more" or "<n> more lines" sits after the first part, as before.
+- It reads "Show less", for posts and code excerpts alike.
+- On close, "Show more" (or "<n> more lines") is brought fully into the part of the thread that the sticky header and the composer do not cover, by the least scroll, at once and never smoothly; when it is already fully there nothing scrolls. It then has focus.
+- Each control is a button that carries `aria-expanded`: `false` on the one that opens, `true` on "Show less".
+
+A card from `yardd` keeps "Show the detail" and "Hide the detail" (Amendment 14, "The detail"): its detail is a fold that holds a command and log names, not text cut short, and this section does not change it.
