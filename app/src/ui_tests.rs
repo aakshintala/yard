@@ -24,7 +24,7 @@ pub(crate) const KEPT: &str = "https://yard.example.ts.net";
 
 pub(crate) const DAY: i64 = 86_400_000;
 /// The tests' clock: 2026-12-02 12:00:00 UTC.
-const NOW: i64 = 1_796_212_800_000;
+pub(crate) const NOW: i64 = 1_796_212_800_000;
 
 /// The tests' time zone, whatever the host's is.
 fn utc(ms: i64) -> rune::LocalTime {
@@ -171,12 +171,6 @@ fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
 fn drawing(rt: &mut Runtime<State>) -> String {
-    fn rect_of(rt: &Runtime<State>, key: &str) -> Option<[f32; 4]> {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .map(|e| e.rect)
-    }
     const KEYS: &[&str] = &[
         "field",
         "address",
@@ -255,19 +249,10 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .expect("the render has pixels");
     let scale = w as f32 / screen[2];
     let mut out = String::new();
-    // Under 1100 points the rail covers the main column. Its text is not seen, and the pixels
-    // sampled in its rects are those of the rail's glyphs over it, whose edge falls on one side
-    // or the other of a pixel between rasterisers: it is left out.
-    let mut covered = false;
     for e in rt.elements().into_iter().filter(|e| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
-        match e.key.as_deref() {
-            Some("main") => covered = rect_of(rt, "rail") == Some(e.rect),
-            Some("rail") => covered = false,
-            _ => {}
-        }
-        if key.is_none() && text.is_none() || covered && text.is_some() {
+        if key.is_none() && text.is_none() {
             continue;
         }
         let [x, y, rw, rh] = e.rect.map(f32::round);
@@ -1020,9 +1005,11 @@ fn the_mac_keeps_the_list_beside_the_thread() {
 fn under_1100_the_rail_covers_the_main_column() {
     let mut rt = home_ready((1000.0, 800.0));
     rt.click("owed-1");
+    // The home column's rows are drawn once the open's two requests are over: the thread's read
+    // and the tell of the post it has seen.
     until(
         &mut rt,
-        |st| matches!(st.top(), Screen::Thread(t) if !t.reading && matches!(t.read, ThreadRead::Ready(_))),
+        |st| matches!(st.top(), Screen::Thread(t) if t.idle() && matches!(t.read, ThreadRead::Ready(_))),
     );
     let [x, _, w, _] = rect(&rt, "rail");
     let main = rect(&rt, "main");

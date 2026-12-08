@@ -26,10 +26,15 @@ const GROUP_MS: i64 = 5 * 60 * 1000;
 const LONG: usize = 2000;
 /// How far above the bottom the view must stand to count as reading back.
 const AWAY: f32 = 80.0;
+/// Seconds between reads of a thread that is open (console-api.md, Refresh).
+pub const EVERY: f64 = 5.0;
 
 pub struct Thread {
     pub origin: String,
     pub id: u64,
+    /// Tells this screen from another of the same thread, opened before or after it: an answer
+    /// to a request of another one changes nothing.
+    uid: u64,
     /// The title the row that opened it gave, until the read lands.
     title: String,
     pub read: Read,
@@ -41,10 +46,16 @@ pub struct Thread {
     pub sending: bool,
     /// Why the last reply was not sent.
     error: Option<String>,
+    /// A reply that got no answer, until a read says whether it went through.
+    unsure: Option<Unsure>,
     /// Bumped by each read of this thread; an older answer changes nothing.
     seq: u64,
     pub reading: bool,
-    scroll: Rc<Cell<ScrollPos>>,
+    /// The newest post `yardd` has been told the owner has seen, and the one being told now.
+    marked: u64,
+    marking: Option<u64>,
+    /// Where the posts' viewport was last laid out, and the content it was laid out with.
+    scroll: Rc<Cell<(ScrollPos, u64)>>,
     /// Whether reaching the top may reveal more: not again until the view has left the top,
     /// since the frame after a reveal still reports the old place.
     armed: bool,
@@ -64,12 +75,71 @@ pub enum Read {
     Failed,
 }
 
-/// The thread's open screen, wherever it is in the stack.
+/// A reply whose send got no answer (console-api.md, Amendment 2026-12-07 (17), "A send that
+/// got no answer").
+struct Unsure {
+    /// The draft as it stood, and what was sent of it.
+    draft: String,
+    words: String,
+    /// When the send started, on the device's clock.
+    at: i64,
+    check: Check,
+    /// The read that checks it.
+    read: Option<u64>,
+}
+
+#[derive(PartialEq)]
+enum Check {
+    /// Waiting for a read of the thread.
+    Reading,
+    /// The read failed: the next one checks again.
+    Failed,
+    /// The thread was read and holds no such post.
+    Missing,
+}
+
+impl Thread {
+    /// Nothing is out for this thread: its read, and the tell of what the owner has seen. A
+    /// read that lands starts the tell in the same step, so there is no gap between them.
+    pub fn idle(&self) -> bool {
+        !self.reading && self.marking.is_none()
+    }
+
+    /// A send is not known to have failed, so Send is not offered.
+    fn checking(&self) -> bool {
+        self.unsure.as_ref().is_some_and(|u| u.check != Check::Missing)
+    }
+
+    /// The line under the posts: why the last send failed, or that one may not have gone.
+    fn said(&self) -> Option<String> {
+        match &self.unsure {
+            Some(u) if u.check == Check::Reading => None,
+            Some(_) => Some("This may not have sent.".into()),
+            None => self.error.clone(),
+        }
+    }
+}
+
+/// Where the draft of thread `id` of the console at `origin` is kept between visits and launches.
+fn draft_key(origin: &str, id: u64) -> String {
+    format!("draft:thread:{origin}:{id}")
+}
+
+/// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
-    st.screens.iter_mut().find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id => Some(t),
-        _ => None,
-    })
+    let open = st.nav.entries().to_vec();
+    st.screens
+        .iter_mut()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => Some(t),
+            _ => None,
+        })
+}
+
+/// [`find`] for the screen `uid` only.
+fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
+    find(st, id).filter(|t| t.uid == uid)
 }
 
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
@@ -78,10 +148,16 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
     if matches!(st.top(), Screen::Thread(t) if t.id == id) {
         return;
     }
-    let draft = TextEdit::new(st.drafts.get(&id).cloned().unwrap_or_default());
+    let draft = TextEdit::new(
+        st.prefs
+            .get::<String>(&draft_key(&origin, id))
+            .unwrap_or_default(),
+    );
+    st.opened += 1;
     let thread = Thread {
         origin,
         id,
+        uid: st.opened,
         title,
         read: Read::Loading,
         nav: home::nav(st).cloned(),
@@ -89,8 +165,11 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         draft,
         sending: false,
         error: None,
+        unsure: None,
         seq: 0,
         reading: false,
+        marked: 0,
+        marking: None,
         scroll: Rc::default(),
         armed: true,
         away: false,
@@ -109,27 +188,53 @@ pub fn refresh(st: &mut State, id: u64) {
     };
     t.seq += 1;
     t.reading = true;
-    let (seq, origin) = (t.seq, t.origin.clone());
+    if let Some(u) = t.unsure.as_mut().filter(|u| u.check != Check::Missing) {
+        u.read = Some(t.seq);
+    }
+    let (uid, seq, origin) = (t.uid, t.seq, t.origin.clone());
     let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin, id);
-    let started = super::run(st, work, move |st, answer, _| {
-        if let Some(t) = find(st, id).filter(|t| t.seq == seq) {
-            t.reading = false;
-            take(t, answer.ok());
-        }
+    let started = super::run(st, work, move |st, answer, tx| {
+        landed(st, id, (uid, seq), answer.ok(), tx);
     });
-    if !started && let Some(t) = find(st, id) {
-        t.reading = false;
-        take(t, None);
+    if !started {
+        landed(st, id, (uid, seq), None, &mut Tx::default());
     }
 }
 
-/// The answer to a read, or `None` for none. A failed read after one that landed keeps what is
-/// drawn.
-fn take(t: &mut Thread, answer: Option<client::Thread>) {
+/// The answer to read `seq` of screen `uid`, or `None` for none. A failed read after one that
+/// landed keeps what is drawn.
+fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client::Thread>, tx: &mut Tx) {
+    let Some(t) = find_uid(st, id, uid).filter(|t| t.seq == seq) else {
+        return;
+    };
+    t.reading = false;
+    let mut sent = false;
+    if let Some(u) = t.unsure.as_mut().filter(|u| u.read == Some(seq)) {
+        u.read = None;
+        u.check = match &answer {
+            None => Check::Failed,
+            Some(th) if th.posts.iter().any(|p| u.sent(p)) => {
+                sent = true;
+                Check::Reading
+            }
+            Some(_) => Check::Missing,
+        };
+    }
     match answer {
         Some(thread) => land(t, thread),
         None if matches!(t.read, Read::Ready(_)) => {}
         None => t.read = Read::Failed,
+    }
+    if sent && let Some(u) = t.unsure.take() {
+        taken(st, id, &u.draft, tx);
+    }
+    mark_seen(st, id);
+}
+
+impl Unsure {
+    /// Whether `p` is the owner's post that the send made.
+    fn sent(&self, p: &Post) -> bool {
+        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words
     }
 }
 
@@ -147,12 +252,11 @@ fn land(t: &mut Thread, thread: client::Thread) {
     t.read = Read::Ready(thread);
 }
 
-/// Reads every open thread again on Home's schedule, unless its last read has not landed.
+/// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
 pub(super) fn tick(st: &mut State) -> bool {
     let ids: Vec<u64> = st
-        .screens
-        .iter()
-        .filter_map(|(_, s)| match s {
+        .open()
+        .filter_map(|s| match s {
             Screen::Thread(t) if !t.reading => Some(t.id),
             _ => None,
         })
@@ -172,6 +276,15 @@ fn window<'a>(t: &Thread, posts: &'a [Post]) -> &'a [Post] {
     &posts[from..]
 }
 
+/// What the posts' viewport holds, as a number: it changes with the window and when the read
+/// lands, so a place reported for older content is told from one for this.
+fn drawn(t: &Thread) -> u64 {
+    match &t.read {
+        Read::Ready(thread) => window(t, &thread.posts).len() as u64 + 1,
+        _ => 0,
+    }
+}
+
 /// Runs each frame: when the thread drawn is scrolled to its top and older posts are left,
 /// shows the next [`WINDOW`] above and keeps the post that was at the top where it is.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
@@ -181,12 +294,17 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     let Read::Ready(thread) = &t.read else {
         return false;
     };
-    let at = t.scroll.get();
+    let (at, laid) = t.scroll.get();
+    // The place reported is of the content drawn now, not of what the posts replaced.
+    if laid != drawn(t) {
+        return false;
+    }
     if at.offset[1] > 1.0 {
         t.armed = true;
         return false;
     }
-    if !t.armed || at.max[1] <= 0.0 {
+    // With no overflow the view is at the top and nothing can move it, so it never re-arms.
+    if !t.armed && at.max[1] > 0.0 {
         return false;
     }
     let shown = window(t, &thread.posts);
@@ -211,6 +329,35 @@ fn away(st: &mut State, id: u64, far: bool) {
     if !far && let Read::Ready(thread) = &t.read {
         t.seen = thread.posts.last().map_or(0, |p| p.id);
     }
+    mark_seen(st, id);
+}
+
+/// Tells `yardd` the newest post the owner has seen, when it has not been told. One tell is out
+/// at a time; a failed one is made again with the next read.
+fn mark_seen(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    if t.marking.is_some() || t.seen <= t.marked {
+        return;
+    }
+    let (uid, post, origin) = (t.uid, t.seen, t.origin.clone());
+    t.marking = Some(post);
+    let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &origin, id, post);
+    let started = super::run(st, work, move |st, answer, _| {
+        let Some(t) = find_uid(st, id, uid) else {
+            return;
+        };
+        t.marking = None;
+        if answer.is_ok() {
+            t.marked = t.marked.max(post);
+            // The owner may have seen more while it was out.
+            mark_seen(st, id);
+        }
+    });
+    if !started && let Some(t) = find(st, id) {
+        t.marking = None;
+    }
 }
 
 fn newest(st: &mut State, id: u64, tx: &mut Tx) {
@@ -220,31 +367,45 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
 
 /// Sends the draft as a reply. The draft stays until the console takes it.
 pub fn send(st: &mut State, id: u64) {
+    let now = (st.device.now)();
     let Some(t) = find(st, id) else {
         return;
     };
-    let words = t.draft.text.trim().to_owned();
-    if words.is_empty() || t.sending {
+    let draft = t.draft.text.clone();
+    let words = draft.trim().to_owned();
+    if words.is_empty() || t.sending || t.checking() {
         return;
     }
     t.sending = true;
     t.error = None;
-    let origin = t.origin.clone();
-    let work =
-        move |fetch: &dyn crate::client::Fetch| client::reply(fetch, &origin, id, &words);
+    t.unsure = None;
+    let (uid, origin) = (t.uid, t.origin.clone());
+    let sent = words.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| client::reply(fetch, &origin, id, &sent);
     let started = super::run(st, work, move |st, answer, tx| {
-        let Some(t) = find(st, id) else {
-            return;
-        };
-        t.sending = false;
+        if let Some(t) = find_uid(st, id, uid) {
+            t.sending = false;
+        }
         match answer {
-            Ok(()) => {
-                t.draft = TextEdit::default();
-                st.drafts.remove(&id);
-                newest(st, id, tx);
-                refresh(st, id);
+            Ok(()) => taken(st, id, &draft, tx),
+            // Nothing answered: the console may have it. The next read says.
+            Err(WriteError::NoAnswer) => {
+                if let Some(t) = find_uid(st, id, uid) {
+                    t.unsure = Some(Unsure {
+                        draft,
+                        words,
+                        at: now,
+                        check: Check::Reading,
+                        read: None,
+                    });
+                    refresh(st, id);
+                }
             }
-            Err(e) => t.error = Some(e.line()),
+            Err(e) => {
+                if let Some(t) = find_uid(st, id, uid) {
+                    t.error = Some(e.line());
+                }
+            }
         }
     });
     if !started && let Some(t) = find(st, id) {
@@ -253,11 +414,38 @@ pub fn send(st: &mut State, id: u64) {
     }
 }
 
+/// The console has the reply that `sent` was the draft of: that draft is done with, unless the
+/// owner has written on since, whether or not the thread is still open.
+fn taken(st: &mut State, id: u64, sent: &str, tx: &mut Tx) {
+    if let Some(t) = find(st, id) {
+        let origin = t.origin.clone();
+        if t.draft.text == sent {
+            t.draft = TextEdit::default();
+        }
+        newest(st, id, tx);
+        refresh(st, id);
+        forget(st, &origin, id, sent);
+    } else if let Some(origin) = st.kept() {
+        forget(st, &origin, id, sent);
+    }
+}
+
+/// Drops the kept copy of a draft when it is the one `sent`.
+fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
+    let key = draft_key(origin, id);
+    if st.prefs.get::<String>(&key).as_deref() == Some(sent) {
+        let _ = st.prefs.remove(&key);
+    }
+}
+
 /// The draft of thread `id`, or a spare one when the thread has closed under an edit.
 fn draft(st: &mut State, id: u64) -> &mut TextEdit {
-    let State { screens, spare, .. } = st;
+    let State {
+        screens, spare, nav, ..
+    } = st;
     screens
         .iter_mut()
+        .filter(|(i, _)| nav.entries().contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => Some(&mut t.draft),
             _ => None,
@@ -270,17 +458,18 @@ fn edits(id: u64) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'stati
     move |st| draft(st, id)
 }
 
-/// Keeps the draft in the app's state, so leaving the thread does not lose it.
+/// Keeps the draft with the app's settings, so leaving the thread or the app does not lose it.
 fn keep_draft(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
     let words = t.draft.text.clone();
-    if words.is_empty() {
-        st.drafts.remove(&id);
+    let key = draft_key(&t.origin, id);
+    let _ = if words.is_empty() {
+        st.prefs.remove(&key)
     } else {
-        st.drafts.insert(id, words);
-    }
+        st.prefs.set(&key, &words)
+    };
 }
 
 /// The time on a post, "12:10"; the day is on the day line above it.
@@ -541,6 +730,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
                 .key("back"),
         );
     }
+    // Pressing the title brings the whole of it, and the members, back into view.
     bar.child(
         text(t.title.clone())
             .font(k.ty.body_medium)
@@ -548,7 +738,9 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
             .grow(1.0)
             .min_w(0.0)
             .truncate()
-            .key("thread-title"),
+            .key("thread-title")
+            .role("button")
+            .on_press_tx(|_: &mut State, tx: &mut Tx| tx.scroll_into_view("thread-top")),
     )
 }
 
@@ -573,9 +765,9 @@ fn reply(t: &Thread, k: &Kit) -> El {
         .py(8.0)
         .gap(4.0)
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden());
-    if let Some(error) = &t.error {
+    if let Some(line) = t.said() {
         out = out.child(
-            text(error.clone())
+            text(line)
                 .font(k.ty.small)
                 .color(k.c.danger.fg)
                 .wrap()
@@ -589,7 +781,7 @@ fn reply(t: &Thread, k: &Kit) -> El {
             .child(el().grow(1.0).min_w(0.0).child(field))
             .child(
                 Button::new("Send")
-                    .disabled(t.sending || t.draft.text.trim().is_empty())
+                    .disabled(t.sending || t.checking() || t.draft.text.trim().is_empty())
                     .on_press(move |st: &mut State| send(st, id))
                     .build(k)
                     .key("send"),
@@ -634,13 +826,14 @@ pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
         ),
     };
     let scroll = Rc::clone(&t.scroll);
+    let laid = drawn(t);
     let list = col()
         .key("thread-posts")
         .w_full()
         .h_full()
         .scroll(ScrollSpec::stick_bottom())
         .scroll_anchor()
-        .on_scroll_offset(move |at: ScrollPos| scroll.set(at))
+        .on_scroll_offset(move |at: ScrollPos| scroll.set((at, laid)))
         .on_scroll_tail_gap(AWAY, move |st: &mut State, far| away(st, id, far))
         .child(content);
     let newest_id = ready.and_then(|th| th.posts.last()).map_or(0, |p| p.id);
@@ -688,8 +881,40 @@ mod tests {
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
         rt.update(move |st, _| open(st, KEPT.into(), id, "Opened".into()));
-        until(&mut rt, |st| !matches!(shown(st).map(|t| &t.read), Some(Read::Loading)));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+        });
         rt
+    }
+
+    /// The writes to thread `id`, by the part of the address after `/api/topics/{id}/`.
+    fn writes(fake: &Fake, id: u64, what: &str) -> Vec<serde_json::Value> {
+        let tail = format!("/api/topics/{id}/{what}");
+        fake.written()
+            .into_iter()
+            .filter(|(_, url, _)| url.ends_with(&tail))
+            .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+            .collect()
+    }
+
+    fn draft_text(rt: &mut Runtime<State>) -> String {
+        read(rt, |st| shown(st).map(|t| t.draft.text.clone()).unwrap_or_default())
+    }
+
+    fn kept_draft(rt: &mut Runtime<State>, id: u64) -> Option<String> {
+        read(rt, move |st| st.prefs.get::<String>(&draft_key(KEPT, id)))
+    }
+
+    /// Replaces the draft of the thread shown, as typing would.
+    fn set_draft(st: &mut State, words: &str) {
+        let id = match st.top() {
+            Screen::Thread(t) => t.id,
+            _ => return,
+        };
+        if let Screen::Thread(t) = st.top_mut() {
+            t.draft = TextEdit::new(words);
+        }
+        keep_draft(st, id);
     }
 
     fn shown(st: &State) -> Option<&Thread> {
@@ -757,6 +982,46 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_table_and_a_long_code_line_scroll_sideways_inside_the_post() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        let column = rect(&rt, "thread-posts");
+        let at = |rt: &Runtime<State>, part: &str| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .find(|e| e.text.as_deref().is_some_and(|t| t.contains(part)))
+                .unwrap_or_else(|| panic!("no text with {part}"))
+                .rect
+        };
+        let right = column[0] + column[2];
+        // The last table column starts outside the column, and the end of the code line is
+        // outside it.
+        for part in ["Why it matters to the change", "yard decision record"] {
+            let before = at(&rt, part);
+            assert!(before[0] + before[2] > right, "{part} is wider: {before:?}");
+            let y = before[1] + before[3] / 2.0;
+            let x = column[0] + 60.0;
+            for _ in 0..4 {
+                rt.wheel_xy(x, y, -200.0, 0.0);
+                for _ in 0..20 {
+                    rt.frame(1.0 / 60.0);
+                }
+            }
+            let after = at(&rt, part);
+            assert!(after[0] < before[0] - 100.0, "{part} moved left: {before:?} then {after:?}");
+            if part.starts_with("Why") {
+                assert!(before[0] >= right, "the column starts out of sight");
+                assert!(after[0] < right - 20.0, "the column shows: {after:?}");
+            } else {
+                assert!(after[0] + after[2] <= right + 0.5, "the end of the line shows: {after:?}");
+            }
+            // The post, and the thread, did not move with it.
+            assert_eq!(rect(&rt, "thread-posts"), column);
+        }
+    }
+
+    #[test]
     fn the_header_is_one_row_and_the_whole_title_and_members_open_the_scroll() {
         let fake = Arc::new(Fake::console());
         let rt = opened(&fake, PHONE, 10);
@@ -807,6 +1072,95 @@ mod tests {
     }
 
     #[test]
+    fn older_posts_are_reached_when_the_newest_hundred_fit_the_view() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/500", long(130));
+        // Tall enough for a hundred posts and more: nothing scrolls.
+        let mut rt = opened(&fake, (390.0, 12_000.0), 500);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(has(&rt, "post-130") && has(&rt, "post-31"));
+        assert!(has(&rt, "post-1"), "the view is at the top, so the rest is shown");
+    }
+
+    #[test]
+    fn a_read_that_lands_after_the_thread_was_closed_and_opened_again_changes_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        let stale: client::Thread = serde_json::from_str(&long(3)).unwrap();
+        let old = read(&mut rt, |st| (shown(st).unwrap().uid, shown(st).unwrap().seq));
+        rt.update(move |st, tx| {
+            crate::ui::back(st);
+            open(st, KEPT.into(), 10, "Again".into());
+            // The first screen's read, answered late: its number is the new screen's first.
+            landed(st, 10, old, Some(stale), tx);
+            let t = find(st, 10).unwrap();
+            assert!(!matches!(&t.read, Read::Ready(th) if th.id == 500), "stale posts replaced the new screen's");
+        });
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && matches!(t.read, Read::Ready(_))));
+        assert!(has(&rt, "post-18"));
+    }
+
+    #[test]
+    fn a_thread_opened_again_while_the_last_slides_out_reads() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        // Slides, as they do in the app.
+        rt.update(|st, _| {
+            st.nav = rune_kit::NavigationStackState::new(0).with_transition_duration(0.3);
+        });
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        rt.frame(0.5);
+        rt.update(|st, _| {
+            crate::ui::back(st);
+            open(st, KEPT.into(), 10, "Again".into());
+            let threads = st.screens.iter().filter(|(_, s)| matches!(s, Screen::Thread(_))).count();
+            assert_eq!(threads, 2, "the one sliding out is still held");
+        });
+        // Within the first few seconds: the schedule's own read comes at five, and is not it.
+        let mut frames = 0;
+        while !read(&mut rt, |st| shown(st).is_some_and(|t| matches!(t.read, Read::Ready(_)))) {
+            frames += 1;
+            assert!(frames < 200, "the screen opened last never read");
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn an_open_thread_reads_every_five_seconds() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+        let before = reads(&fake);
+        rt.frame(2.0);
+        rt.frame(2.0);
+        assert_eq!(reads(&fake), before, "not before five seconds");
+        rt.frame(1.5);
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        assert_eq!(reads(&fake), before + 1);
+    }
+
+    #[test]
+    fn pressing_the_title_brings_back_the_whole_title_and_the_members() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/500", long(60));
+        let mut rt = opened(&fake, PHONE, 500);
+        assert!(rect(&rt, "thread-top")[1] + rect(&rt, "thread-top")[3] < 0.0, "read down: the block is above the view");
+        rt.click("thread-title");
+        for _ in 0..90 {
+            rt.frame(1.0 / 60.0);
+        }
+        let top = rect(&rt, "thread-top");
+        let view = rect(&rt, "thread-posts");
+        assert!(top[1] >= view[1] - 0.5, "{top:?} in {view:?}");
+    }
+
+    #[test]
     fn the_view_follows_new_posts_and_reading_back_keeps_the_place() {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/topics/500", long(40));
@@ -846,10 +1200,157 @@ mod tests {
         rt.click("send");
         until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
         let written = fake.written();
-        assert_eq!(written.len(), 1);
-        assert_eq!(written[0].0, Method::Json);
-        assert!(written[0].1.ends_with("/api/topics/10/reply"));
-        assert!(read(&mut rt, |st| st.drafts.is_empty()));
+        let replies: Vec<_> = written.iter().filter(|w| w.1.ends_with("/api/topics/10/reply")).collect();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].0, Method::Json);
+        assert_eq!(kept_draft(&mut rt, 10), None);
+    }
+
+    #[test]
+    fn words_typed_while_a_reply_is_going_are_not_lost_when_it_is_taken() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.update(|st, _| {
+            set_draft(st, "A");
+            send(st, 10);
+            // The owner goes on typing before the console answers.
+            set_draft(st, "AB");
+        });
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1);
+        assert_eq!(draft_text(&mut rt), "AB");
+        assert_eq!(kept_draft(&mut rt, 10).as_deref(), Some("AB"));
+    }
+
+    #[test]
+    fn a_reply_taken_after_the_owner_left_forgets_the_kept_draft() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.update(|st, _| {
+            set_draft(st, "On its way");
+            send(st, 10);
+            crate::ui::back(st);
+        });
+        until(&mut rt, |st| st.prefs.get::<String>(&draft_key(KEPT, 10)).is_none());
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        assert_eq!(draft_text(&mut rt), "");
+        assert_eq!(writes(&fake, 10, "reply").len(), 1);
+    }
+
+    /// The thread 10 fixture with the owner's post `words` at `at` added.
+    fn with_owner_post(words: &str, at: i64) -> String {
+        let mut body: serde_json::Value = serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+        body["posts"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": 99, "at": at, "sender": "owner", "kind": "reply", "text": words,
+        }));
+        body.to_string()
+    }
+
+    #[test]
+    fn a_reply_with_no_answer_that_yardd_stored_is_read_back_and_not_sent_again() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        type_reply(&mut rt, "Yes");
+        rt.click("send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
+        assert_eq!(draft_text(&mut rt), "", "the post is there: the draft is done with");
+        assert!(has(&rt, "post-99"));
+        assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "nothing is sent again");
+    }
+
+    #[test]
+    fn a_reply_with_no_answer_that_never_arrived_keeps_the_draft_under_a_line_and_sends_again_on_a_press() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(false);
+        type_reply(&mut rt, "Yes");
+        rt.click("send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert_eq!(draft_text(&mut rt), "Yes");
+        assert!(read(&mut rt, |st| !shown(st).unwrap().checking()), "Send is offered");
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        rt.click("send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.draft.text.is_empty()));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1);
+    }
+
+    #[test]
+    fn a_read_back_that_fails_keeps_send_off_and_the_next_read_tries_again() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(true);
+        type_reply(&mut rt, "Yes");
+        // No read can be made either.
+        fake.serve("/api/topics/10", "not json");
+        rt.click("send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Failed))
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send stays off");
+        // The thread reads again, and holds the post.
+        fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        rt.update(|st, _| refresh(st, 10));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert_eq!(draft_text(&mut rt), "");
+    }
+
+    #[test]
+    fn opening_a_thread_tells_yardd_the_newest_post_seen() {
+        let fake = Arc::new(Fake::console());
+        let _rt = opened(&fake, PHONE, 10);
+        assert_eq!(writes(&fake, 10, "seen"), [serde_json::json!({"post": 18})]);
+    }
+
+    #[test]
+    fn a_post_that_arrives_in_the_open_thread_is_told_too_and_one_off_screen_is_not() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/500", long(40));
+        let mut rt = opened(&fake, PHONE, 500);
+        fake.serve("/api/topics/500", long(41));
+        rt.update(|st, _| refresh(st, 500));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        assert_eq!(writes(&fake, 500, "seen"), [serde_json::json!({"post": 40}), serde_json::json!({"post": 41})]);
+        // Reading back, a new post is not seen until the owner is at the foot again.
+        wheel_up(&mut rt, 600.0);
+        fake.serve("/api/topics/500", long(42));
+        rt.update(|st, _| refresh(st, 500));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        assert_eq!(writes(&fake, 500, "seen").len(), 2);
+        rt.click("new-messages");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        assert_eq!(writes(&fake, 500, "seen").last(), Some(&serde_json::json!({"post": 42})));
+    }
+
+    #[test]
+    fn a_draft_is_kept_across_a_relaunch() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-thread-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        type_reply(&mut rt, "Half a thought");
+        drop(rt);
+        let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        assert_eq!(draft_text(&mut rt), "Half a thought");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

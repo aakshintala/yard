@@ -34,6 +34,16 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 0 700 800 bg=#e0e0e0 ink=#202020
 needs "" 300 0 700 800 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 14 668 21 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 56 560 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 350 78 560 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 920 67 64 12 bg=#e0e0e0 ink=#e0e0e0
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 106 563 20 bg=#e0e0e0 ink=#606060
+- "Surveyor in General" 350 128 563 12 bg=#e0e0e0 ink=#e0e0e0
+- "2 Dec 13:35" 923 117 61 12 bg=#e0e0e0 ink=#e0e0e0
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 156 563 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 178 563 12 bg=#e0e0e0 ink=#202020
+- "2 Dec 13:55" 923 167 61 12 bg=#e0e0e0 ink=#e0e0e0
 rail "" 300 0 700 800 bg=#e0e0e0 ink=#202020
 thread "" 300 0 700 800 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 0 700 48 bg=#e0e0e0 ink=#202020

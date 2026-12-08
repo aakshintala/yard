@@ -2,7 +2,7 @@
 //! Each screen is a file of its own under `src/ui/`. The About sheet opens over any of them, and
 //! Home shows the warning that the profile ends (D-295-1).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -123,8 +123,10 @@ pub struct State {
     /// Pictures whose load has ended, drawn or not; lets a test wait for one.
     #[cfg(test)]
     pub tried: u32,
-    /// Each thread's unsent reply, by thread id: it outlives the thread's screen.
-    drafts: HashMap<u64, String>,
+    /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
+    opened: u64,
+    /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
+    thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
 }
@@ -171,7 +173,8 @@ impl State {
             next: 1,
             clock: 0.0,
             due: None,
-            drafts: HashMap::new(),
+            opened: 0,
+            thread_due: None,
             spare: TextEdit::default(),
         }
     }
@@ -313,11 +316,26 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             // With no Home to read for (the address screen), the deadline still moves on.
             st.due = Some(now + home::EVERY);
             changed |= home::tick(st);
-            changed |= thread::tick(st);
             changed |= channel::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
+    }
+    // An open thread reads on a quicker schedule than the lists (console-api.md, Refresh).
+    if st.open().any(thread) {
+        match st.thread_due {
+            Some(due) if now >= due => {
+                st.thread_due = Some(now + thread::EVERY);
+                changed |= thread::tick(st);
+            }
+            None => st.thread_due = Some(now + thread::EVERY),
+            Some(_) => {}
+        }
+        if let Some(due) = st.thread_due {
+            tx.wake_at(due);
+        }
+    } else {
+        st.thread_due = None;
     }
     if let Some(due) = st.due {
         tx.wake_at(due);

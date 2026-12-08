@@ -17,6 +17,14 @@ pub fn reply(fetch: &dyn Fetch, origin: &str, id: u64, text: &str) -> Result<(),
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
 }
 
+/// `POST <origin>/api/topics/<id>/seen` with the newest post the owner has seen: the thread is
+/// then read, and `yardd` stops marking it unread.
+pub fn seen(fetch: &dyn Fetch, origin: &str, id: u64, post: u64) -> Result<(), WriteError> {
+    let body = serde_json::json!({ "post": post });
+    let url = format!("{origin}/api/topics/{id}/seen");
+    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Thread {
     pub id: u64,
@@ -108,6 +116,18 @@ mod tests {
             body,
             serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "cc": []})
         );
+    }
+
+    #[test]
+    fn a_seen_mark_is_json_with_the_post() {
+        let fake = Fake::console();
+        seen(&fake, ORIGIN, 10, 18).unwrap();
+        let written = fake.written();
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].0, Method::Json);
+        assert_eq!(written[0].1, format!("{ORIGIN}/api/topics/10/seen"));
+        let body: serde_json::Value = serde_json::from_slice(&written[0].2).unwrap();
+        assert_eq!(body, serde_json::json!({"post": 18}));
     }
 
     #[test]
