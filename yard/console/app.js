@@ -1,6 +1,6 @@
 "use strict";
 /* Yard console: the board, with the owner on it. Reads the API in docs/design/console-api.md.
-   Three columns from 900px (pieces of work, threads, the open thread); under it a row of chips,
+   Three columns from 900px (channels, threads, the open thread); under it a row of chips,
    the list, and a thread that covers the list. ?fixtures=1 reads fixtures/ instead and sends nothing. */
 
 const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
@@ -13,7 +13,8 @@ const state = {
   pick: null,                  // { post, key }: the answer option selected
   panel: null,                 // the open panel above the box: { kind: "role" | "chan", at: where its @ or # stands, mark: the marked row }
   ask: null, continues: null,  // ask: { role, quote } a card's Ask <role> starts a thread with
-  shown: new Set()             // topics whose summary is shown
+  shown: new Set(),            // topics whose summary is shown
+  everyone: new Set()          // topics whose header lists every member, not only the active ones
 };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -135,6 +136,7 @@ async function refresh() {
   try {
     do {
       again = false;
+      [...ticketIds].filter(([, known]) => known === false).forEach(([id]) => askTicket(id));   // not awaited: a stalled ticket endpoint must not hold up the polls below
       const names = new Set(["nav", listSource()]);
       openSources().forEach(n => names.add(n));
       systemSources().forEach(n => names.add(n));
@@ -163,7 +165,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { re
 
 /* ---------- writes ---------- */
 /* Writes come in two tiers (identities.md section 4). A reply, a close, a note and an answer to a question without
-   keep_list go out on the session cookie alone. A keep-list answer, a new stream, every action button and a park's unpark and move are one-use: yardd issues a
+   keep_list go out on the session cookie alone. A keep-list answer, a new standing channel, every action button and a park's unpark and move are one-use: yardd issues a
    challenge for the method, path and body to this session, and runs the write once. Its answer says whether it wants
    the passkey ("assertion": true, with [console] signed_writes on): then the device signs the challenge and the write
    carries the assertion; else the write carries the challenge's id. The page keeps no copy of the setting.
@@ -270,6 +272,9 @@ const PICKS = k => `yard.picks.${k}`;
 const draft = { get: k => store.get(DRAFT(k)) || "", set: (k, v) => { store.set(DRAFT(k), v); if (!v) store.set(PICKS(k), ""); } };
 /* Unread is yardd's, from the owner's last look; the open thread's row shows none while the page tells yardd. */
 const unread = t => t.unread && !(state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id) && seenOk[t.id] >= (t.last_id || 0));
+/* A left-column row is marked while it holds an unread thread, by yardd's own count of them (the owner's last look
+   is kept by yardd). The mark is no count and uses no amber. */
+const rowUnread = row => !!row && row.unread > 0;
 const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : null;
 const failed = name => `<div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div>`;
 const works = () => (data.nav ? data.nav.works : []);
@@ -357,16 +362,19 @@ function renderFoot() {
    characters. A single newline stays a line break. Only http and https become links, each opening in a new tab with
    no referrer; a link that starts with # and holds only letters, digits, -, _ and / is a route of this page, drawn as a
    same-page link with no new tab; an image is drawn as its link and any other link as text, so nothing a post names is loaded.
-   #<post id> outside code jumps to that post: in this thread when it is here, else to its thread. */
+   #<post id> outside code jumps to that post: in this thread when it is here, else to its thread. t-<n> outside code
+   opens that ticket's page once yardd says it holds the ticket. */
 const md = markdownit({ html: false, breaks: true, linkify: true });
 md.disable("image");
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
 const pageRoute = url => /^#[A-Za-z0-9_\/-]+$/.test(url);
 md.validateLink = url => /^https?:\/\//i.test(url) || pageRoute(url);
 md.renderer.rules.link_open = (tokens, i, opts, env, self) => {
-  if (!tokens[i].attrGet("data-post") && !pageRoute(tokens[i].attrGet("href") || "")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
+  if (!tokens[i].attrGet("data-post") && !tokens[i].attrGet("data-ticket") && !pageRoute(tokens[i].attrGet("href") || "")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
   return self.renderToken(tokens, i, opts);
 };
+/* A ref follows no word, path or handle character, so "See [t-214]" and "ticket:t-214" link and "pre-t-5" and "a/t-5" do not. */
+const INSIDE_WORD = /[\w\-/#@.]/;
 md.core.ruler.push("post_ref", s => {
   const text = c => { const x = new s.Token("text", "", 0); x.content = c; return x; };
   for (const block of s.tokens) {
@@ -382,14 +390,16 @@ md.core.ruler.push("post_ref", s => {
         out.push(t);
         continue;
       }
-      const opens = !last || /[\s(]/.test(last);   // a ref may open the visible text or follow a space or "("
+      const opens = !last || !INSIDE_WORD.test(last);   // a ref may open the visible text or follow any character that is not part of a word or path
       let at = 0;
-      for (const m of t.content.matchAll(/(^|[\s(])#(\d+)\b/g)) {
-        if (!m[1] && !(m.index === 0 && opens)) continue;
-        out.push(text(t.content.slice(at, m.index + m[1].length)));
-        const open = new s.Token("link_open", "a", 1), id = m[2];
-        open.attrs = [["href", s.env.ids && s.env.ids.has(Number(id)) ? `#post-${id}` : `#${state.view}/topic/${id}`], ["data-post", id]];
-        out.push(open, text(`#${id}`), new s.Token("link_close", "a", -1));
+      for (const m of t.content.matchAll(/(?<![\w\-/#@.])(?:#(\d+)|(t-\d+))\b/g)) {
+        if (m.index === 0 && !opens) continue;
+        if (m[2] && !ticketKnown(m[2])) continue;   // a ticket yardd does not hold stays text
+        out.push(text(t.content.slice(at, m.index)));
+        const open = new s.Token("link_open", "a", 1), id = m[1];
+        open.attrs = m[2] ? [["href", `#${state.view}/t/${m[2]}`], ["data-ticket", m[2]]]
+          : [["href", s.env.ids && s.env.ids.has(Number(id)) ? `#post-${id}` : `#${state.view}/topic/${id}`], ["data-post", id]];
+        out.push(open, text(m[2] || `#${id}`), new s.Token("link_close", "a", -1));
         at = m.index + m[0].length;
       }
       out.push(at ? text(t.content.slice(at)) : t);
@@ -405,13 +415,42 @@ function labelled(label, text, ids, cls) {
   const h = md.render(String(text == null ? "" : text), { ids });
   return `<div class="${cls} md">${h.startsWith("<p>") ? `<p>${esc(label)} ${h.slice(3)}` : `<p>${esc(label)}</p>${h}`}</div>`;
 }
+/* Which ticket ids yardd holds: true or false once it answered, null while asking. An id stays text until it is known;
+   one yardd did not hold is asked again at each refresh, since the ticket may be opened while the page stays open. */
+const ticketIds = new Map();
+function ticketKnown(id) {
+  const known = ticketIds.get(id);
+  if (known === undefined) askTicket(id);
+  return !!known;
+}
+async function askTicket(id) {
+  ticketIds.set(id, null);
+  try {
+    const r = await getJSON(source(`tickets/${encodeURIComponent(id)}`));
+    if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
+    ticketIds.set(id, r.ok);
+    if (r.ok) { render(); renderOpen(false); }
+  } catch { ticketIds.set(id, false); }   // not answered: each refresh asks again, as for an id yardd did not hold
+}
+/* A headline as text: t-<n> becomes a link as in a body, once yardd says it holds the ticket; nothing else is markup, and #<id> stays text. */
+function headHtml(text) {
+  const par = String(text || "");
+  let out = "", at = 0;
+  for (const m of par.matchAll(/(?<![\w\-/#@.])(t-\d+)\b/g)) {
+    const [all, ticket] = m;
+    out += esc(par.slice(at, m.index)) + (ticketKnown(ticket) ? `<a href="#${esc(state.view)}/t/${esc(ticket)}" data-ticket="${esc(ticket)}">${esc(ticket)}</a>` : esc(ticket));
+    at = m.index + all.length;
+  }
+  return out + esc(par.slice(at));
+}
 
 /* ---------- the left column ---------- */
 const SR = s => `<span class="sr">${s}</span>`;
-function navButton(go, label, n, { cls = "", needs = 0, extra = "" } = {}) {
-  const cur = state.view === go || (go === "new-work" && state.open && state.open.kind === "new" && state.open.id === "work");
-  return `<button type="button" class="${cls}${needs ? " needs" : ""}" data-go="${esc(go)}" ${cur ? 'aria-current="true"' : ""}>
-    <span>${extra}${esc(label)}</span>${needs ? `<span class="n ask">${needs}${SR(" need you")}</span>` : n !== "" ? `<span class="n">${n}</span>` : ""}</button>`;
+const newWork = id => !!state.open && state.open.kind === "new" && state.open.id === id;
+function navButton(go, label, n, { cls = "", needs = 0, extra = "", unseen = false } = {}) {
+  const cur = state.view === go;
+  return `<button type="button" class="${cls}${needs ? " needs" : ""}${unseen ? " unread" : ""}" data-go="${esc(go)}" ${cur ? 'aria-current="true"' : ""}>
+    <span>${extra}${esc(label)}${unseen ? SR(", unread") : ""}</span>${needs ? `<span class="n ask">${needs}${SR(" need you")}</span>` : n !== "" ? `<span class="n">${n}</span>` : ""}</button>`;
 }
 function renderNav() {
   const d = data.nav;
@@ -420,13 +459,15 @@ function renderNav() {
   const ws = d.works.filter(w => w.kind === "work" && !w.hidden), ss = d.works.filter(w => w.kind === "stream" && !w.hidden);
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
     ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
-    <h2>Work</h2>
-    ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "" })).join("")}
-    ${navButton("general", "General", d.general.open, { needs: d.general.needs_you })}
-    <button type="button" class="add" data-go="new-work" ${state.open && state.open.kind === "new" && state.open.id === "work" ? 'aria-current="true"' : ""}>New piece of work</button>
-    ${ss.length ? `<h2>Streams</h2>${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you })).join("")}` : ""}
+    <h2>Channels</h2>
+    ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "", unseen: rowUnread(w) })).join("")}
+    ${navButton("general", "General", d.general.open, { needs: d.general.needs_you, unseen: rowUnread(d.general) })}
+    <button type="button" class="add" data-go="new-work" ${newWork("work") ? 'aria-current="true"' : ""}>New channel</button>
+    <h2>Standing</h2>
+    ${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you, unseen: rowUnread(w) })).join("")}
+    <button type="button" class="add" data-go="new-stream" ${newWork("stream") ? 'aria-current="true"' : ""}>New standing channel</button>
     <h2>Direct</h2>
-    ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, extra: `<i class="dot" data-role="${esc(r.role)}"${roleStyle(r.role)} aria-hidden="true"></i>` })).join("")}
+    ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, unseen: rowUnread(r), extra: `<i class="dot" data-role="${esc(r.role)}"${roleStyle(r.role)} aria-hidden="true"></i>` })).join("")}
     <div class="foot">${navButton("system", "System", sys[1], { cls: "sys", extra: `<i class="dot ${sys[0]}" aria-hidden="true"></i>` })}
       <p><a href="#all">All threads</a></p></div>`;
 }
@@ -464,7 +505,7 @@ function threadRow(t, inWork) {
   return `<div class="trow${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
     <button type="button" class="t${ask ? " ask" : ""}${unread(t) ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>
       <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${when(t.last_at)}</time>
-      <span class="last">${activityHtml(t.activity) || `${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}`}</span>
+      <span class="last">${activityHtml(t.activity) || `${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${t.headline ? headHtml(t.headline) : esc(t.last)}`}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
     ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}` : ""}</div>`;
 }
@@ -490,7 +531,7 @@ function listHtml() {
   let h = `<header><h2 id="list-title">${esc(title)}</h2>${newBtn}</header>`;
   if (w && w.kind === "stream") h += `<p class="scope">${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>`;
   else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
-  if (v === "all") h += `<p class="scope">Every thread, yours or not, finished pieces of work included. A thread you're not in is read-only until you write in it.</p>`;
+  if (v === "all") h += `<p class="scope">Every thread, yours or not, finished channels included. A thread you're not in is read-only until you write in it.</p>`;
   if (!d) return h + failed(name);
   const g = sortRows(listTopics(name, d)), inWork = !!w;
   if (v !== "needs" && g.needs.length) h += subhead("Needs you");
@@ -600,7 +641,7 @@ function directPostsHtml(d) {
 }
 function directHtml(d) {
   const role = state.view.slice(3);
-  return `<header><h2>${esc(nameOf(role))}</h2><p class="where">Just you and this role. For anything about a piece of work, a thread there keeps the others in. <a href="#${esc(state.view)}/r/${esc(role)}">Status sheet</a></p></header>
+  return `<header><h2>${esc(nameOf(role))}</h2><p class="where">Just you and this role. For anything about a channel, a thread there keeps the others in. <a href="#${esc(state.view)}/r/${esc(role)}">Status sheet</a></p></header>
     <div class="posts" id="dm-posts">${directPostsHtml(d)}</div>
     ${composerHtml({ id: `dm.${role}`, direct: role })}`;
 }
@@ -641,6 +682,7 @@ const touch = () => !!(window.matchMedia && window.matchMedia("(pointer: coarse)
 const pane = () => state.view === "system" || state.view.startsWith("dm/");   // a view with no list spans both right columns
 function render() {
   const regions = [$("#nav"), $("#list")], key = focusKey(regions);
+  markSeen();
   renderNav();
   const n = data.nav ? data.nav.needs_you : 0;
   document.title = n ? `(${n}) Yard` : "Yard";
@@ -761,7 +803,15 @@ window.addEventListener("resize", () => { syncLock(); fitBox(); });
 /* The reply box grows with its text from two lines to eight, then scrolls, in a thread, a new thread and Direct
    (Amendment 2026-12-05 (2)): app.css holds the two bounds as its min and max height. The posts above stay scrolled to
    where they were as it grows. Called whenever the box's text changes or the box is drawn. */
+/* A classic scrollbar takes its width from the posts' content box, not from the header's or the box's. The column's right
+   padding gives that width back, so the posts end where the header does (Amendment 2026-12-07 (18)); overlay scrollbars
+   measure 0. app.css reads it as --sb. */
+function syncScrollbar() {
+  if (!canMeasure()) return;
+  for (const p of document.querySelectorAll("#thread > .posts")) p.style.setProperty("--sb", `${p.offsetWidth - p.clientWidth}px`);
+}
 function fitBox() {
+  syncScrollbar();
   const ta = $("#thread #reply-text");
   if (!ta || !canMeasure() || !ta.getClientRects().length) return;
   const posts = standPosts(), box = posts ? scrollBox(posts) : null, top = box ? box.scrollTop : 0;
@@ -794,7 +844,7 @@ function questionHtml(p, t, ctx) {
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
     : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>` : "";
   return `<section class="question${owed ? " owed" : ""}${ans ? " done" : ""}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
-    <div class="qlabel">${label}</div><p class="head">${esc(headOf(p))}</p>
+    <div class="qlabel">${label}</div><p class="head">${headHtml(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
     ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [])}${answer}</section>`;
 }
@@ -874,7 +924,8 @@ const GROUP_MS = 5 * 60 * 1000;
 /* Whether p continues the run of the post before it: one writer, within five minutes, nothing between. */
 const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender === p.sender && p.at - prev.at >= 0 && p.at - prev.at <= GROUP_MS;
 /* Every post, the owner's and a role's alike: the writer's mark, the name ("You" for the owner), the time, the tick on the
-   owner's own, then the text at full width, and a question's card under it. A post that continues its writer's run
+   owner's own, then the text at full width, and a question's card under it, as wide as the
+   thread's column from 900px. A post that continues its writer's run
    shows its time but not the mark and name again. A role's post is drawn whole, with "Show more" past 2,000 bytes, the
    owner a member of the thread or not; only a card from yardd keeps its detail behind "Show the detail" (Amendment
    2026-12-07 (16)). A post takes focus, so a keyboard reaches its menu at every width. */
@@ -891,13 +942,13 @@ function postHtml(p, ctx, prev) {
   else if (p.card) {
     // A card from yardd: its text is read open, below the headline its first line repeats; its detail, when it has one, is kept apart, closed, as written.
     const t = String(p.text || ""), rest = firstLine(t) === headOf(p) ? t.slice(firstLine(t).length).trim() : t;
-    text = `<p class="head">${esc(headOf(p))}</p>${rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : ""}${p.detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><pre class="detail">${esc(p.detail)}</pre></details>` : ""}`;
+    text = `<p class="head">${headHtml(headOf(p))}</p>${rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : ""}${p.detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><pre class="detail">${esc(p.detail)}</pre></details>` : ""}`;
   }
   else if (own) text = mdHtml(p.text, ctx.ids, "text");
   else text = longText(p.text, ctx.ids);
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
   return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(nameOf(p.sender))}, ${esc(when(p.at))}. Menu key for ${isRoot(p, ctx.thread) ? "" : "Reply and "}Copy text">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
-    ${who}${quote}${text}${card}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
+    ${who}${quote}${text}${card ? `</div>${card}<div class="after">` : ""}${replyButton(p, ctx)}${askButton(p)}</div></article>`;
 }
 /* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
 function askButton(p) {
@@ -939,15 +990,30 @@ function summaryHtml(t) {
   const n = t.posts.filter(p => p.id <= s.upto).length;
   return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : ""}</p></div>`;
 }
+/* A thread's active members: who owes, who is reading, and who wrote a post that is not an event in the last 7 days. */
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+function activeMembers(t) {
+  const since = Date.now() - WEEK_MS, reading = t.reading.map(r => r.role);
+  const wrote = new Set(t.posts.filter(p => p.kind !== "event" && p.at >= since).map(p => p.sender));
+  return t.members.filter(m => t.owes.includes(m) || reading.includes(m) || wrote.has(m));
+}
+/* "You, design and 2 more": the active members by name, the owner among them by the same rule, the rest behind a control that names them all. */
+function membersHtml(t) {
+  const mine = t.members.includes("owner"), active = activeMembers(t);
+  const shown = (state.everyone.has(t.id) ? t.members : active).slice().sort((a, b) => (b === "owner") - (a === "owner")), more = t.members.length - shown.length;
+  const names = shown.map(m => m === "owner" ? "You" : m).map(esc);
+  if (names.length) names[0] = cap(names[0]);
+  const rest = more ? `<button type="button" class="linkish" data-everyone="${esc(t.id)}" aria-label="Show the ${more} other members">${names.length ? "and " : ""}${more} more</button>` : "";
+  const list = more ? (names.length ? `${names.join(", ")} ${rest}` : rest) : andList(names);
+  return `${list}${mine ? "" : ". You're not in this thread"}`;
+}
 function whereHtml(t) {
-  const others = t.members.filter(m => m !== "owner");
-  const who = t.members.includes("owner") ? `You${others.length ? `, ${andList(others)}` : ""}` : `${cap(andList(others))}. You're not in this thread`;
   const next = t.state !== "open" || !t.owes.length ? "" : t.owes.length === 1 && t.owes[0] === "owner" ? " You're next."
     : ` ${cap(andList(t.owes.map(o => o === "owner" ? "you" : o)))} ${t.owes.length > 1 ? "are" : "is"} next.`;
   const ticket = t.ticket ? ` About <a href="#${esc(state.view)}/t/${esc(t.ticket)}">${esc(t.ticket)}</a>.` : "";
   const links = (t.continues ? `<p class="where">Continues <a href="#${esc(state.view)}/topic/${esc(t.continues.id)}">${esc(t.continues.title)}</a>.</p>` : "")
     + t.continued_in.map(c => `<p class="where">Continued in <a href="#${esc(state.view)}/topic/${esc(c.id)}">${esc(c.title)}</a>.</p>`).join("");
-  return `<p class="where">${esc(placeOf(t))}. ${esc(who)}.${next}${ticket}</p>${links}`;
+  return `<p class="where">${esc(placeOf(t))}. ${membersHtml(t)}.${next}${ticket}</p>${links}`;
 }
 /* The header is one row at every width (Amendment 2026-12-07 (16)): Back under 900px, the title on one line cut with an
    ellipsis, and the controls, which from 900px sit in the header and under it are in More's sheet. Pressing the title
@@ -955,7 +1021,7 @@ function whereHtml(t) {
 function threadHead(t, back) {
   const open = t.state === "open";
   return `<header class="one"><div><h2>${back}<button type="button" class="ttl" id="thread-title" data-totop title="${esc(t.title)}">${esc(t.title)}</button></h2></div>
-    <span class="tools">${open ? `<button type="button" class="sum" data-rename="${esc(t.id)}">Rename</button><button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${open ? muteButton(t) + archiveButton(t) : ""}</span>
+    <span class="tools">${open ? `<button type="button" class="sum" data-rename="${esc(t.id)}">Rename</button><button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a channel">Move</button>` : ""}${open ? muteButton(t) + archiveButton(t) : ""}</span>
     <button type="button" class="sum more" data-more="${esc(t.id)}" aria-haspopup="dialog">More</button></header>`;
 }
 /* Who the next post would start, and who is reading now. */
@@ -1025,7 +1091,7 @@ function newThreadTo(b) {
   return { work: null, to: tags.length > 1 ? tags : tags[0], tags: [], cc };
 }
 /* Where a new thread starts: in a channel with its #<slug> picked, on a role's page with @<role> picked, else empty. A
-   thread that continues another takes that one's piece of work only where the page has no start of its own. */
+   thread that continues another takes that one's channel only where the page has no start of its own. */
 function startOf() {
   const v = state.view, c = state.continues;
   const p = v.startsWith("w/") ? { kind: "work", name: v.slice(2) } : v === "general" ? { kind: "general", name: "general" }
@@ -1062,7 +1128,7 @@ function startNew() {
   } else if (!b.text.trim()) b = here;
   saveBox("new", b);
 }
-/* The panel's rows: roles, or channels (pieces of work and streams that are current, then General; once letters are
+/* The panel's rows: roles, or channels (channels and standing channels that are current, then General; once letters are
    typed, hidden channels too, after the rest). */
 function panelRows(c) {
   const p = state.panel, ta = $("#reply-text");
@@ -1106,8 +1172,8 @@ function boxInput(ta, data, inputType) {
     if (b.text[p.at] !== (p.kind === "role" ? "@" : "#") || caret <= p.at) p = null;
     else if (/\s/.test(q)) {
       const m = /^(\S+) $/.exec(q), name = m && m[1];
-      // A channel: the marked row when its slug is the name typed (a piece of work whose slug is general, marked, is
-      // that piece of work), else the channel of that slug.
+      // A channel: the marked row when its slug is the name typed (a channel whose slug is general, marked, is
+      // that channel), else the channel of that slug.
       const rows = m && p.kind === "chan" ? rowsFor(c, "chan", name) : [], marked = rows[Math.min(p.mark, rows.length - 1)];
       const hit = !m ? null : p.kind === "role" ? (roles().includes(name) ? { kind: "tag", name } : null)
         : marked && marked.name === name ? { kind: marked.kind, name }
@@ -1237,18 +1303,19 @@ function fillKeepers() {
   sel.value = v;
 }
 const keeperOptions = k => `<option value="">Pick a role</option>${k.map(r => `<option value="${esc(r)}">${esc(nameOf(r))}</option>`).join("")}`;
-function newWorkView() {
+const STREAM_LINE = "Opening it asks you to confirm. A standing channel is never removed.";
+function newWorkView(stream) {
   const k = roles();
-  return `<header><div><h2>${BACK}New piece of work</h2><p class="where">Something that ends, such as a design being built. It holds threads.</p></div></header>
+  return `<header><div><h2>${BACK}<span id="nw-title">${stream ? "New standing channel" : "New channel"}</span></h2><p class="where">Something that ends, such as a design being built. It holds threads.</p></div></header>
     <form class="formbody" id="form-work" onsubmit="return false">
       <div class="field"><label for="nw-name">Name</label><input type="text" id="nw-name" maxlength="140" required></div>
       <div class="field"><label for="nw-scope">Scope <span class="note">One line saying what belongs in it.</span></label><input type="text" id="nw-scope" maxlength="140" required></div>
-      <div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" id="nw-stream" data-stream>Standing stream</label>
+      <div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" id="nw-stream" data-stream${stream ? " checked" : ""}>Standing channel</label>
         <span class="note">A flow of like threads that never ends, such as flaky tests. Its threads stay out of your lists unless one needs you.</span></div>
-      <div class="field" id="nw-keeper-field" hidden><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
-        <select id="nw-keeper" data-n="${k.length}" disabled>${keeperOptions(k)}</select></div>
-      <p class="formline q" id="nw-line" hidden></p>
-      <button type="button" class="send" id="nw-send" data-open-work>Open</button>
+      <div class="field" id="nw-keeper-field"${stream ? "" : " hidden"}><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
+        <select id="nw-keeper" data-n="${k.length}"${stream ? "" : " disabled"}>${keeperOptions(k)}</select></div>
+      <p class="formline q" id="nw-line"${stream ? "" : " hidden"}>${stream ? STREAM_LINE : ""}</p>
+      <button type="button" class="send" id="nw-send" data-open-work>${stream ? "Open standing channel" : "Open"}</button>
     </form>`;
 }
 /* full: rebuild the whole column. A poll never redraws over text the owner is typing: in a thread it redraws the header and posts and leaves the composer alone. */
@@ -1257,8 +1324,8 @@ function renderOpen(full) {
   if (o) col.dataset.pane = "";
   if (!o) { if (!pane()) col.innerHTML = `<p class="placeholder">Pick a thread to read it.</p>`; else if (!full) renderPane(); return; }
   if (o.kind === "new") {   // only a navigation redraws it; a poll fills in the keeper list and leaves the fields as typed
-    if (full) { col.innerHTML = o.id === "work" ? newWorkView() : newThreadView(); fitBox(); }
-    else if (o.id === "work") fillKeepers();
+    if (full) { col.innerHTML = o.id === "thread" ? newThreadView() : newWorkView(o.id === "stream"); fitBox(); }
+    else if (o.id !== "thread") fillKeepers();
     else syncComposer();   // nav may have just brought the roles and channels the panel lists
     return;
   }
@@ -1305,7 +1372,7 @@ function parseRoute(hash) {
   const [kind, ...id] = rest;
   let open = null;
   if (KINDS.includes(kind) && id.length && id[0]) { try { open = { kind, id: decodeURIComponent(id.join("/")) }; } catch { /* a bad escape: nothing open */ } }
-  if (open && open.kind === "new" && !["thread", "work"].includes(open.id)) open = null;
+  if (open && open.kind === "new" && !["thread", "work", "stream"].includes(open.id)) open = null;
   return { view, open };
 }
 const enc = v => v.split("/").map(encodeURIComponent).join("/");
@@ -1739,7 +1806,7 @@ function moveSheet(id) {
   if (!t) return;
   const from = t.work ? placeOf(t) : "General";
   const choices = works().filter(w => w.kind === "work" && !w.hidden && w.slug !== t.work).map(w => [w.slug, w.name]).concat(t.work ? [["", "General"]] : []);
-  openSheet(`<h3 id="sheet-title">Move to a piece of work</h3><p class="q">It leaves ${esc(from)} and shows in the lists of the piece of work you pick.</p>
+  openSheet(`<h3 id="sheet-title">Move to a channel</h3><p class="q">It leaves ${esc(from)} and shows in the list of the channel you pick.</p>
     <fieldset class="pick"><legend class="q">Move it to</legend>${choices.map(([v, l], i) => `<label class="choice"><input type="radio" name="pick" value="${esc(v)}" ${i === 0 ? "checked" : ""}>${esc(l)}</label>`).join("")}</fieldset>`,
     v => send(`topics/${t.id}/place`, v ? { work: v } : { general: true }, "Moved"), "Move", true);
 }
@@ -1793,6 +1860,34 @@ function archiveSheet(id) {
     if (sent) draft.set(String(id), "");
     return sent;
   }, "Archive", true);
+}
+
+/* g then t: a box that takes a ticket number and opens its page, or says in one line that there is no such ticket. */
+function ticketBox() {
+  gtTurn++;
+  $("#sheet-body").innerHTML = `<h3 id="sheet-title">Open a ticket</h3>
+    <div class="field"><label for="gt-num">Ticket number <span class="note">Such as 49 or t-49.</span></label><input type="text" id="gt-num" inputmode="numeric" autocomplete="off"></div>
+    <p class="formline q" id="gt-line" role="status"></p>
+    <div class="acts"><button type="button" class="new" data-sheet="cancel">Cancel</button><button type="button" class="send" data-goticket>Open</button></div>`;
+  $("#sheet").showModal();
+  $("#gt-num").focus();
+}
+let gtTurn = 0;   // each ticket box takes a turn; a lookup answers only the box it was asked from
+async function goTicket() {
+  const box = $("#gt-num"), turn = gtTurn, m = String(box.value).trim().match(/^(?:t-)?(\d+)$/i);
+  const live = () => turn === gtTurn && $("#sheet").open && $("#sheet-body").innerHTML.includes('id="gt-num"');   // cancelled, escaped or replaced by another sheet: not live
+  const say = text => { if (!live()) return; $("#gt-line").textContent = text; box.focus(); };
+  if (!m) { say("Type a ticket number, such as 49."); return; }
+  const id = `t-${Number(m[1])}`;
+  try {
+    const r = await getJSON(source(`tickets/${id}`));
+    if (r.status === 404) { ticketIds.set(id, false); say(`There is no ticket ${id}.`); return; }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  } catch (e) { say(`Could not look up ${id}: ${e.message}`); return; }
+  ticketIds.set(id, true);
+  if (!live()) return;
+  $("#sheet").close();
+  navigate(state.view, { kind: "t", id });
 }
 
 /* ---------- quoting a part of a post (Amendment 2026-12-07 (17)) ----------
@@ -1892,18 +1987,24 @@ async function sendComposer(b) {
       path = "topics"; done = "Thread started";
       body = { text, ...newThreadTo(named), continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
-      // Until the role has a standing topic (roles.md R17), writing on its page replies in the newest open thread with it,
-      // by when it started, and starts a note with it only when none is open (console-api.md, the Direct composer).
-      const first = data[`direct/${c.direct}`] || {}, newestOf = ts => ts.filter(t => t.state === "open").reduce((a, t) => !a || Number(t.id) > Number(a.id) ? t : a, null);
-      let newest = newestOf((state.view === `dm/${c.direct}` ? dmTopics(first) : first.topics || []));
-      // Pages are by when a thread started, newest first: the first page holding an open thread holds the newest one, so
-      // read on past the pages held until one does, without keeping them.
-      let next = state.view === `dm/${c.direct}` && dmOlder.topics.length ? dmOlder.next : first.next_before;
-      try {
-        while (!newest && next != null) { const j = await directPage(c.direct, next); newest = newestOf(j.topics || []); next = j.next_before; }
-      } catch (err) { toast(`Could not look for an open thread: ${err.message}`); return; }
-      if (newest) { path = `topics/${newest.id}/reply`; body = { text, reply_to: null, tags, cc }; done = "Sent"; }
-      else { path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started"; }
+      // With a standing topic the reply goes to it (roles.md section 10), whatever other threads are open; a post of a
+      // split-out thread picked with its Reply control is answered in that thread, which is the open one.
+      const first = data[`direct/${c.direct}`] || {}, standing = first.standing;
+      if (standing != null) { path = `topics/${standing}/reply`; body = { text, reply_to: null, tags, cc }; done = "Sent"; }
+      else {
+        // Until the role has a standing topic (roles.md R17), writing on its page replies in the newest open thread with it,
+        // by when it started, and starts a note with it only when none is open (console-api.md, the Direct composer).
+        const newestOf = ts => ts.filter(t => t.state === "open").reduce((a, t) => !a || Number(t.id) > Number(a.id) ? t : a, null);
+        let newest = newestOf((state.view === `dm/${c.direct}` ? dmTopics(first) : first.topics || []));
+        // Pages are by when a thread started, newest first: the first page holding an open thread holds the newest one, so
+        // read on past the pages held until one does, without keeping them.
+        let next = state.view === `dm/${c.direct}` && dmOlder.topics.length ? dmOlder.next : first.next_before;
+        try {
+          while (!newest && next != null) { const j = await directPage(c.direct, next); newest = newestOf(j.topics || []); next = j.next_before; }
+        } catch (err) { toast(`Could not look for an open thread: ${err.message}`); return; }
+        if (newest) { path = `topics/${newest.id}/reply`; body = { text, reply_to: null, tags, cc }; done = "Sent"; }
+        else { path = "topics"; body = { text, work: null, to: c.direct, tags, cc, continues: null }; done = "Thread started"; }
+      }
     } else if (c.thread) {
       path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags, cc }; done = "Sent";
     } else return;
@@ -1930,8 +2031,8 @@ async function openWork() {
   if (stream && !keeper) { $("#nw-keeper").focus(); toast("Pick a keeper"); return; }
   const go = j => { if (j) navigate(`w/${j.slug || slugOf(name)}`, null); return j; };
   if (!stream) { go(await send("works", { name, scope, stream: false }, "Opened")); return; }
-  openSheet(`<h3 id="sheet-title">Open the stream ${esc(name)}?</h3><p>A stream takes its threads out of your lists unless one needs you, and is never removed. ${esc(nameOf(keeper))} keeps it.</p>`,
-    async () => go(await send("works", { name, scope, stream: true, keeper }, "Stream opened", true)), "Open stream");
+  openSheet(`<h3 id="sheet-title">Open the standing channel ${esc(name)}?</h3><p>A standing channel takes its threads out of your lists unless one needs you, and is never removed. ${esc(nameOf(keeper))} keeps it.</p>`,
+    async () => go(await send("works", { name, scope, stream: true, keeper }, "Standing channel opened", true)), "Open standing channel");
 }
 
 /* ---------- events ---------- */
@@ -1945,8 +2046,9 @@ document.addEventListener("change", e => {
   if (e.target.dataset && e.target.dataset.stream !== undefined) {
     const s = e.target.checked;
     $("#nw-keeper-field").hidden = !s; $("#nw-keeper").disabled = !s;
-    $("#nw-send").textContent = s ? "Open stream" : "Open";
-    const l = $("#nw-line"); l.hidden = !s; l.textContent = s ? "Opening it asks you to confirm. A stream is never removed." : "";
+    $("#nw-send").textContent = s ? "Open standing channel" : "Open";
+    $("#nw-title").textContent = s ? "New standing channel" : "New channel";
+    const l = $("#nw-line"); l.hidden = !s; l.textContent = s ? STREAM_LINE : "";
   }
 });
 document.addEventListener("click", async e => {
@@ -1954,7 +2056,7 @@ document.addEventListener("click", async e => {
   if (!b) return;
   const d = b.dataset;
   if (d.go !== undefined) {
-    if (d.go === "new-work") { navigate(state.view, { kind: "new", id: "work" }); return; }
+    if (d.go === "new-work" || d.go === "new-stream") { navigate(state.view, { kind: "new", id: d.go === "new-work" ? "work" : "stream" }); return; }
     const m = d.go.match(/^(.*)\/new\/thread$/);
     if (m) { navigate(m[1], { kind: "new", id: "thread" }); return; }
     navigate(d.go, null); return;
@@ -1973,6 +2075,7 @@ document.addEventListener("click", async e => {
   if (d.rename) { renameSheet(d.rename); return; }
   if (d.archive) { archiveSheet(d.archive); return; }
   if (d.move) { moveSheet(d.move); return; }
+  if (d.everyone) { state.everyone.add(Number(d.everyone)); renderOpen(false); return; }
   if (d.sum) {
     const t = data[`topics/${d.sum}`], id = Number(d.sum);
     if (state.shown.has(id)) state.shown.delete(id);
@@ -2007,6 +2110,7 @@ document.addEventListener("click", async e => {
   if (d.chan !== undefined) { pickRow(d.chan ? { kind: "work", name: d.chan } : { kind: "general", name: "general" }); return; }
   if (d.send) { await sendComposer(b); return; }
   if (d.openWork !== undefined) { await openWork(); return; }
+  if (d.goticket !== undefined) { await goTicket(); return; }
   if (d.action === "pause") { if (!b.disabled) pauseSheet(); return; }
   if (d.action === "resume") {   // one press: a 409 confirm, not a sheet, asks when it matters
     if (!b.disabled) await send("actions/resume", {}, "Yard resumed", true);
@@ -2174,9 +2278,10 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
    dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
    does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
 const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
-  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: Reply and Copy text; with text selected in it, Quote"], ["?", "This list"]];
+  ["@, or # in a new thread", "Name a role, or a channel: ↑ and ↓ mark a row, Enter picks it"], ["Esc", "Close a panel, menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["g then t", "Open a ticket by its number"], ["r", "Write in the open thread"], ["Menu key or Shift + F10", "On a post: Reply and Copy text; with text selected in it, Quote"], ["?", "This list"]];
 const G_VIEWS = { n: "needs", g: "general", s: "system" };
-function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel }) {
+function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel, ticketBox }) {
+  if (e.key === "Enter" && ticketBox) return e.isComposing || e.keyCode === 229 ? null : "goticket";
   // With the panel open, the box's Enter picks the marked row and the arrows move the mark.
   if (panel && typing && composer && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
     if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) return "panelpick";
@@ -2192,6 +2297,7 @@ function keyAction(e, { typing, composer, sheet, g, touch: coarse, post, panel }
   if (e.key === "Escape") return sheet ? null : "clear";   // the dialog closes itself on Esc
   if (typing || sheet || e.metaKey || e.ctrlKey || e.altKey) return null;
   if (g && G_VIEWS[e.key]) return `view:${G_VIEWS[e.key]}`;
+  if (g && e.key === "t") return "ticket";
   return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: "reply", "?": "help" }[e.key] || null;
 }
 const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !["radio", "checkbox", "button"].includes(el.type)) || el.isContentEditable);
@@ -2208,13 +2314,15 @@ let gAt = 0;
 document.addEventListener("keydown", e => {
   const a = document.activeElement;
   const post = focusedPost(a);
-  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel });
+  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), post: !!post, panel: !!state.panel, ticketBox: !!a && a.id === "gt-num" });
   gAt = 0;
   if (!act) return;
   if (act === "postmenu") { if (postSheet(post)) e.preventDefault(); return; }
   if (act === "g") { gAt = Date.now(); return; }
   if (act.startsWith("panel")) { e.preventDefault(); panelKey(act); return; }
   if (act === "send") { e.preventDefault(); const b = $("#thread [data-send]"); if (b) b.click(); return; }
+  if (act === "goticket") { e.preventDefault(); goTicket(); return; }
+  if (act === "ticket") { e.preventDefault(); ticketBox(); return; }
   if (act === "clear") {
     if (state.panel) { state.panel = null; syncComposer(); return; }
     if (state.open) navigate(state.view, null);

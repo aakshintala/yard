@@ -3,8 +3,8 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, JobCommand, JournalCommand, LessonCommand,
-    RoleCommand, TicketCommand, TokenCommand, WorkCommand,
+    ActivationCommand, Command, CommitmentCommand, FileCommand, JobCommand, JournalCommand,
+    LessonCommand, RoleCommand, TicketCommand, TokenCommand, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -489,6 +489,21 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("post a decision: only a role, the owner or admin may"),
         },
+        // Files (console-api.md, Amendment 2026-12-06 (12)): whoever reads
+        // the board reads a file of a post; a role uploads and removes as
+        // itself, the store holding it to its own; purge is the owner's.
+        // `--by` is held to the caller's name before this.
+        Command::File { command } => match (command, who) {
+            (FileCommand::Get { .. } | FileCommand::Read { .. }, Owner | Admin | Lane(_)) => Ok(()),
+            (FileCommand::Purge { .. }, Owner | Admin) => Ok(()),
+            (FileCommand::Purge { .. }, _) => {
+                refuse("purge stored files: only the owner or admin may")
+            }
+            (_, Owner | Admin) => Ok(()),
+            _ if role => Ok(()),
+            (FileCommand::Get { .. } | FileCommand::Read { .. }, _) => refuse("read a file"),
+            _ => refuse("upload or remove a file: only a role, the owner or admin may"),
+        },
         // A lane reads and waits but posts nothing, and closes no thread:
         // it asks through its job's result, which parks (parks.md section 3).
         Command::Read { .. } | Command::Wait { .. } => match who {
@@ -764,6 +779,7 @@ pub fn always_applied(command: &Command) -> bool {
             }
             // New with marks: its row holds under every `enforce` value.
             | Command::Role { .. }
+            | Command::File { .. }
             // New with the journal (roles.md, section 10): a lane or a
             // stranger never reads a role's lines, whatever `enforce`.
             | Command::Journal { .. }

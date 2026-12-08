@@ -15,6 +15,7 @@ mod decisions;
 mod descriptions;
 mod events;
 mod experiment;
+mod files;
 mod filings;
 mod flakes;
 mod github_calls;
@@ -94,6 +95,11 @@ pub use events::EventRow;
 pub use experiment::{
     CACHE_LIFETIME_MS, CostDay, LateWake, Miss, MissDay, MissKind, QualityDay, RulingRounds,
     SessionDay, SpecGapMiss,
+};
+pub use files::{
+    BLOCKED_EVERY_MS, CHUNK_MAX_BYTES, FILE_ADDED, FILE_BLOCKED, FILE_NAME_MAX, FILE_REMOVED,
+    FILES_PER_POST, FileKind, FileLimits, FilePart, FileRow, Purge, PurgeHash, UPLOAD_WAIT_MS,
+    clean_name, files_report, kind_of, sync_files,
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
@@ -276,6 +282,12 @@ pub enum StoreError {
     /// A picture was refused: `code` is `type`, `size` or `dimensions`.
     #[error("{reason}")]
     Picture { code: &'static str, reason: String },
+    /// A file was refused: `code` is `kind`, `size`, `files` or `missing`.
+    #[error("{reason}")]
+    File { code: &'static str, reason: String },
+    /// `files/` beside the database could not be read or written.
+    #[error("files: {0}")]
+    Files(String),
     #[error(
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]
