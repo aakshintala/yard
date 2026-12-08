@@ -119,10 +119,11 @@ fn command(argv: &[&str]) -> Command {
 
 /// Whether two answers are one. Each world stamps its own start from the real
 /// clock, so a time in ms since the epoch (13 digits or more: `down_since`, in
-/// the value and in its text) is the same time with other digits, and so is
-/// an error that quotes the clock, as `host forget` does.
+/// the value and in its text) is the same time with other digits. Shorter
+/// numbers, such as the ticket in a refusal's `lane:t-1`, stay as they are.
 fn same(socket: &Response, http: &Response) -> bool {
-    let collapse = |text: &str, from: usize| {
+    let flat = |response: &Response| {
+        let text = serde_json::to_string(response).unwrap();
         let mut flat = String::new();
         let mut run = String::new();
         for c in text.chars().chain(std::iter::once(' ')) {
@@ -130,7 +131,7 @@ fn same(socket: &Response, http: &Response) -> bool {
                 run.push(c);
                 continue;
             }
-            if run.len() >= from {
+            if run.len() >= 13 {
                 flat.push('#');
             } else {
                 flat.push_str(&run);
@@ -141,11 +142,17 @@ fn same(socket: &Response, http: &Response) -> bool {
         flat.pop();
         flat
     };
-    let flat = |response: &Response| match response {
-        Response::Error(error) => collapse(&serde_json::to_string(error).unwrap(), 1),
-        ok => collapse(&serde_json::to_string(ok).unwrap(), 13),
-    };
     flat(socket) == flat(http)
+}
+
+#[test]
+fn only_clock_values_are_the_same_with_other_digits() {
+    let refused = |who: &str| Response::Error(format!("lane:{who} may not do that"));
+    assert!(same(&refused("t-1"), &refused("t-1")));
+    assert!(!same(&refused("t-1"), &refused("t-2")));
+    let down = |ms: u64| Response::Error(format!("down since {ms} by lane:t-1"));
+    assert!(same(&down(1_700_000_000_000), &down(1_800_000_000_000)));
+    assert!(!same(&down(1_700_000_000_000), &down(12)));
 }
 
 /// The example config with `enforce = "on"` and its GitHub App pointed at
@@ -189,6 +196,10 @@ enum Out {
 }
 use Out::{Blocked, Logged, No, Reads, Skip, Writes};
 
+/// What a write must leave in a world: what the function reads there, and
+/// the text it must be.
+type After = (fn(&World) -> String, &'static str);
+
 /// A row of the commands-by-identity table: what each caller gets. Over
 /// HTTP a role is refused whatever the row says; a lane and a worker get the
 /// socket's answer.
@@ -196,6 +207,10 @@ struct Row {
     argv: &'static [&'static str],
     /// Run in both worlds before each caller: a park the row needs.
     prep: Option<fn(&World)>,
+    /// What a permitted caller's write must leave in each world: what the
+    /// function reads there, and the text it must be. A write both transports
+    /// drop alike changes the store the same way, so only this catches it.
+    after: Option<After>,
     lane: Out,
     worker: Out,
     role: Out,
@@ -205,6 +220,7 @@ fn row(argv: &'static [&'static str], lane: Out, worker: Out, role: Out) -> Row 
     Row {
         argv,
         prep: None,
+        after: None,
         lane,
         worker,
         role,
@@ -219,6 +235,47 @@ fn parked(world: &World) {
         logs: Vec::new(),
     });
     super::tickets::append(world, TicketId(1), &[event]);
+}
+
+/// The body of t-1, for `unpark --body`.
+fn body_of_t1(world: &World) -> String {
+    world.store.ticket(TicketId(1)).unwrap().body
+}
+
+/// A field of t-1's last record, for `unpark --ci-job` and `--waive-proof`:
+/// the record must be the `unparked` the command wrote.
+fn unparked_field(world: &World, field: &str) -> String {
+    let record = world.store.events(TicketId(1)).unwrap();
+    let last = record.last().unwrap();
+    assert_eq!(last.name, "unparked");
+    last.payload[field].to_string()
+}
+
+fn ci_job_of_t1(world: &World) -> String {
+    unparked_field(world, "ci_job")
+}
+
+fn waiver_of_t1(world: &World) -> String {
+    unparked_field(world, "waive_proof")
+}
+
+/// t-1 parked `no_ci_job`: its fix has no CI job to prove it, for
+/// `unpark --ci-job` and `--waive-proof`.
+fn unproven(world: &World) {
+    let event = crate::conductor::Event::Parked(crate::conductor::ParkReport {
+        step: crate::conductor::Step::Diagnose,
+        reason: crate::conductor::ParkReason::NoCiJob,
+        seen: "no CI job runs where it fails".to_string(),
+        logs: Vec::new(),
+    });
+    super::tickets::append(world, TicketId(1), &[event]);
+}
+
+/// `lane-host`'s lease ended long ago, and a job of t-1 there has not
+/// ended, for `host forget`: the forget ends the job.
+fn lost(world: &World) {
+    world.shared.workers.acked_at("lane-host", 0);
+    running(world);
 }
 
 /// A job of t-1 that has not ended, for `job cancel`.
@@ -355,9 +412,8 @@ fn refusal(error: &str) -> bool {
 /// Not requests, so not here: `slot run`, `cache clear`, `review trust-on`,
 /// `ticket mark` and the worker's append of conductor events travel by the
 /// worker's TCP protocol, or are the table's names for `ticket label`,
-/// `milestone` and `hold`. The table's `unpark --body`, `--ci-job`,
-/// `--waive-proof` and `--model` are not flags of the CLI yet, and its owner
-/// answer is the `decision record` row here.
+/// `milestone` and `hold`. The table's `unpark --model` is not a flag of the
+/// CLI yet, and its owner answer is the `decision record` row here.
 #[test]
 fn the_network_api_answers_each_command_as_the_socket_does() {
     use crate::ports::github::live::stub::{Stub, reply};
@@ -374,8 +430,18 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         _ => reply("", 404, "{}"),
     });
     let key = key_file("command-parity");
+    // The new body `unpark --body` sends, read by the client from a file.
+    let body = std::env::temp_dir().join(format!("command-parity-body-{}", std::process::id()));
+    std::fs::write(&body, "The new body\n").unwrap();
+    let body: &'static str = Box::leak(body.to_string_lossy().into_owned().into_boxed_str());
+    let with_body: &'static [&'static str] =
+        Box::leak(Box::new(["unpark", "t-1", "--ruling", "R", "--body", body]));
     let prep = |prep: fn(&World), row: Row| Row {
         prep: Some(prep),
+        ..row
+    };
+    let after = |seen: fn(&World) -> String, want: &'static str, row: Row| Row {
+        after: Some((seen, want)),
         ..row
     };
     #[rustfmt::skip]
@@ -401,6 +467,9 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         prep(parked, row(&["park", "move", "t-1", "--to", "flywheel", "--why", "W"], No, No, Writes("park.moved"))),
         prep(parked, row(&["unpark", "t-1"], Writes("unparked"), No, Writes("unparked"))),
         prep(parked, row(&["unpark", "t-1", "--ruling", "R"], No, No, Writes("recorded"))),
+        prep(parked, after(body_of_t1, "The new body\n", row(with_body, No, No, Writes("recorded")))),
+        prep(unproven, after(ci_job_of_t1, "\"check-macos\"", row(&["unpark", "t-1", "--ruling", "R", "--ci-job", "check-macos"], No, No, Writes("recorded")))),
+        prep(unproven, after(waiver_of_t1, "true", row(&["unpark", "t-1", "--ruling", "R", "--waive-proof"], No, No, Writes("recorded")))),
         prep(running, row(&["job", "cancel", "t-1", "--why", "W"], No, No, Writes("stopped build job"))),
         row(&["caps", "--host", "lane-host", "--lanes", "3"], No, No, Writes("lanes 3")),
         row(&["commitment", "add", "--role", "surveyor", "--when", "in:1h", "--then", "T"], No, No, Writes("C-1")),
@@ -427,12 +496,13 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         row(&["gh-token", "--repo", "example/widgets"], Writes("ghs_parity"), Writes("ghs_parity"), Logged),
         row(&["ticket", "close", "t-3", "--note", "done"], No, Writes("close requested"), Skip),
         row(&["ticket", "close", "t-2", "--note", "done"], No, No, Writes("close requested")),
-        // Forgetting waits out a lease of 120 s and a grace of 60 s, read on
-        // the real clock: the worker tests make one succeed.
-        row(&["host", "forget", "lane-host"], No, No, Blocked("lease has not ended")),
+        prep(lost, row(&["host", "forget", "lane-host"], No, No, Writes("forgotten"))),
         // No worker is connected in this harness, so there is none to restart.
         row(&["restart", "workers"], No, No, Reads("No worker is connected")),
-        // No role activation runs through yardd yet, so there is none to cancel.
+        // The one row whose permitted caller does not succeed (D-238-1): no
+        // role activation runs in this harness, so there is none to cancel.
+        // The role is still checked: it reaches the command's own answer,
+        // not a refusal, and a lane and a worker are refused.
         row(&["restart", "role", "surveyor"], No, No, Blocked("has nothing running")),
         row(&["decision", "record", "--owner-said", "yes", "--ticket", "t-1"], No, No, Writes("")),
         // Last: stopping a lane revokes its lane token.
@@ -469,6 +539,7 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
     for Row {
         argv,
         prep,
+        after: wanted,
         lane,
         worker,
         role,
@@ -540,9 +611,18 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
                     }
                 )),
             }
+            if let (Some((seen, want)), Writes(_)) = (wanted, expected) {
+                for (side, world) in [("socket", &socket), ("http", &http)] {
+                    let got = seen(world);
+                    if got != *want {
+                        wrong.push(format!("{at}: {side} world holds {got:?}, not {want:?}"));
+                    }
+                }
+            }
         }
     }
     let _ = std::fs::remove_file(key);
+    let _ = std::fs::remove_file(body);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
