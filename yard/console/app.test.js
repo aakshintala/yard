@@ -2266,8 +2266,14 @@ test("a role's thread reply shows no quote line; the owner's Reply does, unless 
     post({ id: 70, sender: "owner", text: "Past the event", reply_to: 68 }),          // owner, directly above past an event
     post({ id: 71, sender: "owner", text: "By quote", reply_to: 60, quote: { id: 64, sender: "design", line: "Third" } }), // quote.id rules
     post({ id: 72, sender: "owner", text: "By quote, above", reply_to: 62, quote: { id: 71, sender: "owner", line: "By quote" } }),
+    post({ id: 73, headline: "Role quote earlier", text: "x", reply_to: 72, quote: { id: 62, sender: "design", line: "Second" } }), // role, quote.id earlier
+    post({ id: 74, headline: "Role quote root", text: "x", reply_to: 73, quote: { id: 60, sender: "owner", line: "Root note" } }),    // role, quote.id root
+    post({ id: 75, headline: "Role quote above", text: "x", reply_to: 60, quote: { id: 74, sender: "design", line: "Role quote root" } }), // role, quote.id above
   ] };
   const html = id => page.run(`(() => { const t = ${JSON.stringify(t)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
+  assert.deepEqual(quoted(html(73)), ['<div class="quote">Design: Second</div>'], "a role's quote.id to an earlier post draws the row");
+  assert.deepEqual(quoted(html(74)), [], "a role's quote of the root draws none");
+  assert.deepEqual(quoted(html(75)), [], "a role's quote of the post above draws none");
   for (const id of [61, 62, 64, 65]) assert.deepEqual(quoted(html(id)), [], `post ${id} shows no quote`);
   assert.deepEqual(quoted(html(66)), [], "the owner's reply to the root shows no quote");
   assert.deepEqual(quoted(html(67)), [], "the owner's reply to the post directly above shows no quote");

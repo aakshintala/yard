@@ -743,12 +743,13 @@ const rootId = t => t && t.id != null && !(Array.isArray(t.members) && isDirect(
 const isRoot = (p, t) => p.id === rootId(t);
 const replyButton = (p, ctx) => p.state === "closed" || isRoot(p, ctx && ctx.thread) ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(when(p.at))}">Reply</button>`;
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
-/* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to; a role's reply_to names what it answers and draws nothing.
+/* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to, a role's explicit quote.id names its quote; a role's bare reply_to names what it answers and draws nothing.
    Nor when the quoted post (quote.id where the post has one, else reply_to) is the thread's root or the post drawn
    directly above, event lines skipped: the reader already sees it. A Direct conversation has no root (D-363-1). */
 function quotes(p, ctx) {
-  if (p.sender !== "owner" || p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
-  const id = p.quote && p.quote.id != null ? p.quote.id : p.reply_to;
+  if (p.kind === "question" || p.kind === "answer") return null;
+  const id = p.quote && p.quote.id != null ? p.quote.id : p.sender === "owner" ? p.reply_to : null;
+  if (id == null) return null;
   if (id === rootId(ctx.thread)) return null;
   const i = ctx.posts.indexOf(p);
   let above = null;
