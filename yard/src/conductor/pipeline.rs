@@ -271,6 +271,15 @@ impl Pipeline {
         if facts.worktree.is_none() {
             return Step::Claim;
         }
+        // An answer named a node: it runs next, whether or not the walk's
+        // edges would come to it.
+        if let Some(node) = facts.sent_back.as_deref().and_then(|name| self.node(name)) {
+            if let NodeType::Job(brief) = node.kind {
+                if let Some(step) = brief.step() {
+                    return step;
+                }
+            }
+        }
         let mut visits: Vec<(&str, u32)> = Vec::new();
         let Some(mut at) = self.nodes.first() else {
             return self.guard(facts);
@@ -306,15 +315,15 @@ impl Pipeline {
     fn state(&self, node: &Node, shape: Shape, facts: &Facts, again: bool) -> State {
         let head = facts.head.as_ref();
         match node.kind {
-            NodeType::Job(_) if node.when == Some(When::Diagnoses) && !shape.diagnoses() => {
-                State::Done("done")
-            }
             // An answer sent the ticket back here: it runs again, whatever
-            // its rule says, until a job of it ends done.
+            // its rule says (its `when` too), until a job of it ends done.
             NodeType::Job(brief) if facts.rerunning(&node.name) => match brief.step() {
                 Some(step) => State::Run(step),
                 None => State::Done("done"),
             },
+            NodeType::Job(_) if node.when == Some(When::Diagnoses) && !shape.diagnoses() => {
+                State::Done("done")
+            }
             NodeType::Job(Brief::Questions) => {
                 if facts.questions_asked && (facts.questions.is_empty() || facts.questions_answered)
                 {
@@ -668,6 +677,28 @@ mod tests {
         assert_eq!(pipeline.guard(&facts), Step::Review);
         facts.reviewed_nodes.push("second_code_review".to_string());
         assert_eq!(pipeline.guard(&facts), Step::Merge);
+    }
+
+    /// An answer's `--then` runs that node whatever its `when` says and
+    /// whether or not the walk's edges would come to it.
+    #[test]
+    fn an_answer_s_node_runs_even_when_its_condition_or_the_edges_skip_it() {
+        let pipeline = Pipeline::default_pipeline();
+        let task = Shape::from(crate::store::TicketKind::Task);
+        let mut facts = facts_with_a_behaviour_finding();
+        facts.worktree = Some(crate::ports::git::Worktree {
+            path: "w".into(),
+            branch: "b".to_string(),
+        });
+        facts.open_findings.clear();
+        facts.raised_under.clear();
+        facts.sent_back = Some("diagnose".to_string());
+        assert_eq!(pipeline.walk(task, &facts), Step::Diagnose);
+        // Every review approved: the edges go straight to merge, never fix.
+        facts.sent_back = Some("fix".to_string());
+        assert_eq!(pipeline.walk(task, &facts), Step::Fix);
+        facts.sent_back = None;
+        assert_ne!(pipeline.walk(task, &facts), Step::Fix);
     }
 
     /// `yard answer --then`: an earlier job node, or the one that asked, is

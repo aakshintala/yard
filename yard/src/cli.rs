@@ -3862,7 +3862,20 @@ pub fn execute_store_on(
                 )),
             };
             let reason = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
-            if let Some(then) = then {
+            // A default answer runs the node that asked again: it is
+            // recorded as that node, so a head an earlier send-back left
+            // standing cannot read the node as done.
+            let mut then = then.clone();
+            if let (None, ParkReason::Question) = (&then, reason) {
+                let asked = store
+                    .newest_question(*ticket)?
+                    .map_or_else(String::new, |asked| asked.node);
+                let pipeline = crate::conductor::Pipeline::default_pipeline();
+                if !asked.is_empty() && pipeline.refuse_then(&asked, &asked).is_none() {
+                    then = Some(asked);
+                }
+            }
+            if let Some(then) = &then {
                 if reason != ParkReason::Question {
                     return Err(CliError::Service(format!(
                         "`--then {then}`: only a job's `question` park sends the ticket to \
@@ -3880,7 +3893,7 @@ pub fn execute_store_on(
             let answered = match reason {
                 ParkReason::Question => Event::QuestionAnswered {
                     by: by.to_string(),
-                    then: then.clone(),
+                    then,
                 },
                 _ => Event::QuestionsAnswered { by: by.to_string() },
             }

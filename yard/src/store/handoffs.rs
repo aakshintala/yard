@@ -509,6 +509,13 @@ fn diagnosis_faults(given: &Map<String, Value>) -> Vec<String> {
             {
                 faults.push("`cause`: empty".to_string());
             }
+            if given
+                .get("file")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.trim().is_empty())
+            {
+                faults.push("`file`: empty".to_string());
+            }
         }
         Some("not_found") => {
             let ruled = given
@@ -747,7 +754,8 @@ impl Store {
     }
 
     /// The ticket's newest handoff from a `build`, `fix` or `repair` node
-    /// that ended `done`: the one the PR's description is built from.
+    /// that ended `done` and whose job did not then fail: the one the PR's
+    /// description is built from.
     pub fn newest_author_handoff(&self, ticket: TicketId) -> Result<Option<Handoff>, StoreError> {
         Ok(self
             .conn
@@ -756,6 +764,7 @@ impl Store {
                     "SELECT {HANDOFF_COLUMNS} FROM handoffs
                      WHERE ticket = ?1 AND outcome = 'done'
                        AND node IN ('build', 'fix', 'repair')
+                       AND job NOT IN (SELECT id FROM jobs WHERE state = 'failed')
                      ORDER BY id DESC LIMIT 1"
                 ),
                 [ticket.0],
@@ -865,6 +874,20 @@ mod tests {
             ended.payload,
             json!({"job": job.0, "outcome": "done", "handoff": handoff.id})
         );
+    }
+
+    #[test]
+    fn a_done_whose_job_then_failed_is_not_the_pr_s_handoff() {
+        let (store, _) = store();
+        let (ticket, job, key) = running(&store, "work");
+        store
+            .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
+            .unwrap();
+        store
+            .finish_job(job, crate::ports::job_runner::JobState::Failed, "log", None)
+            .unwrap();
+
+        assert_eq!(store.newest_author_handoff(ticket).unwrap(), None);
     }
 
     #[test]
@@ -1167,6 +1190,11 @@ mod tests {
                 json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "a.rs",
                        "line": 1, "reproduce": {"test": "t"}}),
                 "`reproduce.local`: required, true or false: whether it fails where the local check runs",
+            ),
+            (
+                json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "  ",
+                       "line": 1, "reproduce": {"test": "t", "local": true}}),
+                "`file`: empty",
             ),
             (
                 json!({"verdict": "not_found", "symptoms": "x", "ruled_out": []}),
