@@ -16,12 +16,18 @@ pub struct EarlierActivation {
     pub end_reason: String,
     pub ended_at: Timestamp,
     pub final_text: String,
+    /// For the newest, when it was a resume that failed: the activation it
+    /// resumed and that one's final text, which the failed resume's own
+    /// does not stand for.
+    pub resumed_text: Option<(i64, String)>,
 }
 
 impl Store {
-    /// The ended activations of `role` on `subject` (`<kind>:<id>`) or, for
-    /// a `park` or `due` subject, on `ticket` whatever their kind, newest first; with no
-    /// subject, the role's newest. The newest carries its final text, read
+    /// The ended activations of `role` on `subject` (`<kind>:<id>`) or, when
+    /// `ticket` is given, on `ticket` whatever their subject (the session
+    /// `Store::session_before` follows), newest first; a topic and its root
+    /// post being one subject, as `Store::session_before` has it; with no subject, the
+    /// role's newest. The newest carries its final text, read
     /// from its log (the brief shows only that one's); the others, and one
     /// whose log cannot be read, carry none.
     pub fn earlier_activations(
@@ -37,12 +43,16 @@ impl Store {
             },
             None => (None, None),
         };
-        let by_ticket = matches!(kind, Some("park" | "due")) && ticket.is_some();
+        let by_ticket = kind.is_some() && ticket.is_some();
         let mut statement = self.conn.prepare(
-            "SELECT id, subject_kind, subject_id, end_reason, ended_at, log FROM activations
+            "SELECT id, subject_kind, subject_id, end_reason, ended_at, log, resumed, resumes
+             FROM activations
              WHERE role = ?1 AND state = 'ended'
                AND (?2 IS NULL
-                    OR (subject_kind = ?2 AND subject_id IS ?3)
+                    OR (subject_id IS ?3
+                        AND (subject_kind = ?2
+                             OR (subject_kind IN ('post', 'topic')
+                                 AND ?2 IN ('post', 'topic'))))
                     OR (?4 AND ticket = ?5))
              ORDER BY ended_at DESC, id DESC",
         )?;
@@ -51,6 +61,9 @@ impl Store {
             |row| {
                 let kind: String = row.get(1)?;
                 let id: Option<String> = row.get(2)?;
+                let end_reason: String = row.get(3)?;
+                let resumed: bool = row.get(6)?;
+                let resumes: Option<i64> = row.get(7)?;
                 Ok((
                     EarlierActivation {
                         id: row.get(0)?,
@@ -58,21 +71,40 @@ impl Store {
                             Some(id) => format!("{kind}:{id}"),
                             None => kind,
                         },
-                        end_reason: row.get(3)?,
                         ended_at: Timestamp(row.get(4)?),
                         final_text: String::new(),
+                        resumed_text: None,
+                        end_reason: end_reason.clone(),
                     },
                     row.get::<_, Option<String>>(5)?,
+                    resumes.filter(|_| resumed && end_reason == "failed"),
                 ))
             },
         )?;
-        let mut earlier = Vec::new();
+        let mut earlier: Vec<EarlierActivation> = Vec::new();
+        let mut logs: Vec<(i64, Option<String>)> = Vec::new();
+        let mut failed_resume = None;
         for row in rows {
-            let (mut activation, log) = row?;
-            if let Some(log) = log.filter(|_| earlier.is_empty()) {
-                activation.final_text = std::fs::read_to_string(log).unwrap_or_default();
+            let (mut activation, log, resumes) = row?;
+            if earlier.is_empty() {
+                failed_resume = resumes;
+                if let Some(log) = &log {
+                    activation.final_text = std::fs::read_to_string(log).unwrap_or_default();
+                }
             }
+            logs.push((activation.id, log));
             earlier.push(activation);
+        }
+        // A resume that failed leaves nothing of the session's work in its
+        // own text: the final text of the activation it resumed stands in.
+        if let (Some(from), Some(first)) = (failed_resume, earlier.first_mut()) {
+            let log = logs
+                .iter()
+                .find(|(id, _)| *id == from)
+                .and_then(|(_, log)| log.as_ref());
+            if let Some(log) = log {
+                first.resumed_text = Some((from, std::fs::read_to_string(log).unwrap_or_default()));
+            }
         }
         Ok(earlier)
     }

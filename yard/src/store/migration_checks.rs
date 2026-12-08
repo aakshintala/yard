@@ -62,6 +62,11 @@ const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[
         &["job_tier", "topic_members"],
         "one changes jobs, the other rebuilds posts and creates topic_members",
     ),
+    (
+        "202612071600",
+        &["role_alerts", "ticket_waits"],
+        "each creates its own table",
+    ),
 ];
 
 #[test]

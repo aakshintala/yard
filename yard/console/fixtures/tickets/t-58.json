@@ -51,5 +51,7 @@
   "tone": "normal",
   "rounds": 0,
   "findings": [],
-  "round_causes": []
+  "round_causes": [],
+  "labels": [],
+  "waiting": null
 }

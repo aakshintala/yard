@@ -26,6 +26,26 @@ fn token_cap_key(role: &str, day: &str) -> String {
     format!("{TOKEN_CAP}{role} {day}")
 }
 
+/// The key of the failed-activation alert of `role` on `subject`: the
+/// next activation that starts on it ends the alert.
+fn failed_key(role: &str, subject: Subject) -> String {
+    // A topic and its root post are one subject, as `session_before` and
+    // `queue_activation` read them: both are keyed as the topic.
+    let subject = match subject.kind {
+        SubjectKind::Post => Subject {
+            kind: SubjectKind::Topic,
+            ..subject
+        },
+        _ => subject,
+    };
+    format!("{}{subject}", failed_prefix(role))
+}
+
+/// What every failed-activation key of `role` starts with.
+pub(super) fn failed_prefix(role: &str) -> String {
+    format!("activation-failed {role} ")
+}
+
 /// The default `attach_stale_secs` (section 8).
 pub const ATTACH_STALE_SECS: u64 = 900;
 
@@ -37,6 +57,8 @@ pub struct Activating {
     pub max_parallel: u32,
     pub max_minutes: u64,
     pub max_tokens_per_day: Option<u64>,
+    /// The self-improvement run's period in hours; 0 for none (section 4).
+    pub improve_every_hours: u64,
 }
 
 /// A `wake_on` trigger (section 3): a commitment trigger form, or one with
@@ -156,6 +178,8 @@ pub struct Activation {
     /// harness session was resumed (section 10).
     pub resumes: Option<i64>,
     pub resumed: bool,
+    /// The session it belongs to (section 10), shown as `S-<id>`.
+    pub session_id: Option<i64>,
     /// What the job's record gives, each NULL when it lacks it (section 6).
     pub tokens_in: Option<i64>,
     pub cache_read: Option<i64>,
@@ -194,7 +218,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
      model, family, brief_bytes, stable_bytes, stable_hash, lessons_applied, lessons_left_out, \
      queued_at, started_at, ended_at, tokens, usage_unknown, log, retry_of, again, uncapped, \
      started_by, stop_requested_at, resumes, resumed, tokens_in, cache_read, cache_write, \
-     tokens_out, wall_ms, cost_usd, cost_per_session";
+     tokens_out, wall_ms, cost_usd, cost_per_session, session_id";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -255,6 +279,7 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         wall_ms: row.get(33)?,
         cost_usd: row.get(34)?,
         cost_per_session: row.get(35)?,
+        session_id: row.get(36)?,
     })
 }
 
@@ -269,6 +294,9 @@ pub struct Started {
     pub stable_hash: String,
     pub lessons_applied: Vec<i64>,
     pub lessons_left_out: Vec<i64>,
+    /// The session's earlier activation this one follows, resumed or not
+    /// (section 3, "Resume").
+    pub resumes: Option<i64>,
 }
 
 /// Whether a queued activation may start now.
@@ -323,7 +351,7 @@ impl Store {
     /// event that came while it ran is not lost (section 5). Returns the new
     /// row's id. A `post` and a `topic` subject with one id are one subject:
     /// a topic's root is both. For the caller's transaction.
-    fn queue_activation(
+    pub(super) fn queue_activation(
         &self,
         role: &str,
         subject: Subject,
@@ -371,7 +399,7 @@ impl Store {
         started_by: &str,
         retry_of: Option<i64>,
     ) -> Result<i64, StoreError> {
-        Ok(self.conn.query_row(
+        let id: i64 = self.conn.query_row(
             "INSERT INTO activations
                  (role, subject_kind, subject_id, ticket, state, queued_at, uncapped, started_by, retry_of)
              VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?7, ?8) RETURNING id",
@@ -386,7 +414,10 @@ impl Store {
                 retry_of
             ],
             |row| row.get(0),
-        )?)
+        )?;
+        // Its session, by the table of section 10, in the same transaction.
+        self.assign_session(id, role, subject, ticket)?;
+        Ok(id)
     }
 
     /// Queue the activations `post` starts (section 3): a `post` subject
@@ -407,7 +438,6 @@ impl Store {
         {
             return Ok(());
         }
-        self.wake_on_post(post)?;
         let subject = |kind| Subject::of(kind, Some(post.id));
         // A role with no daily budget is started only by the owner's post.
         let startable = |role: &str| {
@@ -416,15 +446,19 @@ impl Store {
                     || !self.routing.unbudgeted.iter().any(|name| name == role))
         };
         let addressed = startable(&post.addressee) && post.sender != post.addressee;
+        // A post addressed to a role that starts it as a `post` subject is
+        // one activation of it: its `wake_on` match adds none.
+        let owner_note = post.kind == PostKind::Note && post.sender == OWNER;
+        let starts_addressee = post.topic.is_none()
+            && addressed
+            && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision));
+        self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
         // The role an owner's note started as a `post` subject: its topic
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
         if post.topic.is_none() {
-            let owner_note = post.kind == PostKind::Note && post.sender == OWNER;
-            if addressed
-                && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision))
-            {
+            if starts_addressee {
                 self.queue_activation(
                     &post.addressee,
                     subject(SubjectKind::Post),
@@ -502,9 +536,9 @@ impl Store {
         Ok(())
     }
 
-    fn wake_on_post(&self, post: &Post) -> Result<(), StoreError> {
+    fn wake_on_post(&self, post: &Post, started: Option<&str>) -> Result<(), StoreError> {
         for (role, activating) in &self.routing.activating {
-            if post.sender == *role {
+            if post.sender == *role || started == Some(role.as_str()) {
                 continue;
             }
             let woken = activating.wake_on.iter().any(|written| {
@@ -814,20 +848,26 @@ impl Store {
         drop(statement);
         let mut busy_subjects = BTreeSet::new();
         let mut busy_tickets = BTreeSet::new();
+        // Activations of one session share a conversation: one at a time.
+        let mut busy_sessions = BTreeSet::new();
         let mut running = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
             let subject = (row.role.clone(), row.subject.clone());
             let ticket = row.ticket.map(|ticket| (row.role.clone(), ticket));
-            let free = |busy_subjects: &BTreeSet<_>, busy_tickets: &BTreeSet<_>| {
+            let session = row.session_id;
+            let free = |busy_subjects: &BTreeSet<_>,
+                        busy_tickets: &BTreeSet<_>,
+                        busy_sessions: &BTreeSet<i64>| {
                 !busy_subjects.contains(&subject)
                     && ticket
                         .as_ref()
                         .is_none_or(|ticket| !busy_tickets.contains(ticket))
+                    && session.is_none_or(|session| !busy_sessions.contains(&session))
             };
             let verdict = match row.state {
                 ActivationState::Running => Verdict::Start,
-                _ if !free(&busy_subjects, &busy_tickets) => Verdict::Held,
+                _ if !free(&busy_subjects, &busy_tickets, &busy_sessions) => Verdict::Held,
                 _ => self.may_start(&row, &running)?,
             };
             let starts = verdict == Verdict::Start;
@@ -836,6 +876,7 @@ impl Store {
             // note on it starts past the cap (D-169-1, 2).
             if verdict != Verdict::Capped {
                 busy_tickets.extend(ticket);
+                busy_sessions.extend(session);
             }
             if starts {
                 *running.entry(row.role.clone()).or_default() += 1;
@@ -891,8 +932,14 @@ impl Store {
                 "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
                 row.role
             ));
-            let card = card.keyed(&token_cap_key(&row.role, day));
-            self.write_card(PostKind::Alert, OWNER, None, None, &card)?;
+            self.raise_alert(super::alerts::Raise {
+                kind: super::alerts::AlertKind::TokenCap,
+                key: token_cap_key(&row.role, day),
+                card,
+                ticket: None,
+                subject: Some(row.role.clone()),
+                away: None,
+            })?;
         }
         Ok(Verdict::Capped)
     }
@@ -935,6 +982,18 @@ impl Store {
             let back = super::cards::tokens_back(role);
             self.close_topic(root, YARDD, Some(&back))?;
         }
+        for key in self.open_alert_keys(super::alerts::AlertKind::TokenCap)? {
+            let Some((role, day)) = key
+                .strip_prefix(TOKEN_CAP)
+                .and_then(|rest| rest.rsplit_once(' '))
+            else {
+                continue;
+            };
+            if day == &today[..10] {
+                continue;
+            }
+            self.end_alerts(&key, &super::cards::tokens_back(role))?;
+        }
         Ok(())
     }
 
@@ -945,9 +1004,9 @@ impl Store {
         let tx = self.transaction()?;
         let now = self.now();
         let changed = self.conn.execute(
-            "UPDATE activations SET state = 'running', started_at = ?2, seen_at = ?2, key = ?3,
+            "UPDATE activations SET state = 'running', started_at = ?2, seen_at = COALESCE(seen_at, ?2), key = ?3,
                  model = ?4, family = ?5, brief_bytes = ?6, stable_bytes = ?7, stable_hash = ?8,
-                 lessons_applied = ?9, lessons_left_out = ?10
+                 lessons_applied = ?9, lessons_left_out = ?10, resumes = ?11
              WHERE id = ?1 AND state = 'queued'",
             params![
                 id,
@@ -960,6 +1019,7 @@ impl Store {
                 started.stable_hash,
                 serde_json::to_string(&started.lessons_applied)?,
                 serde_json::to_string(&started.lessons_left_out)?,
+                started.resumes,
             ],
         )?;
         if changed == 0 {
@@ -974,6 +1034,56 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// The job of running activation `id` launched: a start on the subject
+    /// a failed-activation alert is about ends it, and an alert its role
+    /// closed no longer blocks the role. Not before the launch: a start
+    /// that fails before it is no restart (D-341-4).
+    pub fn activation_restarted(&self, id: i64) -> Result<(), StoreError> {
+        self.joined(|| {
+            let row = self.activation(id)?;
+            let back = format!("{} started again on this", super::cards::cap(&row.role));
+            let key = failed_key(&row.role, row.subject()?);
+            self.end_alerts(&key, &back)?;
+            self.conn.execute(
+                "UPDATE role_alerts SET closed_by = NULL WHERE key = ?1",
+                [key],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The ended activation of `row`'s session that `row` follows (section
+    /// 10, "Sessions"): the newest ended one of the same session. None for
+    /// the first of a session, which an `improve` run and a firing of a
+    /// commitment or `wake_on` match with no ticket always are.
+    pub fn session_before(&self, row: &Activation) -> Result<Option<Activation>, StoreError> {
+        let Some(session) = row.session_id else {
+            return Ok(None);
+        };
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM activations
+                     WHERE session_id = ?1 AND state = 'ended' AND id != ?2
+                     ORDER BY ended_at DESC, id DESC LIMIT 1"
+                ),
+                params![session, row.id],
+                row_activation,
+            )
+            .optional()?)
+    }
+
+    /// Record that activation `id`'s job resumed the harness session of the
+    /// activation it follows.
+    pub fn set_activation_resumed(&self, id: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE activations SET resumed = 1 WHERE id = ?1 AND resumes IS NOT NULL",
+            [id],
+        )?;
+        Ok(())
     }
 
     /// Keep the last total a running activation's job reported, so the
@@ -1074,6 +1184,7 @@ impl Store {
             ],
         )?;
         self.revoke_activation_tokens(id)?;
+        self.session_ended(row.session_id, now)?;
         let subject = row.subject()?;
         // While a live session is attached to its thread, nothing starts
         // for it: no restart and no follow-up (section 8).
@@ -1082,8 +1193,17 @@ impl Store {
         // fresh one (section 5). A stop dropped the ones before it.
         let mut follow_up = row.again;
         if reason.retried() {
-            match row.retry_of {
-                Some(_) => {
+            // A restart of a resume that failed is the activation's first
+            // fresh start, not a second try: it gets its own restart.
+            let second_try = match row.retry_of {
+                Some(earlier) => {
+                    let earlier = self.activation(earlier)?;
+                    !(earlier.resumed && earlier.end_reason == Some(EndReason::Failed))
+                }
+                None => false,
+            };
+            match second_try {
+                true => {
                     let reason = text(&reason)?;
                     let looker = self
                         .routing
@@ -1100,15 +1220,16 @@ impl Store {
                         "activation A-{id} of {} on {subject} ended {reason} twice in a row",
                         row.role
                     ));
-                    self.card_once(
-                        PostKind::Alert,
-                        OWNER,
-                        row.ticket,
-                        &format!("activation A-{id} "),
+                    self.raise_alert(super::alerts::Raise {
+                        kind: super::alerts::AlertKind::ActivationFailed,
+                        key: failed_key(&row.role, subject),
                         card,
-                    )?;
+                        ticket: row.ticket,
+                        subject: Some(row.role.clone()),
+                        away: None,
+                    })?;
                 }
-                None => {
+                false => {
                     if !attached {
                         self.insert_activation(
                             &row.role,
@@ -1146,7 +1267,20 @@ impl Store {
         let wake = subject.kind == SubjectKind::Due && subject.wake.is_some();
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).
-        if wake || subject.kind == SubjectKind::Improve {
+        // A self-improvement run settles by posting its report, the next
+        // run's input (section 4); a clean exit with none is `unsettled`, and
+        // any other exit is `failed`, whatever it posted first: a failed run
+        // is not the last run (D-173-1, 5).
+        if subject.kind == SubjectKind::Improve {
+            if !succeeded {
+                return Ok(EndReason::Failed);
+            }
+            return Ok(match self.improve_reported(row.id)? {
+                true => EndReason::Settled,
+                false => EndReason::Unsettled,
+            });
+        }
+        if wake {
             return Ok(match succeeded {
                 true => EndReason::Settled,
                 false => EndReason::Unsettled,

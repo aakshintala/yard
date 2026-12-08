@@ -1,9 +1,10 @@
 //! The console's own fixtures, one file per read under `src/fixtures/`, and a fake console that
 //! serves them.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::client::{Answer, Fetch, NoAnswer};
+use crate::client::{Answer, Bytes, Fetch, Method, NoAnswer};
 
 /// A file of the console's fixtures, `yard/console/fixtures/<path>`.
 macro_rules! fixture {
@@ -28,8 +29,12 @@ macro_rules! reads {
 }
 
 reads! {
+    direct,
     nav,
+    needs_you,
+    system,
     thread,
+    topics,
 }
 
 enum Mode {
@@ -41,10 +46,22 @@ enum Mode {
     Answering(u16, String),
 }
 
-/// A console in memory. It records every URL asked for.
+/// A console in memory. It records every URL asked for and every write.
 pub struct Fake {
     mode: Mutex<Mode>,
     asked: Mutex<Vec<String>>,
+    /// Bodies served in place of a fixture, by path.
+    bodies: Mutex<HashMap<String, String>>,
+    /// Pictures, by path with its query.
+    pictures: Mutex<HashMap<String, Vec<u8>>>,
+    written: Mutex<Vec<(Method, String, Vec<u8>)>>,
+    /// The answer to every write.
+    writes: Mutex<(u16, String)>,
+    /// A write that is lost: `Some(true)` is stored and never answered, `Some(false)` never
+    /// reaches the console.
+    lost: Mutex<Option<bool>>,
+    /// What a stored write changes: each body is served at its path from then on.
+    after: Mutex<Vec<(String, String)>>,
 }
 
 impl Fake {
@@ -52,7 +69,55 @@ impl Fake {
         Fake {
             mode: Mutex::new(mode),
             asked: Mutex::new(Vec::new()),
+            bodies: Mutex::default(),
+            pictures: Mutex::default(),
+            written: Mutex::default(),
+            writes: Mutex::new((200, "{\"ok\":true}".into())),
+            lost: Mutex::new(None),
+            after: Mutex::default(),
         }
+    }
+
+    /// From now on, serve `body` at `path` in place of its fixture.
+    pub fn serve(&self, path: &str, body: impl Into<String>) {
+        self.bodies
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), body.into());
+    }
+
+    /// Serves `bytes` as the picture of `name` at `hash`.
+    pub fn picture(&self, name: &str, hash: &str, bytes: &[u8]) {
+        self.pictures
+            .lock()
+            .unwrap()
+            .insert(format!("/api/pictures/{name}?v={hash}"), bytes.to_vec());
+    }
+
+    /// From now on, answer every write with `status` and `body`.
+    pub fn answer_writes(&self, status: u16, body: &str) {
+        *self.lost.lock().unwrap() = None;
+        *self.writes.lock().unwrap() = (status, body.to_owned());
+    }
+
+    /// From now on, lose every write: with `stored` the console keeps it and its answer is lost,
+    /// else it never arrives. Either way the sender hears nothing.
+    pub fn lose_writes(&self, stored: bool) {
+        *self.lost.lock().unwrap() = Some(stored);
+    }
+
+    /// From now on, when a write is stored serve `body` at `path`, as the console's list would
+    /// then read.
+    pub fn after_write(&self, path: &str, body: impl Into<String>) {
+        self.after
+            .lock()
+            .unwrap()
+            .push((path.to_owned(), body.into()));
+    }
+
+    /// Every write: its method, URL and body.
+    pub fn written(&self) -> Vec<(Method, String, Vec<u8>)> {
+        self.written.lock().unwrap().clone()
     }
 
     pub fn console() -> Fake {
@@ -67,6 +132,11 @@ impl Fake {
         Fake::new(Mode::Answering(status, body.to_owned()))
     }
 
+    /// From now on, answer nothing.
+    pub fn fall_silent(&self) {
+        *self.mode.lock().unwrap() = Mode::Silent;
+    }
+
     /// From now on, serve the fixtures.
     pub fn come_back(&self) {
         *self.mode.lock().unwrap() = Mode::Console;
@@ -77,14 +147,27 @@ impl Fake {
     }
 }
 
+/// The path of `url`, with its query.
+fn path(url: &str) -> String {
+    url.splitn(4, '/')
+        .nth(3)
+        .map(|p| format!("/{p}"))
+        .unwrap_or_default()
+}
+
 impl Fetch for Fake {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
-        let path = url
-            .splitn(4, '/')
-            .nth(3)
-            .map(|p| format!("/{p}"))
-            .unwrap_or_default();
+        let path = path(url);
+        if let (Mode::Console, Some(body)) = (
+            &*self.mode.lock().unwrap(),
+            self.bodies.lock().unwrap().get(&path),
+        ) {
+            return Ok(Answer {
+                status: 200,
+                body: body.clone(),
+            });
+        }
         let ok = |body: &str| {
             Ok(Answer {
                 status: 200,
@@ -105,5 +188,44 @@ impl Fetch for Fake {
                 }),
             },
         }
+    }
+
+    fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
+        self.asked.lock().unwrap().push(url.to_owned());
+        if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
+            return Err(NoAnswer);
+        }
+        Ok(match self.pictures.lock().unwrap().get(&path(url)) {
+            Some(body) => Bytes {
+                status: 200,
+                body: body.clone(),
+            },
+            None => Bytes {
+                status: 404,
+                body: Vec::new(),
+            },
+        })
+    }
+
+    fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+        if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
+            return Err(NoAnswer);
+        }
+        let lost = *self.lost.lock().unwrap();
+        if lost == Some(false) {
+            return Err(NoAnswer);
+        }
+        self.written
+            .lock()
+            .unwrap()
+            .push((method, url.to_owned(), body.to_vec()));
+        for (path, body) in self.after.lock().unwrap().clone() {
+            self.serve(&path, body);
+        }
+        if lost.is_some() {
+            return Err(NoAnswer);
+        }
+        let (status, body) = self.writes.lock().unwrap().clone();
+        Ok(Answer { status, body })
     }
 }

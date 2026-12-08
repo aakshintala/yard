@@ -253,6 +253,8 @@ fn summary(read: &Read) -> Value {
         "group": read.group.map(Group::word),
         "position": position,
         "tone": tone,
+        // A ticket a self-improvement run filed carries `improve`.
+        "labels": read.ticket.labels,
     })
 }
 
@@ -314,6 +316,10 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "question": question,
         "decisions": decisions,
         "spend": Spent::of(&store.jobs(ticket.id)?),
+        // Why it waits now (worker.md section 6b), or null.
+        "waiting": store
+            .open_wait(ticket.id)?
+            .map_or(Value::Null, |waiting| waiting.json()),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);

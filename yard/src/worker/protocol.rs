@@ -109,6 +109,7 @@ impl CallError {
                 port,
                 wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),
                 message,
+                held_by: crate::ports::HeldBy::Port,
             },
             _ => PortError::Failed { port, message },
         }
@@ -256,6 +257,10 @@ pub enum GitCall {
     Bundle {
         repo: String,
         outgoing: Outgoing,
+        /// Carry the commit whole even when the base branch holds it: a
+        /// `yard park bundle` hands it to a clone that may lack it.
+        #[serde(default)]
+        whole: bool,
     },
 }
 
@@ -424,6 +429,10 @@ pub enum Message {
     Capacity {
         lanes: Option<u32>,
         builds: Option<u32>,
+        /// The most model jobs at once (worker.md section 6a); absent from
+        /// an older worker or one that sets none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jobs: Option<u32>,
         repos: Vec<String>,
         #[serde(default)]
         only_marked: bool,
@@ -1105,6 +1114,7 @@ mod tests {
         let message = Message::Capacity {
             lanes: Some(2),
             builds: None,
+            jobs: Some(1),
             repos: vec!["owner/name".to_string()],
             only_marked: true,
             refuse_harness: vec!["claude".to_string()],
@@ -1174,6 +1184,7 @@ mod tests {
                 port,
                 wait: std::time::Duration::from_secs(30),
                 message: message.clone(),
+                held_by: crate::ports::HeldBy::Port,
             },
             PortError::BranchMissing {
                 port,

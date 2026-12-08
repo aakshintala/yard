@@ -958,6 +958,7 @@ impl Runner {
             )));
         }
         let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
+        git.credential_config = LiveGit::credential_config_from_env();
         git.main = base_branch.to_string();
         git.yard = Some(self.config.yard.clone());
         // The lane's token, never this host's own: a job can plant
@@ -1091,9 +1092,13 @@ impl Runner {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
-                GitCall::Bundle { repo, outgoing } => {
-                    json(serde_json::to_value(git.bundle(&repo, ticket, outgoing)?))
-                }
+                GitCall::Bundle {
+                    repo,
+                    outgoing,
+                    whole,
+                } => json(serde_json::to_value(
+                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                )),
                 // Every write to the remote goes from the worker's own
                 // repository, never from here, where a lane can write.
                 GitCall::Push { .. }

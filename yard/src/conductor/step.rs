@@ -62,8 +62,8 @@ pub enum Wait {
     RateLimited(std::time::Duration),
     /// `yardd` held the call and asked for this wait: every build slot is
     /// taken, or merges into the repo wait while its main is red. Not a
-    /// GitHub outage.
-    Held(std::time::Duration),
+    /// GitHub outage. Names the limit that held it.
+    Held(std::time::Duration, crate::ports::HeldBy),
     /// The worker of the named host is not connected. Like a rate limit, it
     /// does not count toward `pass_failed`.
     HostDown(String),

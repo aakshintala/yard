@@ -114,5 +114,7 @@
     }
   ],
   "title": "Base-commit check",
-  "tone": "good"
+  "tone": "good",
+  "labels": [],
+  "waiting": null
 }

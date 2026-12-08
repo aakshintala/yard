@@ -1836,6 +1836,7 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
             port: "github",
             wait: LIMIT_WAIT,
             message: "rate limited".to_string(),
+            held_by: yard::ports::HeldBy::Port,
         }),
         false => Ok(()),
     }
@@ -3001,6 +3002,37 @@ fn a_job_with_a_handle_and_no_recorded_tools_version_gets_it_from_its_host() {
     );
 }
 
+/// A pass that finds its job still running after a restart, started before
+/// it, ends the ticket's wait row before it waits on the job: a job that
+/// runs is no wait (worker.md section 6b).
+#[test]
+fn a_pass_that_adopts_a_running_job_ends_the_tickets_wait_row() {
+    let world = World::new();
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let (ticket, _) = running_build(&world);
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Tick).holding(true);
+    assert!(world.store.wait_set(ticket, &waiting).unwrap());
+    let open_while_it_runs = Cell::new(true);
+    let started = |_: JobKind| Ok(());
+    let wait = || {
+        open_while_it_runs.set(world.store.open_wait(ticket).unwrap().is_some());
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+
+    world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+
+    assert!(!open_while_it_runs.get(), "the row ended before the wait");
+}
+
 #[test]
 fn a_close_stops_the_tickets_running_job_and_records_it_ended_before_removing_the_worktree() {
     let world = World::new();
@@ -3139,13 +3171,15 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
 }
 
 /// yardd's notes to the owner, oldest first.
+/// The clearing lines `yardd` closed the owner's alerts with: each closes
+/// the alert's topic (console-api.md Amendment 15).
 fn owner_notes(world: &World) -> Vec<String> {
     world
         .store
         .read_posts(&yard::store::PostFilter {
             addressee: "owner",
             after: 0,
-            kind: Some(yard::store::PostKind::Note),
+            kind: Some(yard::store::PostKind::Closed),
             open_questions: false,
         })
         .unwrap()
@@ -3696,10 +3730,10 @@ fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<Stri
 
 /// Every post `yardd` wrote to a role or the owner about a wait condition.
 fn condition_posts(world: &World) -> Vec<String> {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed, Note};
     ["switchyard", "flywheel", "owner"]
         .into_iter()
-        .flat_map(|to| [Alert, Note].map(|kind| yardd_posts(world, to, kind)))
+        .flat_map(|to| [Alert, Note, Closed].map(|kind| yardd_posts(world, to, kind)))
         .flatten()
         .filter(|body| body.starts_with("Wait "))
         .collect()
@@ -3710,7 +3744,7 @@ fn condition_posts(world: &World) -> Vec<String> {
 /// `github:<repo>` alert, and park none; the outage's end gives one note.
 #[test]
 fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed};
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -3774,7 +3808,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
         conductor.run(*ticket).unwrap();
     }
     for role in ["switchyard", "flywheel", "owner"] {
-        let notes = to(role, Note);
+        let notes = to(role, Closed);
         assert_eq!(notes.len(), 1, "{role}: {notes:?}");
         let cleared = match role {
             "owner" => "GitHub answers again for",
@@ -3791,7 +3825,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
 /// clearing note.
 #[test]
 fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
-    use yard::store::PostKind::Note;
+    use yard::store::PostKind::Closed;
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -3824,7 +3858,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
     conductor.run(tickets[0]).unwrap();
     assert!(world.store.open_conditions().unwrap().is_empty());
     for role in ["switchyard", "flywheel", "owner"] {
-        assert_eq!(yardd_posts(&world, role, Note).len(), 1, "{role}");
+        assert_eq!(yardd_posts(&world, role, Closed).len(), 1, "{role}");
     }
 }
 
@@ -3860,7 +3894,7 @@ fn an_outage_of_ten_minutes_posts_nothing() {
 /// one note.
 #[test]
 fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert() {
-    use yard::store::PostKind::{Alert, Note};
+    use yard::store::PostKind::{Alert, Closed};
 
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -3906,7 +3940,7 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
         )
         .unwrap();
     world.run(ticket);
-    let notes = yardd_posts(&world, "switchyard", Note);
+    let notes = yardd_posts(&world, "switchyard", Closed);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("CI wait"), "{notes:?}");
     assert!(world.store.open_conditions().unwrap().is_empty());
@@ -7836,6 +7870,7 @@ impl FullHost {
         let gate = yard::service::gate::Gated {
             jobs: &world.jobs,
             slots: &slots,
+            review_slots: None,
             starts: &self.starts,
             apply_caps: &|| Ok(()),
             need: &|_| yard::service::gate::Need::default(),
@@ -11844,6 +11879,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     let gate = yard::service::gate::Gated {
         jobs: &world.jobs,
         slots: &slots,
+        review_slots: None,
         starts: &starts,
         apply_caps: &|| Ok(()),
         store: &world.store,

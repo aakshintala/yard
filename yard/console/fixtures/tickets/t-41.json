@@ -110,5 +110,7 @@
     }
   ],
   "title": "Fade the notice",
-  "tone": "normal"
+  "tone": "normal",
+  "labels": [],
+  "waiting": null
 }

@@ -274,6 +274,7 @@ fn unavailable(message: String) -> PortError {
         port: "github",
         wait: OUTAGE_WAIT,
         message,
+        held_by: crate::ports::HeldBy::Port,
     }
 }
 
@@ -1019,6 +1020,7 @@ impl LiveGitHub {
                             answer.status,
                             answer.message()
                         ),
+                        held_by: crate::ports::HeldBy::Port,
                     });
                 }
                 None => return Ok(answer),

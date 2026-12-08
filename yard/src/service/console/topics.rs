@@ -233,6 +233,7 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
         .map(|topic| {
             let mut value = summary(store, topic)?;
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
+            value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -932,7 +933,6 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     let works: Vec<Value> = store
         .works()?
         .iter()
-        .filter(|work| work.current)
         .map(|work| {
             let held: Vec<&&Thread> = open.iter().filter(|thread| in_work(thread, work)).collect();
             // Waiting: it holds open threads and each waits on the owner or
@@ -960,7 +960,10 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "open": held.iter().filter(|thread| thread.counted()).count(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
-                "unread": unread,
+                // A finished piece of work is a hidden channel (Amendment 2026-12-06 (10)): its row is
+                // here, with no unread, for the box's # panel and for a slug to resolve against.
+                "unread": if work.current { unread } else { 0 },
+                "hidden": !work.current,
                 "last_at": last_at,
             })
         })
@@ -997,10 +1000,18 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                     }
                 }
             }
+            // The newest post in any Direct thread with the role, open or
+            // closed: none, and the role has no thread with the owner.
+            let last_at = all
+                .iter()
+                .filter(|thread| thread.direct_with(role))
+                .map(|thread| thread.last().at.0)
+                .max();
             // Until live sessions are recorded, nobody reads.
             Ok(json!({
                 "role": role,
                 "needs_you": owed,
+                "last_at": last_at,
                 "reading": false,
                 "unread": unread,
                 "mark": marks[*role].mark,
@@ -1068,6 +1079,7 @@ mod tests {
                     max_parallel: 4,
                     max_minutes: 60,
                     max_tokens_per_day: None,
+                    improve_every_hours: 0,
                 },
             );
         }

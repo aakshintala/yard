@@ -75,5 +75,7 @@
       "closed": 0
     }
   ],
-  "round_causes": []
+  "round_causes": [],
+  "labels": [],
+  "waiting": null
 }

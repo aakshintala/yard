@@ -81,7 +81,7 @@ fn side(kind: Option<JobKind>) -> Option<&'static str> {
     match kind? {
         JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions => Some("author"),
         JobKind::Review | JobKind::Behaviour | JobKind::Verify => Some("review"),
-        JobKind::Check | JobKind::Activation => None,
+        JobKind::Check | JobKind::Activation | JobKind::Summarise => None,
     }
 }
 
