@@ -2035,17 +2035,37 @@ fn a_temp_dir_the_check_locked_is_still_removed() {
 
 /// Finding 4: when the temp dir still cannot be removed, here because the
 /// check locked the dir that holds it, the job fails and says why.
+///
+/// macOS's immutable flag stops root too. Elsewhere the lock is mode 555,
+/// which root ignores, so as root the test skips.
 #[test]
 fn a_temp_dir_that_cannot_be_removed_fails_the_check() {
+    let (lock, unlock) = if cfg!(target_os = "macos") {
+        ("chflags uchg \"$TMPDIR/..\"", ["chflags", "nouchg"])
+    } else {
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!(
+                "skipped: root removes a dir under mode 555, and this platform has no lock that stops root"
+            );
+            return;
+        }
+        ("chmod 555 \"$TMPDIR/..\"", ["chmod", "755"])
+    };
     let setup = Setup::new("check-tmp-stuck");
     let mut config = setup.config();
-    config.check = "chmod 555 \"$TMPDIR/..\"".to_string();
+    config.check = lock.to_string();
     let key = "t-3-check-1-1";
     let runner = LiveJobRunner::new(config);
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
     let state = runner.wait(&job).unwrap();
     let tmp_root = setup.root.join("tmp");
-    fs::set_permissions(&tmp_root, fs::Permissions::from_mode(0o755)).unwrap();
+    let unlocked = Command::new(unlock[0])
+        .arg(unlock[1])
+        .arg(&tmp_root)
+        .status()
+        .unwrap();
+    assert!(unlocked.success());
     assert_eq!(state, JobState::Failed);
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
     assert_eq!(exit, "cleanup");
