@@ -945,6 +945,27 @@ impl Store {
         asked: Option<&super::reach::NewReach>,
         quiet: bool,
     ) -> Result<Post, StoreError> {
+        self.write_post_seen(new, tags, cc, headline, (work, key), asked, quiet, None)
+    }
+
+    /// [`Store::write_post`], refused with [`StoreError::Stale`] when the
+    /// post goes into a topic that holds a post after `seen` that is not an
+    /// `event` and not the writer's own (`yard post --seen`, contracts.md,
+    /// Board). With no `seen`, a post from an activation is checked against
+    /// what its session was shown ([`Store::activation_seen`]). A root post
+    /// is never refused as stale, and `seen` on one is refused.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_post_seen(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+        headline: Option<&str>,
+        (work, key): (Option<&str>, Option<&str>),
+        asked: Option<&super::reach::NewReach>,
+        quiet: bool,
+        seen: Option<i64>,
+    ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
         if quiet {
             self.check_quiet(new, tags, cc)?;
@@ -1050,6 +1071,7 @@ impl Store {
                 .flatten();
             self.guard_decision(&new.sender, new.ticket, repo)?;
         }
+        self.check_seen(&new.sender, topic, seen)?;
 
         let at = match new.kind {
             PostKind::Decision => self.decision_at()?,
@@ -1755,6 +1777,87 @@ impl Store {
         ))?;
         let rows = statement.query_map([root], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Refuse a post by `sender` into the topic of root `topic` when the
+    /// topic holds a post after `seen` that is not an `event` and not
+    /// `sender`'s own. With no `seen`, an activation's post is checked
+    /// against [`Store::activation_seen`], and any other is not checked. A
+    /// `seen` on a root post, or naming no post of the topic, is refused.
+    fn check_seen(
+        &self,
+        sender: &str,
+        topic: Option<i64>,
+        seen: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let Some(root) = topic else {
+            return match seen {
+                Some(_) => Err(StoreError::BadSeen(
+                    "--seen is for a post into a thread: a reply, an answer or a question \
+                     in one; a new topic is never stale"
+                        .into(),
+                )),
+                None => Ok(()),
+            };
+        };
+        let seen = match seen {
+            Some(id) => {
+                let post = self.post(id).map_err(|error| match error {
+                    StoreError::NoPost(_) => {
+                        StoreError::BadSeen(format!("--seen {id} names no post"))
+                    }
+                    error => error,
+                })?;
+                if post.id != root && post.topic != Some(root) {
+                    return Err(StoreError::BadSeen(format!(
+                        "--seen {id} is not a post in topic {root}"
+                    )));
+                }
+                id
+            }
+            None => match self.activation_seen(sender, root)? {
+                Some(id) => id,
+                None => return Ok(()),
+            },
+        };
+        let newer: Vec<Post> = self
+            .topic_replies(root)?
+            .into_iter()
+            .filter(|post| post.id > seen)
+            .collect();
+        if newer
+            .iter()
+            .any(|post| post.kind != PostKind::Event && post.sender != sender)
+        {
+            let newest = newer.last().map_or(seen, |post| post.id);
+            return Err(StoreError::Stale {
+                seen,
+                newest,
+                newer,
+            });
+        }
+        Ok(())
+    }
+
+    /// The newest post of topic `root` that the session of `role`'s
+    /// activation, when this store writes for one, was shown: the newest
+    /// written at or before the session's `shown_seq` (roles.md section 10).
+    /// `None` outside an activation, for a session with no cursor, and for a
+    /// topic the session was never shown.
+    pub(super) fn activation_seen(&self, role: &str, root: i64) -> Result<Option<i64>, StoreError> {
+        let Some(activation) = self.activation_of(role) else {
+            return Ok(None);
+        };
+        Ok(self.conn.query_row(
+            "SELECT MAX(p.id) FROM posts AS p
+             JOIN writes AS w ON w.kind = 'post' AND w.ref = p.id
+             WHERE (p.id = ?2 OR p.topic = ?2)
+               AND w.seq <= (SELECT s.shown_seq FROM sessions AS s
+                             JOIN activations AS a ON a.session_id = s.id
+                             WHERE a.id = ?1)",
+            params![activation, root],
+            |row| row.get(0),
+        )?)
     }
 
     pub(super) fn refuse_closed(&self, root: i64) -> Result<(), StoreError> {

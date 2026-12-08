@@ -372,6 +372,12 @@ pub enum Command {
         /// writer in the topic is unanswered.
         #[arg(long)]
         quiet: bool,
+        /// The newest post in the thread you have read (`seen:` of `yard
+        /// read --topic` or `yard wait`): a reply, answer or question in a
+        /// thread is refused, exit 3, while a newer post by someone else
+        /// is there.
+        #[arg(long)]
+        seen: Option<i64>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -446,7 +452,8 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
         /// The topic this post is in: a line with its root, state and who
-        /// owes the next post, then the root and every reply in order. With
+        /// owes the next post, then the root and every reply in order, then
+        /// `seen: <id>`, the newest post's id, to pass as `--seen`. With
         /// `--decisions`: every owner answer on that topic, console or in
         /// session, whoever asked and whichever role recorded it, newest
         /// recorded first, one line each, at the time the owner gave it and
@@ -482,8 +489,9 @@ pub enum Command {
         command: RoleCommand,
     },
     /// Block until a post for a name, or for `all`, has an id above `--after`,
-    /// then print every such post in the `read` format. Prints nothing at the
-    /// timeout.
+    /// then print every such post in the `read` format, and a line `seen:
+    /// <topic> <id>` for each topic they are in, with the newest printed.
+    /// Prints nothing at the timeout.
     Wait {
         /// The name waiting.
         #[arg(long = "for")]
@@ -3015,6 +3023,7 @@ pub fn execute_store_on(
             key,
             headline,
             quiet,
+            seen,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -3051,7 +3060,7 @@ pub fn execute_store_on(
                 reply_to: *reply_to,
                 body,
             };
-            let post = store.write_post(
+            let written = store.write_post_seen(
                 &new,
                 tags,
                 cc,
@@ -3059,7 +3068,16 @@ pub fn execute_store_on(
                 (work.as_deref(), key.as_deref()),
                 asked.as_ref(),
                 *quiet,
-            )?;
+                *seen,
+            );
+            let post = match written {
+                Err(StoreError::Stale {
+                    seen,
+                    newest,
+                    newer,
+                }) => return stale_output(seen, newest, &newer),
+                written => written?,
+            };
             let mut notes: Vec<String> = store
                 .post_activations(&post)
                 .into_iter()
@@ -3196,8 +3214,11 @@ pub fn execute_store_on(
                     .map(|post| post.id)
                     .collect();
                 store.pick_up_as_caller(&ids)?;
-                let text = topic_lines(&topic);
-                Output::new(topic, text)
+                let newest = ids.iter().copied().max().unwrap_or(topic.root.id);
+                let text = format!("{}\nseen: {newest}", topic_lines(&topic));
+                let mut value = serde_json::to_value(&topic)?;
+                value["seen"] = json!(newest);
+                Output::new(value, text)
             }
             (None, None, Some(name)) if *decisions => store.atomically(|| {
                 let answers = store.owner_answers(name)?;
@@ -4391,7 +4412,35 @@ pub fn wait_output(
         for_name,
         &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
     )?;
-    Output::new(posts.clone(), post_lines(&posts))
+    // The newest post printed from each topic: what a reply in it passes
+    // as `--seen` (contracts.md, Board).
+    let mut seen = std::collections::BTreeMap::new();
+    for post in &posts {
+        let newest = seen.entry(post.topic.unwrap_or(post.id)).or_insert(post.id);
+        *newest = (*newest).max(post.id);
+    }
+    let text = std::iter::once(post_lines(&posts))
+        .filter(|lines| !lines.is_empty())
+        .chain(seen.iter().map(|(topic, id)| format!("seen: {topic} {id}")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(json!({ "posts": posts, "seen": seen }), text)
+}
+
+/// `yard post` refused as stale: exit 3, the newer posts in the `read`
+/// format, then the line saying what to pass next.
+fn stale_output(seen: i64, newest: i64, newer: &[Post]) -> Result<Output, CliError> {
+    let text = format!(
+        "{}\nnewer posts since {seen}; read them and post again with --seen {newest}",
+        post_lines(newer)
+    );
+    Ok(Output {
+        code: 3,
+        ..Output::new(
+            json!({ "error": "stale", "newer": newer, "seen": newest }),
+            text,
+        )?
+    })
 }
 
 /// The posts for `addressee` or `all` with an id above `after` that were
@@ -10796,7 +10845,7 @@ esac
             "0",
         ]);
         let waited = waited.unwrap();
-        let posts = waited.value.as_array().unwrap();
+        let posts = waited.value["posts"].as_array().unwrap();
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0]["kind"], "due");
         assert_eq!(posts[0]["sender"], "yardd");
@@ -11048,6 +11097,318 @@ esac
                 .text
                 .contains("L-1\tflywheel\tquirk\ttool:gh\tP-1\t-\tretired")
         );
+    }
+
+    /// Every post in the store, by id.
+    fn post_ids(world: &World) -> Vec<i64> {
+        let mut ids = world
+            .store
+            .read_posts(&PostFilter {
+                addressee: "all",
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap()
+            .iter()
+            .map(|post| post.id)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// `yard post --seen` (t-364): a reply written against a stale read of
+    /// its thread is refused with exit 3, the newer posts and nothing
+    /// stored; one written against the newest post is stored, and newer
+    /// events and the writer's own posts do not refuse it.
+    #[test]
+    fn a_reply_with_a_stale_seen_is_refused_with_the_newer_posts() {
+        let world = World::new("seen-stale");
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let root = post(&[
+            "--from", "owner", "--to", "all", "--kind", "note", "--text", "which?",
+        ])
+        .unwrap()
+        .text;
+        let surveyor = post(&[
+            "--from",
+            "surveyor",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--text",
+            "A",
+            "--headline",
+            "Pick A",
+        ])
+        .unwrap()
+        .text;
+        let reply = |seen: &str| {
+            post(&[
+                "--from",
+                "flywheel",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "B",
+                "--headline",
+                "Pick B",
+                "--seen",
+                seen,
+            ])
+        };
+        let count = |world: &World| {
+            world
+                .store
+                .topic(root.parse().unwrap())
+                .unwrap()
+                .replies
+                .len()
+        };
+        let before = count(&world);
+        let stale = reply(&root).unwrap();
+        assert_eq!(stale.code, 3);
+        let lines: Vec<&str> = stale.text.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", stale.text);
+        assert!(
+            lines[0].starts_with(&format!("{surveyor}\t")),
+            "{}",
+            stale.text
+        );
+        assert_eq!(
+            lines[1],
+            format!("newer posts since {root}; read them and post again with --seen {surveyor}")
+        );
+        assert_eq!(stale.value["error"], "stale");
+        assert_eq!(stale.value["seen"], json!(surveyor.parse::<i64>().unwrap()));
+        assert_eq!(stale.value["newer"][0]["body"], "A");
+        assert_eq!(count(&world), before, "a stale reply stores nothing");
+
+        let stored = reply(&surveyor).unwrap();
+        assert_eq!(stored.code, 0);
+        // The writer's own newer post does not refuse it.
+        let own = reply(&surveyor).unwrap();
+        assert_eq!(own.code, 0, "{}", own.text);
+        // Nor does a newer event.
+        let event = world
+            .store
+            .rename_topic(root.parse().unwrap(), OWNER, "Which one")
+            .unwrap();
+        assert_eq!(event.kind, PostKind::Event);
+        let past_event = reply(&own.text).unwrap();
+        assert_eq!(past_event.code, 0, "{}", past_event.text);
+        // Without --seen it is stored as today.
+        let unchecked = post(&[
+            "--from",
+            "surveyor",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--text",
+            "C",
+            "--headline",
+            "Pick C",
+        ])
+        .unwrap();
+        assert_eq!(unchecked.code, 0);
+    }
+
+    /// A `--seen` that names no post, a post of another topic, or that is
+    /// given on a root post is a usage error, never exit 3, and stores
+    /// nothing.
+    #[test]
+    fn a_bad_seen_is_refused_and_stores_nothing() {
+        let world = World::new("seen-bad");
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let note = ["--to", "all", "--kind", "note", "--text", "n"];
+        let root = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let other = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let before = post_ids(&world);
+        let reply = |seen: &str| {
+            post(&[
+                "--from",
+                "flywheel",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "B",
+                "--headline",
+                "Pick B",
+                "--seen",
+                seen,
+            ])
+        };
+        for seen in ["999", other.as_str()] {
+            let refused = reply(seen).unwrap_err();
+            assert!(
+                matches!(refused, CliError::Store(StoreError::BadSeen(_))),
+                "{seen}: {refused}"
+            );
+            assert!(
+                refused.to_string().contains(&format!("--seen {seen}")),
+                "{refused}"
+            );
+        }
+        let on_root =
+            post(&[&["--from", "flywheel", "--seen", &root][..], &note].concat()).unwrap_err();
+        assert!(
+            matches!(on_root, CliError::Store(StoreError::BadSeen(_))),
+            "{on_root}"
+        );
+        assert_eq!(post_ids(&world), before);
+    }
+
+    /// An activation's reply with no `--seen` is checked against what its
+    /// session was shown, `shown_seq`; its root posts never are.
+    #[test]
+    fn an_activations_reply_is_checked_against_its_sessions_shown_seq() {
+        let mut world = World::new("seen-activation");
+        world.activate_flywheel();
+        let id = world.activation();
+        let activation = world.store.activation(id).unwrap();
+        let root = activation
+            .subject
+            .strip_prefix("post:")
+            .unwrap()
+            .to_string();
+        let shown = world.store.write_seq().unwrap();
+        world
+            .store
+            .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
+            .unwrap();
+        // The owner writes after the prompt was built.
+        let later = world
+            .yard(&[
+                "post",
+                "--from",
+                "owner",
+                "--kind",
+                "reply",
+                "--reply-to",
+                &root,
+                "--text",
+                "also this",
+            ])
+            .unwrap()
+            .text;
+        let reply = |more: &[&str]| {
+            world.yard_in(
+                id,
+                "flywheel",
+                &[
+                    &[
+                        "post",
+                        "--from",
+                        "flywheel",
+                        "--kind",
+                        "reply",
+                        "--reply-to",
+                        &root,
+                        "--text",
+                        "done",
+                        "--headline",
+                        "Done",
+                    ][..],
+                    more,
+                ]
+                .concat(),
+            )
+        };
+        let stale = reply(&[]).unwrap();
+        assert_eq!(stale.code, 3, "{}", stale.text);
+        assert!(
+            stale.text.ends_with(&format!("again with --seen {later}")),
+            "{}",
+            stale.text
+        );
+        assert_eq!(reply(&["--seen", &later]).unwrap().code, 0);
+        // A root post is never refused, whatever was shown.
+        let report = world
+            .yard_in(
+                id,
+                "flywheel",
+                &[
+                    "post", "--from", "flywheel", "--to", "owner", "--kind", "note", "--text",
+                    "all done",
+                ],
+            )
+            .unwrap();
+        assert_eq!(report.code, 0);
+    }
+
+    /// `yard read --topic` ends with `seen: <id>`, and `yard wait` with one
+    /// `seen: <topic> <id>` line per topic it printed posts from; `--json`
+    /// carries the same as `seen`.
+    #[test]
+    fn read_topic_and_wait_end_with_the_seen_ids() {
+        let world = World::new("seen-lines");
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat()).unwrap().text;
+        let first = post(&[
+            "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "a",
+        ]);
+        let second = post(&[
+            "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "b",
+        ]);
+        let reply = post(&[
+            "--from",
+            "owner",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &first,
+            "--text",
+            "more",
+        ]);
+        let read = world.yard(&["read", "--topic", &first]).unwrap();
+        assert_eq!(read.text.lines().last().unwrap(), format!("seen: {reply}"));
+        assert_eq!(read.value["seen"], json!(reply.parse::<i64>().unwrap()));
+        let waited = world
+            .yard(&[
+                "wait",
+                "--for",
+                "flywheel",
+                "--after",
+                "0",
+                "--timeout",
+                "0",
+            ])
+            .unwrap();
+        let tail: Vec<&str> = waited.text.lines().rev().take(2).collect();
+        assert_eq!(
+            tail,
+            [
+                format!("seen: {second} {second}"),
+                format!("seen: {first} {reply}")
+            ]
+        );
+        assert_eq!(
+            waited.value["seen"][&first],
+            json!(reply.parse::<i64>().unwrap())
+        );
+        assert_eq!(waited.value["posts"].as_array().unwrap().len(), 3);
+        // At the timeout with nothing new it prints nothing.
+        let none = world
+            .yard(&[
+                "wait",
+                "--for",
+                "flywheel",
+                "--after",
+                &reply,
+                "--timeout",
+                "0",
+            ])
+            .unwrap();
+        assert_eq!(none.text, "");
     }
 
     #[test]
@@ -11476,7 +11837,7 @@ esac
             &mut || false,
         )
         .unwrap();
-        assert_eq!(woke.value[0]["id"], reply.id, "{}", woke.value);
+        assert_eq!(woke.value["posts"][0]["id"], reply.id, "{}", woke.value);
         let topic = store.topic(question.id).unwrap();
         assert!(topic.owed_by("coordinator"));
         // A reply in words does not answer the question.

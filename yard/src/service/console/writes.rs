@@ -90,6 +90,9 @@ pub struct Refusal {
     pub status: u16,
     pub error: String,
     pub detail: Option<Value>,
+    /// Fields the body carries beside `error`: `newer` and `seen` of a
+    /// stale reply.
+    pub fields: serde_json::Map<String, Value>,
 }
 
 impl Refusal {
@@ -98,6 +101,7 @@ impl Refusal {
             status,
             error: error.into(),
             detail: None,
+            fields: serde_json::Map::new(),
         }
     }
 
@@ -107,6 +111,7 @@ impl Refusal {
             status,
             error: code.to_string(),
             detail: Some(json!(detail)),
+            fields: serde_json::Map::new(),
         }
     }
 
@@ -117,6 +122,7 @@ impl Refusal {
             status: 409,
             error: "confirm".to_string(),
             detail: Some(json!(reasons)),
+            fields: serde_json::Map::new(),
         }
     }
 
@@ -130,6 +136,9 @@ impl Refusal {
         let mut value = json!({ "ok": false, "error": self.error });
         if let Some(detail) = &self.detail {
             value["detail"] = detail.clone();
+        }
+        for (key, field) in &self.fields {
+            value[key] = field.clone();
         }
         super::Answer::json(self.status, &value)
     }
@@ -167,7 +176,14 @@ impl From<StoreError> for Refusal {
             StoreError::TopicClosed(_) => 409,
             StoreError::TopicOpen(_) => return Refusal::coded(409, "open", &error.to_string()),
             StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
-            StoreError::BlankPost | StoreError::BlankWhy => 400,
+            StoreError::BlankPost | StoreError::BlankWhy | StoreError::BadSeen(_) => 400,
+            // A reply written against a stale read of its thread.
+            StoreError::Stale { newest, newer, .. } => {
+                let mut refusal = Refusal::new(409, "stale");
+                refusal.fields.insert("newer".into(), json!(newer));
+                refusal.fields.insert("seen".into(), json!(newest));
+                return refusal;
+            }
             // A board rule refused it: a tag of a name that is no role, say.
             StoreError::Board(_) | StoreError::BadName(_) => 400,
             StoreError::NoTicket(_) => 404,
@@ -199,6 +215,10 @@ struct Reply {
     tags: Vec<String>,
     #[serde(default)]
     cc: Vec<String>,
+    /// The newest post of the thread the owner had read: the reply is
+    /// refused, 409 `stale`, while a newer one by someone else is there.
+    #[serde(default)]
+    seen: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -612,6 +632,7 @@ pub fn run(
                 reply_to,
                 tags,
                 cc,
+                seen,
             } = parse(body)?;
             let id = post_id(id)?;
             let reply_to = match reply_to {
@@ -627,18 +648,28 @@ pub fn run(
                     quoted
                 }
             };
-            let post = store.new_post_tagged(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: None,
-                    kind: PostKind::Reply,
-                    ticket: None,
-                    reply_to: Some(reply_to),
-                    body: text,
-                },
-                &tags,
-                &cc,
-            )?;
+            let post = store
+                .write_post_seen(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: None,
+                        kind: PostKind::Reply,
+                        ticket: None,
+                        reply_to: Some(reply_to),
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                    None,
+                    (None, None),
+                    None,
+                    false,
+                    seen,
+                )
+                .map_err(|error| match error {
+                    StoreError::TopicClosed(_) => Refusal::coded(409, "closed", &error.to_string()),
+                    error => error.into(),
+                })?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),

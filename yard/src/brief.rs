@@ -2595,6 +2595,20 @@ mod tests {
         }
     }
 
+    /// t-364: the rendered preamble says a reply in a shared thread
+    /// carries `--seen`, in one sentence.
+    #[test]
+    fn the_rendered_preamble_says_a_reply_in_a_shared_thread_carries_seen() {
+        let (store, _) = store();
+        let note = write(&store, PostKind::Note, None, "Look.");
+        let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
+        let preamble = part(&brief, "How an activation works");
+        let rule = "A reply or answer takes `--reply-to <id>`; in a thread with more than \
+                    one role or person, `--seen` with the id `yard read --topic` or `yard \
+                    wait` ends on.";
+        assert!(preamble.contains(rule), "{preamble}");
+    }
+
     /// Section 10, Looking things up: the three layers, and an example of
     /// each command.
     #[test]
