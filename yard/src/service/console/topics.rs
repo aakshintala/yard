@@ -510,38 +510,19 @@ impl Thread {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
 
-    /// In a `nav` row's `unseen[]`: an open thread the owner is a member of
-    /// and has not muted, whose newest post, `event` posts aside, is not the
-    /// owner's. Whether the owner has read it is the page's to say.
-    fn unseen(&self) -> bool {
-        self.topic.open && self.member(OWNER) && !self.muted && self.last().sender != OWNER
-    }
-
-    /// Unread: open, not muted, the owner a member, and either no `reads`
-    /// row (a thread the owner never looked at is unread, whoever wrote
-    /// it: D-278-1 (2)) or a post newer than the owner's last look that
-    /// the owner did not write.
+    /// Unread: open, not muted, the owner a member, and a post newer than the
+    /// owner's last look (none when there is no `reads` row) that the owner
+    /// did not write. `event` posts are not in `topic.replies`. A new thread
+    /// holding only the owner's own post is read (D-214-4).
     fn unread(&self) -> bool {
+        let read = self.read.unwrap_or(0);
         self.topic.open
             && !self.muted
             && self.member(OWNER)
-            && self.read.is_none_or(|read| {
-                std::iter::once(&self.topic.root)
-                    .chain(&self.topic.replies)
-                    .any(|post| post.sender != OWNER && post.id > read)
-            })
+            && std::iter::once(&self.topic.root)
+                .chain(&self.topic.replies)
+                .any(|post| post.sender != OWNER && post.id > read)
     }
-}
-
-/// A `nav` row's `unseen[]`: `topic` and `last_id` of each of `held` that
-/// [`Thread::unseen`] keeps, newest first and uncapped, so the page can mark
-/// the row while any of them is unread on its device.
-fn unseen<'a>(held: impl IntoIterator<Item = &'a Thread>) -> Vec<Value> {
-    let mut kept: Vec<&Thread> = held.into_iter().filter(|thread| thread.unseen()).collect();
-    kept.sort_by_key(|thread| Reverse(thread.last().id));
-    kept.iter()
-        .map(|thread| json!({ "topic": thread.topic.root.id, "last_id": thread.last().id }))
-        .collect()
 }
 
 /// `text` cut to at most `max` bytes at a character boundary, and whether
@@ -974,7 +955,6 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "open": held.iter().filter(|thread| thread.counted()).count(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
-                "unseen": unseen(held.iter().map(|thread| **thread)),
                 "unread": unread,
                 "last_at": last_at,
             })
@@ -1000,11 +980,6 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 .iter()
                 .filter(|thread| thread.direct_with(role) && thread.unread())
                 .count();
-            let unseen = unseen(
-                open.iter()
-                    .copied()
-                    .filter(|thread| thread.direct_with(role)),
-            );
             // The role's own state over those threads: `working` before
             // `has_it`, then the newest `since` (D-278-1).
             let mut activity: Option<(u8, i64)> = None;
@@ -1023,7 +998,6 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "needs_you": owed,
                 "reading": false,
                 "unread": unread,
-                "unseen": unseen,
                 "mark": marks[*role].mark,
                 "activity": activity.map(|(state, _)| if state == 0 { "working" } else { "has_it" }),
             }))
@@ -1052,7 +1026,6 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             "needs_you": general.iter().filter(|thread| thread.owed()).count(),
             "unread": general.iter().filter(|thread| thread.unread()).count(),
             "last_at": general_last,
-            "unseen": unseen(general.iter().map(|thread| **thread)),
         },
         "direct": direct,
         "roles": role_marks,

@@ -463,23 +463,21 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
         .unwrap();
     let nav = json_of(&world, "/api/nav");
     assert_eq!(
-        only(&nav["general"], &["open", "needs_you", "unseen"]),
-        json!({"open": 1, "needs_you": 0, "unseen": []})
+        only(&nav["general"], &["open", "needs_you"]),
+        json!({"open": 1, "needs_you": 0})
     );
-    let hello = json_of(&world, &format!("/api/topics/{direct}"))["last_id"].clone();
     let rows: Vec<Value> = nav["direct"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|row| only(row, &["role", "needs_you", "reading", "unseen"]))
+        .map(|row| only(row, &["role", "needs_you", "reading"]))
         .collect();
     assert_eq!(
         rows,
         [
-            json!({"role": "surveyor", "needs_you": 0, "reading": false, "unseen": []}),
-            json!({"role": "flywheel", "needs_you": 1, "reading": false,
-                "unseen": [{"topic": direct, "last_id": hello}]}),
-            json!({"role": "switchyard", "needs_you": 0, "reading": false, "unseen": []}),
+            json!({"role": "surveyor", "needs_you": 0, "reading": false}),
+            json!({"role": "flywheel", "needs_you": 1, "reading": false}),
+            json!({"role": "switchyard", "needs_you": 0, "reading": false}),
         ]
     );
     assert_eq!(nav["needs_you"], 2);
@@ -638,10 +636,9 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
         (
             &general_row["open"],
             &general_row["needs_you"],
-            &general_row["unread"],
-            &general_row["unseen"]
+            &general_row["unread"]
         ),
-        (&json!(0), &json!(0), &json!(0), &json!([]))
+        (&json!(0), &json!(0), &json!(0))
     );
     // In a thread of three a reply owes nobody unless it tags.
     world
@@ -663,8 +660,8 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
         .unwrap();
     let nav = json_of(&world, "/api/nav");
     assert_eq!(
-        only(&nav["general"], &["open", "needs_you", "unseen"]),
-        json!({"open": 1, "needs_you": 1, "unseen": []})
+        only(&nav["general"], &["open", "needs_you"]),
+        json!({"open": 1, "needs_you": 1})
     );
     assert_eq!(nav["needs_you"], 2);
     // The clock stands still, so the order is by id.
@@ -929,16 +926,8 @@ fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
             .unwrap()["unread"]
             .clone()
     };
-    // A thread with no `reads` row is unread, even when the owner wrote its
-    // only post (D-278-1 (2)); looking at it makes it read.
-    assert_eq!(row(&world)["unread"], true);
-    assert_eq!(nav_unread(&world), 1);
-    ok(
-        &world,
-        &phone,
-        &format!("/api/topics/{note}/seen"),
-        json!({"post": note}),
-    );
+    // A new thread holding only the owner's own post is read, with no
+    // `reads` row (D-214-4).
     assert_eq!(row(&world)["unread"], false);
     assert_eq!(nav_unread(&world), 0);
     let answer = reply(&world, "flywheel", note, "On it.");
@@ -993,6 +982,7 @@ fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
     )["topic"]
         .as_i64()
         .unwrap();
+    assert_eq!(json_of(&world, "/api/nav")["works"][0]["unread"], 0);
     let late = reply(&world, "surveyor", eval, "Yes.");
     let nav = json_of(&world, "/api/nav");
     let work = &nav["works"][0];
@@ -1770,86 +1760,8 @@ fn works_refuses_a_field_the_trim_would_have_let_through() {
 }
 
 #[test]
-fn nav_lists_each_rows_unseen_threads_newest_first_and_direct_names_no_standing_topic_yet() {
-    let (world, phone) = enrolled_with("threads-unseen", false);
-    open_work(&world, "eval", None);
-    let note = |from: &str, to: &str| {
-        world
-            .store
-            .new_post(&post(from, to, PostKind::Note, None, "Look."))
-            .unwrap()
-            .id
-    };
-    let first = placed(&world, "flywheel", "owner", "eval", None, "First.");
-    // The owner wrote last, and the placement's event after it is no post.
-    let answered = note("flywheel", "owner");
-    ok(
-        &world,
-        &phone,
-        &format!("/api/topics/{answered}/reply"),
-        json!({"text": "Seen it."}),
-    );
-    ok(
-        &world,
-        &phone,
-        &format!("/api/topics/{answered}/place"),
-        json!({"work": "eval"}),
-    );
-    let muted = placed(&world, "flywheel", "owner", "eval", None, "Muted.");
-    ok(
-        &world,
-        &phone,
-        &format!("/api/topics/{muted}/mute"),
-        json!({"muted": true}),
-    );
-    let closed = placed(&world, "flywheel", "owner", "eval", None, "Closed.");
-    world.store.close_topic(closed, "flywheel", None).unwrap();
-    placed(
-        &world,
-        "flywheel",
-        "surveyor",
-        "eval",
-        None,
-        "Not the owner's.",
-    );
-    let newest = placed(&world, "switchyard", "owner", "eval", None, "Newest.");
-    let general = world
-        .store
-        .new_post_tagged(
-            &post("flywheel", "owner", PostKind::Note, None, "Three of us."),
-            &[],
-            &["surveyor".to_string()],
-        )
-        .unwrap()
-        .id;
-    let direct = note("surveyor", "owner");
-
-    let nav = json_of(&world, "/api/nav");
-    assert_eq!(
-        nav["works"][0]["unseen"],
-        json!([{"topic": newest, "last_id": newest}, {"topic": first, "last_id": first}])
-    );
-    assert_eq!(
-        nav["general"]["unseen"],
-        json!([{"topic": general, "last_id": general}])
-    );
-    assert_eq!(
-        only(
-            &nav["direct"][0],
-            &["role", "needs_you", "reading", "unseen"]
-        ),
-        json!({"role": "surveyor", "needs_you": 0, "reading": false,
-            "unseen": [{"topic": direct, "last_id": direct}]})
-    );
-    assert_eq!(nav["direct"][1]["unseen"], json!([]));
-
-    // A role's reply moves its thread to the front with its new last id.
-    let later = reply(&world, "flywheel", first, "More.");
-    assert_eq!(
-        json_of(&world, "/api/nav")["works"][0]["unseen"][0],
-        json!({"topic": first, "last_id": later})
-    );
-
+fn direct_names_no_standing_topic_yet() {
+    let (world, _phone) = enrolled_with("threads-standing", false);
     assert_eq!(
         json_of(&world, "/api/direct/surveyor")["standing"],
         Value::Null

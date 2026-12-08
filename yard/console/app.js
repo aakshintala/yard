@@ -338,6 +338,8 @@ md.renderer.rules.link_open = (tokens, i, opts, env, self) => {
   if (!tokens[i].attrGet("data-post") && !tokens[i].attrGet("data-ticket")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
   return self.renderToken(tokens, i, opts);
 };
+/* A ref follows no word, path or handle character, so "See [t-214]" and "ticket:t-214" link and "pre-t-5" and "a/t-5" do not. */
+const INSIDE_WORD = /[\w\-/#@.]/;
 md.core.ruler.push("post_ref", s => {
   const text = c => { const x = new s.Token("text", "", 0); x.content = c; return x; };
   for (const block of s.tokens) {
@@ -353,16 +355,16 @@ md.core.ruler.push("post_ref", s => {
         out.push(t);
         continue;
       }
-      const opens = !last || /[\s(]/.test(last);   // a ref may open the visible text or follow a space or "("
+      const opens = !last || !INSIDE_WORD.test(last);   // a ref may open the visible text or follow any character that is not part of a word or path
       let at = 0;
-      for (const m of t.content.matchAll(/(^|[\s(])(?:#(\d+)|(t-\d+))\b/g)) {
-        if (!m[1] && !(m.index === 0 && opens)) continue;
-        if (m[3] && !ticketKnown(m[3])) continue;   // a ticket yardd does not hold stays text
-        out.push(text(t.content.slice(at, m.index + m[1].length)));
-        const open = new s.Token("link_open", "a", 1), id = m[2];
-        open.attrs = m[3] ? [["href", `#${state.view}/t/${m[3]}`], ["data-ticket", m[3]]]
+      for (const m of t.content.matchAll(/(?<![\w\-/#@.])(?:#(\d+)|(t-\d+))\b/g)) {
+        if (m.index === 0 && !opens) continue;
+        if (m[2] && !ticketKnown(m[2])) continue;   // a ticket yardd does not hold stays text
+        out.push(text(t.content.slice(at, m.index)));
+        const open = new s.Token("link_open", "a", 1), id = m[1];
+        open.attrs = m[2] ? [["href", `#${state.view}/t/${m[2]}`], ["data-ticket", m[2]]]
           : [["href", s.env.ids && s.env.ids.has(Number(id)) ? `#post-${id}` : `#${state.view}/topic/${id}`], ["data-post", id]];
-        out.push(open, text(m[3] || `#${id}`), new s.Token("link_close", "a", -1));
+        out.push(open, text(m[2] || `#${id}`), new s.Token("link_close", "a", -1));
         at = m.index + m[0].length;
       }
       out.push(at ? text(t.content.slice(at)) : t);
@@ -393,15 +395,15 @@ async function askTicket(id) {
     if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
     ticketIds.set(id, r.ok);
     if (r.ok) { render(); renderOpen(false); }
-  } catch { ticketIds.delete(id); }   // not answered: asked again at the next draw
+  } catch { ticketIds.set(id, false); }   // not answered: each refresh asks again, as for an id yardd did not hold
 }
 /* A headline as text: t-<n> becomes a link as in a body, once yardd says it holds the ticket; nothing else is markup, and #<id> stays text. */
 function headHtml(text) {
   const par = String(text || "");
   let out = "", at = 0;
-  for (const m of par.matchAll(/(^|[\s(])(t-\d+)\b/g)) {
-    const [all, pre, ticket] = m;
-    out += esc(par.slice(at, m.index)) + esc(pre) + (ticketKnown(ticket) ? `<a href="#${esc(state.view)}/t/${esc(ticket)}" data-ticket="${esc(ticket)}">${esc(ticket)}</a>` : esc(ticket));
+  for (const m of par.matchAll(/(?<![\w\-/#@.])(t-\d+)\b/g)) {
+    const [all, ticket] = m;
+    out += esc(par.slice(at, m.index)) + (ticketKnown(ticket) ? `<a href="#${esc(state.view)}/t/${esc(ticket)}" data-ticket="${esc(ticket)}">${esc(ticket)}</a>` : esc(ticket));
     at = m.index + all.length;
   }
   return out + esc(par.slice(at));

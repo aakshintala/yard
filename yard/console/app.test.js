@@ -1720,13 +1720,6 @@ test("the left column says Channel and Standing; a row is marked while it holds 
   assert.doesNotMatch(navClass(page, "w/fiber-cutover"), /unread/);   // yardd counts none
   assert.match(navClass(page, "general"), /\bunread\b/);
   assert.match(navClass(page, "dm/coordinator"), /\bunread\b/);
-  // Two unread threads: one read leaves the row marked; none left unmarks it.
-  page.run(`data.nav.works[0].unread = 2; renderNav()`);
-  assert.match(navClass(page, "w/eval"), /\bunread\b/);
-  page.run(`data.nav.works[0].unread = 1; renderNav()`);
-  assert.match(navClass(page, "w/eval"), /\bunread\b/);
-  page.run(`data.nav.works[0].unread = 0; renderNav()`);
-  assert.doesNotMatch(navClass(page, "w/eval"), /unread/);
   // The mark is the only difference: every count stays as it was.
   const counts = h => [...h.matchAll(/<span class="n[^"]*">[^<]*/g)].map(m => m[0]);
   const bare = page.el("#nav").innerHTML;
@@ -1734,17 +1727,33 @@ test("the left column says Channel and Standing; a row is marked while it holds 
   assert.deepEqual(counts(page.el("#nav").innerHTML), counts(bare));
 });
 
-test("the fixture nav lists no muted thread and no thread whose newest post is the owner's as unseen", () => {
-  const threads = new Map(fixture("threads.json").topics.map(t => [t.id, t])), nav = fixture("nav.json");
-  const listed = [...nav.works, nav.general, ...nav.direct].flatMap(r => r.unseen);
-  assert.ok(listed.length > 0);
-  for (const u of listed) {
-    const t = threads.get(u.topic);
-    if (!t) continue;
-    assert.ok(!t.muted && t.last_from !== "owner" && t.state === "open", `thread ${u.topic}`);
-    assert.equal(u.last_id, t.last_id);
-  }
-  assert.ok([...threads.values()].some(t => t.muted), "the fixtures hold a muted thread to leave out");
+test("with two unread threads in a channel, opening the newer leaves it marked and opening the other clears it", async () => {
+  const seen = {}, last = { 10: 18, 11: 20 }, posts = [], inner = live(posts);   // 10 is older than 11; each is unread until yardd holds a look at its newest post
+  const json = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const fetchFn = async (url, opt) => {
+    const u = String(url).replace("https://yard.example/", ""), m = u.match(/^api\/topics\/(\d+)\/seen$/);
+    if (opt && opt.method === "POST" && m) { seen[m[1]] = Math.max(seen[m[1]] || 0, JSON.parse(opt.body).post); return inner(url, opt); }
+    if (u === "api/nav") {
+      const nav = fixture("nav.json"), row = nav.works.find(w => w.slug === "identities");
+      row.unread = Object.keys(last).filter(id => (seen[id] || 0) < last[id]).length;
+      return json(nav);
+    }
+    if (u === "api/topics/11") return json({ ...fixture("threads/10.json"), id: 11, last_id: 20 });
+    return inner(url, opt);
+  };
+  const page = boot({ fixtures: false, fetch: fetchFn, hash: "#needs", wide: true });
+  await settle();
+  assert.equal(page.run(`data.nav.works.find(w => w.slug === "identities").unread`), 2);
+  assert.match(navClass(page, "w/identities"), /\bunread\b/);
+  page.go("w/identities/topic/11"); await settle();
+  await page.run("refresh()"); await settle();
+  assert.equal(seen[11], 20, "the page told yardd it saw the newer thread");
+  assert.equal(seen[10], undefined);
+  assert.match(navClass(page, "w/identities"), /\bunread\b/, "the older thread is still unread");
+  page.go("w/identities/topic/10"); await settle();
+  await page.run("refresh()"); await settle();
+  assert.equal(seen[10], 18);
+  assert.doesNotMatch(navClass(page, "w/identities"), /unread/);
 });
 
 test("a thread's header names who owes, reads or wrote in 7 days; and N more opens the rest", async () => {
@@ -1795,6 +1804,19 @@ test("Direct with a standing topic replies into it whatever else is open; with n
   assert.deepEqual(await send("old rule"), ["api/topics", { text: "old rule", work: null, to: "coordinator", tags: [], cc: [], continues: null }, false]);
 });
 
+test("Direct: a post of a split-out thread, picked with its Reply control, is answered in that thread, not the standing topic", async () => {
+  const posts = [], inner = live(posts), root = fixture("threads/90.json");
+  const split = { ...root, id: 95, title: "Split out", last_id: 96, posts: root.posts.map((p, i) => ({ ...p, id: 95 + i })) };
+  const fetchFn = async (url, opt) => /api\/topics\/95$/.test(String(url)) && !(opt && opt.method === "POST") ? { ok: true, status: 200, text: async () => JSON.stringify(split) } : inner(url, opt);
+  const page = boot({ fixtures: false, fetch: fetchFn, hash: "#dm/coordinator/topic/95", wide: true });
+  await settle();
+  assert.equal(page.run(`data["direct/coordinator"].standing`), 90);
+  await page.click({ dataset: { sel: "96" } });
+  box(page, 95, "into the split-out thread");
+  await page.click({ dataset: { send: "95" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/95/reply", { text: "into the split-out thread", reply_to: 96, tags: [], cc: [] }, false]);
+});
+
 test("t-<n> links to a ticket yardd holds, in a body and a headline; an unknown id stays text", async () => {
   const page = await at("#w/identities/topic/10");
   await Promise.all(["t-49", "t-9999"].map(id => page.run(`askTicket(${JSON.stringify(id)})`)));   // each lookup, awaited
@@ -1816,6 +1838,31 @@ test("a ticket yardd did not hold becomes a link once it does, without a reload"
   assert.doesNotMatch(page.run(`mdHtml("see t-77")`), /<a /);
   created = true;
   await page.run(`refresh()`);   // each refresh asks again about an id that was text
+  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#needs\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
+});
+
+
+test("t-<n> after punctuation links, in a body and a headline; inside a word or path it does not", async () => {
+  const page = await at("#w/identities/topic/10");
+  await page.run(`askTicket("t-49")`);
+  const link = `<a href="#w/identities/t/t-49" data-ticket="t-49">t-49</a>`;
+  const html = page.run(`mdHtml("See [t-49] and ticket:t-49, also \\"t-49\\"; but pre-t-49, a/t-49 and x.t-49 stay text")`);
+  assert.match(html, new RegExp(`See \\[${link}\\] and ticket:${link}, also &quot;${link}&quot;; but pre-t-49, a/t-49 and x\\.t-49 stay text`));
+  assert.equal(page.run(`headHtml("See [t-49] and ticket:t-49, pre-t-49")`), `See [${link}] and ticket:${link}, pre-t-49`);
+});
+
+test("a ticket lookup that failed is asked again at the next refresh, and the reference becomes a link", async () => {
+  let state = "fail";
+  const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => {
+    if (!/fixtures\/tickets\/t-77\.json$/.test(url)) return fromFixtures(url);
+    if (state === "fail") throw new Error("offline");
+    return { ok: true, status: 200, text: async () => "{}", json: async () => ({}) };
+  } });
+  await settle();
+  await page.run(`askTicket("t-77")`);
+  assert.doesNotMatch(page.run(`mdHtml("see t-77")`), /<a /);
+  state = "up";
+  await page.run(`refresh()`);   // the connection is back: the refresh asks again, though no response changed
   assert.match(page.run(`mdHtml("see t-77")`), /<a href="#needs\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
 });
 
@@ -2095,7 +2142,7 @@ test("the role control toggles rows, reads the roles picked and sends each of th
 });
 
 test("wording: You're next, and no line saying replies take minutes", async () => {
-  const page = await at("#needs/topic/1");
+  const page = await at("#needs/topic/1", { now: Date.UTC(2026, 11, 6, 12, 0) });   // a fixed clock: coordinator wrote 4 days before it, so it stays named
   assert.match(page.el("#thread").innerHTML, /Eval\. You and coordinator\. You're next\./);
   assert.doesNotMatch(page.el("#thread").innerHTML, /You is next|Replies take a few minutes/);
   assert.doesNotMatch(src, /Replies take a few minutes/);
