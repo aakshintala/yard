@@ -113,11 +113,12 @@ fn refused(why: String) -> StoreError {
 }
 
 /// `event` as a job reads it: a `tool` event keeps its name and input and
-/// loses every field of its result (D-222-1, 2).
+/// loses every field of its result (D-222-1, 2), and the count of secrets
+/// removed, which does not separate input from result.
 fn for_a_job(mut event: SessionEvent) -> SessionEvent {
     if event.kind == "tool" {
         let mut meta = serde_json::Map::new();
-        for key in ["name", "removed"] {
+        for key in ["name"] {
             if let Some(value) = event.meta.get(key) {
                 meta.insert(key.to_string(), value.clone());
             }
@@ -125,6 +126,13 @@ fn for_a_job(mut event: SessionEvent) -> SessionEvent {
         event.meta = Value::Object(meta);
     }
     event
+}
+
+/// `run` as a job reads it: the run's count of removed secrets also counts
+/// those in tool results, so it is not shown.
+fn without_removed(mut run: SessionRun) -> SessionRun {
+    run.removed = 0;
+    run
 }
 
 impl Store {
@@ -228,8 +236,11 @@ impl Store {
                 },
                 super::session_log::row_run,
             )?
-            .collect::<Result<_, _>>()?;
-        Ok(runs)
+            .collect::<Result<Vec<SessionRun>, _>>()?;
+        Ok(match reader {
+            SessionReader::Job { .. } => runs.into_iter().map(without_removed).collect(),
+            _ => runs,
+        })
     }
 
     /// Run `id` and its events from number `from`, of `kind` when given, as
@@ -265,6 +276,10 @@ impl Store {
                 super::session_log::row_run,
             )
             .optional()?;
+        let run = run.map(|run| match reader {
+            SessionReader::Job { .. } => without_removed(run),
+            _ => run,
+        });
         let Some(run) = run else {
             return Err(refused(match &reader {
                 SessionReader::Job { ticket } => format!(
@@ -374,7 +389,7 @@ mod tests {
             json!({"kind": "told", "at": 1_000, "text": "build the widget"}),
             json!({"kind": "said", "at": 1_001, "text": "I chose the narrow fix"}),
             json!({"kind": "tool", "at": 1_002, "name": "Bash", "text": "{\"command\":\"ls\"}",
-                "result": "zebrafile", "failed": true, "left_out": 12}),
+                "result": "zebrafile", "failed": true, "left_out": 12, "removed": 2}),
             json!({"kind": "usage", "at": 1_003, "text": "", "input": 5}),
             json!({"kind": "end", "at": 1_004, "status": "DONE", "text": "harness said done"}),
         ];
@@ -512,6 +527,18 @@ mod tests {
         assert_eq!(kinds, ["told", "said", "tool"]);
         assert_eq!(events[2].text, "{\"command\":\"ls\"}");
         assert_eq!(events[2].meta, json!({"name": "Bash"}));
+        // The count of secrets removed may come from a result: not shown.
+        assert_eq!(
+            store
+                .show_session_run(earlier, 0, None)
+                .unwrap()
+                .unwrap()
+                .0
+                .removed,
+            0
+        );
+        let runs = store.list_session_runs(&RunFilter::default()).unwrap();
+        assert!(runs.iter().all(|r| r.removed == 0));
 
         let why = refused(store.show_session_run(elsewhere, 0, None));
         assert!(why.contains(&own.id.to_string()), "{why}");
