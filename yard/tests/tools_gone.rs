@@ -89,6 +89,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
         jobs: &jobs,
         git: &git,
         config: Config {
+            merge_check: None,
             quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),

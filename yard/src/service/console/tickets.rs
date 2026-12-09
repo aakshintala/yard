@@ -910,6 +910,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
         Event::Merged { .. } => "Merged".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
+        Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
         Event::CloseRequested { reason, by } => format!("Close asked by {by}: {reason}"),
         Event::AfterMerge { .. } => "Closed".to_string(),
         Event::CloseSaved { reference, .. } => format!("Work saved to {reference}"),

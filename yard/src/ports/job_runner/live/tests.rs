@@ -282,6 +282,7 @@ impl Setup {
             cause: Cause::TestGap,
         };
         JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -4794,4 +4795,29 @@ fn a_local_runner_with_send_mid_run_off_answers_ended() {
     runner.stop(key).unwrap();
     runner.wait_for(&job, wait::bound()).unwrap();
     assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
+}
+
+#[test]
+fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
+    let setup = Setup::new("merge-check-order");
+    let mut config = setup.config();
+    config.check = "cargo test".to_string();
+    config.check_tests = Some("cargo test --".to_string());
+    config.check_env = vec!["CARGO_TARGET_DIR".to_string()];
+    let runner = LiveJobRunner::new(config);
+    let plain = runner.prepare(&setup.spec(JobKind::Check)).unwrap();
+    let spec = JobSpec {
+        command: Some("scripts/merge-check.sh".to_string()),
+        ..setup.spec(JobKind::Check)
+    };
+
+    let order = runner.prepare(&spec).unwrap();
+
+    let check = order.check.unwrap();
+    let plain = plain.check.unwrap();
+    assert_eq!(check.check, "scripts/merge-check.sh");
+    assert_eq!(check.check_tests, None);
+    assert_eq!(check.check_timeout_ms, plain.check_timeout_ms);
+    assert_eq!(check.check_env, plain.check_env);
+    assert_eq!(plain.check, "cargo test");
 }

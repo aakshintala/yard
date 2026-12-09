@@ -152,6 +152,26 @@
   ],
   "recorded_answers": [
     {
+      "decision": "D-131-1",
+      "text": "Yes, rotate the deploy key.",
+      "role": "coordinator",
+      "said_at": 1796211000000,
+      "recorded_at": 1796211060000,
+      "topic": null,
+      "retracted": false,
+      "holds": false,
+      "asked": "May I rotate the deploy key for the docs repo?",
+      "covers": "rotating the docs repo's deploy key, once",
+      "life": "once",
+      "until": null,
+      "ends_when": null,
+      "keep_list": "credentials",
+      "state": "pending",
+      "for": [
+        "coordinator"
+      ]
+    },
+    {
       "decision": "D-118-2",
       "text": "Yes, ship it without the flag.",
       "role": "surveyor",
@@ -159,7 +179,17 @@
       "recorded_at": 1796210300000,
       "topic": null,
       "retracted": false,
-      "holds": true
+      "holds": true,
+      "asked": "Ship t-118 with the flag, or without it?",
+      "covers": "merging t-118 without the feature flag, for t-118 only",
+      "life": "once",
+      "until": null,
+      "ends_when": null,
+      "keep_list": null,
+      "state": "holds",
+      "for": [
+        "coordinator"
+      ]
     },
     {
       "decision": "D-P412-1",
@@ -169,7 +199,36 @@
       "recorded_at": 1795900120000,
       "topic": 412,
       "retracted": true,
-      "holds": false
+      "holds": false,
+      "asked": "Which disk should nightly backups go to?",
+      "covers": "pointing nightly backups at the second disk",
+      "life": "once",
+      "until": null,
+      "ends_when": null,
+      "keep_list": null,
+      "state": "retracted",
+      "for": []
+    },
+    {
+      "decision": "D-P301-1",
+      "text": "From now on, docs-only tickets merge on green without asking me.",
+      "role": "surveyor",
+      "said_at": 1789000000000,
+      "recorded_at": 1789000090000,
+      "topic": 301,
+      "retracted": false,
+      "holds": true,
+      "asked": "Do docs-only tickets need your look before merging?",
+      "covers": "merging docs-only tickets once their checks are green",
+      "life": "standing",
+      "until": null,
+      "ends_when": "the docs move to their own repo",
+      "keep_list": null,
+      "state": "holds",
+      "for": [
+        "coordinator",
+        "surveyor"
+      ]
     }
   ],
   "trouble": [
