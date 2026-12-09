@@ -24,7 +24,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -1126,6 +1126,11 @@ pub(crate) const EMPTY_LOCK_GRACE: Duration = Duration::from_secs(60);
 /// ([`STOPPED`]) names no supervisor and reads `running`: the job is being
 /// stopped. An empty lock reads `running` for [`EMPTY_LOCK_GRACE`].
 pub(crate) fn dir_state(dir: &Path) -> JobDirState {
+    dir_state_at(dir, SystemTime::now())
+}
+
+/// [`dir_state`] as of `now`, which the empty-lock grace is measured to.
+pub(crate) fn dir_state_at(dir: &Path, now: SystemTime) -> JobDirState {
     if dir.join("exit").exists() {
         return JobDirState::Ended;
     }
@@ -1143,7 +1148,7 @@ pub(crate) fn dir_state(dir: &Path) -> JobDirState {
         fs::metadata(&path)
             .and_then(|meta| meta.modified())
             .ok()
-            .and_then(|at| at.elapsed().ok())
+            .and_then(|at| now.duration_since(at).ok())
             .is_none_or(|age| age < EMPTY_LOCK_GRACE)
     } else {
         lock_held(lock)

@@ -8113,15 +8113,24 @@ fn a_job_dir_whose_lock_holder_died_is_listed_lost() {
     );
     assert_eq!(state_of("t-1-check-1-6", STOPPED), JobDirState::Running);
     let empty = locked_check(&state, "t-1-check-1-7", "");
-    assert_eq!(runner::dir_state(&empty), JobDirState::Running);
-    let old = std::time::SystemTime::now() - runner::EMPTY_LOCK_GRACE - Duration::from_secs(1);
+    // The lock's age is fixed and the clock is given, so no wall clock is read.
+    let written = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
     fs::File::options()
         .write(true)
         .open(empty.join("lock"))
         .unwrap()
-        .set_modified(old)
+        .set_modified(written)
         .unwrap();
-    assert_eq!(runner::dir_state(&empty), JobDirState::Lost);
+    let at = |after: Duration| runner::dir_state_at(&empty, written + after);
+    assert_eq!(at(Duration::ZERO), JobDirState::Running);
+    assert_eq!(
+        at(runner::EMPTY_LOCK_GRACE - Duration::from_secs(1)),
+        JobDirState::Running
+    );
+    assert_eq!(
+        at(runner::EMPTY_LOCK_GRACE + Duration::from_secs(1)),
+        JobDirState::Lost
+    );
     // An `exit` ends it, whatever the lock says.
     fs::write(state.join("t-1-check-1-1").join("exit"), "lost").unwrap();
     assert_eq!(
@@ -8189,6 +8198,29 @@ fn a_runner_ends_a_lost_job_it_started_with_as_lost() {
     let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
     let key = "t-1-check-1000-1";
     let at = locked_check(&config.state, key, &format!("{} {NO_START}", dead_pid()));
+    assert_eq!(runner::dir_state(&at), JobDirState::Lost);
+    let _runner = runner_for(&config);
+    let exit = at.join("exit");
+    wait_until("the lost job's exit", || exit.exists());
+    assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A job dir whose empty `lock` is past its grace is listed `lost`, and the
+/// runner's wait ends it as `lost` too: an empty lock names no session to stop.
+#[test]
+fn a_runner_ends_an_old_empty_lock_job_as_lost() {
+    let dir = temp_dir("runner-empty-lock");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-check-1000-1";
+    let at = locked_check(&config.state, key, "");
+    let old = std::time::SystemTime::now() - runner::EMPTY_LOCK_GRACE - Duration::from_secs(600);
+    fs::File::options()
+        .write(true)
+        .open(at.join("lock"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
     assert_eq!(runner::dir_state(&at), JobDirState::Lost);
     let _runner = runner_for(&config);
     let exit = at.join("exit");
