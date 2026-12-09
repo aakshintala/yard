@@ -2542,6 +2542,32 @@ One column at every width. In order:
 | Workstream | The Tickets page's word for a piece of work: the same row in `works` as the channel of that name, named for what it groups here |
 | A press | Opens the ticket page in the right pane |
 
+### Fuel, in System
+
+Amendment 13's subscription tiles become a fuel gauge. Quota is the fuel yard burns to do work; spend is what work cost, in dollars, and the two are reported apart.
+
+| Item | Rule |
+|---|---|
+| A row | One per subscription: its name, its window (weekly, monthly) and reset day; a bar of what is left; "<n>% left", the burn rate as "<n>% a day" over the last 24 hours, and either "<n>% left at reset" or "runs out in <time>" |
+| The projection | A tick on the bar at what will be left at reset at the current burn rate. A row whose projection is below empty is drawn in the warning colour with a mark and the words, never colour alone |
+| The sentence | System's third sentence names the first subscription to run out before its reset: "At this rate <name>'s <window> quota runs out <when>, <n> days before it resets." Amendment 13's `quota_warn_pct` sentence is replaced by it |
+| Needs you | Nothing. Yard checks fuel before it starts work; the gauge informs and asks nothing |
+| Readings | yardd records a reading per subscription from the quota source at most every 15 minutes in `quota_readings`; the burn rate is the drop over the last 24 hours, with a rise at a reset not counted. Fewer than two readings in the window shows "<n>% left" alone |
+
+Rejected: a gauge always drawn in the sidebar. Six subscriptions do not fit, the lowest alone hides the rest, and yard, not the owner, decides whether there is fuel to start work.
+
+### Reports
+
+| Item | Rule |
+|---|---|
+| Range | This week, 30 days, 90 days |
+| The sentences | Up to four, as System opens: merged against filed and what that did to the open list; the median and one-in-ten time from filed to merged; parks, parks per merge and the two largest causes; spend in dollars, saying how many jobs have no cost recorded when any lack one |
+| Charts | One per question, a bar per day: merged and filed side by side; parks stacked by cause, the four largest named and the rest as Other; spend in dollars. Each has a legend when it has two or more series, a value on each bar's total, and a hover with the day's numbers |
+| Findings | Review findings by cause over the range, as one line of counts |
+| Spend | Dollars from jobs' recorded cost. Quota is not here; it is fuel, in System |
+
+Rejected: spend as quota used. Quota windows reset at different times and cannot be summed; dollars are absolute.
+
 ### Done is a state, not a button
 
 | Item | Rule |
