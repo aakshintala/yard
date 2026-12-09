@@ -1417,7 +1417,7 @@ Done when:
 Depends on 33 and H12.
 
 Done when:
-- [ ] The write answers a waiting request once and refuses a second answer; only a console session may call it (tests).
+- [ ] ~~The write answers a waiting request once and refuses a second answer; only a console session may call it (tests).~~ Struck by D-283-1 answer 3: H12 builds and tests the write.
 - [ ] The card shows the role, its reason, tool, input, wait and the asked-before line; a long input is cut with "Show all" (test).
 - [ ] An input holding `**rm**`, a Markdown link and `<button>` shows each literally (test). A request with removed values shows the hidden line (test).
 - [ ] Allow once, and Deny with and without a note, send the write; the answered and expired cards read as ruled, and an expired one keeps its thread in Needs you until opened (tests).

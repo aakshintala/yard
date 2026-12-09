@@ -307,6 +307,7 @@ fn start(
             // supervisor's limit, a minute later, holds while yardd is down.
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
+            permission_wait_secs: Some(config.owner.permission_wait_secs),
         }),
     };
     // A resume that fails starts fresh, from the full brief.

@@ -40,6 +40,7 @@ mod file;
 mod journal;
 mod ledger;
 mod lessons;
+mod permission;
 mod search;
 pub use archive::ArchiveCommand;
 pub use journal::JournalCommand;
@@ -641,6 +642,13 @@ pub enum Command {
     Journal {
         #[command(subcommand)]
         command: JournalCommand,
+    },
+    /// A tool call a role's session asks the owner for: run by `yard
+    /// supervise` with the activation's token (harness.md, H12).
+    #[command(hide = true)]
+    Permission {
+        #[command(subcommand)]
+        command: permission::PermissionCommand,
     },
     /// Full-text search over the text of posts, decisions, journal lines,
     /// lessons and commitments, newest first (roles.md, section 10). A
@@ -1976,8 +1984,13 @@ fn activation_line(row: &crate::store::Activation) -> String {
         (None, Some(tokens)) => format!(" {tokens} tokens"),
         (None, None) => String::new(),
     };
+    // Requests refused past `[owner] permission_open` (D-283-1, 2).
+    let refused = match row.permissions_refused {
+        0 => String::new(),
+        n => format!(" {n} permission requests refused"),
+    };
     format!(
-        "A-{} {} {} {}{tokens} queued {}",
+        "A-{} {} {} {}{tokens} queued {}{refused}",
         row.id,
         row.role,
         row.subject,
@@ -2318,6 +2331,15 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Permission {
+            command: permission::PermissionCommand::Ask,
+        } => {
+            let mut stdin = String::new();
+            std::io::stdin()
+                .read_to_string(&mut stdin)
+                .map_err(CliError::Body)?;
+            return permission::ask(stdin, &mut ask);
+        }
         Command::Post {
             files, file_ids, ..
         } if !files.is_empty() => {
@@ -3115,6 +3137,9 @@ pub fn execute_store_on(
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
+        Command::Permission { command } => {
+            permission::permission_command(command, store, config, stdin)
+        }
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search {
             words,

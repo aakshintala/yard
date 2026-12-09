@@ -354,6 +354,17 @@ impl Listener {
             }
         }
         self.shared.workers.remove(&connection);
+        // Activations run on `[service] host`: a request one of them put
+        // to the owner can no longer be answered (D-283-1, 1).
+        if host == self.config.service.host {
+            let expired =
+                Store::open_configured(&self.config, Arc::new(SystemClock)).and_then(|store| {
+                    store.expire_permissions(None, crate::store::ExpiredWhy::WorkerGone)
+                });
+            if let Err(error) = expired {
+                eprintln!("yardd: expiring the permission requests on {host}: {error}");
+            }
+        }
     }
 
     /// Store a `log.append` from `host`'s worker (`docs/design/harness.md`,

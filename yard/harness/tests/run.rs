@@ -71,6 +71,7 @@ fn spec(dir: &Path) -> Spec {
         tool_idle: Duration::from_secs(30),
         deadline: None,
         grace: Duration::from_secs(2),
+        prompt_tool: None,
     }
 }
 
@@ -347,4 +348,68 @@ fn a_missing_program_is_an_error() {
     let done = harness::run(&s, &Handle::default(), &mut |_| {});
     assert_eq!(done.status, "ERROR");
     assert!(done.last.error.unwrap().contains("no-such-harness"));
+}
+
+/// A call waiting on the owner holds the idle windows: the clock passes
+/// both, and the run ends when the harness exits. The hold goes with its
+/// guard, so a later silence is idle again.
+#[test]
+fn a_hold_keeps_the_idle_windows_from_firing() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), session_line()).unwrap();
+    std::fs::write(dir.join("1.sh"), "sleep 1\n").unwrap();
+    let handle = Handle::default();
+    let hold = handle.hold();
+    let clock = Fake::new();
+    let done = harness::run_with_clock(&spec(&dir), &handle, &clock, &mut |event| {
+        if matches!(event, harness::Event::Session(_)) {
+            clock.advance(Duration::from_secs(31));
+        }
+    });
+    assert_eq!(done.last.ended, Ended::Exited);
+    drop(hold);
+
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), session_line()).unwrap();
+    std::fs::write(dir.join("1.sh"), HOLD).unwrap();
+    let done = run_then_advance(&spec(&dir), Duration::from_secs(31));
+    assert_eq!(done.last.ended, Ended::Idle);
+}
+
+/// A run with a prompt tool names it and its MCP config on argv, and sets
+/// the MCP client's timeout; a run without one has neither.
+#[test]
+fn a_prompt_tool_goes_on_argv_with_its_timeout() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    std::fs::write(
+        dir.join("1.sh"),
+        "printf '%s' \"$MCP_TOOL_TIMEOUT\" > \"$d/1.timeout\"\n",
+    )
+    .unwrap();
+    let mut s = spec(&dir);
+    s.prompt_tool = Some(harness::PromptTool {
+        mcp_config: r#"{"mcpServers":{}}"#.into(),
+        name: "mcp__yard__permission".into(),
+        timeout: Duration::from_secs(660),
+    });
+    harness::run(&s, &Handle::default(), &mut |_| {});
+    let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
+    assert!(
+        argv.contains(
+            "--mcp-config\n{\"mcpServers\":{}}\n--permission-prompt-tool\nmcp__yard__permission\n"
+        ),
+        "{argv}"
+    );
+    let timeout = std::fs::read_to_string(dir.join("1.timeout")).unwrap();
+    assert_eq!(timeout, "660000");
+
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    harness::run(&spec(&dir), &Handle::default(), &mut |_| {});
+    let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
+    assert!(!argv.contains("--permission-prompt-tool"), "{argv}");
+    assert!(!argv.contains("--mcp-config"), "{argv}");
 }

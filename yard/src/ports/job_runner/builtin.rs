@@ -38,8 +38,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,7 @@ use harness::{Ended, Event, Finished, Handle};
 use serde_json::{Value, json};
 
 use super::live::{ORDER, Order};
+use super::permission;
 use super::supervise::{self, LEASE_CHECK, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -99,7 +100,7 @@ pub fn run(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let spec = harness::Spec {
+    let mut spec = harness::Spec {
         driver,
         program: picked.program.clone(),
         cwd: order.worktree.clone(),
@@ -115,6 +116,7 @@ pub fn run(
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
+        prompt_tool: None,
     };
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
@@ -126,6 +128,24 @@ pub fn run(
     let mut log = writer(&order, picked)?;
 
     let handle = Handle::default();
+    // An activation on Claude Code puts its permission prompts to the owner
+    // (harness.md, H12); a lane job gets no prompt tool.
+    let reason = Arc::new(Mutex::new(String::new()));
+    if let Some(permission) = &order.permission
+        && driver == harness::Driver::Claude
+    {
+        let asker = permission::Asker {
+            dir: dir.to_path_buf(),
+            order: (**permission).clone(),
+            redactor: redactor(&order, picked)?,
+            handle: handle.clone(),
+            reason: Arc::clone(&reason),
+        };
+        if let Some(socket) = permission::listen(asker) {
+            let exe = std::env::current_exe()?;
+            spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
+        }
+    }
     let lost = Arc::new(AtomicBool::new(false));
     if let Some(lease) = lease {
         let (lease, handle, lost) = (lease.to_path_buf(), handle.clone(), Arc::clone(&lost));
@@ -155,6 +175,9 @@ pub fn run(
     // resume would find no session or an account short of turns.
     let mut unwritten: Option<io::Error> = None;
     let finished = harness::run(&spec, &handle, &mut |event| {
+        if let Event::Said(text) = event {
+            *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone();
+        }
         if let Event::Session(id) = event
             && let Err(error) = supervise::write_atomic(&session, id)
         {
@@ -167,6 +190,7 @@ pub fn run(
         }
     });
     let _ = fs::remove_file(dir.join(CTL));
+    let _ = fs::remove_file(dir.join(permission::ASK));
     if let Some(path) = send_socket {
         let _ = fs::remove_file(path);
     }
@@ -230,6 +254,18 @@ pub fn run(
 /// it, every secret value of the environment the harness runs with, and the
 /// home directory of the job's user.
 fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<session_log::Writer> {
+    Ok(session_log::Writer::new(
+        redactor(order, picked)?,
+        picked.session_log.clone(),
+    ))
+}
+
+/// What [`writer`] removes secrets with; a permission request's input is
+/// shown to the owner through it too.
+fn redactor(
+    order: &Order,
+    picked: &super::live::HarnessOrder,
+) -> io::Result<session_log::Redactor> {
     // `vars` would panic on a value that is not UTF-8: such a one is skipped.
     let own: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
@@ -243,12 +279,8 @@ fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<sessi
         secrets.push(token.0.clone());
     }
     let home = std::env::var("HOME").ok();
-    let redactor = session_log::Redactor::new(&picked.session_log, secrets, home)
-        .map_err(|e| invalid(format!("[session_log] remove: {e}")))?;
-    Ok(session_log::Writer::new(
-        redactor,
-        picked.session_log.clone(),
-    ))
+    session_log::Redactor::new(&picked.session_log, secrets, home)
+        .map_err(|e| invalid(format!("[session_log] remove: {e}")))
 }
 
 fn now_ms() -> i64 {

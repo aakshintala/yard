@@ -1220,3 +1220,71 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
     assert_eq!(status(&quick), "200", "{quick}");
     drop(clients);
 }
+
+/// `yard permission ask` over the network with a running activation's
+/// token stores a request and waits; the owner's answer ends the wait with
+/// the request's state. A lane's token asks nothing (harness.md, H12).
+#[test]
+fn an_activation_asks_the_owner_and_waits_for_the_answer() {
+    let world = world_from(
+        "command-permission",
+        Duration::from_secs(5),
+        None,
+        None,
+        &enforced(),
+    );
+    tokens(&world);
+    let activation = crate::store::testing::running_activation(&world.store, "surveyor");
+    let token = "yard_role_activationtokenforpermission";
+    world
+        .store
+        .issue_activation_token(
+            activation,
+            "surveyor",
+            &actor::hash(token),
+            Timestamp(i64::MAX),
+        )
+        .unwrap();
+    let request = r#"{"tool":"Bash","input":"{\"command\":\"git push\"}","removed":0,"reason":"to ship","input_hash":"h"}"#;
+
+    let out = yard_by_url(&world, LANE, &["permission", "ask", "--json"], request);
+    assert!(!out.status.success());
+    assert!(world.store.permission_request(1).is_err());
+
+    let mut asking = std::process::Command::new(crate::worker::tests::yard_binary())
+        .args(["permission", "ask", "--json"])
+        .env_remove("YARD_CONFIG")
+        .env("YARD_URL", url(&world))
+        .env("YARD_TOKEN", token)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        let mut stdin = asking.stdin.take().unwrap();
+        stdin.write_all(request.as_bytes()).unwrap();
+    }
+    wait_until("the request is stored", || {
+        world.store.permission_request(1).is_ok()
+    });
+    let waiting = world.store.permission_request(1).unwrap();
+    assert_eq!(
+        (waiting.activation, waiting.state.as_str()),
+        (activation, "waiting")
+    );
+    assert_eq!(waiting.reason, "to ship");
+    world
+        .store
+        .answer_permission(1, true, None, "owner")
+        .unwrap();
+    let asked = asking.wait_with_output().unwrap();
+    assert!(
+        asked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&asked.stderr)
+    );
+    let value: Value = serde_json::from_slice(&asked.stdout).unwrap();
+    assert_eq!(value["state"], "allowed", "{value}");
+}

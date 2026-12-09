@@ -597,6 +597,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the journal: only a role, the owner or admin may"),
         },
+        // A tool call put to the owner (harness.md, H12): only a role's
+        // activation asks, which the store checks; no token answers here,
+        // the owner answers on the console.
+        Command::Permission { .. } if role => Ok(()),
+        Command::Permission { .. } => {
+            refuse("ask the owner for a permission: only a role's activation does")
+        }
         // Looking things up (roles.md, section 10): a role's or the owner's
         // token, never a lane's. The store holds a role to its own journal.
         Command::Search { .. } | Command::Query { .. } => match who {
@@ -816,6 +823,8 @@ pub fn always_applied(command: &Command) -> bool {
             // New with the journal (roles.md, section 10): a lane or a
             // stranger never reads a role's lines, whatever `enforce`.
             | Command::Journal { .. }
+            // New with permission prompts (harness.md, H12).
+            | Command::Permission { .. }
             // New with the stand-up (roles.md, section 4).
             | Command::Ledger { .. }
             // New with search and query (roles.md, section 10): the same.
