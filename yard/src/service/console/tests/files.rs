@@ -891,7 +891,12 @@ fn a_chrome_path_that_is_not_utf8_is_passed_over() {
     std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o755)).unwrap();
     // SAFETY: a unique variable name no other test reads.
     unsafe { std::env::set_var("YARD_TEST_FIND_CHROME", &bad) };
-    let found = find_tool("YARD_TEST_FIND_CHROME", &[], &[good.to_str().unwrap()], None);
+    let found = find_tool(
+        "YARD_TEST_FIND_CHROME",
+        &[],
+        &[good.to_str().unwrap()],
+        None,
+    );
     let none = find_tool("YARD_TEST_FIND_CHROME", &[], &[], None);
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(found, Ok(good));
