@@ -2580,18 +2580,27 @@ impl Conductor<'_> {
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
+                let mut checked_base = None;
                 if let Some(command) = &self.config.merge_check {
                     // The merge call guards the PR head only, not the base the
-                    // check read. A base that moved while the check ran is a
-                    // wait: the next pass checks the merge with the new base.
-                    // The sliver after this look is GitHub's to close.
+                    // check read. The base is read before the check and again
+                    // right before the merge call (below); a move in between
+                    // is a wait, and the next pass checks the merge with the
+                    // new base. The sliver after the second read is GitHub's.
                     let before = github.base_head(&ticket.repo)?;
                     if !self.merge_check(ticket, run, facts, head, command)? {
                         return Ok(());
                     }
+                    checked_base = Some(before);
+                }
+                github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                // A 405 clears on its own often enough (a check still due, main
+                // merged at the same moment, a branch behind under a strict
+                // ruleset) that it is a wait, not a pass error (#172).
+                if let Some(before) = checked_base {
                     let after = github.base_head(&ticket.repo)?;
                     if before != after {
-                        let message = "the base branch moved while the merge check ran; \
+                        let message = "the base branch moved after the merge check; \
                                        the merge is checked again against it"
                             .to_string();
                         let event = Event::MergeRefused {
@@ -2603,10 +2612,6 @@ impl Conductor<'_> {
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
                 }
-                github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
-                // A 405 clears on its own often enough (a check still due, main
-                // merged at the same moment, a branch behind under a strict
-                // ruleset) that it is a wait, not a pass error (#172).
                 let commit = match github.merge(&ticket.repo, pr, head) {
                     Err(PortError::NotMergeable { message, .. }) => {
                         let event = Event::MergeRefused {

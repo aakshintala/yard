@@ -14512,7 +14512,8 @@ fn a_base_that_moves_while_the_merge_check_runs_waits_instead_of_merging() {
     let record = world.record(ticket);
     assert!(record.contains(&"merge.refused".to_string()), "{record:?}");
     assert!(!record.contains(&"merge.done".to_string()));
-    assert!(world.github.statuses().is_empty());
+    // The base is re-read right before the merge call, after the status post.
+    assert!(!world.github.statuses().is_empty());
 }
 
 #[test]
