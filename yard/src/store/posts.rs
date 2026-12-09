@@ -4050,6 +4050,33 @@ mod thread_tests {
     }
 
     #[test]
+    fn the_migration_rewrites_a_stored_unarchived_event() {
+        let (store, _) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        let close = store.close_topic(root, "owner", None).unwrap();
+        let topic = store.topic(root).unwrap();
+        let old = store
+            .topic_event(&topic.root, Some(close.id), OWNER_UNARCHIVED.to_string())
+            .unwrap();
+        let (_, sql) = super::super::MIGRATIONS
+            .iter()
+            .find(|(name, _)| name.ends_with("_owner_reopened"))
+            .unwrap();
+        store.conn.execute_batch(sql).unwrap();
+        let (body, headline): (String, String) = store
+            .conn
+            .query_row(
+                "SELECT body, headline FROM posts WHERE id = ?1",
+                [old.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(body, OWNER_REOPENED);
+        assert_eq!(headline, OWNER_REOPENED);
+        assert!(store.topic(root).unwrap().open, "still a reopen");
+    }
+
+    #[test]
     fn a_reopen_opens_the_topic_keeps_its_posts_and_adds_nothing_owed() {
         let (store, _) = store();
         let root = store.new_post(&note("owner", "surveyor")).unwrap().id;

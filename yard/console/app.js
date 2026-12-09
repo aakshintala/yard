@@ -365,11 +365,6 @@ function toast(msg) {
   const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
   clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 2600);
 }
-/* A line at the foot with one action, for 8 seconds: Done's Undo (Amendment 2026-12-06 (10)). */
-function toastUndo(msg, id) {
-  const t = $("#toast"); t.textContent = ""; t.innerHTML = `${esc(msg)} <button type="button" class="undo" data-undo="${esc(id)}">Undo</button>`;
-  clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 8000);
-}
 let footErr = false;
 function renderFoot() {
   const f = $("#foot");
@@ -496,8 +491,7 @@ function renderNav() {
 
 /* ---------- the thread list ---------- */
 const GLYPH = {
-  mute: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg>',
-  done: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></svg>'
+  mute: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg>'
 };
 const muteButton = t => `<button type="button" class="ico${t.muted ? " un" : ""}" data-mute="${esc(t.id)}" data-muted="${t.muted}" aria-label="${t.muted ? "Unmute" : "Mute"}" title="${t.muted ? "Unmute" : "Mute: show nothing from this thread unless it asks you something"}">${GLYPH.mute}<span class="mt" aria-hidden="true">Muted</span></button>`;
 /* Whether anything is being done (Amendment 13, How activity is drawn): one indicator, then the roles' names in the list's order.
@@ -510,8 +504,6 @@ function activityHtml(a) {
   return `<span class="activity${moving ? " moving" : ""}"><span class="ind" aria-hidden="true"></span><span aria-hidden="true">${esc(names)}</span>${SR(esc(said))}</span>`;
 }
 const activityFoot = a => { const h = activityHtml(a); return h ? `<p class="act" id="activity">${h}</p>` : ""; };
-/* Done: the board's close, one press (Amendment 2026-12-06 (10)). */
-const doneIcon = t => `<button type="button" class="ico" data-done="${esc(t.id)}" aria-label="Done" title="Done">${GLYPH.done}</button>`;
 function rowWhere(t, inWork) {
   const roleNames = t.members.filter(m => m !== "owner" && m !== "yardd");
   const parts = [];
@@ -530,11 +522,11 @@ function threadRow(t, inWork) {
       <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${when(t.last_at)}</time>
       <span class="last">${activityHtml(t.activity) || `${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${t.headline ? headHtml(t.headline) : esc(t.last)}`}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
-    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${doneIcon(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}` : ""}</div>`;
+    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}` : ""}</div>`;
 }
 /* Under 900px a row has no buttons of its own: a swipe uncovers these, and a long press offers both in a sheet, which
    is also how a screen reader reaches them (the "Actions" button, drawn only when it has focus). Hidden from 900px, where the row's hover controls stand. */
-const swipeActs = t => `<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button><button type="button" class="sw done" tabindex="-1" data-done="${esc(t.id)}"><span>✓</span> Done</button></span>`;
+const swipeActs = t => `<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button></span>`;
 /* Rows that need the owner first, then the rest, then muted ones under "Muted"; newest first in each. */
 function sortRows(ts) {
   const by = (a, b) => b.last_at - a.last_at;
@@ -702,7 +694,7 @@ function entryHtml(t) {
       <span class="eh"><b>${esc(nameOf(t.from))}</b> <time>${esc(when(t.at))}</time>${tag}${t.muted ? '<span class="mlabel">muted</span>' : ""}${alone}</span>
       <span class="etext">${esc(root.text)}${root.more ? "…" : ""}</span>${seen}${replies}${act ? `<span class="eact">${act}</span>` : ""}</span></button>
     ${root.more || wholeShown ? `<button type="button" class="showmore" data-whole="${esc(t.id)}" aria-expanded="${wholeShown}">${wholeShown ? "Show less" : "Show more"}</button>` : ""}
-    ${done ? "" : `<span class="rowacts">${muteButton(t)}${doneIcon(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}`}</div>`;
+    ${done ? "" : `<span class="rowacts">${muteButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}`}</div>`;
 }
 /* The entries with their day lines, "Load older threads" above them while older ones remain. */
 function chatEntriesHtml(d) {
@@ -1321,7 +1313,7 @@ function peopleButton(t) {
    pressing it shows the whole title, wrapped, in a panel under the bar. */
 function threadHead(t, back) {
   const full = state.full === String(t.id);
-  return `<header class="one"><div><h2>${back}${placeLink(t)}<span class="sep" aria-hidden="true"> / </span><button type="button" class="ttl" id="thread-title" data-fulltitle aria-expanded="${full}" aria-controls="thread-full" title="${esc(t.title)}">${esc(t.title)}</button>${t.state === "closed" ? ` <span class="etag done">Done</span>` : ""}</h2></div>
+  return `<header class="one"><div><h2>${back}${placeLink(t)}<span class="sep" aria-hidden="true"> / </span><button type="button" class="ttl" id="thread-title" data-fulltitle aria-expanded="${full}" aria-controls="thread-full" title="${esc(t.title)}">${esc(t.title)}</button></h2></div>
     ${peopleButton(t)}<button type="button" class="ico dots" data-more="${esc(t.id)}" aria-haspopup="dialog" aria-label="Thread actions" title="Thread actions"><span aria-hidden="true">⋯</span></button>
     <p class="fullpanel" id="thread-full"${full ? "" : " hidden"}>${esc(t.title)}</p></header>`;
 }
@@ -1598,6 +1590,7 @@ function threadIntro(t) {
 /* The first block, the summary when shown, the posts with their day lines, then the activity line after the last post. */
 const threadPosts = t => threadIntro(t) + summaryHtml(t) + postsHtml(threadCtx(t)) + activityFoot(t.activity);
 function topicView(t) {
+  if (t.state === "closed") state.pick = null;   // a done thread's question has no buttons, so a pick made before the close is not an answer to send
   const posts = threadPosts(t);
   // A done thread keeps its box: the owner's reply reopens it (Amendment 2026-12-06 (10)).
   return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${composerHtml({ id: String(t.id), thread: t })}`;
@@ -2169,7 +2162,7 @@ function moreSheet(id) {
   const lead = wide() ? "" : `<p class="where sheetplace">${placeLink(t)}</p><p class="where">${esc(andList(membersOf(t).map(nameOf)))}</p>`;
   actionSheet(t.title, t.state === "open"
     ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${muteLabel(t)}${doneButton(t.id)}${pic}`
-    : `<button type="button" class="new" data-reopen="${esc(t.id)}">Reopen</button><button type="button" class="new" data-continue="${esc(t.id)}">Continue in a new thread</button>${pic}`, lead);
+    : `<button type="button" class="new" data-continue="${esc(t.id)}">Continue in a new thread</button>${pic}`, lead);
 }
 /* Pressing the bar's marks: every member, by mark and name. */
 function peopleSheet(id) {
@@ -2178,11 +2171,11 @@ function peopleSheet(id) {
   const ms = membersOf(t);
   actionSheet(`${ms.length} ${ms.length === 1 ? "member" : "members"}`, `<ul class="peoplelist">${ms.map(m => `<li>${mark(m, true)}<span>${esc(nameOf(m))}</span></li>`).join("")}</ul>`);
 }
-/* A long press on a row: the two actions a swipe gives. */
+/* A long press on a row: the action a swipe gives. */
 function rowSheet(id) {
   const t = rowTopic(id);
   if (!t || t.state !== "open") return;
-  actionSheet(t.title, muteLabel(t) + doneButton(t.id));
+  actionSheet(t.title, muteLabel(t));
 }
 /* A post's menu (Amendment 2026-12-07 (20), "A post's actions"). From 900px it is a menu beside the post: at the pointer
    for a right click, under the bar's ⋯ for ⋯, the menu key or Shift+F10, kept inside the window. Under 900px a long press,
@@ -2349,7 +2342,7 @@ function renameSheet(id) {
 async function done(id) {
   if ($("#sheet").open) $("#sheet").close();
   const sent = await send(`topics/${id}/close`, {}, "Done");
-  if (sent) { draft.set(String(id), ""); toastUndo("Done", id); }
+  if (sent) draft.set(String(id), "");
 }
 function moveSheet(id) {
   const t = data[`topics/${id}`];
@@ -2682,11 +2675,9 @@ document.addEventListener("click", async e => {
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.done) { await done(d.done); return; }
-  if (d.undo) { $("#toast").textContent = ""; await send(`topics/${d.undo}/reopen`, {}, "Reopened"); return; }
   if (d.more) { moreSheet(d.more); return; }
   if (d.rowmenu) { rowSheet(d.rowmenu); return; }
   if (d.rename) { renameSheet(d.rename); return; }
-  if (d.reopen) { if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.reopen}/reopen`, {}, "Reopened"); return; }
   if (d.move) { moveSheet(d.move); return; }
   if (d.people) { peopleSheet(d.people); return; }
   if (d.place !== undefined) { if ($("#sheet").open) $("#sheet").close(); return; }   // the link goes on to the place
@@ -2825,14 +2816,12 @@ document.addEventListener("click", async e => {
 });
 
 /* ---------- swipes and long presses on a row (under 900px) ----------
-   Left uncovers Done and a full swipe does it; right uncovers Mute or Unmute and a full swipe does it. A press held
+   Right uncovers Mute or Unmute and a full swipe does it. A press held
    still for half a second opens both as a sheet. A mostly vertical move is a scroll and does nothing here. */
 const SWIPE = { slop: 10, show: 60, full: 0.6, hold: 500, open: 96 };
 /* What a swipe of dx pixels on a row width px wide does when the finger lifts. */
 function swipeEnd(dx, width) {
-  if (dx <= -SWIPE.full * width) return "done";
   if (dx >= SWIPE.full * width) return "mute";
-  if (dx <= -SWIPE.show) return "show-done";
   if (dx >= SWIPE.show) return "show-mute";
   return null;
 }
@@ -2870,7 +2859,7 @@ document.addEventListener("touchmove", e => {
   const t = rowTopic(g.id);
   if (!t || t.state !== "open") return;
   e.preventDefault();
-  g.dx = dx + (g.row.dataset.swiped === "done" ? -SWIPE.open : g.row.dataset.swiped === "mute" ? SWIPE.open : 0);
+  g.dx = Math.max(0, dx + (g.row.dataset.swiped === "mute" ? SWIPE.open : 0));
   slide(g.row, g.dx);
 }, { passive: false });   // a sideways swipe must not also scroll the page
 document.addEventListener("touchend", e => {
@@ -2887,9 +2876,8 @@ document.addEventListener("touchend", e => {
   e.preventDefault();
   const t = rowTopic(g.id), act = t && t.state === "open" ? swipeEnd(g.dx, g.row.offsetWidth || 390) : null;
   delete g.row.dataset.swiped; slide(g.row, 0);
-  if (act === "done") done(g.id);
-  else if (act === "mute") send(`topics/${g.id}/mute`, { muted: !t.muted }, t.muted ? "Unmuted" : "Muted");
-  else if (act) { g.row.dataset.swiped = act.slice(5); slide(g.row, act === "show-done" ? -SWIPE.open : SWIPE.open); }
+  if (act === "mute") send(`topics/${g.id}/mute`, { muted: !t.muted }, t.muted ? "Unmuted" : "Muted");
+  else if (act) { g.row.dataset.swiped = act.slice(5); slide(g.row, SWIPE.open); }
 }, { passive: false });
 document.addEventListener("touchcancel", () => {   // an interrupted swipe leaves the row as it stood before it
   const g = gesture;
@@ -2898,7 +2886,7 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
   clearTimeout(g.timer);
   if (g.post) return;
   const w = g.row.dataset.swiped;
-  slide(g.row, w === "done" ? -SWIPE.open : w === "mute" ? SWIPE.open : 0);
+  slide(g.row, w === "mute" ? SWIPE.open : 0);
 });
 
 /* ---------- keys ----------

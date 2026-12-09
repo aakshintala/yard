@@ -4517,6 +4517,19 @@ mod tests {
     }
 
     #[test]
+    fn the_idle_sweep_is_off_unless_idle_close_days_is_set() {
+        let text = testing::text("yard.db");
+        let none = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(none.idle_close_days(), 0, "no console section");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let omitted = Config::parse(&on, Path::new("")).unwrap();
+        assert_eq!(omitted.idle_close_days(), 0, "console without the key");
+        let set = format!("{on}idle_close_days = 14\n");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
+    }
+
+    #[test]
     fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
         let text = testing::text("yard.db");
         let alerts = Config::parse(&text, Path::new(""))

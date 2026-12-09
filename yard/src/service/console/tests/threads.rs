@@ -2090,13 +2090,72 @@ fn a_channel_and_a_roles_page_read_45_threads_open_and_closed_in_pages() {
         assert_eq!(ids(&older), made[..15].to_vec(), "{more}");
         assert_eq!(states(&older), want(0..15), "{more}");
         assert_eq!(older["next_before"], Value::Null);
-        // A done thread is never unread.
-        for row in page["topics"].as_array().unwrap() {
-            if row["state"] == "closed" {
-                assert_eq!(row["unread"], false, "{row}");
-            }
-        }
     }
+}
+
+/// A done thread is never unread, even with a role's post the owner has not
+/// seen: it is unread while open, and not once closed, in a channel's read,
+/// a role's read and the thread's own.
+#[test]
+fn a_done_thread_with_an_unseen_role_post_is_never_unread() {
+    let (world, phone) = enrolled_with("threads-done-unread", false);
+    open_work(&world, "eval", None);
+    let in_channel = placed(&world, "owner", "surveyor", "eval", None, "Is eval green?");
+    let direct = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Run it.", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    reply(&world, "surveyor", in_channel, "Green.");
+    reply(&world, "flywheel", direct, "On it.");
+    let row = |world: &World, url: &str, id: i64| {
+        json_of(world, url)["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()["unread"]
+            .clone()
+    };
+    let channel_row = |world: &World| {
+        row(
+            world,
+            "/api/topics?work=eval&state=any&order=started",
+            in_channel,
+        )
+    };
+    let direct_row = |world: &World| row(world, "/api/direct/flywheel", direct);
+    let own =
+        |world: &World, id: i64| json_of(world, &format!("/api/topics/{id}"))["unread"].clone();
+    assert_eq!(channel_row(&world), true, "open with an unseen role post");
+    assert_eq!(direct_row(&world), true, "open with an unseen role post");
+    assert_eq!(own(&world, in_channel), true);
+    assert_eq!(own(&world, direct), true);
+    for id in [in_channel, direct] {
+        ok(
+            &world,
+            &phone,
+            &format!("/api/topics/{id}/close"),
+            json!({}),
+        );
+    }
+    assert_eq!(channel_row(&world), false);
+    assert_eq!(direct_row(&world), false);
+    assert_eq!(own(&world, in_channel), false);
+    assert_eq!(own(&world, direct), false);
+    // The count the lists carry agrees.
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["works"][0]["unread"], 0);
+    let flywheel = nav["direct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["role"] == "flywheel")
+        .unwrap();
+    assert_eq!(flywheel["unread"], 0);
 }
 
 #[test]

@@ -1025,16 +1025,11 @@ test("Enter sends and Shift+Enter makes a new line; Enter while composing or on 
   }
 });
 
-test("Done is on each open row, named Done, and closes in one press with Undo; the thread's bar has it only in ⋯", async () => {
+test("no Done control is on a row, in a swipe, in the thread's bar or in a done entry, and Done leaves no Undo line (Amendment 2026-12-08 (22))", async () => {
   for (const open of [liveAt, phoneAt]) {
-    const posts = [];
-    const page = await open("#needs/topic/10", posts);
-    const glyph = /<button type="button" class="ico" data-done="10" aria-label="Done" title="Done">/;
-    assert.match(page.el("#list").innerHTML, glyph);
-    assert.doesNotMatch(page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0], /data-done=/, "the bar holds no Done of its own (Amendment 2026-12-07 (19))");
-    await page.click({ dataset: { done: "10" } });
-    assert.deepEqual(posts.slice(0, 1), [["api/topics/10/close", {}, false]], "one press, no confirm");
-    assert.match(page.el("#toast").innerHTML, /Done[\s\S]*Undo/);
+    const page = await open("#needs/topic/10", []);
+    assert.doesNotMatch(page.el("#list").innerHTML, /data-done=|aria-label="Done"/);
+    assert.doesNotMatch(page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0], /data-done=|Done/);
   }
 });
 
@@ -1063,18 +1058,16 @@ test("New thread is an empty thread with the box only, opens with its channel pi
   assert.equal(page.ctx.location.hash, "w/eval/topic/99");
 });
 
-test("a done thread offers Reopen and a box that reopens it; it and the one continuing it link to each other; Continue starts a thread that continues it", async () => {
+test("a done thread has a box that reopens it; it and the one continuing it link to each other; Continue starts a thread that continues it", async () => {
   const posts = [];
   const page = await liveAt("#w/identities/topic/80", posts);
   let html = page.el("#thread").innerHTML;
-  assert.match(html.match(/<header class="one">[\s\S]*?<\/header>/)[0], /<span class="etag done">Done<\/span>/);
+  assert.doesNotMatch(html.match(/<header class="one">[\s\S]*?<\/header>/)[0], /Done/, "no Done in the header: how a done thread is drawn is Console 63");
   assert.match(html, /Continued in <a href="#w\/identities\/topic\/85">Sign-in page, second pass<\/a>/);
   assert.match(html, /<textarea[^>]*aria-label="Write in this thread, which reopens it"/);
   await page.click({ dataset: { more: "80" } });
-  assert.deepEqual([...page.el("#sheet-body").innerHTML.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").trim()), ["Reopen", "Continue in a new thread", "Your picture", "Cancel"]);
-  await page.click({ dataset: { reopen: "80" } });
-  assert.deepEqual(posts.shift(), ["api/topics/80/reopen", {}, false]);
-  page.go("w/identities/topic/80"); await settle();
+  assert.deepEqual([...page.el("#sheet-body").innerHTML.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").trim()), ["Continue in a new thread", "Your picture", "Cancel"]);
+  page.el("#sheet").close();
   typeIn(page, boxNow(page, 80), "One more thing");
   await page.click({ dataset: { send: "80" }, disabled: false });
   assert.equal(posts.shift()[0], "api/topics/80/reply", "the owner's reply to a done thread is sent; the server reopens it");
@@ -2827,17 +2820,11 @@ test("⋯ opens Rename, Move, Mute and Done at 390px and 1280px, and each works;
     assert.equal(page.el("#sheet").open, false, JSON.stringify(ds));
     assert.deepEqual(posts.splice(0), [want]);
   }
-  // Done leaves a line with Undo for 8 seconds; Undo reopens.
-  const waits = [], realSet = page.ctx.setTimeout;
-  page.ctx.setTimeout = (f, ms) => { waits.push(ms); return 1; };
+  // Done leaves no foot line with Undo (Amendment 2026-12-08 (22)).
   await more();
   await page.click({ dataset: { done: "10" } });
   posts.splice(0);
-  assert.match(page.el("#toast").innerHTML, /^Done <button type="button" class="undo" data-undo="10">Undo<\/button>$/);
-  assert.equal(waits[waits.length - 1], 8000);
-  page.ctx.setTimeout = realSet;
-  await page.click({ dataset: { undo: "10" } });
-  assert.deepEqual(posts.splice(0), [["api/topics/10/reopen", {}, false]]);
+  assert.doesNotMatch(page.el("#toast").innerHTML, /Undo|data-undo/);
   }
 });
 
@@ -2857,14 +2844,15 @@ test("answer buttons are in the question's card and nothing is pinned above the 
   assert.doesNotMatch(answered, /data-pick/);
 });
 
-test("under 900px a row has no buttons of its own: it swipes left to Done and right to Mute, and a long press gives both", async () => {
+test("under 900px a row has no buttons of its own: it swipes right to Mute, and a long press gives it", async () => {
   const [wideCss, phone] = phoneCss();
   assert.match(phone, /\.rowacts \{ display: none; \}/, "no icon buttons on a row under 900px");
   assert.match(wideCss, /\.trow:hover \.rowacts, \.trow:focus-within \.rowacts \{ opacity: 1; \}/, "from 900px they show on hover and focus");
   const posts = [];
   const page = await phoneAt("#needs", posts);
   const row10 = page.el("#list").innerHTML.match(/<div class="trow[^"]*" data-row="10">[\s\S]*?<\/span><\/div>/)[0];
-  assert.match(row10, /<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="10" data-muted="false">Mute<\/button><button type="button" class="sw done" tabindex="-1" data-done="10"><span>✓<\/span> Done<\/button><\/span>/);
+  assert.match(row10, /<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="10" data-muted="false">Mute<\/button><\/span>/);
+  assert.doesNotMatch(row10, /data-done=/, "a row has no Done: not in its hover controls, not in its swipe");
   const row = id => { const t = { style: {} }; return { dataset: { row: String(id) }, offsetWidth: 390, querySelector: () => t, t }; };
   const swipe = (r, dx, dy = 0) => {
     const target = { closest: sel => sel === ".trow" ? r : null };
@@ -2872,20 +2860,21 @@ test("under 900px a row has no buttons of its own: it swipes left to Done and ri
     const moves = [page.fire("touchmove", { target, touches: [{ clientX: 200 + dx / 2, clientY: 100 + dy / 2 }] }), page.fire("touchmove", { target, touches: [{ clientX: 200 + dx, clientY: 100 + dy }] })];
     return { moves, end: page.fire("touchend", { target }) };
   };
-  // A full swipe left is Done, a full swipe right is Mute; Unmute on a muted row.
+  // A full swipe right is Mute; Unmute on a muted row. A swipe left does nothing.
   swipe(row(10), -300); await settle();
   swipe(row(10), 300); await settle();
   swipe(row(75), 300); await settle();
-  assert.deepEqual(posts.splice(0), [["api/topics/10/close", {}, false], ["api/topics/10/mute", { muted: true }, false], ["api/topics/75/mute", { muted: false }, false]]);
+  assert.deepEqual(posts.splice(0), [["api/topics/10/mute", { muted: true }, false], ["api/topics/75/mute", { muted: false }, false]]);
   // A shorter swipe uncovers the action and does nothing yet; the uncovered button does it.
-  const r = row(10), s = swipe(r, -80);
-  assert.equal(r.dataset.swiped, "done");
-  assert.equal(r.t.style.transform, "translateX(-96px)");
+  const r = row(10), s = swipe(r, 80);
+  assert.equal(r.dataset.swiped, "mute");
+  assert.equal(r.t.style.transform, "translateX(96px)");
   assert.ok(s.moves[1].prevented && s.end.prevented, "a sideways swipe neither scrolls nor opens the thread");
   assert.deepEqual(posts, []);
-  await page.click({ dataset: { done: "10" } });
-  assert.deepEqual(posts.splice(0), [["api/topics/10/close", {}, false]]);
-  assert.equal(swipe(row(10), 80).moves.length, 2);
+  await page.click({ dataset: { mute: "10", muted: "false" } });
+  assert.deepEqual(posts.splice(0), [["api/topics/10/mute", { muted: true }, false]]);
+  const left = row(10); swipe(left, -80);
+  assert.equal(left.dataset.swiped, undefined, "a short swipe left uncovers nothing");
   // A mostly vertical move is a scroll.
   const v = row(10), vs = swipe(v, 20, 120);
   assert.equal(v.dataset.swiped, undefined);
@@ -2897,18 +2886,17 @@ test("under 900px a row has no buttons of its own: it swipes left to Done and ri
   assert.match(phone, /\.rowmenu:focus \{[^}]*clip-path: none;/, "and drawn while it has focus");
   await page.click({ dataset: { rowmenu: "10" } });
   assert.equal(page.el("#sheet").open, true);
-  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button><button type="button" class="new" data-done="10">/);
   page.el("#sheet").close();
   // A phone that interrupts a swipe puts the row back where it was.
   const cancelled = row(10), cs = { closest: sel => sel === ".trow" ? cancelled : null };
   page.fire("touchstart", { target: cs, touches: [{ clientX: 200, clientY: 100 }] });
-  page.fire("touchmove", { target: cs, touches: [{ clientX: 150, clientY: 100 }] });
-  page.fire("touchmove", { target: cs, touches: [{ clientX: 100, clientY: 100 }] });
-  assert.equal(cancelled.t.style.transform, "translateX(-100px)");
+  page.fire("touchmove", { target: cs, touches: [{ clientX: 250, clientY: 100 }] });
+  page.fire("touchmove", { target: cs, touches: [{ clientX: 300, clientY: 100 }] });
+  assert.equal(cancelled.t.style.transform, "translateX(100px)");
   page.fire("touchcancel", {});
   assert.equal(cancelled.t.style.transform, "", "no stray offset");
   assert.equal(cancelled.dataset.swiped, undefined);
-  // A long press opens both actions as a sheet, and the lifted finger opens nothing.
+  // A long press opens the action as a sheet, and the lifted finger opens nothing.
   page.run("SWIPE.hold = 1");
   const target = { closest: sel => sel === ".trow" ? row(10) : null };
   const timers = [], realSet = page.ctx.setTimeout;
@@ -2918,7 +2906,8 @@ test("under 900px a row has no buttons of its own: it swipes left to Done and ri
   assert.equal(page.el("#sheet").open, false, "nothing opens before the hold time");
   timers.find(([, ms]) => ms === 1)[0]();   // the hold timer, run by hand
   assert.equal(page.el("#sheet").open, true);
-  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button><button type="button" class="new" data-done="10"><span aria-hidden="true">✓<\/span> Done<\/button>/);
+  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button>/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /data-done=/);
   assert.ok(page.fire("touchend", { target }).prevented);
   await page.click({ dataset: { mute: "10", muted: "false" } });
   assert.equal(page.el("#sheet").open, false);
@@ -4227,7 +4216,8 @@ test("an entry shows the root text, cut with Show more, and the reply line with 
   await page.click({ dataset: { whole: "85" } });
   assert.match(entryOf(chatNow(page), 85), />Show more</);
   assert.doesNotMatch(e10, /showmore/, "a root that was not cut has no Show more");
-  assert.match(e10, /<span class="rowacts"><button[^>]*data-mute="10"[^>]*>[\s\S]*?<\/button><button[^>]*data-done="10"[^>]*aria-label="Done"/, "an open entry has Mute and Done on hover and focus");
+  assert.match(e10, /<span class="rowacts"><button[^>]*data-mute="10"[^>]*>[\s\S]*?<\/button><\/span>/, "an open entry has Mute alone on hover and focus");
+  assert.doesNotMatch(e10, /data-done/, "and no Done");
   assert.doesNotMatch(entryOf(html, 80), /data-done|rowacts/, "a done entry has no row actions");
 });
 
@@ -4677,7 +4667,29 @@ test("a done thread's open question draws no answer buttons", async () => {
   await settle();
   const html = page.el("#thread").innerHTML;
   assert.doesNotMatch(html, /data-pick=/);
-  assert.match(html.match(/<header class="one">[\s\S]*?<\/header>/)[0], /<span class="etag done">Done<\/span>/);
+  assert.doesNotMatch(html.match(/<header class="one">[\s\S]*?<\/header>/)[0], /Done/, "no Done in the header (Console 63 draws a done thread)");
+});
+
+test("an answer picked before the thread closes is not sent: the owner's reply to the done thread is a reply", async () => {
+  const posts = [];
+  let closed = false;
+  const base = live(posts);
+  const fetch = async (url, opt) => {
+    const r = await base(url, opt);
+    if (!closed || (opt && opt.method === "POST") || !/api\/topics\/10$/.test(String(url))) return r;
+    const t = JSON.parse(await r.text()); t.state = "closed";
+    return { ok: true, status: 200, text: async () => JSON.stringify(t) };
+  };
+  const page = boot({ fixtures: false, fetch, hash: "#needs/topic/10", wide: true });
+  await settle();
+  await page.click({ dataset: { pick: "A", q: "18" } });
+  assert.match(page.el("#posts").innerHTML, /data-pick="A" data-q="18" aria-pressed="true"/);
+  closed = true;
+  await page.run("refresh()"); await settle();
+  assert.doesNotMatch(page.el("#thread").innerHTML, /data-pick=/);
+  typeIn(page, boxNow(page, 10), "One more thing");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  assert.equal(posts[0][0], "api/topics/10/reply", "not api/questions/18/answer");
 });
 
 test("no Archive or Unarchive wording is left in the page, and no Archived list", async () => {
