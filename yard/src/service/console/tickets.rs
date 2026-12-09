@@ -24,9 +24,30 @@ const CLOSES: [&str; 2] = ["after_merge.done", "close.requested"];
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// 00:00 UTC of the day `now` is in: "today" starts here.
+/// Midnight on yardd's own clock (its local time zone) of the day `now` is
+/// in: "today" starts here.
 pub fn start_of_day(now: Timestamp) -> Timestamp {
-    Timestamp(now.0 - now.0.rem_euclid(DAY_MS))
+    start_of_day_at(now, local_offset_ms(now))
+}
+
+/// Midnight of the day `now` is in, in a zone `offset_ms` east of UTC.
+fn start_of_day_at(now: Timestamp, offset_ms: i64) -> Timestamp {
+    Timestamp(now.0 - (now.0 + offset_ms).rem_euclid(DAY_MS))
+}
+
+/// Milliseconds the host's local time is ahead of UTC at `now`; 0 if the
+/// host cannot say.
+fn local_offset_ms(now: Timestamp) -> i64 {
+    let secs: libc::time_t = now.0.div_euclid(1000);
+    // SAFETY: `tm` is plain data that localtime_r fills; both pointers are
+    // valid for the call.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&raw const secs, &raw mut tm).is_null() {
+            return 0;
+        }
+        i64::from(tm.tm_gmtoff) * 1000
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1030,9 +1051,26 @@ mod tests {
     #[test]
     fn today_starts_at_midnight_utc() {
         assert_eq!(
-            start_of_day(Timestamp(DAY_MS * 3 + 5)),
+            start_of_day_at(Timestamp(DAY_MS * 3 + 5), 0),
             Timestamp(DAY_MS * 3)
         );
-        assert_eq!(start_of_day(Timestamp(DAY_MS)), Timestamp(DAY_MS));
+        assert_eq!(start_of_day_at(Timestamp(DAY_MS), 0), Timestamp(DAY_MS));
+    }
+
+    #[test]
+    fn today_starts_at_midnight_on_the_hosts_clock() {
+        let hour = 60 * 60 * 1000;
+        // 02:00 UTC on day 3 is 21:00 on day 2 five hours west: today began
+        // at 05:00 UTC on day 2.
+        assert_eq!(
+            start_of_day_at(Timestamp(DAY_MS * 3 + 2 * hour), -5 * hour),
+            Timestamp(DAY_MS * 2 + 5 * hour)
+        );
+        // 23:00 UTC on day 3 is 04:30 on day 4 at +5:30: today began at
+        // 18:30 UTC on day 3.
+        assert_eq!(
+            start_of_day_at(Timestamp(DAY_MS * 3 + 23 * hour), 5 * hour + hour / 2),
+            Timestamp(DAY_MS * 3 + 18 * hour + hour / 2)
+        );
     }
 }

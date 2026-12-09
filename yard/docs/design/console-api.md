@@ -360,7 +360,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` 
 | `roles_running[].topic` | integer or null | The thread it works in, as its root post: its subject's topic, the topic of its subject post, or its park's thread; `null` for an activation no thread started | activations.subject |
 | `roles_running[].title` | string or null | That thread's title; `null` with no thread | posts |
 | `roles_running[].since` | ms | When it started | activations.started_at |
-| `merged_today.count` | integer | Tickets merged today | `merge.done` events |
+| `merged_today.count` | integer | Tickets merged today, from midnight on yardd's clock (its local time zone) | `merge.done` events |
 | `merged_today.latest` | object or null | The latest of them; `null` with none | as above |
 | `merged_today.latest.ticket`, `merged_today.latest.title`, `merged_today.latest.at` | string, string, ms | Its id, its title and when it merged | `merge.done`, tickets.title |
 | `quota_warn_pct` | integer | `[console] quota_warn_pct` (1 to 100, default 20): under this percent left, System names the subscription that runs out first | configuration |
