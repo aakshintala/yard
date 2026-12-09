@@ -13921,6 +13921,52 @@ fn a_move_with_nothing_saved_and_nothing_pushed_starts_a_fresh_worktree() {
     assert_eq!(report.reason, ParkReason::JobFailed);
 }
 
+/// t-396: every wip save failed and nothing was pushed. The move with
+/// `--from-branch` records `saved: none`, and the next pass makes a fresh
+/// worktree instead of parking for the old host's.
+#[test]
+fn a_move_after_every_save_failed_starts_a_fresh_worktree() {
+    let world = World::new();
+    world.git.fail_next_wip_saves(u32::MAX);
+    let ticket = parked_at_check(&world);
+    let events = world.store.events(ticket).unwrap();
+    assert!(events.iter().any(|event| event.name == "wip.failed"));
+    assert!(!events.iter().any(|event| event.name == "wip.saved"));
+    let host = events
+        .iter()
+        .find(|event| event.name == "placed")
+        .unwrap()
+        .payload["host"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    world.git.fail_next_wip_saves(0);
+
+    world
+        .store
+        .move_placement(ticket, &host, &host, "flywheel", true)
+        .unwrap();
+    let moved = world.store.events(ticket).unwrap();
+    let moved = moved
+        .iter()
+        .rfind(|event| event.name == "placement.moved")
+        .unwrap();
+    assert_eq!(moved.payload["saved"], "none");
+    // This world's conductor claims under its own holder name, not the
+    // host's: the mark the move set is not what is under test.
+    world.store.set_host_mark(ticket, None, "flywheel").unwrap();
+    world.git.locate_next(Located::Missing);
+    let made = world.git.worktree_calls();
+
+    assert_eq!(world.run(ticket), done());
+    assert!(world.git.worktree_calls() > made);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"worktree.rerooted".to_string())
+    );
+}
+
 #[test]
 fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
     let world = World::new();
