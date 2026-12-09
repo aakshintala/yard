@@ -1984,9 +1984,16 @@ mod tests {
                 "{error}"
             );
         }
-        // Admin is the owner over SSH, not switchyard.
-        let error = refused(store.park_commit(id, "admin", true));
-        assert!(error.contains("the park's taker is switchyard"), "{error}");
+        // Admin gets any workflow_edit park while roles share yardd's user
+        // (D-419-1), and the bundle records admin with the taker beside it.
+        let by_admin = store.park_commit(id, "admin", true).unwrap();
+        assert_eq!(by_admin.taker, "switchyard");
+        let c1 = crate::types::CommitSha("c1".to_string());
+        let row = store
+            .record_park_bundle(id, &by_admin, &c1, "admin", true)
+            .unwrap();
+        assert_eq!(row.payload["by"], "admin");
+        assert_eq!(row.payload["taker"], "switchyard");
 
         // A moved park is its new taker's.
         store
@@ -2000,7 +2007,6 @@ mod tests {
             .unwrap();
         let moved = store.park_commit(id, "flywheel", false).unwrap();
         assert!(store.park_commit(id, "switchyard", false).is_err());
-        let c1 = crate::types::CommitSha("c1".to_string());
         let row = store
             .record_park_bundle(id, &moved, &c1, "flywheel", false)
             .unwrap();

@@ -380,8 +380,11 @@ pub struct ParkCommit {
 impl Store {
     /// The commit `yard park bundle` gives `caller` for `ticket`. Refused,
     /// naming why, when the ticket has no open park, its park is not
-    /// `workflow_edit`, or `caller` is not the park's taker. `admin` is the
-    /// owner over SSH, so it gets the commit of a park the owner takes.
+    /// `workflow_edit`, or `caller` is not the park's taker. `admin` gets
+    /// the commit of any `workflow_edit` park while roles run as `yardd`'s
+    /// own user (identities.md section 5, D-419-1): their sessions reach the
+    /// socket as `admin`. That ends when roles run as users of their own;
+    /// then `admin` is the owner over SSH and gets only the owner's park.
     pub fn park_commit(
         &self,
         ticket: TicketId,
@@ -405,7 +408,7 @@ impl Store {
             )));
         }
         let taker = root.addressee;
-        if caller != taker && !(admin && taker == "owner") {
+        if caller != taker && !admin {
             return Err(refuse(format!(
                 "the park's taker is {taker}, not {caller}; only the taker gets its commit"
             )));
@@ -472,7 +475,8 @@ impl Store {
                 ),
             });
         }
-        let payload = json!({ "commit": commit, "ref": park.reference, "by": by });
+        let payload =
+            json!({ "commit": commit, "ref": park.reference, "by": by, "taker": park.taker });
         let row = self.append_event(ticket, PARK_BUNDLED, &payload)?;
         if let Some(tx) = tx {
             tx.commit()?;

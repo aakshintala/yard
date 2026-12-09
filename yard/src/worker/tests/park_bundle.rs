@@ -199,7 +199,6 @@ fn a_caller_other_than_the_taker_is_refused_and_nothing_is_bundled() {
     for caller in [
         Actor::Identity("role:flywheel".to_string()),
         Actor::Identity(format!("lane:{ticket}")),
-        Actor::Admin,
     ] {
         let error = crate::service::server::park_bundle(&store, &lanes, ticket, &caller)
             .unwrap_err()
@@ -216,6 +215,22 @@ fn a_caller_other_than_the_taker_is_refused_and_nothing_is_bundled() {
             .iter()
             .all(|event| event.name != crate::store::PARK_BUNDLED)
     );
+}
+
+/// While roles share `yardd`'s user their sessions reach the socket as
+/// `admin`, so admin gets a role's park (D-419-1); the record names admin
+/// and the taker.
+#[test]
+fn admin_bundles_a_park_whose_taker_is_a_role() {
+    let (lane, lanes, store, commit) = parked("bundle-admin", "push");
+    let ticket = lane.ticket;
+    let output =
+        crate::service::server::park_bundle(&store, &lanes, ticket, &Actor::Admin).unwrap();
+    assert_eq!(output.value["commit"], commit.0);
+    let last = store.events(ticket).unwrap().pop().unwrap();
+    assert_eq!(last.name, crate::store::PARK_BUNDLED);
+    assert_eq!(last.payload["by"], "admin");
+    assert_eq!(last.payload["taker"], "switchyard");
 }
 
 /// The network API: an activation of the taker asks for the bundle by URL,
