@@ -1008,6 +1008,7 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
         file_max_bytes: 10_000_000,
         files_max_total_bytes: 5_000_000_000,
         file_kinds: crate::store::FileKind::ALL.to_vec(),

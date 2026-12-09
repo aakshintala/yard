@@ -231,6 +231,77 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
         .collect()
 }
 
+/// A ticket's group as System reads it (console-api.md, Amendment 13, "A
+/// group"): the name of its piece of work when it has one; else the words of
+/// its title before its number, when the title reads `<words> <n>: <rest>`;
+/// else its repo's name.
+pub fn group(store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
+    if let Some(work) = store.ticket_work(ticket.id)? {
+        return Ok(work.name);
+    }
+    Ok(title_group(&ticket.title)
+        .unwrap_or_else(|| repo_name(&ticket.repo))
+        .to_string())
+}
+
+/// The words before the number of a title that reads `<words> <n>: <rest>`.
+/// The number is digits, which a series' capital letters may lead (`R20`);
+/// the words are what comes before it, at least one.
+fn title_group(title: &str) -> Option<&str> {
+    let (head, _) = title.split_once(": ")?;
+    let (words, number) = head.trim_end().rsplit_once(' ')?;
+    let digits = number.trim_start_matches(|c: char| c.is_ascii_uppercase());
+    let is_number = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    let words = words.trim();
+    (is_number && !words.is_empty()).then_some(words)
+}
+
+/// One `running[]` entry on `GET /api/system`: a ticket on `host` with a job
+/// running or a lane held and not parked. `step` is where it is in words;
+/// `since` is when its newest job still running started, else its newest
+/// run, else its last record.
+pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, StoreError> {
+    let today = start_of_day(store.now());
+    let read = read(store, store.ticket(ticket)?, &[], today)?;
+    let since = match store.unfinished_jobs(ticket)?.last() {
+        Some(job) => job.started_at,
+        None => match store.runs(ticket)?.last() {
+            Some(run) => run.started_at,
+            None => read
+                .rows
+                .last()
+                .map_or(read.ticket.created_at, |row| row.at),
+        },
+    };
+    Ok(json!({
+        "ticket": ticket.to_string(),
+        "title": read.ticket.title,
+        "group": group(store, &read.ticket)?,
+        "step": doing(&read),
+        "host": host,
+        "since": since.0,
+    }))
+}
+
+/// `merged_today` on `GET /api/system`: how many tickets merged since 00:00,
+/// and the latest of them.
+pub fn merged_today(store: &Store) -> Result<Value, StoreError> {
+    let merged: Vec<EventRow> = store
+        .events_since(start_of_day(store.now()))?
+        .into_iter()
+        .filter(|row| row.name == "merge.done")
+        .collect();
+    let latest = match merged.iter().max_by_key(|row| (row.at, row.seq)) {
+        Some(row) => json!({
+            "ticket": row.ticket.to_string(),
+            "title": store.ticket(row.ticket)?.title,
+            "at": row.at.0,
+        }),
+        None => Value::Null,
+    };
+    Ok(json!({ "count": merged.len(), "latest": latest }))
+}
+
 /// `GET /api/tickets/{id}`; `None` for a ticket the store does not have. Any
 /// ticket it has is shown, listed or not.
 pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>, StoreError> {
@@ -899,6 +970,28 @@ fn park(read: &Read) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_s_group_is_its_words_before_the_number() {
+        assert_eq!(
+            title_group("Console 45: System: what is running"),
+            Some("Console")
+        );
+        assert_eq!(
+            title_group("Roles R20: the stand-up and the ledger"),
+            Some("Roles")
+        );
+        assert_eq!(title_group("Two words 3: rest"), Some("Two words"));
+        for title in [
+            "Fix the flaky upload test",
+            "Console: no number",
+            "45: no words",
+            "Console 45 without a colon",
+            "Console v2x: not a number",
+        ] {
+            assert_eq!(title_group(title), None, "{title}");
+        }
+    }
 
     #[test]
     fn done_when_reads_the_list_under_its_heading() {
