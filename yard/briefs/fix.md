@@ -4,6 +4,8 @@ You are fixing review findings in this worktree. Do not delegate further.
 
 For each finding below, either fix it with a test that fails without the fix, or refute it with evidence (a test, a command and its output, or the line of a doc that settles it). For a finding that starts with `UNDECIDED:` or shows the cause `spec_gap`, propose the answer as a doc line in this branch, in the doc that owns the topic, and make the code match it. Change nothing the findings do not ask for. Leave your changes uncommitted: yard commits them.
 
+Run only the tests for the code you changed, as evidence it works: for example `cargo test <module>`, `cargo test --test <file>`, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. The repo's local check and CI run after you finish, so do not run the whole suite.
+
 The ticket ends with its amendments, which override its text.
 
 ## Findings

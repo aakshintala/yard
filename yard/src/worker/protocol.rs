@@ -236,6 +236,11 @@ pub enum GitCall {
     RemoveWorktree {
         repo: String,
     },
+    /// Delete the build output in the ticket's worktree; the reply is the
+    /// bytes freed ([`crate::ports::git::Git::clear_build`]).
+    ClearBuild {
+        repo: String,
+    },
     DeleteBranch {
         repo: String,
         #[serde(default)]
@@ -301,6 +306,7 @@ impl GitCall {
             | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
+            | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
             | GitCall::SaveClosed { .. }
@@ -324,7 +330,8 @@ impl GitCall {
     }
 
     /// Whether the call is one of those a closed ticket still takes: the
-    /// removals, deleting its saved ref 30 days on, and the save a close
+    /// removals, clearing its build output, deleting its saved ref 30 days
+    /// on, and the save a close
     /// retries. A close that died after the worktree went but before it
     /// recorded that retries the save, which finds no worktree and does
     /// nothing; it never makes one.
@@ -332,6 +339,7 @@ impl GitCall {
         matches!(
             self,
             GitCall::RemoveWorktree { .. }
+                | GitCall::ClearBuild { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
                 | GitCall::ClosedWorkflows { .. }
@@ -1104,6 +1112,7 @@ mod tests {
             mem_pressure: Some(3),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            clear_below_gb: 0,
         };
         round_trip(
             Message::Heartbeat {
