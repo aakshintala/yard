@@ -4901,8 +4901,6 @@ pub fn stop_jobs(
     Ok(output)
 }
 
-/// Set the `by` a command's record carries to `name`: where the caller gave
-/// none, or with `overwrite` whatever the caller gave.
 /// `yard set` and `yard settings`, as `by` (`docs/design/settings.md`).
 /// yardd's own config is the file's: the value in force is read from the
 /// store at each use.
@@ -4938,6 +4936,8 @@ pub fn settings_command(
     }
 }
 
+/// Set the `by` a command's record carries to `name`: where the caller gave
+/// none, or with `overwrite` whatever the caller gave.
 pub fn set_by(command: &mut Command, name: &str, overwrite: bool) {
     if let Some(by) = by_of(command)
         && (overwrite || by.is_none())
