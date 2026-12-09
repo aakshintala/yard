@@ -109,6 +109,7 @@ A job's build runs from the lane's worktree, a different path each ticket, so wi
 | Rule | Detail |
 |---|---|
 | Size cap | `cache_max_gb` per repo (default none). Before a build, a slot directory over the cap is removed and that build is cold. A directory gathers what every branch built in it, so without a cap it only grows |
+| Idle worktrees | A ticket's worktree keeps its own `target/` between jobs. yardd deletes it, keeping the worktree and branch, when the ticket closes (a closed ticket whose worktree was kept, as a return keeps it, included), and 24 hours after it parks or is stopped. A close request that parked and was cancelled by an unpark is no close. The 24 hours is fixed, not a setting; an unpark within the day keeps the build. Only a directory named `target` that holds cargo's `CACHEDIR.TAG` is deleted, never while a job runs, and each clear is recorded as `build.cleared` (`bytes`, `why`) (t-435, D-435-1) |
 | By hand | `yard cache clear --repo <r> [--host <h>]` removes them while no build of the repo runs on that host |
 | Shown | `yard status` reports free space on each guarded disk (section 5) and each slot directory's size |
 
@@ -150,6 +151,7 @@ Guards stop a full host from taking more work. The worker reports the numbers in
 | Guard | Config, in `worker.toml` | Effect past the limit |
 |---|---|---|
 | Free space on each disk a build writes to | `[[disks]]` entries of `path` and `min_free_gb`. Default: the lanes disk at 20. A host whose build tool keeps its registry, compiler cache or logs on another disk lists that disk too | The host is offered no new ticket and starts no build; running work goes on |
+| Free space before a launch | `clear_below_gb` (default 30), beside `min_free_gb`. Below it on the lanes disk, yardd clears `target/` of the host's worktrees with no job running before each build takes its slot: closed tickets first, then parked, then live lanes waiting on CI or review; within each, the earliest last job end first. It stops once free space is back above `clear_below_gb` (t-435, D-435-1) | The free-space guard then decides as before: below `min_free_gb` the host is held and `host:<name>:disk` alerts; otherwise the job launches. No new alert |
 | Available memory | `min_avail_mem_pct` (default 10): the memory the system says a new process can have, not free memory: `MemAvailable` on Linux; on macOS the free, inactive and speculative pages of `vm_stat` times the page size (D-180-1). A host that caches files shows no free memory while builds still fit | The same |
 | Memory pressure, Linux only | `max_mem_pressure` (default none): the 60-second `some` average from `/proc/pressure/memory`. It rises before available memory runs out | The same |
 
@@ -157,7 +159,7 @@ Each is a wait condition, `host:<name>:disk` or `host:<name>:memory` (parks.md s
 
 A worker sends its first reading as it connects, and yardd forgets the last one each time it registers. Until the first one arrives the host is offered no ticket and starts no build, and no condition opens (D-180-1).
 
-A host that runs in process has no worker: yardd reads its disks and memory itself each tick, with the same defaults (the lanes disk, `worktrees`, at 20 GB; 10% available memory). Such a host takes the same keys from `[hosts.<name>]`: `[[hosts.<name>.disks]]`, `min_avail_mem_pct` and `max_mem_pressure` (D-180-1).
+A host that runs in process has no worker: yardd reads its disks and memory itself each tick, with the same defaults (the lanes disk, `worktrees`, at 20 GB; 10% available memory). Such a host takes the same keys from `[hosts.<name>]`: `[[hosts.<name>.disks]]`, `min_avail_mem_pct`, `max_mem_pressure` and `clear_below_gb` (D-180-1).
 
 A floor read when a ticket is placed does not stop three link steps peaking together. So a build is admitted by what it needs, each time one starts:
 
