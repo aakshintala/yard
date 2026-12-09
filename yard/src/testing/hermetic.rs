@@ -297,13 +297,39 @@ impl Drop for TempDir {
 /// Names the built `yard` binary for a test process another test runs.
 pub(crate) const YARD_TEST_BINARY: &str = "YARD_TEST_BINARY";
 
+/// What a test sets [`YARD_TEST_BINARY`] to for a child test process: the
+/// binary, with this process's id before it. The child trusts the value only
+/// when that id is its parent's, so a host that sets the variable itself, with
+/// a stale path or none, never stands in for the build.
+pub(crate) fn handed(binary: impl AsRef<Path>) -> OsString {
+    let mut value = OsString::from(format!("{}:", std::process::id()));
+    value.push(binary.as_ref());
+    value
+}
+
+/// The binary a parent test process [`handed`] to this one, if it did.
+fn handed_to_me() -> Option<PathBuf> {
+    // SAFETY: getppid takes no arguments and cannot fail.
+    let parent = unsafe { libc::getppid() } as u32;
+    handed_by(&std::env::var_os(YARD_TEST_BINARY)?, parent)
+}
+
+/// The binary in `value` when it was [`handed`] by process `parent`.
+pub(crate) fn handed_by(value: &OsStr, parent: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = value.as_bytes();
+    let colon = bytes.iter().position(|&b| b == b':')?;
+    (bytes[..colon] == *parent.to_string().as_bytes())
+        .then(|| PathBuf::from(OsStr::from_bytes(&bytes[colon + 1..])))
+}
+
 /// The `yard` binary, which runs the job supervisor. An integration test has
 /// it from cargo. A plain `cargo test` also builds it beside the test
 /// binary's `deps` dir, but `cargo test --lib` does not, so the first call in
 /// a library test process builds it with the same profile and target dir,
 /// which also keeps an old one from standing in. A test process run by
 /// another test, whose cargo may not work, is handed the binary its parent
-/// built in [`YARD_TEST_BINARY`] and builds nothing.
+/// built, through [`handed`], and builds nothing.
 pub(crate) fn yard_binary() -> PathBuf {
     if let Some(built) = option_env!("CARGO_BIN_EXE_yard") {
         return PathBuf::from(built);
@@ -311,8 +337,8 @@ pub(crate) fn yard_binary() -> PathBuf {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            if let Some(built) = std::env::var_os(YARD_TEST_BINARY) {
-                return PathBuf::from(built);
+            if let Some(built) = handed_to_me() {
+                return built;
             }
             let exe = std::env::current_exe().unwrap();
             let yard = exe.parent().unwrap().parent().unwrap().join("yard");
@@ -397,16 +423,31 @@ pub(crate) fn pinned() -> [(&'static str, Option<&'static str>); 9] {
 }
 
 /// Whether the build may read `name` from the host: the settings cargo and
-/// the toolchain take (`CARGO_*`, `RUSTUP_*`, `RUSTC*`, `RUSTFLAGS`,
-/// `RUSTDOCFLAGS`) and what a macOS linker needs to find the SDK. Not a pinned
-/// name, which comes from [`pinned`] alone.
+/// the toolchain take for compiling and linking (`CARGO_BUILD_*`,
+/// `CARGO_TARGET_*`, `CARGO_PROFILE_*`, `CARGO_ENCODED_*`, `RUSTUP_*`,
+/// `RUSTC*`, `RUSTFLAGS`, `RUSTDOCFLAGS`) and what a macOS linker needs to
+/// find the SDK. Not a pinned name, which comes from [`pinned`] alone, and not
+/// a registry or credential setting (`CARGO_REGISTRIES_*`,
+/// `CARGO_REGISTRY_*`, `CARGO_HTTP_*`, `CARGO_NET_*`): the build is offline
+/// work on a vendored or cached tree and runs build scripts, which would read a
+/// token.
 pub(crate) fn build_env_allows(name: &str) -> bool {
     if pinned().iter().any(|(pin, _)| *pin == name) {
         return false;
     }
-    ["CARGO_", "RUSTUP_", "RUSTC", "RUSTFLAGS", "RUSTDOCFLAGS"]
+    let cargo = ["CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_"]
         .iter()
         .any(|prefix| name.starts_with(prefix))
+        || [
+            "CARGO_TARGET_DIR",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_ENCODED_RUSTDOCFLAGS",
+        ]
+        .contains(&name);
+    cargo
+        || ["RUSTUP_", "RUSTC", "RUSTFLAGS", "RUSTDOCFLAGS"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
         || ["SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"].contains(&name)
 }
 

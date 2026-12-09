@@ -913,7 +913,7 @@ fn no_live_check_test_starts_the_machines_sccache_server() {
         // `yard` binary its tests need is built here and handed to it.
         .env(
             crate::testing::YARD_TEST_BINARY,
-            crate::testing::yard_binary(),
+            crate::testing::handed(crate::testing::yard_binary()),
         )
         .output()
         .unwrap();
@@ -4182,7 +4182,10 @@ fn in_process_job_gets_yard_url_and_no_yard_config() {
         .args(["--exact", child.as_str(), "--test-threads=1"])
         .env(YARD_CONFIG_CHILD, "1")
         .env("YARD_CONFIG", "/etc/yard/yard.toml")
-        .env(crate::testing::YARD_TEST_BINARY, yard_binary())
+        .env(
+            crate::testing::YARD_TEST_BINARY,
+            crate::testing::handed(yard_binary()),
+        )
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);

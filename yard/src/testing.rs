@@ -31,6 +31,10 @@ mod tests {
             "TMPDIR",
             "GIT_ALLOW_PROTOCOL",
             "SECRET",
+            "CARGO_REGISTRIES_CRATES_IO_TOKEN",
+            "CARGO_REGISTRY_TOKEN",
+            "CARGO_NET_GIT_FETCH_WITH_CLI",
+            "CARGO_SOMETHING_ELSE",
             "PATH",
             "RUSTC",
             "CARGO_BUILD_TARGET",
@@ -38,7 +42,16 @@ mod tests {
             "RUSTFLAGS",
         ]));
         let names: Vec<&str> = env.iter().map(|(n, _)| n.to_str().unwrap()).collect();
-        for name in ["YARD_TOKEN", "TMPDIR", "GIT_ALLOW_PROTOCOL", "SECRET"] {
+        for name in [
+            "YARD_TOKEN",
+            "TMPDIR",
+            "GIT_ALLOW_PROTOCOL",
+            "SECRET",
+            "CARGO_REGISTRIES_CRATES_IO_TOKEN",
+            "CARGO_REGISTRY_TOKEN",
+            "CARGO_NET_GIT_FETCH_WITH_CLI",
+            "CARGO_SOMETHING_ELSE",
+        ] {
             assert!(!names.contains(&name), "{name} leaked: {names:?}");
         }
         for name in [
@@ -64,12 +77,6 @@ mod tests {
         let out = command.output().unwrap();
         // Lossy: another test may have left a non-UTF-8 variable in the process.
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        // Cargo sets this for every test process: a cargo setting the build
-        // was given that is not one of the pinned names still arrives.
-        assert!(
-            text.contains(&format!("CARGO_PKG_NAME={}\n", env!("CARGO_PKG_NAME"))),
-            "{text}"
-        );
         if let Some(path) = option_env!("PATH") {
             assert!(text.contains(&format!("\nPATH={path}\n")), "{text}");
         }
@@ -255,6 +262,21 @@ mod tests {
         assert!(temp_path(long).starts_with(root));
     }
 
+    /// A child test process takes the binary its parent handed it, and nothing
+    /// a host set: a bare path, a stale one or another process's is ignored.
+    #[test]
+    fn a_handed_binary_is_trusted_only_from_the_parent_that_handed_it() {
+        let me = std::process::id();
+        let value = handed("/some/target/debug/yard");
+        assert_eq!(
+            handed_by(&value, me),
+            Some(std::path::PathBuf::from("/some/target/debug/yard"))
+        );
+        assert_eq!(handed_by(&value, me + 1), None);
+        assert_eq!(handed_by(std::ffi::OsStr::new("/stale/yard"), me), None);
+        assert_eq!(handed_by(std::ffi::OsStr::new(""), me), None);
+    }
+
     /// The `yard` binary is there and runs, whatever way the tests were built.
     #[test]
     fn the_yard_binary_runs() {
@@ -328,6 +350,32 @@ mod tests {
         found
     }
 
+    /// The whole check on one source file: where it breaks a rule in its test
+    /// code, as `(line, advice)`. `whole` is a file that is test code whole.
+    /// In any other file the test code is what sits under a test attribute,
+    /// and a `#[test]` outside a `#[cfg(test)]` module is itself a violation:
+    /// the helpers beside it are no test attribute's, and would go unread.
+    fn scan(text: &str, whole: bool) -> Vec<(usize, String)> {
+        let code = code_only(text);
+        if whole {
+            return violations(text, &code, &[(0, code.len())]);
+        }
+        let mut found = violations(text, &code, &test_regions(&code));
+        let modules = item_regions(&code, cfg_test_attributes(&code));
+        for at in test_fn_attributes(&code) {
+            if !modules.iter().any(|&(start, end)| at >= start && at < end) {
+                let line = code[..at].matches('\n').count();
+                found.push((
+                    line,
+                    "a #[test] outside a #[cfg(test)] module: put it in one, \
+                     so the helpers it calls are checked too"
+                        .to_string(),
+                ));
+            }
+        }
+        found
+    }
+
     /// No test code starts a child, makes a temp dir or reads the host's
     /// environment except through the helpers in `testing/hermetic.rs`: a test
     /// that does would pass here and fail on a host whose environment differs.
@@ -346,14 +394,8 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(file).unwrap();
-            let code = code_only(&text);
-            let regions = if test_files.contains(file) {
-                vec![(0, code.len())]
-            } else {
-                test_regions(&code)
-            };
             let name = file.strip_prefix(manifest).unwrap().display();
-            for (line, what) in violations(&text, &code, &regions) {
+            for (line, what) in scan(&text, test_files.contains(file)) {
                 found.push(format!("{name}:{}: {what}", line + 1));
             }
         }
@@ -397,26 +439,69 @@ mod tests {
         assert_eq!(lines, [4, 4], "temp_dir, twice over");
     }
 
-    /// A test outside a `#[cfg(test)]` module, or under a `cfg` spelled with
-    /// extra whitespace, is test code: a host read in it is seen.
+    /// A test under a `cfg` spelled with extra whitespace is test code: a host
+    /// read in it is seen.
     #[test]
-    fn the_lint_sees_standalone_tests_and_spaced_cfg_attributes() {
+    fn the_lint_sees_spaced_cfg_attributes() {
         let sources = [
-            "fn prod() {}\n#[test]\nfn t() { std::env::var(\"YARD_TOKEN\"); }\n",
-            "#[ test ]\nfn t() { std::env::var(\"YARD_TOKEN\"); }\n",
-            "#[tokio::test]\nasync fn t() { std::env::var(\"YARD_TOKEN\"); }\n",
             "#[cfg( test )]\nmod m { fn t() { std::env::var(\"YARD_TOKEN\"); } }\n",
             "#[cfg ( all ( test , unix ) )]\nmod m { fn t() { std::env::var(\"X\"); } }\n",
             "#[\ncfg(test)]\nmod m { fn t() { std::env::var(\"X\"); } }\n",
         ];
         for source in sources {
-            let code = code_only(source);
-            let found = violations(source, &code, &test_regions(&code));
-            assert!(!found.is_empty(), "not seen: {source}");
+            assert!(!scan(source, false).is_empty(), "not seen: {source}");
         }
-        let prod = "fn prod() { std::env::var(\"X\"); }\n#[test]\nfn t() {}\n";
-        let code = code_only(prod);
-        assert!(violations(prod, &code, &test_regions(&code)).is_empty());
+        let prod =
+            "fn prod() { std::env::var(\"X\"); }\n#[cfg(test)]\nmod m { #[test]\nfn t() {} }\n";
+        assert!(scan(prod, false).is_empty());
+    }
+
+    /// A `#[test]` outside a `#[cfg(test)]` module is a violation, and a host
+    /// read in it, or in the helper beside it that it calls, is not missed.
+    #[test]
+    fn the_lint_refuses_a_test_outside_a_test_module() {
+        let sources = [
+            "fn prod() {}\n#[test]\nfn t() { std::env::var(\"YARD_TOKEN\"); }\n",
+            "#[ test ]\nfn t() { helper(); }\nfn helper() { std::env::var(\"YARD_TOKEN\"); }\n",
+            "#[tokio::test]\nasync fn t() { helper(); }\nfn helper() { std::env::var_os(\"X\"); }\n",
+            "#[test]\nfn t() {}\n",
+        ];
+        for source in sources {
+            let found = scan(source, false);
+            assert!(
+                found
+                    .iter()
+                    .any(|(_, what)| what.contains("outside a #[cfg(test)]")),
+                "not seen: {source}"
+            );
+        }
+        // Whole in a test file, the same helper is checked as test code.
+        let helper = "#[test]\nfn t() { helper(); }\nfn helper() { std::env::var(\"X\"); }\n";
+        assert!(!scan(helper, true).is_empty());
+    }
+
+    /// A test-only import is test code: a host read through it is seen, by
+    /// the whole check and not by its spelling rules alone.
+    #[test]
+    fn the_lint_sees_a_host_read_through_a_test_only_import() {
+        let sources = [
+            "#[cfg(test)] use std::env::var;\n#[cfg(test)]\nmod m { #[test] fn leaks() { super::var(\"YARD_TOKEN\"); } }\n",
+            "#[cfg(test)]\nuse std::env::var;\n#[test]\nfn leaks() { var(\"YARD_TOKEN\"); }\n",
+            "#[cfg(test)]\nuse std::env::{self, vars};\nfn prod() {}\n",
+            "#[cfg(test)]\nuse std::env::*;\nfn prod() {}\n",
+        ];
+        for source in sources {
+            let found = scan(source, false);
+            assert!(
+                found
+                    .iter()
+                    .any(|(_, what)| what.contains("reads only variables")),
+                "not seen: {source}: {found:?}"
+            );
+        }
+        // An import that is not under a test attribute is production code's.
+        let prod = "use std::env::var;\nfn prod() { var(\"X\"); }\n#[cfg(test)]\nmod m {}\n";
+        assert!(scan(prod, false).is_empty());
     }
 
     /// Reading the host is caught however it is spelled: an import of the
@@ -509,24 +594,35 @@ mod tests {
         whole
     }
 
-    /// Where each test attribute starts in `code`: `#[cfg(test)]`,
-    /// `#[cfg(all(test, ...))]` and `#[test]` (or `#[tokio::test]`), with
-    /// whitespace allowed wherever Rust allows it. A `#[test]` fn outside a
-    /// `cfg(test)` module is test code too.
+    /// Where each `#[cfg(test)]` (or `#[cfg(all(test, ...))]`) attribute
+    /// starts in `code`, with whitespace allowed wherever Rust allows it.
     fn cfg_test_attributes(code: &str) -> Vec<usize> {
-        let re = regex::Regex::new(
-            r"#\s*\[\s*(cfg\s*\(\s*(all\s*\(\s*)?test\b|(\w+\s*::\s*)*test\s*\])",
-        )
-        .unwrap();
+        let re = regex::Regex::new(r"#\s*\[\s*cfg\s*\(\s*(all\s*\(\s*)?test\b").unwrap();
         re.find_iter(code).map(|hit| hit.start()).collect()
     }
 
-    /// The spans of `code` an item under a test attribute covers: from the
-    /// attribute to the brace that closes the item's body. An item that ends
-    /// in `;` first, such as `mod tests;` or a `use`, covers nothing here.
+    /// Where each `#[test]` (or `#[tokio::test]`) attribute starts in `code`.
+    fn test_fn_attributes(code: &str) -> Vec<usize> {
+        let re = regex::Regex::new(r"#\s*\[\s*(\w+\s*::\s*)*test\s*\]").unwrap();
+        re.find_iter(code).map(|hit| hit.start()).collect()
+    }
+
+    /// The spans of `code` that are test code: the item under each test
+    /// attribute, a `cfg(test)` or a `#[test]`.
     fn test_regions(code: &str) -> Vec<(usize, usize)> {
+        let mut starts = cfg_test_attributes(code);
+        starts.extend(test_fn_attributes(code));
+        starts.sort_unstable();
+        item_regions(code, starts)
+    }
+
+    /// The spans of `code` the items under the attributes at `starts` cover:
+    /// from the attribute to the brace that closes the item's body, or to the
+    /// `;` of an item without one, such as `mod tests;` or a `use`: an import
+    /// under `#[cfg(test)]` is test code, and what it names is read as such.
+    fn item_regions(code: &str, starts: Vec<usize>) -> Vec<(usize, usize)> {
         let mut regions: Vec<(usize, usize)> = Vec::new();
-        for at in cfg_test_attributes(code) {
+        for at in starts {
             if regions.iter().any(|&(start, end)| at >= start && at < end) {
                 continue;
             }
@@ -535,6 +631,7 @@ mod tests {
                 continue;
             };
             if &code[open..=open] == ";" {
+                regions.push((at, open + 1));
                 continue;
             }
             let mut depth = 0usize;

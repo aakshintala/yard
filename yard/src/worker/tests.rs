@@ -1342,14 +1342,9 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
     // supervisor. The worker must wait on it and not read the job as lost
     // while `exit` is missing: give it many polls (20 ms each) to get it wrong.
     let pid = std::process::id();
-    let start = crate::testing::command("ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .output()
-        .unwrap();
-    let start = String::from_utf8(start.stdout).unwrap();
-    fs::write(job.join("lock.tmp"), format!("{pid} {}", start.trim())).unwrap();
+    // The start time as the runner reads it, in this process's own zone.
+    let start = crate::ports::job_runner::live::process_start(pid).unwrap();
+    fs::write(job.join("lock.tmp"), format!("{pid} {start}")).unwrap();
     fs::rename(job.join("lock.tmp"), job.join("lock")).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     yardd
