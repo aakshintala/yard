@@ -182,11 +182,11 @@ impl ParkRouting {
     /// The taker of a park with `reason` on a ticket `filed_by` filed: the
     /// role whose `parks` list holds the reason, else section 2's table.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
-        // A stop by hand is flywheel's whatever a config routes: the report
-        // that comes with it goes there too (identities.md ticket 17). A
-        // `spec_gap` park goes to the filer whatever a `parks` list holds
+        // A `spec_gap` park goes to the filer whatever a `parks` list holds
         // (review-rounds.md, section 1d): the filer is the role that can rule.
-        if !matches!(reason, "stopped" | "spec_gap")
+        // A stop by hand follows a `parks` list like any other reason, and
+        // the stop's report goes to the same role (identities.md ticket 17).
+        if reason != "spec_gap"
             && let Some(role) = self.parks.get(reason)
         {
             return role.clone();
@@ -1282,6 +1282,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(taker(&store, id, &row), "flywheel");
+
+        // A `stopped` park goes to the role whose `parks` list holds it, and
+        // to flywheel when no list does.
+        let roles = ["surveyor", "flywheel", "switchyard"];
+        for (parks, expected) in [
+            (&[("stopped", "switchyard")][..], "switchyard"),
+            (&[("job_failed", "switchyard")][..], "flywheel"),
+        ] {
+            let (routed, _) = crate::store::testing::store();
+            let routed = routed.with_routing(routing(&roles, &[], parks));
+            let id = ticket(&routed, "stop", &[]).id;
+            let row = park(&routed, id, "stopped", "by hand");
+            assert_eq!(taker(&routed, id, &row), expected, "{parks:?}");
+        }
     }
 
     fn routing(roles: &[&str], workflows: &[&str], parks: &[(&str, &str)]) -> ParkRouting {

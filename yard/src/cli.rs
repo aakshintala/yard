@@ -893,8 +893,9 @@ pub enum DecisionCommand {
 #[serde(rename_all = "snake_case")]
 pub enum JobCommand {
     /// Stop every job of the ticket that has not ended. Its pass then parks
-    /// the ticket `stopped` for flywheel, who gets a `report` with the
-    /// reason; `yard unpark` lets it run again. `job cancel` is the same.
+    /// the ticket `stopped` for flywheel, or the role whose `parks` list
+    /// holds `stopped`, who gets a `report` with the reason; `yard unpark`
+    /// lets it run again. `job cancel` is the same.
     #[command(visible_alias = "cancel")]
     Stop {
         #[arg(value_parser = parse_ticket)]
@@ -903,7 +904,7 @@ pub enum JobCommand {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
-        /// Why: recorded on `job.stopped` and sent to flywheel.
+        /// Why: recorded on `job.stopped` and sent to the role that takes the park.
         #[arg(long)]
         why: String,
     },
@@ -975,8 +976,8 @@ pub enum RestartCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaneCommand {
-    /// Park a ticket that holds a live claim with `stopped` for flywheel,
-    /// then cancel its running job, if one runs. A ticket waiting on CI can
+    /// Park a ticket that holds a live claim with `stopped` for flywheel, or
+    /// the role whose `parks` list holds `stopped`, then cancel its running job, if one runs. A ticket waiting on CI can
     /// be stopped; `yard job stop` needs a job.
     Stop {
         #[arg(value_parser = parse_ticket)]
@@ -985,7 +986,7 @@ pub enum LaneCommand {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
-        /// Why: recorded on `job.stopped` and sent to flywheel.
+        /// Why: recorded on `job.stopped` and sent to the role that takes the park.
         #[arg(long)]
         why: String,
     },
@@ -4504,10 +4505,7 @@ fn role_picture(
     Output::new(set, text)
 }
 
-/// Who a `yard job stop` reports to: the role a `stopped` park is for.
-const STOP_REPORT_TO: &str = "flywheel";
-
-/// The headline of the report a stop sends flywheel (console-api.md,
+/// The headline of the report a stop sends (console-api.md,
 /// Headlines): "<ticket> was stopped by <by>: <reason>", the reason being
 /// the first non-empty line of `why`, trimmed. One over 140 bytes has the
 /// reason cut at a character boundary and ended with "…", so the whole is at
@@ -4531,8 +4529,9 @@ pub fn stop_headline(ticket: TicketId, by: &str, why: &str) -> String {
     format!("{head}{}…", reason[..end].trim_end())
 }
 
-/// Tell flywheel, who takes the `stopped` park, that `by` stopped `jobs` of
-/// `ticket` and why; nothing when no job was stopped or flywheel stopped it.
+/// Tell the role that takes `ticket`'s `stopped` park (flywheel unless a
+/// role's `parks` list holds `stopped`) that `by` stopped `jobs` of it and
+/// why; nothing when no job was stopped or that role is the stopper.
 /// The post's headline is [`stop_headline`] (the owner's posts carry none);
 /// its body holds the whole of `why`.
 pub fn report_stop(
@@ -4542,7 +4541,11 @@ pub fn report_stop(
     why: &str,
     jobs: &[JobId],
 ) -> Result<(), StoreError> {
-    if jobs.is_empty() || by == STOP_REPORT_TO {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let taker = store.park_taker("stopped", ticket)?;
+    if by == taker {
         return Ok(());
     }
     let jobs: Vec<String> = jobs.iter().map(ToString::to_string).collect();
@@ -4550,7 +4553,7 @@ pub fn report_stop(
     store.new_post_headed(
         &NewPost {
             sender: by.to_string(),
-            addressee: Some(STOP_REPORT_TO.to_string()),
+            addressee: Some(taker),
             kind: PostKind::Report,
             ticket: Some(ticket),
             reply_to: None,
@@ -4580,7 +4583,7 @@ fn report_recorded_stop(
         .err()
         .map(|error| {
             format!(
-                "warning: the stop is recorded, but its report to flywheel was not posted: {error}"
+                "warning: the stop is recorded, but its report to the role that takes the park was not posted: {error}"
             )
         })
 }
@@ -4597,10 +4600,9 @@ pub fn stop_why(why: &str) -> Result<&str, CliError> {
 
 /// Record `job.stopped` for every job of `ticket` that has not ended, with
 /// `why` and what the worktree held (read before anything stops), and report
-/// it to flywheel. For a stop that parks the ticket itself (`yard lane stop`
+/// it to the role that takes the `stopped` park. For a stop that parks the ticket itself (`yard lane stop`
 /// and the console's Stop): the jobs are stopped by the caller afterwards.
-/// Returns the jobs recorded, and a warning when the report to flywheel
-/// could not be posted: the stop stands, so it is no error.
+/// Returns the jobs recorded, and a warning when the report could not be posted: the stop stands, so it is no error.
 pub fn record_lane_stop(
     store: &Store,
     ticket: TicketId,
@@ -4643,8 +4645,8 @@ pub fn record_lane_stop(
 ///
 /// `why` is required. `state` is what the worktree held, read before any
 /// stop: each `job.stopped` records it with `why`. Once a stop is recorded
-/// flywheel gets a `report` from `by` with the reason (the ticket parks
-/// `stopped` for flywheel, parks.md), unless `by` is flywheel.
+/// the role the ticket parks `stopped` for (parks.md) gets a `report` from
+/// `by` with the reason, unless `by` is that role.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,

@@ -987,7 +987,10 @@ fn stop_lane_tells_the_owner_when_the_report_to_flywheel_was_not_posted() {
         text.starts_with(&format!("Stopped {running}; it is parked")),
         "{text}"
     );
-    assert!(text.contains("report to flywheel was not posted"), "{text}");
+    assert!(
+        text.contains("report to the role that takes the park was not posted"),
+        "{text}"
+    );
     assert_eq!(world.lanes.stopped(), [running]);
 }
 
