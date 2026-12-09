@@ -513,7 +513,18 @@ impl Facts {
                     facts.questions = questions.clone();
                 }
                 Event::QuestionsAnswered { .. } => facts.questions_answered = true,
-                Event::QuestionAnswered { then, .. } => facts.sent_back = then.clone(),
+                // A default answer runs the node that asked again: the step
+                // of the question's park names it, so a head an earlier
+                // send-back left standing cannot read the node as done.
+                Event::QuestionAnswered { then, .. } => {
+                    facts.sent_back = then.clone().or_else(|| match park_step {
+                        Some(Step::Questions) => Some("questions".to_string()),
+                        Some(Step::Diagnose) => Some("diagnose".to_string()),
+                        Some(Step::Build) => Some("build".to_string()),
+                        Some(Step::Fix) => Some("fix".to_string()),
+                        _ => None,
+                    })
+                }
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
                 Event::Diagnosed {
                     report, verdict, ..
@@ -1739,6 +1750,31 @@ mod tests {
             job: JobId(1),
             commit: sha(commit),
         }
+    }
+
+    /// A default answer (no `--then`) sends the ticket back to the node
+    /// that asked, even when an earlier build left a head standing.
+    #[test]
+    fn a_default_answer_runs_the_asking_node_again() {
+        let events = vec![
+            claimed(),
+            built("c1"),
+            Event::Parked(ParkReport {
+                step: Step::Build,
+                reason: ParkReason::Question,
+                seen: "the build job asks".to_string(),
+                logs: Vec::new(),
+            }),
+            Event::QuestionAnswered {
+                by: "surveyor".to_string(),
+                then: None,
+            },
+        ];
+        let facts = Facts::fold(&events);
+        assert!(facts.rerunning("build"), "{:?}", facts.sent_back);
+        let mut done = events;
+        done.push(built("c2"));
+        assert_eq!(Facts::fold(&done).sent_back, None);
     }
 
     #[test]
