@@ -344,6 +344,9 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# Under this percent left, System names the subscription that runs out
+# first. 1 to 100.
+# quota_warn_pct = 20
 # Files on a post: the largest file and the most files/ holds, in bytes,
 # and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
 # json, text; default all).

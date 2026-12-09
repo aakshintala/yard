@@ -294,7 +294,7 @@ The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`
 
 ### GET /api/system
 
-Fixture: `fixtures/system.json`.
+Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` nothing wrong, `system-paused.json` paused, `system-trouble.json` every trouble System names, and `system-quota.json` a subscription under `quota_warn_pct` (Amendment 13).
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -351,6 +351,21 @@ Fixture: `fixtures/system.json`.
 | `trouble[].count` | integer | `unstarted`: posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic. `untriaged`: 1 | posts |
 | `trouble[].since` | ms | `unstarted`: when the first of them was written. `untriaged`: when the thread opened | posts.at |
 | `trouble[].topic` | integer or null | `untriaged`: the thread, as its root post. `unstarted`: `null` | posts |
+| `running[].ticket` | string | A ticket with a job running or a lane held and not parked: each ticket taking a lane, on every host (Amendment 13) | the lane cap's own count, as `hosts[].lanes_busy` |
+| `running[].title` | string | Its title | tickets.title |
+| `running[].group` | string | Its group (Amendment 13, A group): the name of its piece of work, else the words of its title before its number when the title reads `<words> <n>: <rest>`, else its repo's name | tickets.work, works.name, tickets.title, tickets.repo |
+| `running[].step` | string | Where it is, in a few words, as `tickets[].position` says it for a ticket in flight | `position()` |
+| `running[].host` | string | The host it runs on | slots.host |
+| `running[].since` | ms | When its newest job still running started; else its newest run; else its last record | jobs.started_at, runs.started_at, events.at |
+| `roles_running[].role` | string | A role with an activation running: one entry per running activation, oldest first | activations |
+| `roles_running[].topic` | integer or null | The thread it works in, as its root post: its subject's topic, the topic of its subject post, or its park's thread; `null` for an activation no thread started | activations.subject |
+| `roles_running[].title` | string or null | That thread's title; `null` with no thread | posts |
+| `roles_running[].since` | ms | When it started | activations.started_at |
+| `merged_today.count` | integer | Tickets merged today, from midnight on yardd's clock (its local time zone) | `merge.done` events |
+| `merged_today.latest` | object or null | The latest of them; `null` with none | as above |
+| `merged_today.latest.ticket`, `merged_today.latest.title`, `merged_today.latest.at` | string, string, ms | Its id, its title and when it merged | `merge.done`, tickets.title |
+| `quota_warn_pct` | integer | `[console] quota_warn_pct` (1 to 100, default 20): under this percent left, System names the subscription that runs out first | configuration |
+| `version` | string | The version of `yardd` | the build |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 

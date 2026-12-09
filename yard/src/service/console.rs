@@ -950,13 +950,18 @@ impl Console {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
         let mut hosts = Vec::new();
+        let mut running = Vec::new();
         for name in self.config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
-            let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
-            let lanes = lanes_in_use(&store, &held, &running, None)?;
+            let (held, running_here) = held_and_running(&store, &self.config, &self.shared, name)?;
+            let lanes = lanes_in_use(&store, &held, &running_here, None)?;
+            // What runs: each ticket taking a lane here, parked ones left out.
+            for ticket in &lanes.taking {
+                running.push(tickets::running(&store, *ticket, name)?);
+            }
             hosts.push(json!({
                 "name": name,
                 "lanes": caps.lanes,
@@ -1078,6 +1083,11 @@ impl Console {
             "passkeys": passkeys,
             "recorded_answers": recorded_answers,
             "trouble": trouble,
+            "running": running,
+            "roles_running": topics::roles_running(&store)?,
+            "merged_today": tickets::merged_today(&store)?,
+            "quota_warn_pct": self.config.quota_warn_pct(),
+            "version": crate::worker::protocol::VERSION,
         }))
     }
 }
