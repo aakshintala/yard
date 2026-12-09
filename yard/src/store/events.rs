@@ -74,6 +74,7 @@ impl Store {
             payload,
             at,
         };
+        self.note_ticket_action(ticket, name)?;
         self.after_append(&row, after)?;
         self.want_merged_tools(ticket, name, &row.payload)?;
         self.fire_on_event(&row)?;

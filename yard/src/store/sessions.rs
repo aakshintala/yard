@@ -385,29 +385,35 @@ impl Store {
     /// (section 10): a row of `compactions`, one more on
     /// `sessions.compactions`, and the session's cursor moved to
     /// `shown_seq`, the sequence number the restore read the store at.
-    /// `mark` is the harness's id for the compaction when known: a second
-    /// record of one marked compaction adds nothing. A restore that could
-    /// not read one is keyed on the empty mark, never NULL (SQLite's
-    /// `UNIQUE` lets any number of NULLs in): the activation keeps one such
-    /// row however often the hook runs, so a repeat of one compaction is not
-    /// counted twice and a later unrestored one still shows as one more
-    /// than was recorded. True when it added the row.
+    /// `mark` is the harness's id for the compaction, or one unique to it:
+    /// a second record of one marked compaction adds nothing. Without a
+    /// mark no row is added, never one with an empty or NULL mark (SQLite's
+    /// `UNIQUE` lets any number of NULLs in, and one empty mark would stand
+    /// for every compaction that had none): the compaction stays one more
+    /// than was recorded, so the activation shows as compacted without its
+    /// state put back (D-207-4). The cursor moves either way, as the text
+    /// was printed. True when it added the row.
     pub fn record_compaction(&self, compaction: &Compaction) -> Result<bool, StoreError> {
         let tx = self.join()?;
         let row = self.activation(compaction.activation)?;
-        let added = self.conn.execute(
-            "INSERT OR IGNORE INTO compactions
-                 (session_id, activation, at, tokens_before, tokens_after, mark)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                row.session_id,
-                compaction.activation,
-                self.now().0,
-                compaction.before.map(|n| n as i64),
-                compaction.after.map(|n| n as i64),
-                compaction.mark.as_deref().unwrap_or(""),
-            ],
-        )? == 1;
+        let added = match compaction.mark.as_deref() {
+            Some(mark) => {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO compactions
+                         (session_id, activation, at, tokens_before, tokens_after, mark)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        row.session_id,
+                        compaction.activation,
+                        self.now().0,
+                        compaction.before.map(|n| n as i64),
+                        compaction.after.map(|n| n as i64),
+                        mark,
+                    ],
+                )? == 1
+            }
+            None => false,
+        };
         if let Some(session) = row.session_id {
             if added {
                 self.conn.execute(
@@ -476,8 +482,8 @@ impl Store {
 
     /// Every write activation `id` made, oldest first, each as what it was
     /// and its id: `post P-4`, `decision D-2-1`, `commitment done C-3`; then
-    /// the tickets it filed and the misses it marked, which `writes` does not
-    /// hold.
+    /// the tickets it filed, the misses it marked and its actions on
+    /// tickets, which `writes` does not hold.
     pub fn activation_writes(&self, id: i64) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT w.kind, w.ref, w.op, d.ticket_id, d.n FROM writes AS w
@@ -522,7 +528,36 @@ impl Store {
         for miss in marked {
             writes.push(format!("miss marked M-{}", miss?));
         }
+        // So is each action on a ticket: a priority, an edit, an unpark, a
+        // close request, a label.
+        let mut statement = self.conn.prepare(
+            "SELECT ticket_id, action FROM ticket_actions WHERE activation = ?1 ORDER BY seq",
+        )?;
+        let acted = statement.query_map([id], |row| {
+            Ok((TicketId(row.get(0)?), row.get::<_, String>(1)?))
+        })?;
+        for action in acted {
+            let (ticket, action) = action?;
+            writes.push(format!("ticket {ticket} {action}"));
+        }
         Ok(writes)
+    }
+
+    /// Note `action` on `ticket` for the activation whose token made it, so
+    /// the alert of a compacted activation lists it. Nothing without one.
+    pub(super) fn note_ticket_action(
+        &self,
+        ticket: TicketId,
+        action: &str,
+    ) -> Result<(), StoreError> {
+        if let Some((activation, _)) = &self.activation {
+            self.conn.execute(
+                "INSERT INTO ticket_actions (ticket_id, action, activation, at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![ticket.0, action, activation, self.now().0],
+            )?;
+        }
+        Ok(())
     }
 
     /// The writes of `role`'s activations a headline reports, newest first:

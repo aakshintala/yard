@@ -609,6 +609,17 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
         assert_eq!(refused(ROLE, args), None, "{args:?}");
     }
     assert!(refused(ROLE, &["unpark", "t-1", "--by", ROLE, "--note", "go"]).is_some());
+    // Both compaction hooks run under the token, for a participant and the
+    // chair alike.
+    for role in [OTHER, ROLE] {
+        for args in [
+            &["activation", "compact-note"][..],
+            &["activation", "restore"],
+            &["activation", "restored", "--shown-seq", "3"],
+        ] {
+            assert_eq!(refused(role, args), None, "{role} {args:?}");
+        }
+    }
     // A reply elsewhere is refused.
     let other = h.post("owner", ROLE, PostKind::Note, None).to_string();
     let elsewhere = [
@@ -842,4 +853,43 @@ fn improve_runs_queued_on_different_ticks_join_one_standup() {
         .collect();
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert!(runs[0].standup.is_some() && runs[0].standup == runs[1].standup);
+}
+
+/// F-1804, F-1813: after a compaction a stand-up activation's brief still
+/// ends on the stand-up's text and its own ask, the chair's or a
+/// participant's, with only part 6 replaced.
+#[test]
+fn a_restore_in_a_standup_activation_keeps_the_standups_text_and_ask() {
+    let mut h = two("");
+    let (_, _, root) = opened(&mut h);
+    let standup_text =
+        std::fs::read_to_string(h.config.jobs.briefs.join(crate::standup::BRIEF_FILE)).unwrap();
+    let subject = format!("topic:{}", root.id);
+    let check = |h: &Harness, role: &str, ask: &str| {
+        let row = h
+            .rows()
+            .into_iter()
+            .find(|row| row.role == role && row.subject == subject)
+            .unwrap();
+        let (text, ..) = restore(&h.store, &h.config, row.id).unwrap();
+        assert!(text.contains(standup_text.trim_end()), "{role}: {text}");
+        assert!(text.contains(ask), "{role}: {text}");
+        // Equal to the start's brief from the stand-up's heading on.
+        let started = h
+            .jobs
+            .started()
+            .into_iter()
+            .map(|spec| spec.brief)
+            .find(|brief| brief.contains(ask))
+            .unwrap();
+        let tail = |text: &str| text[text.find("## The stand-up").unwrap()..].to_string();
+        assert_eq!(tail(&text), tail(&started), "{role}");
+    };
+    check(&h, OTHER, "Read stand-up");
+    // The participant ends; the chair's runs.
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.hold(true);
+    h.tick();
+    check(&h, ROLE, "You chair stand-up");
 }

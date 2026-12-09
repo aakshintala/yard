@@ -225,6 +225,28 @@ fn brief_of(
     }
 }
 
+/// [`brief_of`] for `row`'s activation: a stand-up activation ends on the
+/// stand-up's text and ask (section 4), at a start and after a compaction.
+fn activation_brief(
+    store: &Store,
+    config: &Config,
+    row: &Activation,
+    charter_path: &Path,
+    subject: Subject,
+) -> Result<crate::brief::Brief, String> {
+    let mut brief = brief_of(store, config, &row.role, charter_path, subject)?;
+    if let Some(standup) = row.standup
+        && subject.kind == SubjectKind::Topic
+    {
+        let text = std::fs::read_to_string(config.jobs.briefs.join(crate::standup::BRIEF_FILE))
+            .map_err(|error| error.to_string())?;
+        let chair = row.role == store.standup_chair();
+        let part = crate::standup::part(&text, standup, subject.id.unwrap_or_default(), chair)?;
+        crate::standup::into_brief(&mut brief, part);
+    }
+    Ok(brief)
+}
+
 /// What `yard activation restore` prints for activation `id` after a
 /// compaction (section 10): the brief as built now, with the subject header
 /// in place of part 6, the sequence number the store was read at and the
@@ -241,7 +263,7 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
     // Taken before the brief reads the store, as at a start.
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
-    let brief = brief_of(store, config, &row.role, charter_path, subject)?;
+    let brief = activation_brief(store, config, &row, charter_path, subject)?;
     let text =
         crate::brief::restore(store, &role, &brief, subject).map_err(|error| error.to_string())?;
     Ok((text, shown_seq, brief.stable_hash()))
@@ -275,12 +297,13 @@ pub fn restored(
 /// for it, from the `SessionStart` hook's input: its `before`, `after` and
 /// `mark` when the caller has read them already, or else the last
 /// `compact_boundary` line of the transcript at `transcript_path`
-/// (`compactMetadata.preTokens` and `postTokens`, and its `uuid`). A
-/// transcript with no boundary line yet gives the mark `transcript:<bytes>`,
-/// its size: the hook runs before the session's next turn, so a second run
-/// for the same compaction sees the same size, and a later compaction a
-/// larger one. Without a mark a store's `UNIQUE` would let both runs in,
-/// and the count would run ahead of the compactions there were.
+/// (`compactMetadata.preTokens` and `postTokens`, and its `uuid`), when no
+/// turn of the model follows it. A transcript with no boundary line of this
+/// compaction yet, none at all or an earlier one's, gives the mark
+/// `transcript:<bytes>`, its size: the hook runs before the session's next
+/// turn, so a second run for the same compaction sees the same size, and a
+/// later compaction a larger one. A hook input that leads to no transcript
+/// gives no mark, and [`restored`] records no compaction for it.
 pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Option<String>) {
     let read = |value: &serde_json::Value| {
         (
@@ -298,19 +321,36 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
     let Ok(text) = std::fs::read_to_string(path) else {
         return (None, None, None);
     };
-    text.lines()
-        .rev()
-        .filter(|line| line.contains("\"compact_boundary\""))
-        .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .map(|line| {
+    let lines: Vec<&str> = text.lines().collect();
+    let bytes = || Some(format!("transcript:{}", text.len()));
+    // The last boundary line, which is this compaction's only if no turn of
+    // the model follows it: the hook runs before the session's next turn,
+    // and when this compaction's own boundary is not written yet the last
+    // one is an earlier compaction's, whose id and sizes are not this
+    // one's.
+    let boundary = lines.iter().enumerate().rev().find_map(|(at, line)| {
+        line.contains("\"compact_boundary\"").then_some(())?;
+        serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .map(|value| (at, value))
+    });
+    let current = boundary.filter(|(at, _)| {
+        !lines[at + 1..]
+            .iter()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|line| line["type"] == "assistant")
+    });
+    match current {
+        Some((_, line)) => {
             let meta = &line["compactMetadata"];
             (
                 meta["preTokens"].as_u64(),
                 meta["postTokens"].as_u64(),
                 line["uuid"].as_str().map(str::to_string),
             )
-        })
-        .unwrap_or((None, None, Some(format!("transcript:{}", text.len()))))
+        }
+        None => (None, None, bytes()),
+    }
 }
 
 /// Build `row`'s brief, record it with the row running, and start its job.
@@ -339,17 +379,7 @@ fn start(
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
-    let mut brief = brief_of(store, config, &row.role, charter_path, subject)?;
-    // A stand-up activation ends on the stand-up's text and ask (section 4).
-    if let Some(standup) = row.standup
-        && subject.kind == SubjectKind::Topic
-    {
-        let text = std::fs::read_to_string(config.jobs.briefs.join(crate::standup::BRIEF_FILE))
-            .map_err(|error| error.to_string())?;
-        let chair = row.role == store.standup_chair();
-        let part = crate::standup::part(&text, standup, subject.id.unwrap_or_default(), chair)?;
-        crate::standup::into_brief(&mut brief, part);
-    }
+    let brief = activation_brief(store, config, row, charter_path, subject)?;
     // The fixed part between its two lines, as after every compaction.
     let text = brief.framed();
     let name = model.recorded();
@@ -1694,8 +1724,7 @@ mod tests {
         h.post("surveyor", ROLE, PostKind::Note, None);
         h.jobs.hold(true);
         let [id] = h.tick().try_into().unwrap();
-        let path = h.config.jobs.state.join("transcript.jsonl");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let path = h._dir.join("transcript.jsonl");
         std::fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
         let hook = json!({"transcript_path": path});
         let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
@@ -1707,6 +1736,39 @@ mod tests {
         // The session went on and compacted again: the transcript is longer.
         std::fs::write(&path, "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n").unwrap();
         restored(&h.store, id, &hook, shown_seq, Some(&hash)).unwrap();
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_compaction_whose_boundary_is_not_written_yet_is_not_read_as_the_earlier_one() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let path = h._dir.join("transcript.jsonl");
+        let boundary = |uuid: &str| {
+            format!(
+                "{{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"{uuid}\",\
+                 \"compactMetadata\":{{\"preTokens\":9,\"postTokens\":3}}}}\n"
+            )
+        };
+        let hook = json!({"transcript_path": path});
+        let restore_now = || {
+            let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+            restored(&h.store, id, &hook, shown_seq, Some(&hash)).unwrap()
+        };
+        // The first compaction's boundary is the last line: its id is the mark.
+        let first = format!("{{\"type\":\"assistant\"}}\n{}", boundary("b1"));
+        std::fs::write(&path, &first).unwrap();
+        assert_eq!(compaction_of(&hook), (Some(9), Some(3), Some("b1".into())));
+        assert!(restore_now());
+        // The session went on, and compacted again: a turn follows the old
+        // boundary and the new one is not written yet.
+        std::fs::write(&path, format!("{first}{{\"type\":\"assistant\"}}\n")).unwrap();
+        let (before, after, mark) = compaction_of(&hook);
+        assert_eq!((before, after), (None, None));
+        assert!(mark.unwrap().starts_with("transcript:"));
+        assert!(restore_now());
         assert_eq!(h.store.compactions_recorded(id).unwrap(), 2);
     }
 
@@ -4183,7 +4245,7 @@ mod tests {
                    "compactMetadata": {"preTokens": 1}}),
             json!({"type": "system", "subtype": "compact_boundary", "uuid": "b",
                    "compactMetadata": {"preTokens": 155000, "postTokens": 21000}}),
-            json!({"type": "assistant"}),
+            json!({"type": "user", "isCompactSummary": true}),
         ];
         let text: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
         std::fs::write(&transcript, text.join("\n")).unwrap();
@@ -4263,6 +4325,36 @@ mod tests {
         assert_eq!(day.park_answer_median_ms, Some(120_000.0));
     }
 
+    /// F-1807: an `unparked` that a settle, a diagnose again, an adoption or
+    /// a filed capture wrote is no answer, so its time is not in the median.
+    #[test]
+    fn an_unpark_a_settle_or_a_diagnose_again_wrote_is_not_in_the_median_wait() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        h.clock.advance(Duration::from_secs(60));
+        h.store
+            .append_event(t1, "unparked", &json!({"by": ROLE}))
+            .unwrap();
+        for record in [
+            "findings.settled",
+            "diagnose.again",
+            "head.adopted",
+            "capture.filed",
+        ] {
+            h.park(t1);
+            h.clock.advance(Duration::from_secs(3600));
+            h.store
+                .append_event(t1, record, &json!({"by": ROLE}))
+                .unwrap();
+            h.store
+                .append_event(t1, "unparked", &json!({"by": ROLE}))
+                .unwrap();
+        }
+        let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(day.park_answer_median_ms, Some(60_000.0));
+    }
+
     #[test]
     fn the_cost_table_lists_a_wake_after_the_cache_lifetime_and_the_park_to_answer_time() {
         let h = harness("");
@@ -4334,8 +4426,11 @@ mod tests {
         assert_eq!(h.role_alerts().len(), 1);
     }
 
+    /// D-207-4: a restore that has no mark for its compaction adds no
+    /// countable row, so a repeat of it adds nothing and a later compaction
+    /// no restore ran for is still detected.
     #[test]
-    fn a_restore_that_cannot_read_the_boundary_counts_one_compaction_once() {
+    fn a_restore_that_cannot_read_the_boundary_records_no_compaction() {
         let h = harness("");
         h.post("surveyor", ROLE, PostKind::Note, None);
         h.jobs.hold(true);
@@ -4344,16 +4439,28 @@ mod tests {
         // compaction.
         let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
         for _ in 0..2 {
-            restored(&h.store, id, &json!({}), shown_seq, Some(&hash)).unwrap();
+            assert!(!restored(&h.store, id, &json!({}), shown_seq, Some(&hash)).unwrap());
         }
-        assert_eq!(h.store.compactions_recorded(id).unwrap(), 1);
-        h.jobs.use_compactions_confirmed(Some(1));
-        h.tick();
-        assert_eq!(h.row(id).state, ActivationState::Running);
-        // A second compaction with no restore behind it is still caught.
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 0);
+        // A second compaction with no restore behind it.
         h.jobs.use_compactions_confirmed(Some(2));
         h.tick();
         assert_eq!(h.row(id).end_reason, Some(EndReason::Compacted));
+    }
+
+    /// F-1811: two distinct compactions that both gave no mark are not
+    /// one recorded compaction.
+    #[test]
+    fn two_compactions_with_no_marks_are_not_counted_as_one_restored() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+        restored(&h.store, id, &json!({"before": 9}), shown_seq, Some(&hash)).unwrap();
+        restored(&h.store, id, &json!({"before": 8}), shown_seq, Some(&hash)).unwrap();
+        // Never one shared row for both.
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 0);
     }
 
     #[test]
@@ -4500,6 +4607,112 @@ mod tests {
             alert.contains(&format!("A-{first} wrote: ticket filed {filed}")),
             "{alert}"
         );
+    }
+
+    /// F-1805, F-1814: an action on an existing ticket is a write the
+    /// compacted alert lists.
+    #[test]
+    fn a_ticket_action_is_among_the_writes_the_compacted_alert_lists() {
+        use crate::store::TicketEdit;
+        let mut h = harness("");
+        let existing = ticket(&h.store, "was there already", &[]);
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.writing(Some(first));
+        let id = existing.id;
+        h.store
+            .set_priority(id, crate::types::Priority::Low, ROLE, None)
+            .unwrap();
+        h.store
+            .edit_ticket(
+                id,
+                &TicketEdit {
+                    at: Some(existing.revision),
+                    title: Some("a new title"),
+                    body: None,
+                    by: ROLE,
+                    running: false,
+                },
+            )
+            .unwrap();
+        h.store.label(id, "urgent-ish", false).unwrap();
+        h.store
+            .append_event(id, "unparked", &json!({"by": ROLE}))
+            .unwrap();
+        h.store
+            .append_event(id, "close.requested", &json!({"by": ROLE}))
+            .unwrap();
+        h.writing(None);
+        // Another actor's action on it is not this activation's.
+        h.store
+            .set_priority(id, crate::types::Priority::Normal, "owner", None)
+            .unwrap();
+        let writes = h.store.activation_writes(first).unwrap();
+        for action in [
+            "priority",
+            "edit",
+            "label urgent-ish added",
+            "unparked",
+            "close.requested",
+        ] {
+            assert!(
+                writes
+                    .iter()
+                    .any(|write| write.starts_with(&format!("ticket {id} "))
+                        && write.contains(action)),
+                "{action}: {writes:?}"
+            );
+        }
+        assert_eq!(writes.len(), 5, "{writes:?}");
+        h.jobs.use_usage(Usage {
+            compactions: Some(1),
+            ..Usage::default()
+        });
+        h.tick();
+        let [alert] = h.role_alerts().try_into().unwrap();
+        assert!(!alert.contains("wrote nothing"), "{alert}");
+        assert!(alert.contains(&format!("ticket {id} unparked")), "{alert}");
+    }
+
+    /// F-1815: the writes of an activation with more than the card's text
+    /// holds are all under the detail.
+    #[test]
+    fn a_long_list_of_writes_is_whole_under_the_alerts_detail() {
+        let mut h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.writing(Some(first));
+        for _ in 0..3500 {
+            h.post(ROLE, "surveyor", PostKind::Note, None);
+        }
+        h.writing(None);
+        h.jobs.use_usage(Usage {
+            compactions: Some(1),
+            ..Usage::default()
+        });
+        h.tick();
+        let filter = PostFilter {
+            addressee: ROLE,
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        };
+        let posts = h.store.read_posts(&filter).unwrap();
+        let alert = posts
+            .iter()
+            .find(|post| post.sender == "yardd" && post.addressee == ROLE)
+            .unwrap();
+        let detail = alert.detail.clone().unwrap_or_default();
+        let writes = h.store.activation_writes(first).unwrap();
+        assert_eq!(writes.len(), 3500);
+        assert!(writes.join(", ").len() > crate::store::cards::BODY_MAX_BYTES);
+        for write in &writes {
+            assert!(
+                detail.lines().any(|line| line == write),
+                "{write} not in the detail"
+            );
+        }
+        assert!(alert.body.contains("the first"), "{}", alert.body);
     }
 
     #[test]

@@ -175,6 +175,16 @@ pub struct LateWake {
 /// the whole context to the cache again (roles.md, section 10).
 pub const CACHE_LIFETIME_MS: i64 = 60 * 60 * 1000;
 
+/// The records after which an `unparked` with no `ruling` is not an answer
+/// or a `yard unpark`: a settle, a diagnose again, an adoption and a filed
+/// capture write one just after their own record.
+const NOT_A_RULING_AFTER: [&str; 4] = [
+    "findings.settled",
+    "diagnose.again",
+    "head.adopted",
+    "capture.filed",
+];
+
 /// One role's ruling-quality figures for one UTC day (`yard activation cost
 /// --quality`, section 9 of `docs/design/roles.md`; D-198-4). The same
 /// figures read a long session's day and an activation day: both come from
@@ -657,14 +667,27 @@ impl Store {
                 });
             }
         }
-        let mut statement = self.conn.prepare(
+        // An answer or `yard unpark` answers a park: the `unparked` a settle,
+        // a diagnose again, an adoption or a filed capture wrote after its own
+        // record is not one ([`NOT_A_RULING_AFTER`]), as in the ruling
+        // rounds.
+        let skipped = NOT_A_RULING_AFTER
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self.conn.prepare(&format!(
             "SELECT json_extract(u.payload, '$.by'), date(u.at / 1000, 'unixepoch') AS day,
                     u.at - (SELECT MAX(p.at) FROM events p
                             WHERE p.ticket_id = u.ticket_id AND p.name = 'parked'
                               AND p.seq < u.seq)
              FROM events u
-             WHERE u.name = 'unparked' AND date(u.at / 1000, 'unixepoch') >= ?1",
-        )?;
+             WHERE u.name = 'unparked' AND date(u.at / 1000, 'unixepoch') >= ?1
+               AND NOT (json_extract(u.payload, '$.ruling') IS NULL
+                        AND (SELECT b.name FROM events b
+                             WHERE b.ticket_id = u.ticket_id AND b.seq < u.seq
+                             ORDER BY b.seq DESC LIMIT 1) IN ({skipped}))"
+        ))?;
         let mut waits: std::collections::HashMap<(String, String), Vec<i64>> = Default::default();
         let mut rows = statement.query(params![first])?;
         while let Some(row) = rows.next()? {
@@ -834,15 +857,7 @@ impl Store {
                 let named = ruling.payload["ruling"].as_str();
                 let answered = before.filter(|row| row.name == "questions.answered");
                 if named.is_none()
-                    && before.is_some_and(|row| {
-                        matches!(
-                            row.name.as_str(),
-                            "findings.settled"
-                                | "diagnose.again"
-                                | "head.adopted"
-                                | "capture.filed"
-                        )
-                    })
+                    && before.is_some_and(|row| NOT_A_RULING_AFTER.contains(&row.name.as_str()))
                 {
                     continue;
                 }

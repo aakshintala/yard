@@ -1284,6 +1284,11 @@ impl Store {
                     if let Some(writes) = &writes {
                         card.evidence
                             .push(super::cards::writes_evidence(id, writes));
+                        if let (Some(detail), Some(list)) =
+                            (&mut card.detail, super::cards::writes_detail(id, writes))
+                        {
+                            detail.push_str(&format!("\n\n{list}"));
+                        }
                     }
                     self.raise_alert(super::alerts::Raise {
                         kind: super::alerts::AlertKind::ActivationFailed,

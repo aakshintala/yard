@@ -826,14 +826,45 @@ pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &st
     }
 }
 
+/// The most of an activation's writes the evidence line of its alert lists;
+/// a longer list is whole under the detail, since the card's text is cut
+/// to fit its post.
+const WRITES_LINE_MAX: usize = 1000;
+
 /// The lines of a compacted activation's alert that list its writes
 /// (`docs/design/roles.md`, section 10): what it wrote between the
-/// compaction and the stop is among them.
+/// compaction and the stop is among them. A list too long for the line has
+/// its first writes there and all of them in [`writes_detail`].
 pub fn writes_evidence(id: i64, writes: &[String]) -> String {
-    match writes.is_empty() {
-        true => format!("A-{id} wrote nothing to the store"),
-        false => format!("A-{id} wrote: {}", writes.join(", ")),
+    let joined = writes.join(", ");
+    match (writes.is_empty(), joined.len() <= WRITES_LINE_MAX) {
+        (true, _) => format!("A-{id} wrote nothing to the store"),
+        (false, true) => format!("A-{id} wrote: {joined}"),
+        (false, false) => {
+            let mut shown = 0;
+            let mut size = 0;
+            for write in writes {
+                size += write.len() + 2;
+                if size > WRITES_LINE_MAX {
+                    break;
+                }
+                shown += 1;
+            }
+            format!(
+                "A-{id} wrote {} things, the first {shown} of them: {}; the rest, all listed \
+                 under the detail",
+                writes.len(),
+                writes[..shown].join(", ")
+            )
+        }
     }
+}
+
+/// Every write of a list [`writes_evidence`] cut, one to a line, for the
+/// card's detail; none for a list that line holds whole.
+pub fn writes_detail(id: i64, writes: &[String]) -> Option<String> {
+    (writes.join(", ").len() > WRITES_LINE_MAX)
+        .then(|| format!("A-{id} wrote:\n{}", writes.join("\n")))
 }
 
 /// An activation was stopped because its session was compacted without
@@ -851,7 +882,7 @@ pub fn compacted_card(role: &str, id: i64, doing: Vec<Part>, writes: &[String]) 
             "The harness compacted its session and yard activation restore did not run".to_string(),
             writes_evidence(id, writes),
         ],
-        detail: None,
+        detail: writes_detail(id, writes),
         key: None,
     }
 }
