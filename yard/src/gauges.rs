@@ -17,6 +17,14 @@ pub fn default_min_avail_mem_pct() -> u32 {
     MIN_AVAIL_MEM_PCT
 }
 
+/// Free space on the lanes disk under which `yardd` clears idle worktrees'
+/// build output before a launch, in GB (repos.md section 5).
+pub const CLEAR_BELOW_GB: u64 = 30;
+
+pub fn default_clear_below_gb() -> u64 {
+    CLEAR_BELOW_GB
+}
+
 /// One `[[disks]]` entry: a disk a build writes to and its floor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +41,9 @@ pub struct Guards {
     pub min_avail_mem_pct: u32,
     /// The ceiling on the 60-second `some` memory pressure, Linux only.
     pub max_mem_pressure: Option<u32>,
+    /// Free space on the lanes disk under which idle worktrees' build
+    /// output is cleared before a launch.
+    pub clear_below_gb: u64,
 }
 
 /// What a host read of itself, sent in each heartbeat.
@@ -53,6 +64,9 @@ pub struct Gauges {
     pub min_avail_mem_pct: u32,
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// The host's `clear_below_gb`; a worker that sends none has the default.
+    #[serde(default = "default_clear_below_gb")]
+    pub clear_below_gb: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +136,21 @@ impl Gauges {
     /// The lanes disk, when it was read.
     pub fn lanes_disk(&self) -> Option<&DiskGauge> {
         self.disks.iter().find(|disk| disk.lanes)
+    }
+
+    /// Whether the lanes disk was read with less than `clear_below_gb` free:
+    /// idle worktrees' build output is cleared before a launch.
+    pub fn below_clear(&self) -> bool {
+        self.lanes_disk()
+            .is_some_and(|disk| !disk.unreadable && disk.free_gb < self.clear_below_gb)
+    }
+
+    /// Count `gb` more free on the lanes disk, as after a clear, until the
+    /// host's next reading.
+    pub fn freed_gb(&mut self, gb: u64) {
+        if let Some(disk) = self.disks.iter_mut().find(|disk| disk.lanes) {
+            disk.free_gb = disk.free_gb.saturating_add(gb);
+        }
     }
 
     /// Why the host is past `limit`, or `None` while it is not.
@@ -210,6 +239,7 @@ impl Guards {
             mem_pressure: pressure(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            clear_below_gb: self.clear_below_gb,
         }
     }
 }
@@ -351,6 +381,7 @@ mod tests {
             mem_pressure: None,
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            clear_below_gb: 0,
         }
     }
 
@@ -426,6 +457,7 @@ mod tests {
             }],
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            clear_below_gb: 30,
         };
         let lanes = crate::testing::temp_path("gauges-not-made-yet").join("worktrees");
         let read = guards.read(&lanes);
@@ -447,6 +479,7 @@ mod tests {
             disks: vec![other.clone()],
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            clear_below_gb: 30,
         };
         let disks = guards.disks(lanes);
         assert_eq!(disks[0].path, lanes);
@@ -488,6 +521,7 @@ mod tests {
             disks: Vec::new(),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            clear_below_gb: 30,
         };
         let read = guards.read(crate::testing::temp_root());
         assert_eq!(read.disks.len(), 1);

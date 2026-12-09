@@ -1082,6 +1082,24 @@ impl LiveGit {
     }
 }
 
+/// Delete each build directory under `dir`: a directory named `target`
+/// holding a `CACHEDIR.TAG`. Symlinks are not followed and `.git` is not
+/// entered, so nothing outside the worktree, and no source, goes.
+fn remove_build_dirs(dir: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || entry.file_name() == ".git" {
+            continue;
+        }
+        let path = entry.path();
+        match entry.file_name() == "target" && path.join("CACHEDIR.TAG").is_file() {
+            true => fs::remove_dir_all(&path)?,
+            false => remove_build_dirs(&path)?,
+        }
+    }
+    Ok(())
+}
+
 /// `path` with symlinks resolved, or as given when it cannot be.
 fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
@@ -2420,6 +2438,18 @@ impl Git for LiveGit {
         Ok(worktree)
     }
 
+    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+        let path = self.located(&repo_path(repo)?, ticket).path;
+        if !path.is_dir() {
+            return Ok(0);
+        }
+        let before = crate::gauges::free_bytes(&path).unwrap_or(0);
+        remove_build_dirs(&path)
+            .map_err(|error| failed(format!("cannot clear {}: {error}", path.display())))?;
+        let after = crate::gauges::free_bytes(&path).unwrap_or(0);
+        Ok(after.saturating_sub(before))
+    }
+
     fn delete_branch(
         &self,
         repo: &str,
@@ -2725,6 +2755,28 @@ mod tests {
             sandbox.run(path, &["rev-parse", "HEAD"]),
             sandbox.remote_head("main")
         );
+        assert!(path.join("README").exists());
+    }
+
+    /// Only a `target` directory cargo tagged goes; the worktree, its other
+    /// files and an untagged `target` stay. A missing worktree frees nothing.
+    #[test]
+    fn clearing_the_build_removes_only_tagged_target_directories() {
+        let sandbox = Sandbox::new();
+        assert_eq!(sandbox.git.clear_build(REPO, TICKET).unwrap(), 0);
+        let path = sandbox.git.worktree(REPO, TICKET).unwrap().path;
+        for build in ["target", "crate/target"] {
+            std::fs::create_dir_all(path.join(build).join("debug")).unwrap();
+            std::fs::write(path.join(build).join("CACHEDIR.TAG"), "Signature").unwrap();
+            std::fs::write(path.join(build).join("debug/out"), "built").unwrap();
+        }
+        std::fs::create_dir_all(path.join("src/target")).unwrap();
+        std::fs::write(path.join("src/target/mod.rs"), "source").unwrap();
+        sandbox.git.clear_build(REPO, TICKET).unwrap();
+        assert!(!path.join("target").exists());
+        assert!(!path.join("crate/target").exists());
+        assert!(path.join("crate").exists());
+        assert!(path.join("src/target/mod.rs").exists());
         assert!(path.join("README").exists());
     }
 
