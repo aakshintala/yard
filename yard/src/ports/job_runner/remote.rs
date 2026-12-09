@@ -82,6 +82,9 @@ pub struct Capacity {
     pub refuse_harness: Vec<String>,
     /// The host's `worker.toml` `check_env`, as configured.
     pub check_env: Vec<String>,
+    /// The `RUST_TEST_THREADS` each model job gets (worker.md section 6c),
+    /// 0 for none; `None` from an older worker.
+    pub test_threads: Option<u32>,
 }
 
 impl Connection {
@@ -250,6 +253,7 @@ impl Connection {
                 only_marked,
                 refuse_harness,
                 check_env,
+                test_threads,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
@@ -259,6 +263,7 @@ impl Connection {
                     only_marked: *only_marked,
                     refuse_harness: refuse_harness.clone(),
                     check_env: check_env.clone(),
+                    test_threads: *test_threads,
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;

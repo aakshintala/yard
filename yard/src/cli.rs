@@ -2845,6 +2845,9 @@ pub fn live_ports(
         // yardd runs these jobs itself, as their own user: a one-user host.
         own_uid_sends: true,
         send_dir: None,
+        // The service host's; a pass on another host in this process sets
+        // that host's (`LiveJobRunner::with_test_threads`).
+        test_threads: crate::config::Host::test_threads_of(config, &config.service.host),
     });
     Ok(LivePorts { git, github, jobs })
 }
