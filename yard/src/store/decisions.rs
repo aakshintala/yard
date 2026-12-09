@@ -45,6 +45,11 @@ pub fn round_limit_acknowledgement(
 /// The reason of the park an unpark would release: the last `parked` after
 /// the last release.
 fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
+    open_park_report(rows).map(|report| report.reason)
+}
+
+/// The park an unpark would release, as [`open_park`] finds it.
+fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
     let open = rows
         .iter()
         .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
@@ -56,9 +61,31 @@ fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
         .find(|row| row.name == "parked")
         .map(Event::from_row)
     {
-        Some(Ok(Event::Parked(report))) => Some(report.reason),
+        Some(Ok(Event::Parked(report))) => Some(report),
         _ => None,
     }
+}
+
+/// Refuse `--recheck` on any park but `job_failed` at the check step: it
+/// says the host, not the change, failed the check, so it answers only a
+/// park the check made (parks.md section 3a).
+fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
+    let reason = match open_park_report(rows) {
+        Some(report)
+            if report.reason == ParkReason::JobFailed
+                && report.step == crate::conductor::Step::Check =>
+        {
+            return Ok(());
+        }
+        Some(report) => format!(
+            "--recheck runs a failed check again, and {ticket} is parked {} at step {}, \
+             not job_failed at step check",
+            text(&report.reason)?,
+            text(&report.step)?
+        ),
+        None => format!("--recheck runs a failed check again, and {ticket} has no park open"),
+    };
+    Err(StoreError::Refused { ticket, reason })
 }
 
 /// Refuse a bare unpark of a park that only a ruling releases.
@@ -99,6 +126,18 @@ fn refuse_spent_retry(ticket: TicketId, by: &str, rows: &[EventRow]) -> Result<(
 pub enum Proof<'a> {
     CiJob(&'a str),
     Waived,
+}
+
+/// What a ruling's unpark records besides the ticket and who unparks it:
+/// the arguments of [`Store::unpark_with_ruling`], as one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ruled<'a> {
+    pub kind: DecisionKind,
+    pub ruling: &'a str,
+    pub doc: Option<&'a str>,
+    pub body: Option<&'a str>,
+    pub not_a_gap: bool,
+    pub proof: Option<Proof<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -231,10 +270,26 @@ impl Store {
         by: &str,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
+        self.unpark_rechecking(ticket, by, false, check)
+    }
+
+    /// [`Store::unpark`], with `recheck` for `yard unpark --recheck`: the
+    /// `unparked` carries `recheck`, so the failed check runs again before
+    /// any repair. Refused on any park but `job_failed` at the check step.
+    pub fn unpark_rechecking(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        recheck: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
         refuse_spent_retry(ticket, by, &rows)?;
+        if recheck {
+            recheck_refusal(ticket, &rows)?;
+        }
         ruling_needed(ticket, &rows)?;
         let pushed = self
             .release_workflow_edit(ticket, &rows, false)
@@ -276,6 +331,9 @@ impl Store {
         let mut payload = serde_json::json!({ "by": by });
         if let Some(ruling) = ruling {
             payload["ruling"] = Value::String(ruling);
+        }
+        if recheck {
+            payload["recheck"] = Value::Bool(true);
         }
         for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;
@@ -326,9 +384,44 @@ impl Store {
         proof: Option<Proof<'_>>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<Decision, StoreError> {
+        let ruled = Ruled {
+            kind,
+            ruling,
+            doc,
+            body,
+            not_a_gap,
+            proof,
+        };
+        self.unpark_with_ruling_rechecking(ticket, by, ruled, false, check)
+    }
+
+    /// [`Store::unpark_with_ruling`], with `recheck` for `yard unpark
+    /// --recheck --ruling`: the failed check runs again first; a pass goes
+    /// on and leaves the ruling unused, and a failure starts the repair with
+    /// the ruling in its brief. Refused on any park but `job_failed` at the
+    /// check step.
+    pub fn unpark_with_ruling_rechecking(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        ruled: Ruled<'_>,
+        recheck: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Decision, StoreError> {
+        let Ruled {
+            kind,
+            ruling,
+            doc,
+            body,
+            not_a_gap,
+            proof,
+        } = ruled;
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        if recheck {
+            recheck_refusal(ticket, &rows)?;
+        }
         let pushed = self
             .release_workflow_edit(ticket, &rows, true)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
@@ -444,6 +537,7 @@ impl Store {
                 _ => None,
             },
             waive_proof: proof == Some(Proof::Waived),
+            recheck,
         };
         let (name, payload) = unparked.to_row()?;
         self.append_event(ticket, &name, &payload)?;
@@ -664,6 +758,74 @@ pub struct RoleDecision {
 mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    /// `--recheck` says the host failed the check: it answers a `job_failed`
+    /// park at the check step and is refused, naming the park, on any
+    /// other, with or without a ruling (parks.md section 3a).
+    #[test]
+    fn a_recheck_answers_only_a_job_failed_park_at_the_check_step() {
+        use crate::conductor::{ParkReport, Step};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = |reason, step| {
+            let report = ParkReport {
+                step,
+                reason,
+                seen: "the check job failed".to_string(),
+                logs: Vec::new(),
+            };
+            let (name, payload) = Event::Parked(report).to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        };
+        fn refusal<T: std::fmt::Debug>(result: Result<T, StoreError>) -> String {
+            match result {
+                Err(StoreError::Refused { reason, .. }) => reason,
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        }
+        let bare = |store: &Store| store.unpark_rechecking(id, "flywheel", true, || Ok(()));
+        let ruled = |store: &Store| {
+            let ruled = Ruled {
+                kind: DecisionKind::Role,
+                ruling: "the host is fixed",
+                doc: None,
+                body: None,
+                not_a_gap: false,
+                proof: None,
+            };
+            store.unpark_with_ruling_rechecking(id, "flywheel", ruled, true, || Ok(()))
+        };
+
+        let none = refusal(bare(&store));
+        assert!(none.contains("has no park open"), "{none}");
+        park(ParkReason::JobFailed, Step::Build);
+        let build = refusal(bare(&store));
+        assert!(build.contains("parked job_failed at step build"), "{build}");
+        park(ParkReason::MergeConflict, Step::Check);
+        let conflict = refusal(ruled(&store));
+        assert!(
+            conflict.contains("parked merge_conflict at step check"),
+            "{conflict}"
+        );
+        assert!(
+            store.decisions(id).unwrap().is_empty(),
+            "a refusal records no ruling"
+        );
+
+        park(ParkReason::JobFailed, Step::Check);
+        let row = bare(&store).unwrap();
+        assert_eq!(row.payload["recheck"], true);
+        park(ParkReason::JobFailed, Step::Check);
+        let decision = ruled(&store).unwrap();
+        let events = store.events(id).unwrap();
+        let unparked = events.last().unwrap();
+        assert_eq!(unparked.payload["recheck"], true);
+        assert_eq!(unparked.payload["ruling"], decision.name());
+        // A plain unpark carries no `recheck`.
+        park(ParkReason::JobFailed, Step::Check);
+        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
+        assert!(row.payload.get("recheck").is_none());
+    }
 
     #[test]
     fn decisions_are_numbered_per_ticket_and_read_back_in_order() {

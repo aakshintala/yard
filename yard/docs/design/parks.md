@@ -153,6 +153,7 @@ What a role does with a park, all of it existing commands:
 | Send the lane back with guidance | `yard unpark <ticket> --note <text>` (#109): the note reaches the next job's brief and the PR body |
 | Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left, a `spec_gap` park when no unanswered `spec_gap` finding is left), `yard unpark --ruling` |
 | Send the lane to repair with a ruling | `yard unpark <ticket> --ruling <text>` on a park where a check ran and failed, or on a `merge_conflict` park; section 3a says what runs. A plain `yard unpark` runs as before |
+| Run a failed check again: the host failed it, not the change | `yard unpark <ticket> --recheck`, with or without `--ruling`, on a `job_failed` park at the check step: the check runs again before any repair; a pass goes on to push, a failure sends the lane to repair. Refused on any other park, naming its reason and step. Section 3a |
 | Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |
 | Give up | `yard close` |
 | Change what the ticket says | `yard unpark --ruling <text> --body <file>` (review-rounds.md section 1g) |
@@ -227,6 +228,11 @@ When the merge finds current main already in the branch (nothing to merge), the 
 - If the check already passed on that head, the check runs again, as above: a failure starts the check repair with the ruling, and a pass goes on to the next step, as above. A ruling here never parks `merge_conflict` again (D-239-4, D-244-1).
 
 A PR closed without merging parks `pr_closed` first, as any closed PR does; the owed merge does not run. The ruling is recorded as a decision either way, so the next job's brief carries it. The base rerun is unchanged: whether it should compare against the branch's merge base is its own ticket.
+
+A check the host failed, not the change (t-335, D-335-1). A failed check is not always the change's: a broken tool on the host (t-332's cache server) fails every check, and a repair job then finds nothing to change. Two rules:
+
+- `yard unpark <ticket> --recheck` on a `job_failed` park at the check step runs the check again first, with no repair job. A pass goes on to push. A failure sends the job that made the head to repair it, as a first failure does: it is not parked as a plain unpark's rerun is (a head no build or fix job made gets no repair, as today). Rerunning a check is a claim that the host, not the change, failed it, so the role makes it explicitly; a plain unpark does what the table above says. With `--ruling` (or `--note`) the check still runs first: a pass goes on and the ruling is recorded, unused; a failure starts the repair with the ruling in its brief. On any other park `--recheck` is refused, and the refusal names the park's reason and step. A lane may not recheck its own ticket.
+- A repair job that leaves the head where it was (it says the check passes and changes nothing) is recorded as `check.unchanged`, and the check runs again on that head before the ticket parks. A pass goes on to push. A failure parks `job_failed` as before, saying the repair changed nothing, with the new check's log and the one the repair was sent; it does not go back to repair, since the repair job just said there was nothing to change. This check is part of that repair's round and adds no park of its own; the one park it may end in counts as any park does.
 
 ### 3b. A `workflow_edit` park: sending the change back, and closing the ticket
 
