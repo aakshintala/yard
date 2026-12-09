@@ -40,13 +40,14 @@ const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/Ma
   .find(p => p && fs.existsSync(p));
 if (!chrome) { console.log("browser.test.js: no Chrome found, skipping"); process.exit(0); }
 
-const { devtoolsPort } = require("./ready_file.js");
+const { readyFile, devtoolsPort, parseDevtoolsActivePort } = require("./ready_file.js");
 
 /* The one step every harness takes before it measures layout (t-429), written into each harness page and, over the
    DevTools protocol, into the page itself. First the page's faces load: they load with font-display: swap, so until
    they arrive text is drawn in a fallback face and the swap reflows every row after a measure (t-407). Then the page's
-   positions hold still: read() gives the same value on three consecutive frames, as the page's own corrections and the
-   browser's scroll anchoring can land in different frames (t-381, t-426). By default read() is every element's layout
+   positions hold still: read() gives the same value on every frame for 200 ms, as the page's own corrections and the
+   browser's scroll anchoring can land in different frames (t-381, t-426). The span is time, not a count of frames: a
+   count of frames is 25 ms at 120 Hz, less than the gap between two moves of a page that is still changing. By default read() is every element's layout
    box (offset*, which a transform such as the activity pulse leaves alone) and every scroll position; a harness that
    changes something on purpose may narrow it. A frame is W's next animation frame, or 100 ms when none comes, as under
    virtual time headless Chrome may run no rendering step. Calls then(), or fail(why). */
@@ -59,12 +60,13 @@ function settled(W, then, fail, read) {
     }
     return s; };
   const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W.requestAnimationFrame(go); setTimeout(go, 100); };
-  const hold = (last, same, n) => frame(() => { let v; try { v = JSON.stringify((read || page)()); } catch (e) { v = "!" + e; }
-    if (v === last && same >= 2) return then(); if (n > 100) return fail("never settled: " + v.slice(0, 300)); hold(v, v === last ? same + 1 : 0, n + 1); });
+  const hold = (last, since, start) => frame(() => { let v; try { v = JSON.stringify((read || page)()); } catch (e) { v = "!" + e; }
+    const t = Date.now(); if (v !== last) since = t;
+    if (v === last && t - since >= 200) return then(); if (t - start > 6000) return fail("never settled: " + v.slice(0, 300)); hold(v, since, start); });
   const F = D.fonts;
   Promise.all([...F].map(x => x.load())).then(() => F.ready).then(() => {
     const not = [...F].filter(x => x.status !== "loaded").map(x => x.family + " " + x.weight);
-    return not.length ? fail("a face did not load: " + not.join(", ")) : hold(null, 0, 0);
+    return not.length ? fail("a face did not load: " + not.join(", ")) : hold(null, 0, Date.now());
   }, e => fail("a face did not load: " + e));
 }
 
@@ -147,7 +149,7 @@ setTimeout(look, 100);
    scrolled to the top, another arrives, and it is pressed again. What the reader sees is measured from the page's boxes,
    not the app's own state: the posts show between the sticky header (or the posts box's top) and the composer. Each step
    waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time; a post drawn, it
-   also waits until the scroll and the first post's place are the same on consecutive frames, as the page's own
+   also waits until the scroll and the first post's place are the same on every frame for 200 ms, as the page's own
    correction and the browser's scroll anchoring can land in different frames. */
 const followHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
@@ -196,10 +198,10 @@ const behind = (key, then) => settle(where, () => {
 const older = () => { const n = items().length; fetch("/follow-older?f=${f}").then(() => scrollTo("the top before Show older", 0, () => {
   const b = D().querySelector("[data-chat-older]");
   if (b) b.click();   // else scrolling to the top has already asked for the page before
-  wait("the older threads", () => items().length > n, () => {
+  wait("the older threads", () => items().length > n, () => settle(null, () => {
     out.older = { button: button() };
     f.src = "about:blank"; done();
-  });
+  }));
 })); };
 wait("the thread at its newest post", () => items().length > 10 && atNewest(), () => {
   settle(null, opened);
@@ -220,7 +222,7 @@ function opened() {
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
    changes through /anchor-step, and the page polls). The page settles first (its faces loaded, its positions still). After
-   each, once the first row on screen and the scroll are the same on consecutive frames, the first row on screen is the
+   each, once the first row on screen and the scroll are the same on every frame for 200 ms, the first row on screen is the
    same row at the same place. */
 const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
@@ -437,10 +439,10 @@ wait("the card", () => D().querySelector("#posts .question"), () => settled(f.co
   out.folded = { height: row.getBoundingClientRect().height, line, chip: (folded.querySelector(".qchip") || {}).textContent || null,
     show: folded.querySelector(".qshow").textContent, opts: folded.querySelectorAll(".opt").length };
   folded.querySelector(".qshow").click();
-  wait("the unfolded card", () => D().querySelector("#posts .question:not(.folded) .opt"), () => {
+  wait("the unfolded card", () => D().querySelector("#posts .question:not(.folded) .opt"), () => settled(f.contentWindow, () => {
     out.hide = D().querySelector("#posts .question .qshow").textContent;
     open();
-  });
+  }, done));
 }, done));
 </script>`;
 
@@ -864,11 +866,16 @@ function olderPage(d) {
     {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yard-ready-")), file = path.join(dir, "DevToolsActivePort");
       try {
+        // Each state is written only after the reader has parsed the one before it, so no assertion rests on a sleep.
+        const seen = [], waiting = [];
+        const spy = text => { seen.push(text); for (const w of waiting.splice(0)) w(); return parseDevtoolsActivePort(text); };
+        const parsed = text => new Promise(r => { const check = () => seen.includes(text) ? r() : waiting.push(check); check(); }).then(() => new Promise(r => setImmediate(r)));
+        let got = null; const read = readyFile(file, spy).then(p => { got = p; });
         fs.writeFileSync(file, "4");
-        let got = null; const read = devtoolsPort(dir).then(p => { got = p; });
-        await new Promise(r => setTimeout(r, 200));
+        await parsed("4");
+        assert.equal(got, null, "a part of the port line is not read");
         fs.writeFileSync(file, "45678\n");
-        await new Promise(r => setTimeout(r, 200));
+        await parsed("45678\n");
         assert.equal(got, null, "a port line with no socket line after it is not read");
         fs.writeFileSync(file, "45678\n/devtools/browser/abc");
         await read;

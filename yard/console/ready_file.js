@@ -22,9 +22,10 @@ async function readyFile(file, parse, ms = 20000) {
 
 /* Chrome's DevTools port. DevToolsActivePort holds the port on its first line and the browser's socket path on its
    second, so the second line's start shows the first is whole. */
-const devtoolsPort = profile => readyFile(path.join(profile, "DevToolsActivePort"), text => {
+const parseDevtoolsActivePort = text => {
   const [port, socket] = text.split("\n");
   return /^[1-9]\d*$/.test(port) && /^\/devtools\/browser\/./.test(socket || "") ? Number(port) : undefined;
-});
+};
+const devtoolsPort = profile => readyFile(path.join(profile, "DevToolsActivePort"), parseDevtoolsActivePort);
 
-module.exports = { readyFile, devtoolsPort };
+module.exports = { readyFile, devtoolsPort, parseDevtoolsActivePort };
