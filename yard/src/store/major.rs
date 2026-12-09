@@ -284,6 +284,20 @@ impl Store {
         })
     }
 
+    /// When decision post `post` came into force: its posting time, and for a
+    /// major decision the time of its ratification (none while it awaits one).
+    pub fn decision_in_force_at(&self, post: &Post) -> Result<crate::types::Timestamp, StoreError> {
+        if !post.decision.as_ref().is_some_and(|reach| reach.major) {
+            return Ok(post.at);
+        }
+        let at: Option<i64> = self.conn.query_row(
+            "SELECT MIN(at) FROM posts WHERE topic = ?1 AND verdict = 'ratified'",
+            [post.id],
+            |row| row.get(0),
+        )?;
+        Ok(at.map_or(post.at, crate::types::Timestamp))
+    }
+
     /// The addressee of a reply whose first line is a verdict on decision
     /// `id`, in the topic of `root`, or why it is refused (section 2b, and
     /// D-211-1 2). A ratification comes only from the role the decision is

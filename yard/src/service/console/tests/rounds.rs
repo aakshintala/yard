@@ -360,6 +360,7 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
             report: None,
             findings: sent.to_vec(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         };
         append(&world, id, &[fixed]);
@@ -462,6 +463,7 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
         report: None,
         findings: found.clone(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     };
     append(&world, id, &[fixed]);

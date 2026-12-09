@@ -43,6 +43,8 @@ CREATE TABLE jobs (
     retries            INTEGER,
     review_sent        INTEGER NOT NULL DEFAULT 0,
     sends_refused      INTEGER,
+    briefed_at         INTEGER,
+    node               TEXT,
     parent             INTEGER REFERENCES activations (id),
     reason             TEXT,
     CHECK (run_id IS NOT NULL OR parent IS NOT NULL)
@@ -53,14 +55,14 @@ INSERT INTO jobs (
     model, family, commit_sha, provider, input_tokens, output_tokens,
     cache_read_tokens, cache_write_tokens, cost_usd, cost_estimated, tier,
     session_id, harness, harness_version, model_reported, retries,
-    review_sent, sends_refused
+    review_sent, sends_refused, briefed_at, node
 )
 SELECT
     id, run_id, kind, key, handle, state, log, tokens, started_at, ended_at,
     model, family, commit_sha, provider, input_tokens, output_tokens,
     cache_read_tokens, cache_write_tokens, cost_usd, cost_estimated, tier,
     session_id, harness, harness_version, model_reported, retries,
-    review_sent, sends_refused
+    review_sent, sends_refused, briefed_at, node
 FROM jobs_before;
 
 DROP TABLE jobs_before;

@@ -936,6 +936,61 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
     );
 }
 
+/// t-431: the owner's Stop whose report to flywheel cannot be posted still
+/// stops the lane, and the answer says the report was not posted.
+#[test]
+fn stop_lane_tells_the_owner_when_the_report_to_flywheel_was_not_posted() {
+    let (world, phone) = enrolled_with("w-action-stop-report-fails", false);
+    let running = world
+        .store
+        .new_ticket(&crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "running".to_string(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: crate::types::Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let mine = crate::service::holder(&world.config.service.host);
+    world
+        .store
+        .claim(running, &mine, Duration::from_secs(600))
+        .unwrap();
+    let run = world.store.start_run(running, "test-host").unwrap();
+    world
+        .store
+        .new_job(run, running, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    rusqlite::Connection::open(&world.config.database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_flywheel_post BEFORE INSERT ON posts
+             WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'report'
+             BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
+        )
+        .unwrap();
+
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/stop-lane",
+        &json!({"ticket": running.to_string(), "why": "wrong approach"}).to_string(),
+    );
+
+    assert_eq!(code, "200", "{value}");
+    let text = value["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!("Stopped {running}; it is parked")),
+        "{text}"
+    );
+    assert!(text.contains("report to flywheel was not posted"), "{text}");
+    assert_eq!(world.lanes.stopped(), [running]);
+}
+
 #[test]
 fn stop_lane_parks_a_running_ticket_stopped_and_stops_its_jobs() {
     let (world, phone) = enrolled_with("w-action-stop", false);
@@ -1574,6 +1629,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket: id,
         ticket_kind: TicketKind::Task,
@@ -1601,6 +1657,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
             review_slots: None,
             starts: &shared.starts,
             apply_caps: &|| Ok(()),
+            clear: &|| {},
             need: &|_| crate::service::gate::Need::default(),
             store: &store,
             holder: &mine,

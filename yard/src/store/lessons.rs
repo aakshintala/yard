@@ -402,7 +402,7 @@ fn row_lesson(row: &Row<'_>) -> rusqlite::Result<Lesson> {
 
 /// A blank text, one over [`TEXT_MAX_BYTES`], more than one line, and a
 /// `command` lesson with no code span are refused.
-fn check_lesson_text(kind: LessonKind, text: &str) -> Result<(), StoreError> {
+pub(super) fn check_lesson_text(kind: LessonKind, text: &str) -> Result<(), StoreError> {
     if text.trim().is_empty() {
         return Err(StoreError::BlankLessonText);
     }
@@ -514,7 +514,7 @@ impl Store {
 
     /// For the caller's transaction: check the evidence and the `always`
     /// budget, insert the lesson and its scopes, and retire `replaced`.
-    fn write_lesson(
+    pub(super) fn write_lesson(
         &self,
         new: &NewLesson,
         scopes: &[Scope],
@@ -573,7 +573,12 @@ impl Store {
 
     /// Retire a lesson the caller read as live in this transaction. The
     /// update is conditional, so a lesson retired meanwhile is refused.
-    fn retire(&self, old: &Lesson, why: &str, evidence: Option<&str>) -> Result<(), StoreError> {
+    pub(super) fn retire(
+        &self,
+        old: &Lesson,
+        why: &str,
+        evidence: Option<&str>,
+    ) -> Result<(), StoreError> {
         let changed = self.conn.execute(
             "UPDATE lessons SET retired_at = ?2, retired_by = role, retired_why = ?3,
                  retired_evidence = ?4, retired_activation = ?5
@@ -592,7 +597,7 @@ impl Store {
         }
     }
 
-    fn check_evidence(&self, evidence: &str) -> Result<(), StoreError> {
+    pub(super) fn check_evidence(&self, evidence: &str) -> Result<(), StoreError> {
         let (table, id) = parse_evidence(evidence)?;
         // The journal (roles.md section 10, ticket R14) is not built yet:
         // no journal line exists to cite.
@@ -636,7 +641,7 @@ impl Store {
         self.with_scopes(lesson)
     }
 
-    fn live_lesson(&self, id: i64) -> Result<Lesson, StoreError> {
+    pub(super) fn live_lesson(&self, id: i64) -> Result<Lesson, StoreError> {
         let lesson = self.lesson(id)?;
         match lesson.retired_at {
             None => Ok(lesson),
@@ -1317,7 +1322,8 @@ mod tests {
             | ParkReason::WorkflowEdit
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound
-            | ParkReason::NoCiJob => ParkReason::ALL.contains(&reason),
+            | ParkReason::NoCiJob
+            | ParkReason::Question => ParkReason::ALL.contains(&reason),
         };
         assert!(ParkReason::ALL.iter().all(|reason| listed(*reason)));
         let mut unique = park_reasons();
