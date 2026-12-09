@@ -728,6 +728,7 @@ fn find_tool(
 /// makes a missing one fail the test instead.
 #[test]
 fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
+    use std::io::Write;
     let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
     let required = std::env::var("YARD_REQUIRE_BROWSERS").is_ok_and(|v| v == "1");
     let (browsers, node) = browser_tools();
@@ -747,7 +748,8 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
                     !required,
                     "{name} needs {browser} and node: {missing}; YARD_REQUIRE_BROWSERS=1 is set"
                 );
-                eprintln!("{name}: {browser} skipped: {missing}");
+                // Straight to stderr: `eprintln!` is captured, and a passing test's capture is dropped.
+                let _ = writeln!(std::io::stderr(), "{name}: {browser} skipped: {missing}");
             }
         }
     }
