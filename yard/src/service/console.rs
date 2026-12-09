@@ -95,6 +95,10 @@ const BLOCKED_MAX: usize = 4 * 1024;
 const VIEWER: &str = "/files/";
 /// The viewer page's policy: it frames only its own origin.
 const VIEWER_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'";
+/// The viewer's sign-in page: its own script, which signs in with the passkey
+/// and reloads. It frames nothing.
+const VIEWER_SIGN_IN_CSP: &str =
+    "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'";
 /// An image's and a PDF's policy: nothing loads, and it runs sealed.
 const SEALED_CSP: &str = "default-src 'none'; sandbox";
 
@@ -104,6 +108,7 @@ const TEST_WRITE: &str = "/api/test/write";
 
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
+const VIEWER_JS: &str = include_str!("../../console/viewer.js");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
 /// The Markdown parser, vendored: `check.sh` pins its SHA-256.
 const MARKDOWN_JS: &str = include_str!("../../console/vendor/markdown-it.min.js");
@@ -439,7 +444,12 @@ impl Console {
             // bearer or challenge check: refused as wanting a sign-in or a
             // challenge, it reads as a broken sign-in.
             writes::Refusal::new(404, "not_found").answer()
-        } else if let Some(Err(refusal)) = bearer.map(|token| self.live(token)) {
+        } else if let Some(Err(refusal)) = bearer
+            // The session log's routes take a job's token too, and resolve
+            // the bearer themselves (harness.md section 3).
+            .filter(|_| sessions::Route::of(path).is_none())
+            .map(|token| self.live(token))
+        {
             refusal.answer()
         } else if bearer.is_none()
             && method != "GET"
@@ -569,6 +579,7 @@ impl Console {
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
+            "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
             "/vendor/markdown-it.min.js" => {
                 Answer::asset("text/javascript; charset=utf-8", MARKDOWN_JS)
             }
@@ -627,7 +638,9 @@ impl Console {
                 })
             }
             _ => {
-                if let Some(id) = path.strip_prefix("/api/tickets/") {
+                if let Some(route) = sessions::Route::of(path) {
+                    self.sessions(request, &route, query_of(target))
+                } else if let Some(id) = path.strip_prefix("/api/tickets/") {
                     match id.parse::<TicketId>() {
                         Ok(id) => {
                             let models = &self.config.models;
@@ -937,13 +950,18 @@ impl Console {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
         let mut hosts = Vec::new();
+        let mut running = Vec::new();
         for name in self.config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
-            let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
-            let lanes = lanes_in_use(&store, &held, &running, None)?;
+            let (held, running_here) = held_and_running(&store, &self.config, &self.shared, name)?;
+            let lanes = lanes_in_use(&store, &held, &running_here, None)?;
+            // What runs: each ticket taking a lane here, parked ones left out.
+            for ticket in &lanes.taking {
+                running.push(tickets::running(&store, *ticket, name)?);
+            }
             hosts.push(json!({
                 "name": name,
                 "lanes": caps.lanes,
@@ -1065,6 +1083,11 @@ impl Console {
             "passkeys": passkeys,
             "recorded_answers": recorded_answers,
             "trouble": trouble,
+            "running": running,
+            "roles_running": topics::roles_running(&store)?,
+            "merged_today": tickets::merged_today(&store)?,
+            "quota_warn_pct": self.config.quota_warn_pct(),
+            "version": crate::worker::protocol::VERSION,
         }))
     }
 }
@@ -1098,6 +1121,7 @@ fn routed(path: &str) -> bool {
         return true;
     }
     writes::Target::of(path).is_some()
+        || sessions::Route::of(path).is_some()
         || path == PICTURE
         || READS.contains(&path)
         || path
@@ -1435,6 +1459,7 @@ mod files;
 mod passkey;
 mod roles;
 mod rounds;
+mod sessions;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;

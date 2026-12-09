@@ -154,6 +154,8 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

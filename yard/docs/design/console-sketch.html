@@ -96,6 +96,18 @@ button{cursor:pointer}
 .thread .where{color:var(--quiet);font-size:14px;margin:3px 0 0}
 .thread>header>div{flex:1 1 260px;min-width:0}
 .thread .tools{display:flex;gap:8px;flex:none;justify-content:flex-end;align-items:center}
+/* Amendment 19: the thread's bar. No rule, no outlines; a shadow only once scrolled */
+.thread>header.bar{flex-wrap:nowrap;align-items:center;gap:12px;padding:10px 28px;border-bottom:0;position:relative;z-index:3}
+.bar h2{flex:1 1 auto;min-width:0;font-size:18px;display:flex;align-items:baseline;white-space:nowrap}
+.bar .place{color:var(--quiet);font-weight:500;text-decoration:none;flex:none}
+.bar .sep{color:var(--quiet);font-weight:500;white-space:pre;flex:none}
+.bar .ttl{all:unset;cursor:pointer;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar .people{all:unset;cursor:pointer;display:flex;align-items:center;gap:6px;color:var(--quiet);font-size:14px}
+.bar .marks{display:flex}.bar .marks .mark{border:2px solid var(--sheet)}.bar .marks .mark+.mark{margin-left:-7px}
+.bar .dots{all:unset;cursor:pointer;font-size:22px;line-height:1;padding:4px 8px}
+.barmenu{border:0;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.18);padding:8px;display:none;flex-direction:column;min-width:200px}
+.barmenu:popover-open{display:flex}.barmenu button{all:unset;cursor:pointer;padding:10px 12px}.barmenu .phone{display:none}
+.fullpanel{position:absolute;top:100%;left:28px;right:28px;margin:0;padding:10px 14px;background:var(--sheet);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.12);font-weight:700;white-space:normal}
 .back{display:none;background:none;border:0;padding:0 8px 0 0;font-size:16px;color:var(--owner);font-weight:700}
 .sum{background:none;border:1px solid var(--ink);border-radius:8px;padding:6px 12px;font-size:14px;white-space:nowrap}
 .sum:disabled{border-color:var(--rule);color:var(--quiet);cursor:default}
@@ -109,6 +121,21 @@ button{cursor:pointer}
 
 .post{display:grid;grid-template-columns:30px minmax(0,1fr);column-gap:12px;margin:0 0 20px}
 .post:target{background:var(--ballast);border-radius:10px;box-shadow:0 0 0 8px var(--ballast)}
+/* Amendment 20: a post's actions. From 900px a bar at the post's top right, over its top edge by 14px, while it is hovered
+   or has focus, and a faint tint; ⋯ or a right click opens the menu. The Design post below is drawn hovered. */
+.post{position:relative;border-radius:8px}
+.post:hover,.post:focus-within,.post.hover{background:rgba(28,42,36,.04);box-shadow:0 0 0 8px rgba(28,42,36,.04)}
+.pbar{position:absolute;top:-14px;right:0;z-index:3;display:flex;gap:2px;padding:2px;border:1px solid var(--rule);border-radius:8px;background:var(--sheet);box-shadow:0 1px 4px rgba(28,42,36,.12);visibility:hidden}
+.post:hover>.pbar,.post:focus-within>.pbar,.post.hover>.pbar{visibility:visible}
+.pbar button{all:unset;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:30px;height:28px;border-radius:6px;color:var(--quiet)}
+.pbar button:hover{background:var(--ballast);color:var(--ink)}
+.pbar svg,.pmenu svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.pbar svg circle{fill:currentColor;stroke:none}
+.pmenu{border:1px solid var(--rule);border-radius:10px;box-shadow:0 8px 24px rgba(28,42,36,.22);padding:4px;min-width:200px;margin:0;inset:auto;position:fixed}
+.pmenu:popover-open{display:flex;flex-direction:column}
+.pmenu button{all:unset;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:34px;padding:0 10px;border-radius:6px;font-size:14px}
+.pmenu button:hover,.pmenu button:focus{background:var(--ballast)}
+.pmenu .ml{flex:1}.pmenu kbd{color:var(--quiet);font-size:12px}
 .mark{width:30px;height:30px;border-radius:7px;color:#fff;font-weight:700;font-size:15px;display:grid;place-items:center;margin-top:2px}
 .mark.sm{width:24px;height:24px;font-size:13px;border-radius:6px;margin:0;flex:none}
 .surveyor{background:var(--surveyor)}.flywheel{background:var(--flywheel)}.switchyard{background:var(--switchyard)}.coordinator{background:var(--coordinator)}.design{background:var(--design)}.yard{background:var(--yard)}
@@ -254,7 +281,11 @@ dialog textarea{display:block;width:100%;min-height:80px}
   .thread>header{padding:14px 16px 12px;position:sticky;top:0;background:var(--sheet);z-index:2;flex-wrap:wrap;gap:8px}
   .thread h2{font-size:19px}
   .thread>header>div{flex-basis:100%}
+  .thread>header.bar{position:sticky;flex-wrap:nowrap;padding:6px 16px}
+  .bar .place,.bar .sep,.bar .people{display:none}
+  .barmenu .phone{display:block}
   .posts{padding:18px 16px 4px;overflow:visible}
+  .pbar{display:none}   /* under 900px a long press opens the same rows as a sheet */
   .composer{padding:12px 16px 16px;position:sticky;bottom:0}
   .picker{left:16px;width:calc(100% - 32px)}
   .formbody{padding:18px 16px}
@@ -438,12 +469,13 @@ dialog textarea{display:block;width:100%;min-height:80px}
   </section>
 
   <main class="thread" id="th-touch">
-    <header>
-      <div>
-        <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button>Touch ID on every answer</h2>
-        <p class="where">Identities. You, design, switchyard, flywheel and coordinator.</p>
-      </div>
-      <span class="tools"><button class="sum" onclick="document.querySelector('#th-touch .summary').classList.toggle('on')">Summarise</button><button class="ico" data-mute aria-pressed="false" aria-label="Mute" title="Mute: stop showing me this thread unless someone asks me something"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg><span class="mt">Muted</span></button><button class="ico" data-archive aria-label="Archive" title="Archive"><svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8.5a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7.5"/><path d="M8 11h4"/></svg></button></span>
+    <!-- Amendment 19: one quiet bar. From 900px: the place, the title, the members' marks and ⋯; below 900px: Back, the title and ⋯ -->
+    <header class="bar">
+      <h2><button class="back" onclick="document.body.classList.remove('open')">Back</button><a class="place" href="#">Identities</a><span class="sep" aria-hidden="true"> / </span><button class="ttl" aria-expanded="false" aria-controls="touch-full" title="Touch ID on every answer" onclick="const p=document.getElementById('touch-full');p.hidden=!p.hidden;this.setAttribute('aria-expanded',!p.hidden)">Touch ID on every answer</button></h2>
+      <button class="people" aria-label="5 members: you, design, switchyard, flywheel and coordinator"><span class="marks" aria-hidden="true"><span class="mark sm" style="background:var(--owner)">Y</span><span class="mark sm design">D</span><span class="mark sm switchyard">S</span><span class="mark sm flywheel">F</span><span class="mark sm coordinator">C</span></span><span class="n" aria-hidden="true">5</span></button>
+      <button class="dots" popovertarget="touch-menu" aria-label="Thread actions" title="Thread actions"><span aria-hidden="true">⋯</span></button>
+      <div class="barmenu" id="touch-menu" popover><p class="where phone"><a href="#">Identities</a></p><p class="where phone">You, design, switchyard, flywheel and coordinator</p><button>Rename</button><button data-go="#move">Move</button><button onclick="document.querySelector('#th-touch .summary').classList.toggle('on')">Summarise</button><button>Mute</button><button>Archive</button></div>
+      <p class="fullpanel" id="touch-full" hidden>Touch ID on every answer</p>
     </header>
 
     <div class="posts">
@@ -479,13 +511,26 @@ dialog textarea{display:block;width:100%;min-height:80px}
         <time>2:21 pm</time>
       </div>
 
-      <article class="post">
+      <article class="post hover" tabindex="0" oncontextmenu="event.preventDefault();const m=document.getElementById('post-menu');m.style.left=Math.min(event.clientX,innerWidth-216)+'px';m.style.top=Math.min(event.clientY,innerHeight-160)+'px';m.showPopover()">
         <div class="mark design" aria-hidden="true">D</div>
         <div>
           <div class="who"><b>Design</b> 2:40 pm</div>
           <p class="head">Written up as a design change. I've asked <b>switchyard</b>, <b>flywheel</b> and <b>coordinator</b> one question each.</p>
         </div>
+        <div class="pbar" role="toolbar" aria-label="Actions on this post">
+          <button aria-label="Reply" title="Reply"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5 3 10l5 5M3.5 10H12a5 5 0 0 1 5 5v1"/></svg></button>
+          <button aria-label="Copy text" title="Copy text"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 4.5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h.5"/></svg></button>
+          <button aria-label="Copy link" title="Copy link: the thread's address with /post/4120"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5L9.8 5.2M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1.2-1.2"/></svg></button>
+          <button aria-label="More actions" title="More actions" aria-haspopup="menu" onclick="const m=document.getElementById('post-menu'),r=this.getBoundingClientRect();m.style.left=(r.right-200)+'px';m.style.top=(r.bottom+4)+'px';m.togglePopover()"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="15.5" cy="10" r="1.5"/></svg></button>
+        </div>
       </article>
+      <!-- The post's menu: at the pointer for a right click, under ⋯ otherwise. Quote only while text in the post is selected. -->
+      <div class="pmenu" id="post-menu" role="menu" aria-label="Actions on this post" popover>
+        <button role="menuitem"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4v12M8 7h8M8 10.5h8M8 14h5"/></svg><span class="ml">Quote</span><kbd>Q</kbd></button>
+        <button role="menuitem"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5 3 10l5 5M3.5 10H12a5 5 0 0 1 5 5v1"/></svg><span class="ml">Reply</span><kbd>R</kbd></button>
+        <button role="menuitem"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 4.5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h.5"/></svg><span class="ml">Copy text</span><kbd>⌘C</kbd></button>
+        <button role="menuitem"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5L9.8 5.2M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1.2-1.2"/></svg><span class="ml">Copy link</span></button>
+      </div>
 
       <article class="post">
         <div class="mark flywheel" aria-hidden="true">F</div>

@@ -42,6 +42,10 @@ pub enum Target {
     ParkMove(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
+    /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
+    /// record; `id` is the decision's name. Signed, as an answer to a
+    /// keep-list question is.
+    Confirm(String),
     /// `POST` or `DELETE /api/picture`: the owner's picture. Its body is
     /// bytes, so `Console::picture_write` answers it, not [`run`].
     Picture,
@@ -84,6 +88,7 @@ impl Target {
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
+            ("decisions", "confirm") => Some(Target::Confirm(id)),
             _ => None,
         }
     }
@@ -182,6 +187,9 @@ impl From<StoreError> for Refusal {
             StoreError::NoTicket(_) => 404,
             // A picture refused: `type`, `size` or `dimensions`.
             StoreError::Picture { code, reason } => return Refusal::coded(400, code, reason),
+            // The session log's readers refused it (harness.md section 3).
+            StoreError::SessionRefused(why) => return Refusal::coded(403, "forbidden", why),
+            StoreError::Lookup(why) => return Refusal::coded(400, "bad_request", why),
             // A file refused: 413 `size`, 404 for one not there, else 400
             // `kind` or `files`.
             StoreError::File { code, reason } => {
@@ -659,7 +667,8 @@ pub fn run(
                     quoted
                 }
             };
-            let post = store.new_post_tagged(
+            // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
+            let post = store.new_post_files(
                 &NewPost {
                     sender: OWNER.to_string(),
                     addressee: None,
@@ -670,8 +679,9 @@ pub fn run(
                 },
                 &tags,
                 &cc,
+                &files,
+                OWNER,
             )?;
-            store.attach_files(post.id, &files, OWNER)?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),
@@ -850,6 +860,24 @@ pub fn run(
                 "ok": true,
                 "text": format!("{name} retracted"),
                 "reparked": retraction.reparked,
+            });
+            Ok((reply, None))
+        }
+        Target::Confirm(name) => {
+            let Nothing {} = parse(body)?;
+            let confirmed = store
+                .confirm_decision(name, OWNER)
+                .map_err(|error| match error {
+                    StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+                        Refusal::new(404, reason)
+                    }
+                    StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+                    error => error.into(),
+                })?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} confirmed"),
+                "state": confirmed.state,
             });
             Ok((reply, None))
         }

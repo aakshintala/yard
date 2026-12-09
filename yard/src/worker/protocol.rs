@@ -124,6 +124,12 @@ pub enum GitCall {
     Worktree {
         repo: String,
     },
+    /// [`crate::ports::git::Git::fresh_worktree`]: as `worktree`, never
+    /// restoring the wip ref. A yardd before it refuses the call rather
+    /// than restore work given up.
+    FreshWorktree {
+        repo: String,
+    },
     /// [`crate::ports::git::Git::locate`]: whether the worktree the record
     /// names is usable here, else one made from what the remote holds.
     Locate {
@@ -135,6 +141,10 @@ pub enum GitCall {
         /// branch's head, not the wip ref. Absent from a yardd before it.
         #[serde(default)]
         given_up: bool,
+        /// Where to start from, which `given_up` only approximates. Absent
+        /// from a yardd before it.
+        #[serde(default)]
+        start: Option<crate::ports::git::Start>,
     },
     WorktreeOn {
         repo: String,
@@ -236,6 +246,11 @@ pub enum GitCall {
     RemoveWorktree {
         repo: String,
     },
+    /// Delete the build output in the ticket's worktree; the reply is the
+    /// bytes freed ([`crate::ports::git::Git::clear_build`]).
+    ClearBuild {
+        repo: String,
+    },
     DeleteBranch {
         repo: String,
         #[serde(default)]
@@ -298,9 +313,11 @@ impl GitCall {
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
+            | GitCall::FreshWorktree { .. }
             | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
+            | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
             | GitCall::SaveClosed { .. }
@@ -324,7 +341,8 @@ impl GitCall {
     }
 
     /// Whether the call is one of those a closed ticket still takes: the
-    /// removals, deleting its saved ref 30 days on, and the save a close
+    /// removals, clearing its build output, deleting its saved ref 30 days
+    /// on, and the save a close
     /// retries. A close that died after the worktree went but before it
     /// recorded that retries the save, which finds no worktree and does
     /// nothing; it never makes one.
@@ -332,6 +350,7 @@ impl GitCall {
         matches!(
             self,
             GitCall::RemoveWorktree { .. }
+                | GitCall::ClearBuild { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
                 | GitCall::ClosedWorkflows { .. }
@@ -400,6 +419,9 @@ pub struct Scope {
     pub review: bool,
 }
 
+/// One lives per line read or written, briefly, so the size of `Launch`
+/// costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
@@ -450,6 +472,10 @@ pub enum Message {
         /// check receipt's command (pipeline.md section 5).
         #[serde(default)]
         check_env: Vec<String>,
+        /// The `RUST_TEST_THREADS` each model job on the host gets
+        /// (worker.md section 6c), 0 for none; absent from an older worker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_threads: Option<u32>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -762,6 +788,8 @@ mod tests {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
                 exit: "exit 1".to_string(),
+                running: Vec::new(),
+                base_timed_out: false,
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),
@@ -876,6 +904,7 @@ mod tests {
             prompt: None,
             model: None,
             check: Some(CheckOrder {
+                builds: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),
@@ -883,6 +912,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                running_test_pattern: None,
             }),
             job_timeout_ms: None,
             resume: None,
@@ -1067,6 +1097,7 @@ mod tests {
             recorded,
             branch: None,
             given_up: false,
+            start: Some(crate::ports::git::Start::Commit(CommitSha("abc".into()))),
         };
         let message = Message::Git {
             id: 5,
@@ -1104,6 +1135,7 @@ mod tests {
             mem_pressure: Some(3),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
+            clear_below_gb: 0,
         };
         round_trip(
             Message::Heartbeat {
@@ -1125,6 +1157,7 @@ mod tests {
             only_marked: true,
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
+            test_threads: Some(4),
         };
         round_trip(message, "capacity");
     }

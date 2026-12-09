@@ -128,6 +128,10 @@ pub struct CostDay {
     pub queries: i64,
     pub lookups_empty: i64,
     pub session_shows: i64,
+    /// Tokens of the role's `improve` runs that ended that day, and of its
+    /// stand-up activations apart from them (section 9, "The stand-up").
+    pub improve_tokens: i64,
+    pub standup_tokens: i64,
     /// The long session's recorded day, if any.
     pub session: Option<SessionDay>,
 }
@@ -455,6 +459,8 @@ impl Store {
                     queries: 0,
                     lookups_empty: 0,
                     session_shows: 0,
+                    improve_tokens: 0,
+                    standup_tokens: 0,
                     session: self.session_day(role, day)?,
                 });
             }
@@ -482,6 +488,25 @@ impl Store {
                 entry.cache_write = row.get(5)?;
                 entry.tokens_out = row.get(6)?;
                 entry.wall_ms = row.get(7)?;
+            }
+        }
+        // The self-improvement runs' tokens, and the stand-up's apart.
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+                    coalesce(SUM(CASE WHEN a.subject_kind = 'improve' THEN {tokens} END), 0),
+                    coalesce(SUM(CASE WHEN a.subject_kind != 'improve' AND a.standup IS NOT NULL
+                                      THEN {tokens} END), 0)
+             FROM activations a
+             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             GROUP BY a.role, day",
+            tokens = super::improve::TOKENS
+        ))?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].improve_tokens = row.get(2)?;
+                out[at].standup_tokens = row.get(3)?;
             }
         }
         // One cost figure per session (P-467). A run whose cost is its

@@ -806,6 +806,7 @@ impl World {
                     causes: Default::default(),
                     ci_job: None,
                     waive_proof: false,
+                    recheck: false,
                 });
             }
         };
@@ -850,6 +851,7 @@ impl World {
                 causes: Default::default(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }),
             8 if self.rng.chance(10) => self.push(Event::CloseRequested {
                 reason: "won't do".to_string(),
@@ -939,6 +941,7 @@ impl World {
                         commit: head,
                         tests: vec!["store::reads".to_string()],
                         log: "logs/check.log".to_string(),
+                        running: None,
                     },
                 }
             }
@@ -1058,6 +1061,7 @@ impl World {
                     report: Some("logs/fix.log".to_string()),
                     findings: findings.collect(),
                     unclaimed: Vec::new(),
+                    claims: Vec::new(),
                     evidence_notes: Vec::new(),
                 }
             }
@@ -1218,6 +1222,7 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             tests: vec!["a".to_string()],
             log: "logs/c.log".to_string(),
+            running: None,
         },
         7 => Event::CheckRepaired { job, commit },
         8 => Event::WorktreeMoved { commit },
@@ -1265,6 +1270,7 @@ fn any_event(rng: &mut Rng) -> Event {
             report: rng.chance(50).then(|| "logs/f.log".to_string()),
             findings: rng.chance(50).then_some(finding).into_iter().collect(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         },
         20 => Event::Verified {
@@ -1334,6 +1340,7 @@ fn any_event(rng: &mut Rng) -> Event {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         },
         35 => Event::MergeRepairStarted {
             main: commit,
@@ -1553,6 +1560,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         report: None,
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     });
     events.extend(shipped("f1").into_iter().take(2));
@@ -1661,6 +1669,7 @@ fn a_job_failure_park_is_held_by_the_dispatcher_not_the_fold() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert!(holds(
         &THE_DISPATCHER_HOLDS_EVERY_PARK,
@@ -1722,6 +1731,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert!(holds(
         &AN_OWNED_PARK_HOLDS,
@@ -1798,6 +1808,7 @@ fn a_conflict_park_holds_until_its_unpark() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert_eq!(
         position(TicketKind::Task.into(), &events, Some(&pr)).position,
@@ -1823,6 +1834,7 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
     assert!(!holds(
@@ -1882,6 +1894,7 @@ fn the_round_trip_check_fails_on_a_store_that_drops_a_field() {
         report: Some("logs/fix.log".to_string()),
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     });
     let mut read = events.clone();

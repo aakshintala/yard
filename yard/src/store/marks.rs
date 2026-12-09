@@ -631,6 +631,8 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -643,12 +645,26 @@ mod tests {
             .iter()
             .find(|(name, _)| name.ends_with("_post_detail"))
             .unwrap();
+        // And `posts.lane`, which H6's migration adds.
+        let sends = all
+            .iter()
+            .find(|(name, _)| name.ends_with("_sends"))
+            .unwrap();
         // `posts.major` likewise (roles.md R19).
         let major = all
             .iter()
             .find(|(name, _)| name.ends_with("_major_decisions"))
             .unwrap();
-        let before: Vec<_> = all[..upto].iter().chain([detail, major]).copied().collect();
+        // And the stand-up's tables, which a reply looks up (roles.md R20).
+        let standup = all
+            .iter()
+            .find(|(name, _)| name.ends_with("_standup"))
+            .unwrap();
+        let before: Vec<_> = all[..upto]
+            .iter()
+            .chain([detail, sends, major, standup])
+            .copied()
+            .collect();
         store.migrate_with(&before).unwrap();
         let note = |body: &str| crate::store::NewPost {
             sender: "owner".to_string(),

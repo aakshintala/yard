@@ -35,3 +35,8 @@ rsa = { version = "0.9", features = ["pem"] }
 # Test-only: debug-built RSA key generation takes seconds.
 [profile.dev.package.num-bigint-dig]
 opt-level = 3
+
+# Test-only: a debug-built SQLite takes ~110 ms to migrate a fresh store,
+# which most tests open; optimized, ~40 ms.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3

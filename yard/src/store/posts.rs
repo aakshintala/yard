@@ -170,9 +170,16 @@ pub struct QuestionOption {
     pub key: String,
     pub label: String,
     pub recommended: bool,
-    #[serde(rename = "for")]
-    pub for_: Vec<String>,
-    pub against: Vec<String>,
+    /// The option argued in prose, one string a paragraph (console-api.md
+    /// Amendment 20). A new option carries it, or `for` and `against`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body: Vec<String>,
+    /// Arguments for and against: the older form, still read for the
+    /// questions stored with it.
+    #[serde(rename = "for", default, skip_serializing_if = "Option::is_none")]
+    pub for_: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<Vec<String>>,
 }
 
 impl QuestionBody {
@@ -188,6 +195,53 @@ impl QuestionBody {
             return Err("the body and each option must be a JSON object, not an array".into());
         }
         serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+
+    /// The body of a new question post: [`QuestionBody::parse`], then each
+    /// option's `body`, if given, holds a paragraph (an empty list is not
+    /// an absent one), then [`QuestionBody::check_options`].
+    pub fn parse_new(body: &str) -> Result<QuestionBody, String> {
+        let question = QuestionBody::parse(body)?;
+        let value: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+        let raw = value["options"].as_array().into_iter().flatten();
+        for (option, raw) in question.options.iter().zip(raw) {
+            if raw
+                .get("body")
+                .is_some_and(|body| body == &serde_json::json!([]))
+            {
+                return Err(format!(
+                    "option {} has an empty body: write at least one paragraph, or leave body out",
+                    option.key
+                ));
+            }
+        }
+        question.check_options()?;
+        Ok(question)
+    }
+
+    /// Whether a new question's options are each written in one form: a
+    /// `body` of at least one paragraph, or both `for` and `against`, never
+    /// both forms. Stored questions are read whatever they hold.
+    pub fn check_options(&self) -> Result<(), String> {
+        for option in &self.options {
+            let key = &option.key;
+            let argued = option.for_.is_some() && option.against.is_some();
+            let paired = option.for_.is_some() || option.against.is_some();
+            match (option.body.is_empty(), argued, paired) {
+                (false, _, true) => {
+                    return Err(format!(
+                        "option {key} has both body and for/against: write its prose in body only"
+                    ));
+                }
+                (true, false, _) => {
+                    return Err(format!(
+                        "option {key} needs body (its prose, at least one paragraph), or both for and against"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -963,6 +1017,44 @@ impl Store {
         asked: Option<&super::reach::NewReach>,
         quiet: bool,
     ) -> Result<Post, StoreError> {
+        self.write_post_files(new, tags, cc, headline, (work, key), asked, quiet, &[])
+    }
+
+    /// [`Store::new_post_tagged`] with the uploads `files` put on the post
+    /// in the same transaction (console-api.md, Amendment 2026-12-06 (12)).
+    /// A post that carries files may have a blank body, as a reply of a
+    /// screenshot alone does (D-319-1, 1); without files a blank body is
+    /// refused as ever.
+    pub fn new_post_files(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+        files: &[i64],
+        by: &str,
+    ) -> Result<Post, StoreError> {
+        self.joined(|| {
+            let post =
+                self.write_post_files(new, tags, cc, None, (None, None), None, false, files)?;
+            self.attach_files(post.id, files, by)?;
+            Ok(post)
+        })
+    }
+
+    /// [`Store::write_post`]; a blank body is taken when `files` is not
+    /// empty, as the caller puts them on the post.
+    #[allow(clippy::too_many_arguments)]
+    fn write_post_files(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+        headline: Option<&str>,
+        (work, key): (Option<&str>, Option<&str>),
+        asked: Option<&super::reach::NewReach>,
+        quiet: bool,
+        files: &[i64],
+    ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
         if quiet {
             self.check_quiet(new, tags, cc)?;
@@ -989,13 +1081,26 @@ impl Store {
         for name in tags.iter().chain(cc) {
             check_name(name)?;
         }
-        if new.body.trim().is_empty() {
+        if new.body.trim().is_empty() && files.is_empty() {
             return Err(StoreError::BlankPost);
         }
+        self.check_lane_note(new, tags, cc)?;
         let tx = self.join()?;
         if let Some(ticket) = new.ticket {
             self.ticket(ticket)?;
         }
+        // A reply in a stand-up's topic, and its first line when it objects
+        // or withdraws (roles.md section 4).
+        let standup = match (new.kind, new.reply_to) {
+            (PostKind::Reply, Some(id)) => match self.topic_root(id) {
+                Ok(root) => self.standup_of_topic(root.id)?,
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        let standup_word = standup.and_then(|_| super::standup::standup_line(&new.body));
+        // The chair's summary of a stand-up.
+        let summary = self.check_summary(new)?;
         let given = work.is_some();
         let work = match work {
             Some(slug) => Some(self.work(slug)?),
@@ -1024,6 +1129,24 @@ impl Store {
             (PostKind::Answer, Some(id)) => {
                 let (addressee, root) = self.answer_rules(new, id)?;
                 (addressee, Some(root))
+            }
+            (PostKind::Reply, Some(id)) if let Some(standup) = standup => {
+                let root = self.topic_root(id)?;
+                self.refuse_closed(root.id)?;
+                self.may_write(&root, &new.sender)?;
+                if let Some(said) = &standup_word {
+                    let said = said.clone().map_err(StoreError::Board)?;
+                    self.check_standup_word(standup, &new.sender, said, quiet)?;
+                }
+                let derived = match quiet {
+                    true => {
+                        self.check_quiet_in(&root, id, &new.sender)?;
+                        "all".to_string()
+                    }
+                    false => self.addressee_in(&root, &new.sender, tags)?,
+                };
+                check_given(new.addressee.as_deref(), &derived, root.id)?;
+                (derived, Some(root.id))
             }
             (PostKind::Reply, Some(id))
                 if let Some(said) = super::major::verdict_line(&new.body) =>
@@ -1123,6 +1246,12 @@ impl Store {
         if let Some(verdict) = verdict {
             self.record_verdict(&post, verdict)?;
         }
+        if let (Some(standup), Some(Ok(said))) = (standup, &standup_word) {
+            self.record_standup_word(standup, &post, *said)?;
+        }
+        if let Some(standup) = summary {
+            self.record_summary(standup, post.id)?;
+        }
         if let Some(root) = topic {
             let root = self.post(root)?;
             // The owner joins any open topic, and anyone a topic for `all`,
@@ -1176,6 +1305,39 @@ impl Store {
             tx.commit()?;
         }
         Ok(post)
+    }
+
+    /// A post to `lane` is a note on a ticket, for the job doing its work
+    /// now (`docs/design/harness.md` section 2): only a role or the owner
+    /// writes one, never with a lane's token, outside any topic and with no
+    /// tag or copy.
+    fn check_lane_note(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+    ) -> Result<(), StoreError> {
+        if new.addressee.as_deref() != Some(super::LANE) {
+            return Ok(());
+        }
+        let refuse = |why: &str| Err(StoreError::Board(format!("a post to lane {why}")));
+        if new.kind != PostKind::Note {
+            return refuse("is a note: --kind note");
+        }
+        if new.ticket.is_none() {
+            return refuse("names the ticket whose job it is for: --ticket");
+        }
+        if new.reply_to.is_some() || !tags.is_empty() || !cc.is_empty() {
+            return refuse("replies to nothing and tags or copies no one");
+        }
+        let by_lane = self
+            .caller
+            .as_deref()
+            .is_some_and(|caller| caller.starts_with("lane:"));
+        if by_lane || (new.sender != OWNER && !self.routing.roles.contains(&new.sender)) {
+            return refuse("is written by a role or the owner, never a lane");
+        }
+        Ok(())
     }
 
     /// The addressee and topic of an answer replying to post `id`, or why
@@ -1597,7 +1759,12 @@ impl Store {
         if root.kind == PostKind::Park && !yardd {
             return Err(StoreError::ParkClosedByHand(root.id));
         }
-        self.check_may_close(&root, by)?;
+        // A stand-up is closed by its chair (roles.md section 4).
+        let standup = self.standup_of_topic(root.id)?;
+        match standup {
+            Some(_) => self.check_standup_close(by)?,
+            None => self.check_may_close(&root, by)?,
+        }
         self.check_alert_close(&root, by)?;
         let addressee = self
             .addressee_in(&root, by, &[])
@@ -1620,6 +1787,11 @@ impl Store {
             detail: None,
         })?;
         self.detach_closed(root.id)?;
+        // The close applies the unobjected changes and drops the rest, in
+        // this transaction.
+        if let Some(standup) = standup {
+            self.close_standup(standup)?;
+        }
         self.alert_closed(&root, by, text)?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
@@ -1643,6 +1815,12 @@ impl Store {
         let root = &topic.root;
         if topic.open {
             return Err(StoreError::TopicOpen(root.id));
+        }
+        // A closed stand-up applied or dropped its changes: it stays closed.
+        if self.standup_of_topic(root.id)?.is_some() {
+            return Err(StoreError::Board(
+                "a stand-up is not reopened: its close applied or dropped its changes".into(),
+            ));
         }
         let body = match by {
             OWNER => OWNER_REOPENED.to_string(),
@@ -2142,6 +2320,12 @@ impl Store {
         self
     }
 
+    /// Name or clear the caller, for tests that write as a lane.
+    #[cfg(test)]
+    pub(crate) fn set_caller(&mut self, name: Option<&str>) {
+        self.caller = name.map(str::to_string);
+    }
+
     /// `text` as the redactor leaves it, with the yard tokens this store
     /// issued and the GitHub tokens yardd holds now; unchanged when the
     /// store has no redactor.
@@ -2179,7 +2363,9 @@ impl Store {
         let Some(question) = parsed else {
             return self.redacted(body);
         };
-        let each = |lines: &[String]| lines.iter().map(|line| self.redacted(line)).collect();
+        let each = |lines: &[String]| -> Vec<String> {
+            lines.iter().map(|line| self.redacted(line)).collect()
+        };
         let redacted = QuestionBody {
             topic: self.redacted(&question.topic),
             keep_list: question.keep_list,
@@ -2192,8 +2378,9 @@ impl Store {
                     key: self.redacted(&option.key),
                     label: self.redacted(&option.label),
                     recommended: option.recommended,
-                    for_: each(&option.for_),
-                    against: each(&option.against),
+                    body: each(&option.body),
+                    for_: option.for_.as_deref().map(each),
+                    against: option.against.as_deref().map(each),
                 })
                 .collect(),
             recommendation: self.redacted(&question.recommendation),
@@ -2229,9 +2416,9 @@ impl Store {
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
                                 headline, reach, repo, doc, doc_ticket, replaces, quiet, activation,
-                                detail, major)
+                                detail, lane, major)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                     ?19, ?20)
+                     ?19, ?20, ?21)
              RETURNING id",
             params![
                 post.at.0,
@@ -2256,6 +2443,11 @@ impl Store {
                     .filter(|(_, role)| *role == post.sender)
                     .map(|(id, _)| *id),
                 post.detail,
+                // Written with a lane's token: never sent to a running session
+                // (`docs/design/harness.md` section 2).
+                self.caller
+                    .as_deref()
+                    .is_some_and(|caller| caller.starts_with("lane:")),
                 decision.map(|reach| reach.major),
             ],
             |row| row.get(0),
@@ -2745,7 +2937,7 @@ mod tests {
             .unwrap();
         let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
         assert_eq!(stored.context, ["see ~/notes"]);
-        assert_eq!(stored.options[0].for_, ["see ~/notes"]);
+        assert_eq!(stored.options[0].for_.as_deref().unwrap(), ["see ~/notes"]);
         // A title ending in the worktree path leaves the JSON whole.
         let ending = question_json("Edit /srv/worktrees/acme/app/t-1", "c");
         let asked = store
@@ -3309,6 +3501,8 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -3361,6 +3555,8 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -4127,6 +4323,8 @@ mod thread_tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -4173,6 +4371,8 @@ mod thread_tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

@@ -11,6 +11,11 @@ pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
+mod decision_life;
+pub use decision_life::{
+    AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
+    KeepItem, Life, LifeEvent, LifeState, OLD_RECORDS_HEADLINE, ONCE_DAYS, SessionRecord, Terms,
+};
 mod decisions;
 mod descriptions;
 mod events;
@@ -49,12 +54,20 @@ mod roles;
 mod rounds;
 mod runs;
 mod search;
+mod sends;
 mod service;
 mod session_log;
+mod session_read;
 pub use session_log::{SessionEvent, SessionRun};
+pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
+mod standup;
+pub use standup::{
+    ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
+    ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
+};
 mod tickets;
 mod tokens;
 mod tools;
@@ -91,7 +104,7 @@ pub use commitments::{
 };
 pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
 pub use decisions::{
-    Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
+    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
 pub use experiment::{
@@ -104,7 +117,10 @@ pub use files::{
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
-pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of, reviewer_claims};
+pub use handoffs::{
+    AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, reviewer_claims,
+    validate,
+};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 #[cfg(test)]
@@ -125,8 +141,8 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation,
-    is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED,
+    is_annotation, is_stop_event, is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -155,6 +171,9 @@ pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
 pub use search::{
     IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
     SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
+};
+pub use sends::{
+    LANE, MESSAGE_DELIVERED, QueuedSend, RunningJob, author_side, frame, takes_decisions,
 };
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
@@ -377,6 +396,9 @@ pub enum StoreError {
     /// (roles.md, section 10, Looking things up).
     #[error("{0}")]
     Lookup(String),
+    /// The session log's readers (harness.md section 3) refused the call.
+    #[error("{0}")]
+    SessionRefused(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
@@ -443,6 +465,13 @@ pub struct Store {
     /// store opened by the CLI itself, whose caller is not known. Pick-ups
     /// by the caller are recorded for it (console-api.md, ticket 23).
     caller: Option<String>,
+    /// The job key the caller's token was minted for, when it names one:
+    /// what a lane's reads of the session log are held to (harness.md
+    /// section 3).
+    caller_job: Option<String>,
+    /// `[owner] once_days`: how long a topic's `once` record, or a pending
+    /// one, holds from when it was written.
+    once_days: i64,
 }
 
 impl Store {
@@ -494,6 +523,7 @@ impl Store {
             .with_environment_hints(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
+            .with_once_days(config.owner.once_days)
             // Until a caller that hears the workers says otherwise, a host
             // that runs through a worker is taken to take only marked
             // tickets, as `dispatcher::only_marked` takes one not heard from.
@@ -506,6 +536,7 @@ impl Store {
                     .collect(),
             );
         store.route_backfilled()?;
+        store.alert_old_records()?;
         Ok(store)
     }
 
@@ -554,6 +585,8 @@ impl Store {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
+            once_days: i64::from(decision_life::ONCE_DAYS),
         };
         store.migrate()?;
         Ok(store)
@@ -1140,6 +1173,8 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         store
             .conn
@@ -1467,6 +1502,8 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
+            once_days: 7,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

@@ -1,5 +1,5 @@
-//! Jobs: one fresh piece of work per step. The real runner shells out to the
-//! `delegate` binary; yard never embeds it.
+//! Jobs: one fresh piece of work per step. The real runner starts each model
+//! job's harness through `yard supervise` and the `harness` crate.
 
 pub mod builtin;
 pub mod fake;
@@ -140,6 +140,11 @@ pub struct JobSpec {
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
     pub head: Option<crate::types::CommitSha>,
+    /// The host's build cap in effect as the job starts, which the gate
+    /// fills for a job that takes a build slot: a check's runner divides the
+    /// host's cores by it for `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`
+    /// (repos.md section 5). `None` before then, and where no gate runs.
+    pub builds: Option<u32>,
 }
 
 /// The quota readings as a pick reads them.
@@ -202,6 +207,9 @@ pub struct CheckFailure {
     /// The failed tests the check named; empty for a compile, format or lint
     /// error.
     pub tests: Vec<String>,
+    /// For a check killed at `check_timeout_secs`, the tests still running
+    /// at the kill; `None` for a check that ended on its own.
+    pub running: Option<Vec<String>>,
     /// Where the check's full output is.
     pub log: String,
 }
@@ -425,15 +433,23 @@ pub enum JobOutput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
-    /// A local check: the tests that failed, and of those the ones that fail
-    /// on the base commit too. Both empty when the log names none. `exit` is
-    /// how the check ended, as its supervisor recorded it (see
-    /// [`CheckEnd::of`]); empty from a worker that predates it.
+    /// A local check: the tests that failed, and of those and `running` the
+    /// ones that fail on the base commit too. Both empty when the log names
+    /// none. `exit` is how the check ended, as its supervisor recorded it
+    /// (see [`CheckEnd::of`]); empty from a worker that predates it.
+    /// `running`: for a check killed at its timeout, the tests its log says
+    /// were still running (`running_test_pattern`); empty otherwise.
+    /// `base_timed_out`: the base run was killed at `base_timeout_secs`, so
+    /// the tests it names as failed or still running fail on the base.
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
         #[serde(default)]
         exit: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        running: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        base_timed_out: bool,
     },
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
@@ -455,14 +471,14 @@ pub enum JobOutput {
         error: String,
     },
     /// A build or fix job sent back to repair a failed local check that
-    /// ended `STATUS: BLOCKED main_red: <what>`: the failure is main's, which
-    /// is red. `what` is the job's text after the colon. The job failed.
+    /// ended `blocked` with kind `main_red`: the failure is main's, which is
+    /// red. `what` is the form's `details`. The job failed.
     MainRed {
         what: String,
     },
-    /// A job that ended with one of the two `STATUS: BLOCKED` forms the
-    /// briefs give: the host or a tool stopped it, or a guard refused a
-    /// command it needs (`docs/design/parks.md`, section 2). It parks.
+    /// A job that ended `blocked` with kind `environment` or `denied`: the
+    /// host or a tool stopped it, or a guard refused a command it needs
+    /// (`docs/design/parks.md`, section 2). It parks.
     Blocked(Blocked),
 }
 
@@ -510,9 +526,9 @@ impl BlockedKind {
     }
 }
 
-/// A job's `STATUS: BLOCKED environment: ...` or `STATUS: BLOCKED denied:
-/// ...` line, read. `text` is the line after the kind's word; a `denied`
-/// line also gives the parts it holds of `command`, `cwd` and `refused`.
+/// A job's `blocked` result, of kind `environment` or `denied`, from the
+/// form it ended with through `yard job end`. `text` is its `details`; a
+/// `denied` also gives `command`, `cwd` and `refused`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blocked {
     pub kind: BlockedKind,
@@ -529,63 +545,6 @@ pub struct Blocked {
     /// predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
-}
-
-/// The marker before a `denied` line's directory.
-const CWD_MARK: &str = " | cwd: ";
-/// The marker before a `denied` line's refusal.
-const REFUSED_MARK: &str = " | refused by: ";
-
-impl Blocked {
-    /// The `blocked` the last `STATUS:` line of `text` gives, when it is
-    /// `STATUS: BLOCKED environment: ...` or `STATUS: BLOCKED denied: ...`.
-    /// Any other last `STATUS:` line, `STATUS: BLOCKED <reason>` included,
-    /// gives none: a failed job, as before. A `denied` line is split on the
-    /// last ` | cwd: ` and the last ` | refused by: `, so a pipe inside the
-    /// command survives; a part the line lacks is left out, and the line
-    /// still parks `denied`.
-    pub fn parse(text: &str) -> Option<Blocked> {
-        let line = text
-            .lines()
-            .map(str::trim)
-            .rfind(|line| line.starts_with("STATUS:"))?;
-        let rest = line
-            .strip_prefix("STATUS:")?
-            .trim_start()
-            .strip_prefix("BLOCKED")?;
-        let rest = rest.trim_start();
-        if let Some(text) = rest.strip_prefix("environment:") {
-            return Some(Blocked {
-                kind: BlockedKind::Environment,
-                text: text.trim().to_string(),
-                command: None,
-                cwd: None,
-                refused: None,
-                reading: None,
-            });
-        }
-        let text = rest.strip_prefix("denied:")?.trim();
-        let cwd_at = text.rfind(CWD_MARK);
-        let refused_at = text.rfind(REFUSED_MARK);
-        // Each part runs from its marker to the other marker after it, or
-        // to the end.
-        let part = |at: Option<usize>, mark: &str, other: Option<usize>| {
-            at.map(|at| {
-                let end = other.filter(|other| *other > at).unwrap_or(text.len());
-                text[at + mark.len()..end].trim().to_string()
-            })
-        };
-        let first = [cwd_at, refused_at].into_iter().flatten().min();
-        let command = text[..first.unwrap_or(text.len())].trim();
-        Some(Blocked {
-            kind: BlockedKind::Denied,
-            text: text.to_string(),
-            command: (!command.is_empty()).then(|| command.to_string()),
-            cwd: part(cwd_at, CWD_MARK, refused_at).filter(|cwd| !cwd.is_empty()),
-            refused: part(refused_at, REFUSED_MARK, cwd_at).filter(|r| !r.is_empty()),
-            reading: None,
-        })
-    }
 }
 
 /// How a local check ended, read from its `exit`.
@@ -699,10 +658,12 @@ pub trait JobRunner {
         None
     }
 
-    /// Whether this runner's model jobs can run `yard job end`, as a job on
-    /// a host with the CLI and a lane token can. The conductor requires a
-    /// build to record its result through the tool only when they can.
-    fn ends_through_tool(&self) -> bool {
+    /// Whether this runner's model jobs of `kind` can run `yard job end`, as
+    /// a job on a host with the CLI and a lane token can. The conductor
+    /// requires an author's job to record its result through the tool only
+    /// when they can. A live runner answers alike for every kind.
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        let _ = kind;
         false
     }
 
@@ -770,56 +731,5 @@ pub trait JobRunner {
     ) -> Result<JobHandle, PortError> {
         let _ = review;
         self.resume(key, from, spec, prompt)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Blocked, BlockedKind};
-
-    #[test]
-    fn an_environment_line_gives_its_text() {
-        let text = "Ran the build.\nSTATUS: BLOCKED environment: cargo test killed: signal 9\n";
-        let blocked = Blocked::parse(text).unwrap();
-        assert_eq!(blocked.kind, BlockedKind::Environment);
-        assert_eq!(blocked.text, "cargo test killed: signal 9");
-        assert_eq!(blocked.command, None);
-    }
-
-    #[test]
-    fn a_denied_line_splits_on_the_last_markers_and_keeps_a_pipe_in_the_command() {
-        let text = "STATUS: BLOCKED denied: ps aux | grep yard | cwd: /lanes/t-1 | refused by: Bash(ps:*) is not allowed";
-        let blocked = Blocked::parse(text).unwrap();
-        assert_eq!(blocked.kind, BlockedKind::Denied);
-        assert_eq!(blocked.command.as_deref(), Some("ps aux | grep yard"));
-        assert_eq!(blocked.cwd.as_deref(), Some("/lanes/t-1"));
-        assert_eq!(
-            blocked.refused.as_deref(),
-            Some("Bash(ps:*) is not allowed")
-        );
-    }
-
-    #[test]
-    fn a_denied_line_missing_a_part_still_parks_denied_with_the_parts_it_gave() {
-        let blocked =
-            Blocked::parse("STATUS: BLOCKED denied: rm -rf target | refused by: no").unwrap();
-        assert_eq!(blocked.kind, BlockedKind::Denied);
-        assert_eq!(blocked.text, "rm -rf target | refused by: no");
-        assert_eq!(blocked.command.as_deref(), Some("rm -rf target"));
-        assert_eq!(blocked.cwd, None);
-        assert_eq!(blocked.refused.as_deref(), Some("no"));
-    }
-
-    #[test]
-    fn any_other_blocked_line_or_an_earlier_one_is_no_block() {
-        assert_eq!(
-            Blocked::parse("STATUS: BLOCKED the tests need a database"),
-            None
-        );
-        assert_eq!(Blocked::parse("STATUS: DONE"), None);
-        assert_eq!(
-            Blocked::parse("STATUS: BLOCKED environment: disk full\nSTATUS: DONE"),
-            None
-        );
     }
 }

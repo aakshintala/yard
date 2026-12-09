@@ -328,6 +328,16 @@ impl Store {
         self.live_tokens_in(&self.conn)
     }
 
+    /// Whether `role` has a live token bound to a uid other than `own`, so
+    /// its sessions reach the socket as the role and not as `admin`.
+    pub fn role_has_own_uid(&self, role: &str, own: u32) -> Result<bool, StoreError> {
+        let identity = format!("role:{role}");
+        Ok(self.live_tokens()?.iter().any(|token| {
+            (token.identity == identity || token.identity == role)
+                && token.bind_uid.is_some_and(|uid| uid != own)
+        }))
+    }
+
     /// [`Store::live_tokens`], with a `token.list` audit row in the same
     /// transaction.
     pub fn list_tokens(&self, actor: &str) -> Result<Vec<Token>, StoreError> {
