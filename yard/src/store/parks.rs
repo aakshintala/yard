@@ -85,6 +85,9 @@ pub fn is_annotation(name: &str) -> bool {
         PARK_MOVED,
         PARK_BUNDLED,
         super::DECISION_RETRACTED,
+        super::DECISION_USED,
+        super::DECISION_ENDED,
+        super::DECISION_CONFIRMED,
         super::TICKET_EDITED,
         super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
@@ -1724,6 +1727,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            once_days: 7,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1829,6 +1833,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            once_days: 7,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

@@ -35,7 +35,7 @@ pub enum Target {
     Title(String),
     Reply(String),
     Close(String),
-    /// `POST /api/topics/{id}/reopen`: Unarchive.
+    /// `POST /api/topics/{id}/reopen`: Reopen, and Done's Undo.
     Reopen(String),
     Answer(String),
     Note(String),
@@ -43,6 +43,10 @@ pub enum Target {
     ParkMove(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
+    /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
+    /// record; `id` is the decision's name. Signed, as an answer to a
+    /// keep-list question is.
+    Confirm(String),
     /// `POST` or `DELETE /api/picture`: the owner's picture. Its body is
     /// bytes, so `Console::picture_write` answers it, not [`run`].
     Picture,
@@ -85,6 +89,7 @@ impl Target {
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
+            ("decisions", "confirm") => Some(Target::Confirm(id)),
             _ => None,
         }
     }
@@ -725,6 +730,12 @@ pub fn run(
                 files,
             } = parse(body)?;
             let id = post_id(id)?;
+            // The owner's reply to a done thread reopens it first, in this
+            // write's transaction: the event, then the reply
+            // (console-api.md, Amendment 2026-12-06 (10)).
+            if !store.topic(id)?.open {
+                store.reopen_topic(id, OWNER, None)?;
+            }
             let reply_to = match reply_to {
                 None => id,
                 Some(quoted) => {
@@ -768,7 +779,7 @@ pub fn run(
         Target::Reopen(id) => {
             let Nothing {} = parse(body)?;
             let event = store.reopen_topic(post_id(id)?, OWNER, None)?;
-            Ok((json!({ "ok": true, "text": "Unarchived" }), Some(event.id)))
+            Ok((json!({ "ok": true, "text": "Reopened" }), Some(event.id)))
         }
         Target::Answer(id) => {
             let asked: Value = parse(body)?;
@@ -935,6 +946,24 @@ pub fn run(
                 "ok": true,
                 "text": format!("{name} retracted"),
                 "reparked": retraction.reparked,
+            });
+            Ok((reply, None))
+        }
+        Target::Confirm(name) => {
+            let Nothing {} = parse(body)?;
+            let confirmed = store
+                .confirm_decision(name, OWNER)
+                .map_err(|error| match error {
+                    StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+                        Refusal::new(404, reason)
+                    }
+                    StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+                    error => error.into(),
+                })?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} confirmed"),
+                "state": confirmed.state,
             });
             Ok((reply, None))
         }

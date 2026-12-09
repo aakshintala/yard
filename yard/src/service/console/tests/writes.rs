@@ -127,13 +127,19 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
             "404"
         );
     }
+    // A closed topic is not refused: the reply reopens it first
+    // (Amendment 2026-12-06 (10)).
     world.store.close_topic(note, "owner", None).unwrap();
     let path = format!("/api/topics/{note}/reply");
-    assert_eq!(
-        refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
-        "409"
-    );
-    assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
+    let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
+    assert_eq!(status, "200");
+    let kinds: Vec<PostKind> = topic(&world, note)
+        .replies
+        .iter()
+        .map(|post| post.kind)
+        .collect();
+    assert_eq!(kinds, [PostKind::Closed, PostKind::Event, PostKind::Reply]);
+    assert!(topic(&world, note).open);
     assert_eq!(
         topic(&world, between).replies.len(),
         1,
@@ -601,6 +607,60 @@ fn a_retraction_is_a_session_write() {
         refused(world.addr, &phone, "/api/decisions/D-9-9/retract", "{}"),
         "404"
     );
+}
+
+/// `POST /api/decisions/{id}/confirm` is one-use, as an answer to a
+/// keep-list question is: without its challenge it writes nothing; with it
+/// the pending record holds and approves its item, once. A record that is
+/// not pending is 409, a name that is no decision 404.
+#[test]
+fn a_confirmation_is_a_one_use_write_that_makes_a_pending_record_approve() {
+    use crate::store::{AnswerSubject, KeepItem, LifeState, Terms};
+    let (world, phone) = enrolled_with("w-confirm", false);
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let decision = world
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Yes, push it.",
+                recorded_by: "surveyor",
+                said_at: world.store.now(),
+            },
+            &Terms {
+                asked: Some("May I push the workflow change?"),
+                covers: Some("the one push"),
+                keep_list: Some(KeepItem::Permissions),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let path = format!("/api/decisions/{}/confirm", decision.name());
+    let approves = || {
+        world
+            .store
+            .approves(AnswerSubject::Ticket(id), KeepItem::Permissions)
+            .unwrap()
+    };
+    let s = Some(phone.session.as_str());
+    let (code, value) = with_challenge(world.addr, s, &path, "{}", None);
+    assert_eq!(code, "401", "{value}");
+    assert_eq!(value["error"], "challenge_required", "{value}");
+    assert!(!approves());
+
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["state"], "holds", "{value}");
+    assert_eq!(
+        world.store.answer_state(&decision).unwrap(),
+        LifeState::Holds
+    );
+    assert!(approves());
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "409", "{value}");
+    let (code, value) = press(&world, &phone, "/api/decisions/D-9-9/confirm", "{}");
+    assert_eq!(code, "404", "{value}");
 }
 
 /// A one-use challenge for `path` and `body` in `phone`'s session, with
