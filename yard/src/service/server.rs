@@ -894,6 +894,13 @@ impl Server {
                     .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared))
                     .with_branch_heads(super::branch_heads(self.lanes.clone()))
                     .with_caller(&caller.actor.name());
+                // A lane's reads of the session log are held to the job its
+                // token names (harness.md section 3).
+                if let Presented::Valid(token) = &caller.token
+                    && let Some(job) = token.scope.get("job").and_then(|job| job.as_str())
+                {
+                    store = store.with_caller_job(job);
+                }
                 // A post an activation writes names it (D-170-1, 1).
                 if let Presented::Valid(token) = &caller.token
                     && let Some(activation) = token.activation_id

@@ -1730,6 +1730,15 @@ Ticket 43 settled four points the rules left open.
 3. Media types: HTML is `text/html`, SVG is `image/svg+xml`, every other text kind `text/plain; charset=utf-8`. SVG is a text kind, served only in the viewer's frame, since it can hold script. The sandbox policy is for text kinds; an image and a PDF get `Content-Security-Policy: default-src 'none'; sandbox`.
 4. A bare host name is ASCII, two labels or more, each 1 to 63 characters of `a-z0-9-` not starting or ending with `-`, at most 253 characters, the last label not all digits. Uppercase, a trailing dot, a single label, an IP, non-ASCII, an empty entry, white space, a wildcard, a port, a scheme or a path stops `yardd` at start.
 
+### D-319-1: a reply of files alone, and the draft keeps its files
+
+Ticket 44 settled two points the rules left open.
+
+1. In a reply, files alone enable Send: a screenshot needs no words. `yardd` takes a reply, or an answer, with blank text when it carries a file, and still refuses one with neither. A new thread still needs text, because its first line is its title.
+2. A kept draft keeps its uploaded files with its text, in `yard.files.<box>` beside `yard.draft.<box>`, as `{id, name, kind, size}`. Leaving the thread, a reload, a refused send and an uncertain send lose nothing; only a send `yardd` accepted clears the files it carried, and emptying the text does not clear them. An upload under way or refused is the page's alone and is not kept. `yardd` drops an upload not put on a post within an hour, so the page asks `HEAD /api/files/{id}` for each kept file once a page load, and again after a send refused with `files`: a 404 shows that file as gone, with its remove control, and Send stays enabled and carries the rest. The read-back after an uncertain send (Amendment (17)) compares the text and the set of file ids: a post that matches both counts as sent. The page reads back at once, for a reply, an answer and a new thread alike, and offers Send again only after the read found no such post; a send's files are never put on a post apart from the post, so a refused file leaves the question open and the thread unwritten. Files picked together are all listed as uploading when picked, so Send waits for each.
+
+Rejected: keeping only the text and asking for the files again, which loses a pasted image that exists nowhere else. Rejected: refusing Send while a gone file is in the box, which makes the owner remove it before sending what is still held.
+
 ### 43. Files: stored, served and read
 
 Depends on 33.
@@ -2224,9 +2233,10 @@ Amendment 16 put the title in the pinned bar and again, in full, as the first bl
 
 | Item | Rule |
 |---|---|
-| The bar, from 900px | One row, pinned: the place, then the title, then the members, then one ⋯ control. The place is the thread's piece of work, or General, followed by " / ", and is a link to it. The title is on one line, cut with an ellipsis. The members are drawn as their marks, overlapping, the owner's mark first, followed by their count. Hovering or focusing them names every member, and pressing them opens that list |
+| The bar, from 900px | One row, pinned: the place, then the title, then the members, then one ⋯ control. The place is the thread's piece of work, or General, followed by " / ", and is a link to it. The title is on one line, cut with an ellipsis. The members are drawn as their marks, one for every member, overlapping, the owner's mark first, followed by their count. Hovering or focusing them names every member, and pressing them opens that list |
+| The place | A thread with work shows its piece of work. A thread with no work that is a Direct thread (the owner and one role) shows "<Role> / " and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows "General / " and links to General (D-382-1) |
 | The bar, below 900px | Back, the title cut to one line, and ⋯. The place and the members are the first lines of the ⋯ sheet |
-| ⋯ | The one control for the thread's actions, at every width. It opens the menu that is More's sheet below 900px: Rename, Move, Summarise, Mute (Unmute when muted) and Archive, each named as today. It has the accessible name "Thread actions" |
+| ⋯ | The one control for the thread's actions, at every width. It opens the menu that is More's sheet below 900px: Rename, Move, Summarise, Mute (Unmute when muted) and Archive, each named as today. It has the accessible name "Thread actions". Summarise is added to the menu by ticket 17 (Console 17, t-120), which builds its route; until it lands the menu has no Summarise item, placeholder or disabled (D-382-3) |
 | The whole title | Pressing the title in the bar shows the whole title, wrapped, in a panel under the bar. Pressing it again, Escape or scrolling closes the panel. The title is also the bar's tooltip |
 | How the bar looks | No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
 | The thread's first block | It holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them. It holds no title, no members and no "is next" |
@@ -2402,3 +2412,56 @@ Done when:
 - [ ] The expand control hides the channel and "Show the channel" brings it back; `?solo=1` restores it after a reload; the close control and Escape close the thread (tests).
 - [ ] At 1000px the thread pane covers the channel and the left column stays; at 390px nothing changes (tests).
 - [ ] Ticket 40's criteria on "Moving about", Needs you and the address pass here. `console/shots.sh` takes a channel at 1440px with no thread, with a thread, and with the thread by itself.
+
+## Opening and closing text that is cut short
+
+A long post shows its first 2,000 bytes and "Show more" (Amendment 2026-12-05 (2)); a code excerpt under "The whole change" shows its first lines and "<n> more lines" (Amendment 14). Opened, the control that closed it sat above the text it opened, so a reader at the end had to scroll back up to fold it (D-362-1).
+
+- The control that closes sits at the foot of the opened text. While the text is open nothing is drawn above it; while it is closed, "Show more" or "<n> more lines" sits after the first part, as before.
+- It reads "Show less", for posts and code excerpts alike.
+- On close, "Show more" (or "<n> more lines") is brought fully into the part of the thread that the sticky header and the composer do not cover, by the least scroll, at once and never smoothly; when it is already fully there nothing scrolls. It then has focus.
+- Each control is a button that carries `aria-expanded`: `false` on the one that opens, `true` on "Show less".
+
+A card from `yardd` keeps "Show the detail" and "Hide the detail" (Amendment 14, "The detail"): its detail is a fold that holds a command and log names, not text cut short, and this section does not change it.
+
+## Amendment 2026-12-08 (21): the phone's bars float over the content
+
+Under 900px the console drew its controls as full-width strips: a header across the top of home, a bar across the top of each channel and thread, and a bottom bar along the foot. Settings was a gear at the top of home, so it could not be reached from inside a channel, and home's header and search row took the top of the screen even after the owner scrolled. A prototype tried on an iPhone settled the layout below. From 900px nothing changes.
+
+| Item | Rule |
+|---|---|
+| Floating controls | Under 900px the bottom bar, the box and the controls at the top of a channel and a thread float over the content. Each is a panel with fully rounded ends, set 12px in from the screen's sides, with a soft shadow. Its corner radius is half its height, and its shadow is 0 4px 16px at 15% black. Its fill is the page's colour at 70% to 80% opacity, with the content behind it blurred by 16px to 24px. The content scrolls under the panels, and its first and last lines can be scrolled clear of them. When the device asks for reduced transparency, the fill is solid. Posts, rows and cards stay solid. A control that shows only an icon has an accessible name: "Back", "Search", "More". Focus moves through the top controls, then the content, then the box, then the bottom bar. With reduced motion asked for, controls appear and go without a fade |
+| The bottom bar | Home, System, New thread and Settings, each an icon over its label and at least 44px tall. The current tab has a tinted pill behind it. System's icon is a pulse line with a green dot while the system runs. While it is paused, the label reads "Paused". The bar shows on every screen under 900px: home, a channel, a role's page, a thread, search, System and Settings. Its bottom edge sits max(10px, the bottom safe-area inset − 10px) above the screen's foot, so it is close to the home indicator but clear of the screen's rounded corners. On a screen with no inset, such as one held sideways or a narrow browser window, that is 10px |
+| Home's top | "Yard", large and left-aligned, then the search row (Amendment 11). There is no bar above them and no status line; the system's state is on System's tab. Once the search row's bottom edge has scrolled above the top safe-area inset, two floating controls appear there: a pill on the left with Yard's mark and "Yard", and a round search button on the right that opens search as the search row does. Neither shows while any of the search row is in view. The pill does nothing when tapped |
+| Home's rows | Each row is one line. Needs you is one row, "Needs you" with the number of threads the owner owes at its right as other counts are drawn, which opens the Needs you list; it replaces Amendment 5's card. With none it reads "Nothing needs you", with no count, and still opens the list. Then "Channels" and a row per channel, then "Direct" and a row per role holding its mark and name. A row holds no description and no activity line. Counts and bold follow Amendment 5. System is not a row: it is in the bar |
+| A channel's top | A round Back button, a pill holding "# <name>" over one line of "<n> open, <m> need you": n counts the channel's threads that are not closed, and m those the owner owes. With m at 0 the line reads "<n> open"; with one, "1 needs you", a round search button that opens search with In set to the channel (Amendment 11), and a round ⋯. A role's page is the same, with the role's name and no "#". Back goes to home |
+| A thread's top | A round Back button, the title in a pill on one line cut with an ellipsis, and a round ⋯. These are Amendment 19's controls below 900px, drawn as floating controls. Back goes to the channel, the role's page or the Needs you list the thread was opened from, or else to the thread's own channel |
+| Back | The Back button goes to the place this table names, by setting the hash as any other move does. It does not step back through the browser's history. The browser's own back, and the system's back swipe, still step through the hash as the opening section rules. The page adds no swipe of its own |
+| The box | In a channel and a thread the box is a one-line pill, 44px tall, floating above the bottom bar. On focus it opens to two lines and grows with its text to eight, as Amendment 2 rules, and Send shows while it is open or holds text |
+| Channel entries | The reply line's marks are every member's mark, the owner's included, in order of the member's name |
+| Times | A time follows the device's 12-hour or 24-hour setting, in figures of one width |
+| The top inset | The top controls sit the top safe-area inset below the screen's top edge, applied once |
+| What it replaces | Under 900px: the opening section's "the tabs in a bottom bar", and its `HH:MM` for times. Amendment 5's "Header" status line and its "Bottom bar" row. In Amendment 10's "The Archived list" row, "The bottom bar holds Home, System and the new-thread button". Amendment 13's gear at the top of home; Settings is reached from the bar. Amendment 5's "the marks of up to three roles that replied, latest first". Amendment 5's "Needs you" card of up to five rows, now one row. Amendment 2's reply box that "starts at two lines" while it is not focused. From 900px each of these stands |
+
+Rejected: full-width bars at the top and foot. They are the simplest to build and mark the screen's edges plainly. But every screen reads as boxed in, and the list cannot use the space beside the controls. Rejected: a large title that shrinks into a thin centred bar on scroll, as iOS draws it by default. It moves the title from left to centre and still spans the width. Rejected: a fixed band holding the title and the search row. It is always in reach, and it costs about 110px of every screen. Rejected: Apple's Liquid Glass. Rune, the app's toolkit, has no iOS backend for the system's materials and cannot place a native view inside its own drawing. The blur here is drawn by the page, and the app can draw the same. Rejected: no bottom bar in a channel or a thread, to leave the foot to the box. Then Home, System and Settings are only reachable by going back, and with the box floating above the bar both fit. Rejected: Settings as a gear at the top of home. It cannot be reached from a channel or a thread, and the bar has room.
+
+### Tickets
+
+### 62. The phone's floating bars
+
+Depends on: tickets 24, 30, 31, 42, 46, 47 and 56.
+
+Done when:
+- [ ] At 390px the bottom bar holds Home, System, New thread and Settings, each with its icon and label and at least 44px tall. It shows on home, a channel, a role's page, a thread, search, System and Settings (rendered tests of each screen).
+- [ ] The bar, the box and the top controls of a channel and a thread are panels set 12px from the sides, with a radius of half their height, the shadow, and a fill of 70% to 80% opacity over a blur. Icon-only controls have their accessible names, and focus moves in the order the table gives. Content scrolled under them shows through the blur. With reduced transparency asked for, the fill is solid (rendered tests in both).
+- [ ] The first and last entries of a channel, home and a thread can each be scrolled clear of the panels (tests at 390px).
+- [ ] Home opens with "Yard" and the search row and no bar above them. The Yard pill and the round search button show only once the search row has scrolled under the top. The button opens search with the box in focus (tests at the top, with half the search row in view, and scrolled past).
+- [ ] Home's rows are one line each, with Needs you as one row with its count, or "Nothing needs you" with none, no System row, no status line and no gear (test).
+- [ ] A channel's top holds Back, the name and its open and needs-you line, search and ⋯. Its search opens with In set to that channel. The line reads "3 open", "3 open, 1 needs you" and "3 open, 2 need you" for those counts. Back goes to home (tests).
+- [ ] A thread's top holds Back, the title cut to one line and ⋯. Back goes to the place the thread was opened from (tests from a channel, a role's page and the Needs you list, each landing there). The browser's back still steps through the hash (test).
+- [ ] The box is one line above the bar, and on focus opens to two lines and grows to eight (test).
+- [ ] An entry's reply line shows every member's mark in order of name (test).
+- [ ] A time reads 9:08 PM with the device set to 12-hour and 21:08 with it set to 24-hour (test).
+- [ ] System's tab reads "Paused" while the system is paused (test).
+- [ ] At 1280px every screen renders as before (existing tests pass unchanged).
+- [ ] `console/shots.sh` takes home at the top and scrolled, a channel and a thread at 390px in light and dark.
