@@ -1345,6 +1345,7 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
     let start = crate::testing::command("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")
+        .env("TZ", "UTC")
         .output()
         .unwrap();
     let start = String::from_utf8(start.stdout).unwrap();

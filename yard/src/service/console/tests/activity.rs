@@ -338,3 +338,16 @@ fn activity_merges_todays_events_and_posts_newest_first() {
     assert_eq!(all["items"].as_array().unwrap().len(), 14);
     rebuilt("activity-all.json", &all);
 }
+
+/// The console's "today" is midnight in the process's zone, and the fixtures
+/// are written for UTC days: `.cargo/config.toml` pins `TZ=UTC` for the test
+/// run, so a host in another zone sees the same days.
+#[test]
+fn tests_run_in_utc_whatever_the_hosts_zone() {
+    let noon = crate::types::Timestamp(1_796_220_360_000);
+    assert_eq!(
+        crate::service::console::tickets::start_of_day(noon),
+        crate::types::Timestamp(1_796_169_600_000),
+        "the test run is not in UTC: run it through cargo, which reads .cargo/config.toml"
+    );
+}

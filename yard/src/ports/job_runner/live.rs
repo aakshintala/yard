@@ -1782,6 +1782,10 @@ fn read_start(pid: u32) -> Start {
     let Ok(out) = Command::new("ps")
         .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")
+        // `lstart` is written in the zone of `ps`'s own environment, and the
+        // supervisor that wrote the lock was started without the runner's
+        // `TZ`: both sides read it in UTC, or one process reads as two.
+        .env("TZ", "UTC")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -1940,6 +1944,10 @@ pub(crate) fn process_start(pid: u32) -> Option<String> {
     let out = Command::new("ps")
         .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")
+        // `lstart` is written in the zone of `ps`'s own environment, and the
+        // supervisor that wrote the lock was started without the runner's
+        // `TZ`: both sides read it in UTC, or one process reads as two.
+        .env("TZ", "UTC")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

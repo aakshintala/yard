@@ -1,0 +1,5 @@
+# Tests run in UTC, whatever zone the host is in: the console reads "today" on
+# the process's own clock, and its fixtures are written for UTC days.
+# `force` keeps a host's own TZ out.
+[env]
+TZ = { value = "UTC", force = true }
