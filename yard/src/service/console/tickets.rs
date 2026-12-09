@@ -37,6 +37,7 @@ fn start_of_day_at(now: Timestamp, offset_ms: i64) -> Timestamp {
 
 /// Milliseconds the host's local time is ahead of UTC at `now`; 0 if the
 /// host cannot say.
+#[cfg(not(test))]
 fn local_offset_ms(now: Timestamp) -> i64 {
     let secs: libc::time_t = now.0.div_euclid(1000);
     // SAFETY: `tm` is plain data that localtime_r fills; both pointers are
@@ -48,6 +49,14 @@ fn local_offset_ms(now: Timestamp) -> i64 {
         }
         tm.tm_gmtoff * 1000
     }
+}
+
+/// Under test "today" starts at midnight UTC whatever zone the host is
+/// in, so the console's fixtures read the same on every machine;
+/// `start_of_day_at` is tested for other zones.
+#[cfg(test)]
+fn local_offset_ms(_now: Timestamp) -> i64 {
+    0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
