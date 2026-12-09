@@ -324,6 +324,17 @@ impl Store {
     /// Who takes a park with `reason` on `ticket`, as a park would be
     /// routed now.
     pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
+        // A job's question goes to the role its kind names
+        // (`docs/design/pipeline.md`, section 2), unless a role's `parks`
+        // list takes every question.
+        if reason == "question"
+            && !self.routing.parks.contains_key(reason)
+            && let Some(role) = self
+                .newest_question(ticket)?
+                .and_then(|asked| super::handoffs::question_role(asked.text("kind")))
+        {
+            return Ok(role.to_string());
+        }
         Ok(self
             .routing
             .taker(reason, self.filed_by(ticket)?.as_deref()))
@@ -367,9 +378,7 @@ impl Store {
                 .rev()
                 .find_map(|event| stop_reason(&event.name, &event.payload));
             let taker = match reason {
-                Some(reason) => self
-                    .routing
-                    .taker(&reason, self.filed_by(ticket)?.as_deref()),
+                Some(reason) => self.park_taker(&reason, ticket)?,
                 None => root.addressee.clone(),
             };
             let body = format!(
@@ -493,9 +502,7 @@ impl Store {
         let taker = match (&kept, named) {
             (Some((root, _)), _) => root.addressee.clone(),
             (None, Some(named)) => named,
-            (None, None) => self
-                .routing
-                .taker(&reason, self.filed_by(ticket)?.as_deref()),
+            (None, None) => self.park_taker(&reason, ticket)?,
         };
         if let Value::Object(map) = payload {
             map.insert("for".to_string(), Value::String(taker.clone()));
@@ -1041,6 +1048,7 @@ pub const PARK_SEEN_HEADLINE: &str = "There is news on why this stopped";
 pub fn park_headline(reason: &str) -> &'static str {
     match reason {
         "questions" | "spec_gap" | "surveyor" => "The builder has questions before it can go on",
+        "question" => "A job asks a question before it can go on",
         "no_ci_job" => "No check proves this change, so it needs a ruling",
         "pr_closed" => "The pull request was closed without merging",
         "nothing_built" => "The builder made no change",
@@ -1236,6 +1244,9 @@ mod tests {
         let (store, _) = store();
         let table = [
             ("questions", "surveyor"),
+            // A `question` with no job's question recorded: the filer's
+            // table has no row, so flywheel, as any reason it does not know.
+            ("question", "flywheel"),
             ("spec_gap", "surveyor"),
             ("surveyor", "surveyor"),
             ("no_ci_job", "surveyor"),
@@ -2026,9 +2037,45 @@ mod tests {
                 "{error}"
             );
         }
-        // Admin is the owner over SSH, not switchyard.
+        // Admin gets any workflow_edit park while roles share yardd's user
+        // (D-419-1), and the bundle records admin with the taker beside it.
+        let by_admin = store.park_commit(id, "admin", true).unwrap();
+        assert_eq!(by_admin.taker, "switchyard");
+        let c1 = crate::types::CommitSha("c1".to_string());
+        let row = store
+            .record_park_bundle(id, &by_admin, &c1, "admin", true)
+            .unwrap();
+        assert_eq!(row.payload["by"], "admin");
+        assert_eq!(row.payload["taker"], "switchyard");
+
+        // It ends for a role once the role has a live token bound to a uid
+        // of its own: its sessions are then the role, not admin.
+        let bound = |uid| crate::store::NewToken {
+            identity: "role:switchyard".to_string(),
+            hash: format!("h{uid}"),
+            scope: json!({}),
+            bind_uid: Some(uid),
+            ticket: None,
+            claim_gen: None,
+            expires_at: None,
+        };
+        store
+            .issue_token(&bound(crate::service::actor::own_uid()), "admin")
+            .unwrap();
+        assert!(store.park_commit(id, "admin", true).is_ok());
+        let own = store
+            .issue_token(&bound(crate::service::actor::own_uid() + 1), "admin")
+            .unwrap();
         let error = refused(store.park_commit(id, "admin", true));
-        assert!(error.contains("the park's taker is switchyard"), "{error}");
+        assert!(
+            error.contains("the park's taker is switchyard, not admin"),
+            "{error}"
+        );
+        assert!(store.park_commit(id, "switchyard", false).is_ok());
+        store
+            .revoke_tokens(&crate::store::Revoke::Id(own.id), "admin")
+            .unwrap();
+        assert!(store.park_commit(id, "admin", true).is_ok());
 
         // A moved park is its new taker's.
         store
@@ -2042,7 +2089,6 @@ mod tests {
             .unwrap();
         let moved = store.park_commit(id, "flywheel", false).unwrap();
         assert!(store.park_commit(id, "switchyard", false).is_err());
-        let c1 = crate::types::CommitSha("c1".to_string());
         let row = store
             .record_park_bundle(id, &moved, &c1, "flywheel", false)
             .unwrap();

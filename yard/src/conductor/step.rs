@@ -177,12 +177,16 @@ pub enum ParkReason {
     /// `--waive-proof`, or closes the ticket
     /// (`docs/design/review-rounds.md`, section 2c).
     NoCiJob,
+    /// An author job ended `question`: it cannot go on without an answer no
+    /// doc gives. The role its `kind` names answers with `yard answer`
+    /// (`docs/design/pipeline.md`, section 2).
+    Question,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 24] = [
+    pub const ALL: [ParkReason; 25] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -207,6 +211,7 @@ impl ParkReason {
         ParkReason::SpecGap,
         ParkReason::CauseNotFound,
         ParkReason::NoCiJob,
+        ParkReason::Question,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it

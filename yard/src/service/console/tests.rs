@@ -1013,6 +1013,7 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert_eq!(caps(), (json!(1), json!(0)));
 }

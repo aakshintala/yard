@@ -281,6 +281,11 @@ pub enum Command {
         /// milliseconds. Default: now.
         #[arg(long, requires = "owner_said")]
         said_at: Option<String>,
+        /// For a job's `question` park: the earlier job node of the
+        /// ticket's pipeline to run next, as when the answer shows the
+        /// diagnosis was wrong. Default: the node that asked runs again.
+        #[arg(long)]
+        then: Option<String>,
     },
     /// Record a decision.
     Decision {
@@ -1687,7 +1692,8 @@ pub enum ParkCommand {
     /// (parks.md section 3b): the held head, or what a close saves. The
     /// runner on the ticket's host writes a git bundle holding one ref at
     /// that commit; it lands at `--out`. Prints the commit and the ref to
-    /// push it to, and records `park.bundled`. Only the park's taker may.
+    /// push it to, and records `park.bundled`. Only the park's taker may,
+    /// and `admin` while roles share `yardd`'s user (identities.md section 5).
     Bundle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -2819,6 +2825,7 @@ pub fn live_ports(
     git.yard = Some(crate::ports::git::live::cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
+        builds: None,
         yard: yard.to_path_buf(),
         path: config.jobs.path.clone().map(Into::into),
         state: config.jobs.state.clone(),
@@ -2850,6 +2857,9 @@ pub fn live_ports(
         // yardd runs these jobs itself, as their own user: a one-user host.
         own_uid_sends: true,
         send_dir: None,
+        // The service host's; a pass on another host in this process sets
+        // that host's (`LiveJobRunner::with_test_threads`).
+        test_threads: crate::config::Host::test_threads_of(config, &config.service.host),
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -3869,6 +3879,7 @@ pub fn execute_store_on(
             text_file,
             owner_said,
             said_at,
+            then,
         } => {
             let by = named(by)?;
             let said = match owner_said {
@@ -3884,20 +3895,70 @@ pub fn execute_store_on(
             if answer.trim().is_empty() {
                 return Err(CliError::Service("the answer is blank".to_string()));
             }
-            // Only a ticket whose last record is the question pass's park
-            // takes an answer: the park and `questions.done` go in together,
-            // so an answer cannot land between them and be parked over.
-            let parked_on_questions = |rows: &[EventRow]| match crate::store::last_record(rows)
+            // Only a ticket whose last record is the question pass's park,
+            // or a job's `question` park, takes an answer: the park and
+            // `questions.done` go in together, so an answer cannot land
+            // between them and be parked over.
+            let last_park = |rows: &[EventRow]| match crate::store::last_record(rows)
                 .map(Event::from_row)
             {
-                Some(Ok(Event::Parked(report))) if report.reason == ParkReason::Questions => Ok(()),
+                Some(Ok(Event::Parked(report)))
+                    if matches!(report.reason, ParkReason::Questions | ParkReason::Question) =>
+                {
+                    Ok(report.reason)
+                }
                 _ => Err(format!(
-                    "{ticket} has no unanswered questions: its last record is not the questions park"
+                    "{ticket} has no unanswered questions: its last record is not a questions \
+                     or question park"
                 )),
             };
-            let answered = Event::QuestionsAnswered { by: by.to_string() }.to_row()?;
+            let reason = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
+            // A default answer runs the node that asked again: it is
+            // recorded as that node, so a head an earlier send-back left
+            // standing cannot read the node as done.
+            let mut then = then.clone();
+            if let (None, ParkReason::Question) = (&then, reason) {
+                let asked = store
+                    .newest_question(*ticket)?
+                    .map_or_else(String::new, |asked| asked.node);
+                let pipeline = crate::conductor::Pipeline::default_pipeline();
+                if !asked.is_empty() && pipeline.refuse_then(&asked, &asked).is_none() {
+                    then = Some(asked);
+                }
+            }
+            if let Some(then) = &then {
+                if reason != ParkReason::Question {
+                    return Err(CliError::Service(format!(
+                        "`--then {then}`: only a job's `question` park sends the ticket to \
+                         another node"
+                    )));
+                }
+                let asked = store
+                    .newest_question(*ticket)?
+                    .map_or_else(String::new, |asked| asked.node);
+                let pipeline = crate::conductor::Pipeline::default_pipeline();
+                if let Some(refused) = pipeline.refuse_then(then, &asked) {
+                    return Err(CliError::Service(refused));
+                }
+            }
+            let answered = match reason {
+                ParkReason::Question => Event::QuestionAnswered {
+                    by: by.to_string(),
+                    then,
+                },
+                _ => Event::QuestionsAnswered { by: by.to_string() },
+            }
+            .to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-            let before = |rows: &[EventRow]| parked_on_questions(rows).map(|()| Vec::new());
+            // Checked again in the write's transaction: the park read above
+            // may have been released since.
+            let before = |rows: &[EventRow]| match last_park(rows) {
+                Ok(now) if now == reason => Ok(Vec::new()),
+                Ok(_) => Err(format!(
+                    "{ticket}'s park changed while the answer was written"
+                )),
+                Err(error) => Err(error),
+            };
             let events = |_: &crate::store::Decision| vec![answered, unparked];
             let decision = match said {
                 Some((_, said_at)) => store.record_owner_answer(
@@ -8273,6 +8334,87 @@ mod tests {
         assert_eq!(world.value(&["events", "t-1"])[3]["name"], "unparked");
     }
 
+    /// `docs/design/pipeline.md`, P3: a job's `question` park takes an
+    /// answer, which records `question.answered` (not `questions.answered`)
+    /// and unparks. `--then` names an earlier job node of the ticket's
+    /// pipeline; one that comes after the node that asked, or one the
+    /// pipeline does not have, is refused and nothing is written.
+    #[test]
+    fn answer_then_sends_a_question_back_only_to_an_earlier_node() {
+        use crate::conductor::{ParkReport, Step};
+        use crate::ports::job_runner::JobKind;
+
+        let world = World::new("answer-then");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let asked = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+        store
+            .insert_handoff(job.id, id, "build", "question", &asked)
+            .unwrap();
+        let park = Event::Parked(ParkReport {
+            step: Step::Build,
+            reason: ParkReason::Question,
+            seen: "the build job asks (design): Refuse or evict?".to_string(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        let before = store.events(id).unwrap().len();
+        let answer = |then: &str| {
+            world.yard(&[
+                "answer", "t-1", "--by", "surveyor", "--text", "Refuse.", "--then", then,
+            ])
+        };
+
+        for (then, says) in [
+            ("fix", "comes after build"),
+            ("format", "pipeline default has no node format"),
+            ("check", "not a job node"),
+        ] {
+            let error = answer(then).unwrap_err().to_string();
+            assert!(error.contains(says), "{then}: {error}");
+            assert_eq!(store.events(id).unwrap().len(), before, "{then}");
+            assert!(store.decisions(id).unwrap().is_empty(), "{then}");
+        }
+
+        answer("questions").unwrap();
+        let events = store.events(id).unwrap();
+        let names: Vec<&str> = events.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names[before..], ["question.answered", "unparked"]);
+        assert_eq!(
+            events[before].payload,
+            json!({"by": "surveyor", "then": "questions"})
+        );
+        assert_eq!(store.decisions(id).unwrap().len(), 1);
+    }
+
+    /// `--then` is for a job's question: the question pass's park refuses it.
+    #[test]
+    fn answer_then_is_refused_on_the_question_pass_park() {
+        use crate::conductor::{ParkReport, Step};
+
+        let world = World::new("answer-then-pass");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let park = Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "questions no doc answers".to_string(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        let error = world
+            .yard(&[
+                "answer", "t-1", "--by", "surveyor", "--text", "A fade.", "--then", "build",
+            ])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("only a job's `question` park"), "{error}");
+    }
+
     /// A park moved to another taker is still the ticket's last park: the
     /// new taker answers its questions.
     #[test]
@@ -10116,6 +10258,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             activation: None,
             docs: String::new(),
             head: None,
+            builds: None,
         };
         let order = |config: &Config| {
             let live = live_ports(
