@@ -1861,6 +1861,11 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Free space on the lanes disk, in GB, under which idle worktrees'
+    /// build output is cleared before a launch (repos.md section 5).
+    /// Default 30.
+    #[serde(default = "crate::gauges::default_clear_below_gb")]
+    pub clear_below_gb: u64,
     /// Optional: whether a running job on this host is given messages
     /// (`docs/design/harness.md` section 2, "The path"). False answers each
     /// `ended`, so a decision or a note reaches the next brief instead.
@@ -1882,6 +1887,7 @@ impl Host {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            clear_below_gb: self.clear_below_gb,
         }
     }
 }
@@ -3161,6 +3167,7 @@ mod tests {
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                clear_below_gb: 30,
                 send_mid_run: true,
             }
         );

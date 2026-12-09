@@ -462,7 +462,9 @@ impl Facts {
                 // A pick comes before every model job, so it would break any run.
                 // A wip save follows every job, so it would break any run too,
                 // and so would the end a job records through `yard job end`.
-                Event::Other { name, .. } if crate::store::is_wip(name) => {}
+                // A clear of the build output is yardd's, not the ticket's.
+                Event::Other { name, .. }
+                    if crate::store::is_wip(name) || name == crate::store::BUILD_CLEARED => {}
                 Event::JobEnded { .. } => {}
                 Event::Parked(_) | Event::JobModelPicked { .. } | Event::JobStarted { .. } => {
                     if matches!(event, Event::Parked(_)) {

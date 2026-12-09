@@ -49,6 +49,7 @@ use crate::store::{
 };
 use crate::types::{TicketId, Timestamp};
 
+mod builds;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
 
@@ -237,6 +238,7 @@ impl Dispatcher {
         if let Err(error) = self.store.yardd_ticked() {
             eprintln!("yardd: recording the tick: {error}");
         }
+        self.clear_builds(now);
         let launched = self.launch();
         self.read_guards();
         backup?;
@@ -2834,6 +2836,7 @@ fn median(spends: &[BrakeSpend]) -> Option<BrakeSpend> {
 mod tests {
     use std::sync::Mutex;
 
+    mod builds;
     mod wait_rows;
 
     use super::*;

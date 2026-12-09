@@ -35,6 +35,8 @@ pub struct FakeGit {
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
+    /// Each ticket whose build output `clear_build` deleted, in order.
+    cleared: RefCell<Vec<TicketId>>,
     fail_remove: Cell<bool>,
     /// The next `merge_main` fails, as a pass that dies after its worktree
     /// is made.
@@ -169,6 +171,7 @@ impl FakeGit {
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             removed: RefCell::new(Vec::new()),
+            cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
             fail_diff_stat: Cell::new(false),
@@ -478,6 +481,11 @@ impl FakeGit {
     pub fn resolve_merge_by_hand(&self, commit: CommitSha) {
         self.by_hand.borrow_mut().push(commit.clone());
         self.merge_main_by_hand(commit);
+    }
+
+    /// Each ticket whose build output was cleared, in order.
+    pub fn cleared(&self) -> Vec<TicketId> {
+        self.cleared.borrow().clone()
     }
 
     /// Every worktree removed so far, oldest first.
@@ -1047,6 +1055,11 @@ impl Git for FakeGit {
         self.existing.borrow_mut().retain(|t| *t != ticket);
         self.removed.borrow_mut().push(worktree.clone());
         Ok(worktree)
+    }
+
+    fn clear_build(&self, _repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+        self.cleared.borrow_mut().push(ticket);
+        Ok(0)
     }
 
     fn delete_branch(

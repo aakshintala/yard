@@ -103,6 +103,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         }],
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
+        clear_below_gb: 30,
         check_env: Vec::new(),
         review: false,
         socket: None,

@@ -457,6 +457,15 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// Delete the build output in the ticket's worktree through the git of
+    /// the ticket's host ([`Git::clear_build`]); the bytes freed.
+    fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no git, so cannot clear {ticket}'s build"),
+        }))
+    }
+
     /// `yard park bundle`: the commit `outgoing` names in the ticket's
     /// worktree, as a bundle the runner on the ticket's host writes
     /// ([`Git::park_bundle`]). A remote host's comes back over its worker's
@@ -1094,6 +1103,14 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = ticket_host(&store, &self.config, ticket)?;
         Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
+    }
+
+    fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = ticket_host(&store, &self.config, ticket)?;
+        Ok(self.git(&host, live.git)?.clear_build(&repo, ticket)?)
     }
 
     fn park_bundle(
