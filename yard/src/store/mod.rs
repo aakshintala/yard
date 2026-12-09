@@ -743,6 +743,11 @@ impl Store {
     pub fn now(&self) -> Timestamp {
         self.clock.now()
     }
+
+    /// Milliseconds the store's clock's time zone is ahead of UTC at `at`.
+    pub fn utc_offset_ms(&self, at: Timestamp) -> i64 {
+        self.clock.utc_offset_ms(at)
+    }
 }
 
 /// The name of the last applied migration (`user_version_<n>` before
