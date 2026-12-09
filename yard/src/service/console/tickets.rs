@@ -38,9 +38,10 @@ fn start_of_day_at(now: Timestamp, offset_ms: i64) -> Timestamp {
 /// Milliseconds the host's local time is ahead of UTC at `now`; 0 if the
 /// host cannot say.
 fn local_offset_ms(now: Timestamp) -> i64 {
-    // The fixtures of the library's own tests are written for UTC days, so
-    // they read the same on a host in any zone. A test of the zone itself
-    // runs `yardd` as a child, or calls `start_of_day_at`.
+    // The fixtures of the library's own tests, including the seeded stores and
+    // kept fixtures of the console tests, are written for UTC days, so they
+    // read the same on a host in any zone. A test of the zone itself runs
+    // `yardd` as a child, or calls `start_of_day_at` with explicit offsets.
     if cfg!(test) {
         return 0;
     }
