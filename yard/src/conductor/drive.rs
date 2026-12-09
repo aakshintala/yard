@@ -2965,6 +2965,8 @@ impl Conductor<'_> {
         // there is no second repair, and no host ticket. The park names the
         // failure the repair was sent, so a ruling can start the repair.
         if let Some(kind) = facts.repair_unchanged {
+            let timed_out_again = matches!(&result.output,
+                JobOutput::Check { exit, .. } if CheckEnd::of(exit) == CheckEnd::TimedOut);
             let earlier = facts
                 .rerun_failure
                 .iter()
@@ -2972,10 +2974,17 @@ impl Conductor<'_> {
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
-                seen: format!(
-                    "the {kind} job sent back to repair the failed local check changed \
-                     nothing, and the check run again failed"
-                ),
+                seen: match timed_out_again {
+                    true => format!(
+                        "the {kind} job sent back to repair the failed local check changed \
+                         nothing, and {}",
+                        self.check_failed_seen(&result.output, true)
+                    ),
+                    false => format!(
+                        "the {kind} job sent back to repair the failed local check changed \
+                         nothing, and the check run again failed"
+                    ),
+                },
                 logs: std::iter::once(result.log).chain(earlier).collect(),
             }));
         }
@@ -3014,7 +3023,7 @@ impl Conductor<'_> {
         // The suspects are the failed tests and, for a check killed at its
         // timeout, the ones still running then. One the base does not fail
         // (or no test named) is the lane's to repair; a base run killed at
-        // its own timeout naming none of them is main hanging.
+        // its own timeout is main hanging, whatever it names.
         let tests = match &result.output {
             JobOutput::Check {
                 failed_on_base,
@@ -3022,7 +3031,7 @@ impl Conductor<'_> {
                 ..
             } => {
                 let suspects = suspects(&result.output);
-                let main_hangs = *base_timed_out && failed_on_base.is_empty();
+                let main_hangs = *base_timed_out;
                 let ours = suspects.is_empty()
                     || suspects.iter().any(|test| !failed_on_base.contains(test));
                 // A `--recheck` run that fails goes to the repair, whatever
@@ -3580,7 +3589,8 @@ impl Conductor<'_> {
         repaired: bool,
     ) -> Result<(), Halt> {
         // Every suspect fails on the base too, or the base run was killed at
-        // its own timeout naming none: the failure is the base's.
+        // its own timeout: the failure is the base's, and its own named tests
+        // (none: the check timing out) are the ones filed.
         let suspects = suspects(&result.output);
         let host = match &result.output {
             JobOutput::Check {
@@ -3589,7 +3599,7 @@ impl Conductor<'_> {
                 ..
             } if !suspects.is_empty()
                 && (suspects.iter().all(|test| failed_on_base.contains(test))
-                    || (*base_timed_out && failed_on_base.is_empty())) =>
+                    || *base_timed_out) =>
             {
                 let github = self.github.for_ticket(ticket.id);
                 (github.base_ci(&ticket.repo)? == BaseCi::Green).then_some(failed_on_base)
@@ -3606,7 +3616,7 @@ impl Conductor<'_> {
         };
         let file: Vec<_> = match failed.is_empty() {
             // The base run of the suspects was killed at base_timeout_secs
-            // and named none of them: one ticket for the check timing out.
+            // and named no test: one ticket for the check timing out.
             true => {
                 let body = format!(
                     "The local check of {} at {commit} timed out, and its rerun on the \

@@ -4737,6 +4737,16 @@ fn a_timed_out_check_that_times_out_on_main_too_is_a_base_failure() {
             timed_out(&[], &["worker::b"], &[], true),
             "Host times out the local check on the base",
         ),
+        // The base run names only some of the suspects, or another test:
+        // its own named test is the host's, and the lane is not repaired.
+        (
+            timed_out(&["worker::a"], &["worker::b"], &["worker::a"], true),
+            "Host fails test: worker::a",
+        ),
+        (
+            timed_out(&["worker::a"], &[], &["worker::c"], true),
+            "Host fails test: worker::c",
+        ),
     ];
     for (output, title) in cases {
         let world = World::new();
@@ -4781,6 +4791,50 @@ fn a_check_that_times_out_again_after_its_repair_parks_naming_the_hang() {
          after the repair; still running: `worker::b`"
     );
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
+
+/// The check run again after a repair that changed nothing and killed at its
+/// timeout parks naming the hang, as well as that the repair changed nothing.
+#[test]
+fn a_repair_that_changes_nothing_then_a_timeout_parks_naming_the_hang() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::a"], &[]),
+    );
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        timed_out(&[], &["worker::b"], &[], false),
+    );
+    let builds = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Build && builds.replace(builds.get() + 1) == 1 {
+            world.git.leave_unchanged();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(
+        report.seen,
+        "the build job sent back to repair the failed local check changed nothing, \
+         and the local check timed out again at 1800 s (check_timeout_secs) \
+         after the repair; still running: `worker::b`"
+    );
 }
 
 #[test]

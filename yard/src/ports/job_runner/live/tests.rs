@@ -3253,44 +3253,108 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
     );
 }
 
+/// The state a finished check and its base run left under `key`: each log
+/// and exit, as the supervisors wrote them. `result` reads these alone, so
+/// the classification needs no clock.
+fn ended_check(setup: &Setup, key: &str, check: (&str, &str), base: (&str, &str)) {
+    for (dir, (log, exit)) in [(key.to_string(), check), (format!("{key}-base"), base)] {
+        let dir = setup.root.join("state").join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("kind"), "check").unwrap();
+        fs::write(dir.join("stdout"), log).unwrap();
+        fs::write(dir.join("exit"), exit).unwrap();
+    }
+}
+
+fn result_of_ended_check(setup: &Setup, key: &str) -> JobOutput {
+    let mut config = setup.config();
+    config.check_tests = Some("true".to_string());
+    LiveJobRunner::new(config)
+        .result(&JobHandle(key.to_string()))
+        .unwrap()
+        .output
+}
+
 /// A base run killed at its own timeout fails the tests it names as still
 /// running there: they are the tests failing on main.
 #[test]
 fn a_base_run_killed_at_its_timeout_fails_the_tests_still_running_there() {
     let setup = Setup::new("check-timeout-base-hangs");
-    let lane = setup.repo();
-    let mut config = setup.config();
-    config.check = setup.script(
-        "check.sh",
-        "echo 'test widgets::b has been running for over 60 seconds'\n\
-         sleep 30 & wait\n",
-    );
-    config.check_timeout = Duration::from_secs(1);
-    config.base_timeout = Duration::from_secs(1);
-    config.check_tests = Some(config.check.clone());
-    let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
-    let spec = JobSpec {
-        head: None,
-        token: None,
-        worktree: lane,
-        ..setup.spec(JobKind::Check)
-    };
-    let job = runner.start(key, &spec).unwrap();
-    assert_eq!(
-        runner.wait_for(&job, wait::bound()).unwrap(),
-        Some(JobState::Failed)
+    ended_check(
+        &setup,
+        key,
+        ("", "timeout"),
+        (
+            "test widgets::b has been running for over 60 seconds\n",
+            "timeout",
+        ),
     );
     assert_eq!(
-        runner.result(&job).unwrap().output,
+        result_of_ended_check(&setup, key),
         JobOutput::Check {
             failed: Vec::new(),
             failed_on_base: vec!["widgets::b".to_string()],
+            exit: "timeout".to_string(),
+            running: Vec::new(),
+            base_timed_out: true,
+        }
+    );
+}
+
+/// The tests a base run killed at its timeout names are the base's whether
+/// or not the branch's log named them: one the branch's log lacks is kept.
+#[test]
+fn a_base_run_killed_at_its_timeout_keeps_the_tests_it_names_the_branch_did_not() {
+    let setup = Setup::new("check-timeout-base-other");
+    let key = "t-3-check-1-1";
+    ended_check(
+        &setup,
+        key,
+        (
+            "test widgets::a ... FAILED\n\
+             test widgets::b has been running for over 60 seconds\n",
+            "timeout",
+        ),
+        (
+            "test widgets::a ... FAILED\n\
+             test widgets::c has been running for over 60 seconds\n",
+            "timeout",
+        ),
+    );
+    assert_eq!(
+        result_of_ended_check(&setup, key),
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: vec!["widgets::a".to_string(), "widgets::c".to_string()],
             exit: "timeout".to_string(),
             running: vec!["widgets::b".to_string()],
             base_timed_out: true,
         }
     );
+}
+
+/// A test that warned it had run over 60 seconds and then finished is not
+/// still running at the kill.
+#[test]
+fn a_test_that_warned_and_then_finished_is_not_listed_as_running() {
+    let setup = Setup::new("check-timeout-finished");
+    let key = "t-3-check-1-1";
+    ended_check(
+        &setup,
+        key,
+        (
+            "test widgets::a has been running for over 60 seconds\n\
+             test widgets::b has been running for over 60 seconds\n\
+             test widgets::a ... ok\n",
+            "timeout",
+        ),
+        ("", "exit 0"),
+    );
+    let JobOutput::Check { running, .. } = result_of_ended_check(&setup, key) else {
+        panic!("expected a check");
+    };
+    assert_eq!(running, ["widgets::b"]);
 }
 
 /// The base run's start waits on the clone lock, which the test holds. The
@@ -3574,6 +3638,14 @@ fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_t
             "- `worker::b`: still running when the check was killed at check_timeout_secs\n"
         ),
         "{named}"
+    );
+    let failed_only = prompt("t-3-build-1-3", &["worker::a"], &[]);
+    assert!(failed_only.contains("- `worker::a`\n"), "{failed_only}");
+    assert!(
+        failed_only.contains(
+            "- the check was killed at check_timeout_secs, and its log names no test as still running\n"
+        ),
+        "{failed_only}"
     );
     let none = prompt("t-3-build-1-2", &[], &[]);
     assert!(

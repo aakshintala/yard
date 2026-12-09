@@ -1186,7 +1186,14 @@ impl LiveJobRunner {
             .map_err(failed)?
             .failed_tests(&log)
             .into_iter()
-            .filter(|test| !named.contains(test))
+            // A test that warned and then finished before the kill (libtest's
+            // `test <name> ... ok`) is not the hang.
+            .filter(|test| {
+                !named.contains(test)
+                    && !log
+                        .lines()
+                        .any(|line| line.contains(&format!("test {test} ... ")))
+            })
             .collect();
         Ok((named, running))
     }
@@ -2085,11 +2092,15 @@ fn repair_section(template: &str, failure: &CheckFailure, output: &str) -> Strin
         None if failure.tests.is_empty() => "- (none named: the check failed before any test, such as a compile, format or lint error)\n".to_string(),
         None => failed.collect(),
         Some(running) if failure.tests.is_empty() && running.is_empty() => "- (none named: the check was killed at check_timeout_secs, and its log names no test as failed or still running; read the end of its output below)\n".to_string(),
-        Some(running) => failed
-            .chain(running.iter().map(|test| {
-                format!("- `{test}`: still running when the check was killed at check_timeout_secs\n")
-            }))
-            .collect(),
+        Some(running) => {
+            let note = running.is_empty().then(|| "- the check was killed at check_timeout_secs, and its log names no test as still running\n".to_string());
+            failed
+                .chain(running.iter().map(|test| {
+                    format!("- `{test}`: still running when the check was killed at check_timeout_secs\n")
+                }))
+                .chain(note)
+                .collect()
+        }
     };
     template
         .replace("{{tests}}", &tests)
@@ -2841,12 +2852,17 @@ impl JobRunner for LiveJobRunner {
                 }
                 None => (Vec::new(), false),
             };
-            let failed_on_base = failed
-                .iter()
-                .chain(&running)
-                .filter(|test| on_base.contains(test))
-                .cloned()
-                .collect();
+            // A base run killed at its timeout: every test it names is
+            // failing on main, whether or not the branch's log named it.
+            let failed_on_base = match base_timed_out {
+                true => on_base,
+                false => failed
+                    .iter()
+                    .chain(&running)
+                    .filter(|test| on_base.contains(test))
+                    .cloned()
+                    .collect(),
+            };
             return Ok(JobResult {
                 log: dir.join("stdout").display().to_string(),
                 tokens: None,
