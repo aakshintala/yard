@@ -4538,8 +4538,9 @@ impl Conductor<'_> {
     }
 
     /// How a build or fix ends by the result it recorded with `yard job end`
-    /// (`docs/design/pipeline.md`, section 3): `done` leaves the runner's
-    /// state, which a timeout or a harness failure makes a failure; `blocked`
+    /// (`docs/design/pipeline.md`, section 3): `done` succeeds, whatever
+    /// the runner read, so a job killed after it recorded `done` (idle
+    /// watchdog, timeout) is not a failure; `blocked`
     /// with kind `environment` or `denied` is today's blocked job, and
     /// `main_red` is a check repair's red main; `question` parks for the
     /// answer, and any other `blocked` parks as a failed job. A job with
@@ -4569,10 +4570,17 @@ impl Conductor<'_> {
             Ok((state, result, Some(report)))
         };
         match handoff.outcome.as_str() {
-            // The runner's state stands: a job that recorded `done` and then
-            // ran past its timeout, or whose harness failed, fails as any
-            // job does.
-            "done" => Ok((state, result, None)),
+            // The handoff decides: a job that recorded `done` and was then
+            // killed, by the idle watchdog or at its timeout, while it wrote
+            // its closing text, ended its work. The kill ended the process,
+            // not the job, so the runner's failed state and whatever it read
+            // from the cut-off text give way to the handoff.
+            "done" => {
+                if state != JobState::Succeeded {
+                    result.output = JobOutput::None;
+                }
+                Ok((JobState::Succeeded, result, None))
+            }
             "question" => {
                 let seen = format!(
                     "the {kind} job asks ({}): {} It checked: {}",
