@@ -42,7 +42,7 @@ use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::live::{
     BASE_SUFFIX, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, ReviewOrder, TOOLS_LINK,
-    Tokens, check_key,
+    Tokens, check_key, lock_held,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
@@ -751,13 +751,18 @@ impl Runner {
         Ok(Answer::Value(serde_json::json!({"from": from, "to": to})))
     }
 
-    /// Wait on every job that is running or pending and that no thread of
+    /// Wait on every job that is running, pending or lost and that no thread of
     /// this process waits on: one that started before this process did. A
     /// pending one may have a supervisor on its way, and `watch` waits for
     /// its lock.
     fn watch_unfinished(self: &Arc<Runner>) {
         for job in self.jobs() {
-            let unfinished = matches!(job.state, JobDirState::Running | JobDirState::Pending);
+            // A lost one is waited on too: the wait writes its `exit` as
+            // `lost` and sends `finished`.
+            let unfinished = matches!(
+                job.state,
+                JobDirState::Running | JobDirState::Pending | JobDirState::Lost
+            );
             if unfinished && key_kind(&job.key).is_some() {
                 self.watch_in_thread(&job.key);
             }
@@ -1111,12 +1116,41 @@ impl Runner {
     }
 }
 
-/// How the job dir `dir` stands.
+/// How long an empty `lock` reads as a supervisor on its way to writing its
+/// pid, by the file's modification time; after that it is `lost`.
+pub(crate) const EMPTY_LOCK_GRACE: Duration = Duration::from_secs(60);
+
+/// How the job dir `dir` stands. A dir with a `lock` and no `exit` is
+/// `running` while its supervisor holds the lock, and `lost` once it does
+/// not: the supervisor died with no `exit` written. A lock a stop took
+/// ([`STOPPED`]) names no supervisor and reads `running`: the job is being
+/// stopped. An empty lock reads `running` for [`EMPTY_LOCK_GRACE`].
 pub(crate) fn dir_state(dir: &Path) -> JobDirState {
-    match (dir.join("exit").exists(), dir.join("lock").exists()) {
-        (true, _) => JobDirState::Ended,
-        (false, true) => JobDirState::Running,
-        (false, false) => JobDirState::Pending,
+    if dir.join("exit").exists() {
+        return JobDirState::Ended;
+    }
+    let path = dir.join("lock");
+    let Ok(lock) = fs::read_to_string(&path) else {
+        return match path.exists() {
+            true => JobDirState::Running,
+            false => JobDirState::Pending,
+        };
+    };
+    let lock = lock.trim();
+    let held = if lock == STOPPED {
+        true
+    } else if lock.is_empty() {
+        fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_none_or(|age| age < EMPTY_LOCK_GRACE)
+    } else {
+        lock_held(lock)
+    };
+    match held {
+        true => JobDirState::Running,
+        false => JobDirState::Lost,
     }
 }
 

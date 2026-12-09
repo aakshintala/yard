@@ -645,7 +645,8 @@ pub fn run_pass(
 /// the call: a live job must never go without its slot.
 ///
 /// For a worker host, `listed` is the job dirs its `register` named: a job
-/// is found when it is listed and not `pending`, without a call per job.
+/// is found when it is listed and not `pending`, without a call per job. One
+/// listed `lost` holds no slot and is not stopped: its wait ends it `lost`.
 pub fn reserve_unfinished(
     store: &Store,
     config: &Config,
@@ -661,6 +662,13 @@ pub fn reserve_unfinished(
             .any(|entry| entry.key == key && entry.state != JobDirState::Pending)
             .then(|| JobHandle(key.to_string()))),
         None => jobs.find(key),
+    };
+    let lost = |key: &str| {
+        listed.is_some_and(|listed| {
+            listed
+                .iter()
+                .any(|entry| entry.key == key && entry.state == JobDirState::Lost)
+        })
     };
     // What the build was promised when it started, so it counts against its
     // repo's build ceiling and the host's memory and disk as it did.
@@ -684,6 +692,10 @@ pub fn reserve_unfinished(
         }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
+        } else if lost(&job.key) {
+            // Its supervisor died with no `exit`: nothing runs to hold a
+            // slot for. The wait on it ends it as `lost`.
+            continue;
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
                 slots.reserve_with(&job.key, Some(&handle), need(&job)?);

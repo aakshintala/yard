@@ -1668,6 +1668,24 @@ pub(crate) fn alive(lock: &str) -> bool {
     !gone && !start.is_empty() && process_start(pid).as_deref() == Some(start)
 }
 
+/// Whether the supervisor a `lock` file names, `<pid> <start time>`, still
+/// holds its job, as a listing of the job dirs reads it: [`alive`], except
+/// that a lock whose supervisor could not read its own start time (the host
+/// gives none) is held while its pid exists.
+pub(crate) fn lock_held(lock: &str) -> bool {
+    let (pid, start) = lock.split_once(' ').unwrap_or((lock, ""));
+    if !start.trim().is_empty() {
+        return alive(lock);
+    }
+    let Ok(pid) = pid.trim().parse::<u32>() else {
+        return false;
+    };
+    // SAFETY: kill takes plain integers and touches no memory; signal 0
+    // only asks whether the pid exists.
+    !(unsafe { kill(pid as i32, 0) } != 0
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+}
+
 /// Block until the process `pid` ends, at most `timeout`: `true` once it has
 /// ended (or there was none), `false` when it still runs at the timeout. Any
 /// process's end, not only a child's, so a test can wait for a supervisor.
