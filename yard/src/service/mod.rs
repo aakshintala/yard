@@ -457,6 +457,15 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// Delete the build output in the ticket's worktree through the git of
+    /// the ticket's host ([`Git::clear_build`]); the bytes freed.
+    fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no git, so cannot clear {ticket}'s build"),
+        }))
+    }
+
     /// `yard park bundle`: the commit `outgoing` names in the ticket's
     /// worktree, as a bundle the runner on the ticket's host writes
     /// ([`Git::park_bundle`]). A remote host's comes back over its worker's
@@ -559,12 +568,29 @@ pub fn run_pass(
     };
     let repo = ports.store.ticket(ticket)?.repo;
     let need = |id: TicketId| gate::Need::of(config, &repo, id);
+    let clear_one = |ticket: TicketId| {
+        let repo = ports.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+        ports
+            .git
+            .clear_build(&repo, ticket)
+            .map_err(|e| e.to_string())
+    };
+    let clear = || {
+        dispatcher::builds::Clearing {
+            store: ports.store,
+            config,
+            shared,
+            clear: &clear_one,
+        }
+        .low_disk(host);
+    };
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
         review_slots: Some(&review_slots),
         starts: &shared.starts,
         apply_caps: &apply_caps,
+        clear: &clear,
         need: &need,
         store: ports.store,
         holder: &held_by,
@@ -1095,6 +1121,14 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = ticket_host(&store, &self.config, ticket)?;
         Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
+    }
+
+    fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = ticket_host(&store, &self.config, ticket)?;
+        Ok(self.git(&host, live.git)?.clear_build(&repo, ticket)?)
     }
 
     fn park_bundle(

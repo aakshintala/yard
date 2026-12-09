@@ -401,6 +401,13 @@ pub trait Git {
     /// does not exist, or is already gone, is removed with success.
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
+    /// Delete the build output in the ticket's worktree, found by repo and
+    /// ticket: every directory named `target` that holds a `CACHEDIR.TAG`,
+    /// as cargo's do, so a source directory of that name is kept. The
+    /// worktree, its other files and its branch stay. Returns the bytes the
+    /// worktree's disk gained. A worktree that does not exist frees nothing.
+    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError>;
+
     /// Delete the ticket's branch on the remote and return its name. Found by
     /// repo and ticket, like [`Git::remove_worktree`]. A moved ticket's work
     /// is on `imported`, its own remote branch: that one is deleted, even

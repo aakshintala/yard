@@ -85,6 +85,7 @@ Each lane host has its own clones and worktrees, at the roots in its `worker.tom
 |---|---|---|
 | Claim, events, decisions, reviews, findings, slots | yardd | The store has one writer |
 | Worktree add, commit, current head, changed paths, merge main, push, is-ancestor fetch, worktree removal, remote branch delete | worker (`git` call) | They read or write the lane's disk |
+| Clearing an idle worktree's build output (`git` call `clear_build`; repos.md section 3) | runner | It owns the worktrees, so it deletes their `target/` directories; yardd decides when (t-435) |
 | Every job: diagnose, build, check and its base run, questions, review, behaviour review, fix, verify | worker (`launch`) | A job reads the worktree; reviews and verifies read the diff there |
 | Open PR, read PR, review status, merge, rerun CI, resolution note, close issue or PR, main's CI | yardd (`GitHub` port) | The App keys stay on the box (spec 4.6) |
 
