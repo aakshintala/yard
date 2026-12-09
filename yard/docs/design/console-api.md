@@ -2559,6 +2559,7 @@ Rejected: a channel per label (`#console` for `area:console`) or per goal. A tic
 | A row | GitHub's two lines. The first: a state mark, the title, then the ticket's labels and a `bug` mark for a bug. The second, quiet: `t-<n>`, "filed by <who> <age>", and the goal. At the right, what it is doing or waiting on: a park's cause and for whom; a running ticket's step and host; a hold's date; "waits on t-<n>" |
 | Above the list | A text filter; tabs with counts for Open, Running, Parked and Done; menus for Labels, Goal, Kind, Repo and sort. The Labels menu shows each label's open and done counts |
 | No grouping | A label or a goal is a filter, not a group |
+| Long titles | A title wraps in full, never cut with an ellipsis. A title too long for a row is fixed where it is written, not hidden in the list |
 | A press | Opens the ticket page in the right pane |
 
 ### Fuel, in System
