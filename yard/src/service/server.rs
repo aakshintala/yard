@@ -1851,7 +1851,10 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
-            command: DecisionCommand::Record { by, .. },
+            command:
+                DecisionCommand::Record { by, .. }
+                | DecisionCommand::Use { by, .. }
+                | DecisionCommand::End { by, .. },
         }
         | Command::Pause { by, .. }
         | Command::Job {

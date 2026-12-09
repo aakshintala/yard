@@ -66,6 +66,10 @@ pub struct Config {
     /// How long the store keeps what it records.
     #[serde(default)]
     pub store: StoreSettings,
+    /// `[owner]` (`docs/design/identities.md`, section 4a): how long an
+    /// owner answer recorded in session holds. A kept setting.
+    #[serde(default)]
+    pub owner: OwnerSettings,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -206,6 +210,28 @@ impl Default for StoreSettings {
             wait_days: default_wait_days(),
         }
     }
+}
+
+/// `[owner]` (`docs/design/settings.md`, kept).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSettings {
+    /// Days a topic's `once` record holds, and a pending record waits for
+    /// the owner's confirmation, from when it was written: at least 1.
+    #[serde(default = "default_once_days")]
+    pub once_days: u32,
+}
+
+impl Default for OwnerSettings {
+    fn default() -> OwnerSettings {
+        OwnerSettings {
+            once_days: default_once_days(),
+        }
+    }
+}
+
+fn default_once_days() -> u32 {
+    crate::store::ONCE_DAYS
 }
 
 impl SessionLog {
@@ -933,7 +959,7 @@ pub struct Console {
     pub session_days: u32,
     /// Days with no post after which `yardd` closes a topic the owner
     /// started, or its own alert to the owner, that holds no unanswered
-    /// question.
+    /// question. 0, the default, is off.
     #[serde(default = "idle_close_days")]
     pub idle_close_days: u32,
     /// Whether a keep-list answer, `pause`, `resume` and each action button
@@ -1100,8 +1126,10 @@ fn triage() -> String {
     DEFAULT_TRIAGE.to_string()
 }
 
+/// Off: Done closes a thread, so nothing is closed for being idle
+/// (console-api.md, Amendment 2026-12-06 (10)).
 fn idle_close_days() -> u32 {
-    14
+    0
 }
 
 fn session_days() -> u32 {
@@ -2879,6 +2907,11 @@ impl Config {
                 config.store.wait_days
             )));
         }
+        if config.owner.once_days == 0 {
+            return Err(serde::de::Error::custom(
+                "[owner] once_days is 0: it is at least 1",
+            ));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -4392,6 +4425,23 @@ mod tests {
     }
 
     #[test]
+    fn owner_once_days_defaults_to_7_and_is_at_least_1() {
+        let full = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&full, Path::new("")).unwrap().owner.once_days,
+            7
+        );
+        let set = format!("{full}\n[owner]\nonce_days = 3\n");
+        assert_eq!(
+            Config::parse(&set, Path::new("")).unwrap().owner.once_days,
+            3
+        );
+        let zero = format!("{full}\n[owner]\nonce_days = 0\n");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("once_days"), "{error}");
+    }
+
+    #[test]
     fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
         let full = testing::text("yard.db");
         let text = full
@@ -4561,6 +4611,19 @@ mod tests {
                 .contains("triage \"nobody\" is not a configured role"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn the_idle_sweep_is_off_unless_idle_close_days_is_set() {
+        let text = testing::text("yard.db");
+        let none = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(none.idle_close_days(), 0, "no console section");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let omitted = Config::parse(&on, Path::new("")).unwrap();
+        assert_eq!(omitted.idle_close_days(), 0, "console without the key");
+        let set = format!("{on}idle_close_days = 14\n");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
     }
 
     #[test]

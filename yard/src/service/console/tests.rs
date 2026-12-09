@@ -599,7 +599,7 @@ fn api_system_lists_at_most_the_newest_200_recorded_answers() {
 #[test]
 fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
     let world = world("system-answers-topic", Duration::from_secs(5));
-    let question = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+    let question = r#"{"topic": "t", "keep_list": false, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
     let topic = world
         .store
         .new_post(&crate::store::NewPost {
