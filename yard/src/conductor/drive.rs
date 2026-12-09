@@ -3273,12 +3273,13 @@ impl Conductor<'_> {
             let parents = self.git.parents(worktree, &commit)?;
             let markers = self.git.conflict_markers(worktree, &pending.files)?;
             // The job may merge a newer main than the one asked for: a second
-            // parent in main's history whose history holds `main` is accepted
-            // (`Git::is_main_merge`'s fast-forward), and it is the main
-            // recorded, since it is what the head contains (D-399-1).
+            // parent whose history holds `main` is accepted, whether or not
+            // it is still in main's history (main may have been force-pushed
+            // meanwhile), and it is the main recorded, since it is what the
+            // head contains (D-399-1).
             let merged = match &parents[..] {
                 [first, second] if first == head => (second == main
-                    || self.git.is_main_merge(worktree, second, main)?)
+                    || self.git.is_ancestor(worktree, main, second)?)
                 .then(|| second.clone()),
                 _ => None,
             };

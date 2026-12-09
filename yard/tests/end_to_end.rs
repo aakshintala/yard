@@ -7354,6 +7354,32 @@ fn a_repair_that_merges_a_newer_main_is_accepted_and_records_the_main_it_merged(
     assert_eq!(world.run(ticket), done());
 }
 
+/// The newer main need not still be in main's history: a main force-pushed
+/// while the repair ran leaves the merged commit off it, and the repair that
+/// contains the requested main is still accepted.
+#[test]
+fn a_repair_that_merges_a_newer_main_no_longer_in_main_is_accepted() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_repair(FakeRepair::NewerMainOffMain);
+
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    let events = world.store.events(ticket).unwrap();
+    let repaired = events.iter().find(|e| e.name == "merge.repaired").unwrap();
+    assert_eq!(repaired.payload["main"], "main1+1");
+}
+
 /// A repair that merges a main older than the one asked for is refused: the
 /// branch would still lack the main it conflicted with.
 #[test]

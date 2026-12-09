@@ -157,6 +157,8 @@ pub enum FakeRepair {
     /// A merge commit of the head and a later main, `<main>+1`, whose
     /// history holds the main asked for, every marker resolved.
     NewerMain,
+    /// As `NewerMain`, but the merged commit is no longer in main's history.
+    NewerMainOffMain,
     /// A merge commit of the head and an older main, `<main>-1`, which the
     /// main asked for holds, every marker resolved.
     OlderMain,
@@ -569,6 +571,13 @@ impl FakeGit {
                         .insert(newer.clone(), main.clone());
                     newer
                 }
+                FakeRepair::NewerMainOffMain => {
+                    let newer = CommitSha(format!("{main}+1"));
+                    self.parents
+                        .borrow_mut()
+                        .insert(newer.clone(), main.clone());
+                    newer
+                }
                 FakeRepair::OlderMain => {
                     let older = CommitSha(format!("{main}-1"));
                     self.parents
@@ -628,7 +637,11 @@ impl FakeGit {
                 MergeMain::Conflict { main, .. } => merges
                     .get(&commit)
                     .and_then(|parents| parents.get(1))
-                    .is_some_and(|second| second == main || later.get(second) == Some(main)),
+                    .is_some_and(|second| {
+                        second == main
+                            || later.get(second) == Some(main)
+                            || parents.get(second) == Some(main)
+                    }),
                 MergeMain::UpToDate => true,
             };
             if held {
