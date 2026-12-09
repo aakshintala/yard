@@ -60,6 +60,10 @@ pub const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
 /// retries, or fails naming it.
 pub const TOOLS_GONE: &str = "tools version gone: ";
 
+/// How recent a check's `exit` must be for a check with no `base-wait` file
+/// to be taken as still waited on when the runner starts.
+const UNMARKED_WINDOW: Duration = Duration::from_secs(600);
+
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
 
@@ -78,25 +82,32 @@ impl Peer {
     }
 
     /// Whether the worker still holds this connection. The reader notes the
-    /// end when it reads it; a peek catches an end it has not read yet.
+    /// end when it reads it; a poll for the peer's hangup catches an end it
+    /// has not read yet. A peek would not: bytes the worker sent before it
+    /// went are still queued and read as data, not as the end.
     fn open(&self) -> bool {
         if !self.open.load(Ordering::SeqCst) {
             return false;
         }
-        let mut byte = 0u8;
-        // SAFETY: `fd` is the writer's, which lives as long as `self`; the
-        // peek reads one byte into `byte` and consumes nothing.
-        let peeked = unsafe {
-            libc::recv(
-                self.fd,
-                (&mut byte as *mut u8).cast(),
-                1,
-                libc::MSG_PEEK | libc::MSG_DONTWAIT,
-            )
+        let mut poll = libc::pollfd {
+            fd: self.fd,
+            events: HANGUP_EVENT,
+            revents: 0,
         };
-        peeked != 0
+        // SAFETY: `fd` is the writer's, which lives as long as `self`; a
+        // zero timeout polls once and reads nothing.
+        let polled = unsafe { libc::poll(&mut poll, 1, 0) };
+        polled <= 0 || poll.revents & (libc::POLLHUP | libc::POLLERR | HANGUP_EVENT) == 0
     }
 }
+
+/// The event that reports the peer's end of a stream socket whether or not
+/// bytes it sent are unread. Linux names it; elsewhere a hangup is reported
+/// once nothing is queued, which the reader's own read of the end covers.
+#[cfg(target_os = "linux")]
+const HANGUP_EVENT: libc::c_short = libc::POLLRDHUP;
+#[cfg(not(target_os = "linux"))]
+const HANGUP_EVENT: libc::c_short = 0;
 
 /// The runner: its config and the worker connections it serves.
 pub struct Runner {
@@ -186,6 +197,7 @@ impl Runner {
     /// Wait on every job left unfinished by an earlier runner, then serve each
     /// worker connection on its own thread until the listener fails.
     pub fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
+        self.adopt_unmarked_checks();
         self.watch_unfinished();
         for stream in listener.incoming() {
             let stream = stream?;
@@ -787,6 +799,46 @@ impl Runner {
     /// this process waits on: one that started before this process did. A
     /// pending one may have a supervisor on its way, and `watch` waits for
     /// its lock.
+    /// A check launched before the `base-wait` file existed has none, so a
+    /// runner upgraded after its shell ended and before its base run's dir
+    /// exists would count it ended and let the GC take its version. A failed
+    /// check with a link, no base run and an `exit` written within
+    /// [`UNMARKED_WINDOW`] is given the file, and so waited on again; the
+    /// wait removes it. An older one had its wait end long since.
+    pub(crate) fn adopt_unmarked_checks(&self) {
+        let Ok(entries) = fs::read_dir(&self.config.state) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Some(key) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let dir = entry.path();
+            let exit = dir.join("exit");
+            let recent = fs::metadata(&exit)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| SystemTime::now().duration_since(at).ok())
+                .is_some_and(|age| age < UNMARKED_WINDOW);
+            let failed = fs::read_to_string(&exit).is_ok_and(|text| text.trim() != "0");
+            if key_ticket(&key).is_some()
+                && key_kind(&key) == Some(JobKind::Check)
+                && dir.is_dir()
+                && recent
+                && failed
+                && link_version(&dir).is_some()
+                && !dir.join(BASE_WAIT).exists()
+                && !self
+                    .config
+                    .state
+                    .join(format!("{key}{BASE_SUFFIX}"))
+                    .exists()
+            {
+                let _ = fs::write(dir.join(BASE_WAIT), "");
+            }
+        }
+    }
+
     fn watch_unfinished(self: &Arc<Runner>) {
         for job in self.jobs() {
             // A lost one is waited on too: the wait writes its `exit` as
@@ -1420,5 +1472,22 @@ mod tests {
         let ours = git_command(&home, &["config", "--get", "core.hooksPath"], &[]);
         assert_eq!(ask(ours), "");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A worker that sent bytes and then went has its connection read as
+    /// ended even while the bytes are unread: a peek would return them.
+    #[test]
+    fn a_connection_with_unread_bytes_and_a_gone_peer_is_not_open() {
+        use std::io::Write;
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let peer = Peer {
+            fd: ours.as_raw_fd(),
+            writer: Mutex::new(ours),
+            open: AtomicBool::new(true),
+        };
+        theirs.write_all(b"{\"queued\":1}\n").unwrap();
+        assert!(peer.open(), "a live peer reads as open");
+        drop(theirs);
+        assert!(!peer.open(), "unread bytes hid the peer's end");
     }
 }

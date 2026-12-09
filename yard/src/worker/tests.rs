@@ -6876,6 +6876,55 @@ fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run()
     assert_eq!(entry(&restarted).state, JobDirState::Running);
 }
 
+/// A check launched before the `base-wait` file existed, whose shell ended
+/// shortly before the runner started and whose base run has no dir yet, is
+/// given the file at start, so it is waited on and keeps its version; one
+/// whose exit is old, one that passed and one with a base run are not.
+#[test]
+fn a_runner_started_in_an_old_checks_base_window_keeps_its_version() {
+    use crate::ports::job_runner::live::BASE_WAIT;
+    let dir = temp_dir("tools-check-unmarked");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let state = &config.state;
+    let make = |key: &str, exit: &str| {
+        let check = state.join(key);
+        fs::create_dir_all(&check).unwrap();
+        fs::write(check.join("kind"), "check").unwrap();
+        std::os::unix::fs::symlink(dir.join("tools/v1"), check.join("tools")).unwrap();
+        fs::write(check.join("exit"), exit).unwrap();
+        fs::write(check.join("lock"), "1").unwrap();
+        check
+    };
+    let fresh = make("t-1-check-1000-1", "1");
+    let passed = make("t-1-check-1000-2", "0");
+    let based = make("t-1-check-1000-3", "1");
+    fs::create_dir_all(state.join("t-1-check-1000-3-base")).unwrap();
+    let old = make("t-1-check-1000-4", "1");
+    let long_ago = SystemTime::now() - Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(old.join("exit"))
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let runner = runner::Runner::new(config.clone());
+    let state_of = |key: &str| {
+        runner
+            .jobs()
+            .into_iter()
+            .find(|job| job.key == key)
+            .unwrap()
+            .state
+    };
+    assert_eq!(state_of("t-1-check-1000-1"), JobDirState::Ended);
+    runner.adopt_unmarked_checks();
+    assert!(fresh.join(BASE_WAIT).exists());
+    assert_eq!(state_of("t-1-check-1000-1"), JobDirState::Running);
+    for other in [&passed, &based, &old] {
+        assert!(!other.join(BASE_WAIT).exists(), "{}", other.display());
+    }
+}
+
 /// A host set to pin that has no `current` (removed after the worker
 /// registered holding one) starts no new job: it waits for a deploy, and
 /// the error says which host, as yardd's own check does. It starts no job
