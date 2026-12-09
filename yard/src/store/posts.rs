@@ -1084,6 +1084,7 @@ impl Store {
         if new.body.trim().is_empty() && files.is_empty() {
             return Err(StoreError::BlankPost);
         }
+        self.check_lane_note(new, tags, cc)?;
         let tx = self.join()?;
         if let Some(ticket) = new.ticket {
             self.ticket(ticket)?;
@@ -1304,6 +1305,39 @@ impl Store {
             tx.commit()?;
         }
         Ok(post)
+    }
+
+    /// A post to `lane` is a note on a ticket, for the job doing its work
+    /// now (`docs/design/harness.md` section 2): only a role or the owner
+    /// writes one, never with a lane's token, outside any topic and with no
+    /// tag or copy.
+    fn check_lane_note(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        cc: &[String],
+    ) -> Result<(), StoreError> {
+        if new.addressee.as_deref() != Some(super::LANE) {
+            return Ok(());
+        }
+        let refuse = |why: &str| Err(StoreError::Board(format!("a post to lane {why}")));
+        if new.kind != PostKind::Note {
+            return refuse("is a note: --kind note");
+        }
+        if new.ticket.is_none() {
+            return refuse("names the ticket whose job it is for: --ticket");
+        }
+        if new.reply_to.is_some() || !tags.is_empty() || !cc.is_empty() {
+            return refuse("replies to nothing and tags or copies no one");
+        }
+        let by_lane = self
+            .caller
+            .as_deref()
+            .is_some_and(|caller| caller.starts_with("lane:"));
+        if by_lane || (new.sender != OWNER && !self.routing.roles.contains(&new.sender)) {
+            return refuse("is written by a role or the owner, never a lane");
+        }
+        Ok(())
     }
 
     /// The addressee and topic of an answer replying to post `id`, or why
@@ -2286,6 +2320,12 @@ impl Store {
         self
     }
 
+    /// Name or clear the caller, for tests that write as a lane.
+    #[cfg(test)]
+    pub(crate) fn set_caller(&mut self, name: Option<&str>) {
+        self.caller = name.map(str::to_string);
+    }
+
     /// `text` as the redactor leaves it, with the yard tokens this store
     /// issued and the GitHub tokens yardd holds now; unchanged when the
     /// store has no redactor.
@@ -2376,9 +2416,9 @@ impl Store {
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
                                 headline, reach, repo, doc, doc_ticket, replaces, quiet, activation,
-                                detail, major)
+                                detail, lane, major)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                     ?19, ?20)
+                     ?19, ?20, ?21)
              RETURNING id",
             params![
                 post.at.0,
@@ -2403,6 +2443,11 @@ impl Store {
                     .filter(|(_, role)| *role == post.sender)
                     .map(|(id, _)| *id),
                 post.detail,
+                // Written with a lane's token: never sent to a running session
+                // (`docs/design/harness.md` section 2).
+                self.caller
+                    .as_deref()
+                    .is_some_and(|caller| caller.starts_with("lane:")),
                 decision.map(|reach| reach.major),
             ],
             |row| row.get(0),

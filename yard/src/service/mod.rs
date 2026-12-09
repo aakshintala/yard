@@ -415,6 +415,21 @@ pub trait Lanes: Send + Sync {
         None
     }
 
+    /// Give the running job `job` of `ticket`, or the running activation
+    /// `job` when `ticket` is none, the message `text` through the runner
+    /// its passes use, and return its supervisor's answer
+    /// (`docs/design/harness.md` section 2). Lanes that start no job answer
+    /// `ended`.
+    fn send(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let _ = (ticket, job, text);
+        Ok(harness::Sent::Ended)
+    }
+
     /// The job runner activations start on: `[service] host`'s
     /// (`docs/design/roles.md`, section 3). Lanes that start no job have
     /// none.
@@ -1134,6 +1149,36 @@ impl Lanes for LiveLanes {
         Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
     }
 
+    fn send(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let store_error = |error: StoreError| PortError::Failed {
+            port: "job_runner",
+            message: error.to_string(),
+        };
+        let Some(ticket) = ticket else {
+            return self.activation_jobs()?.send(job, text);
+        };
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .map_err(store_error)?
+            .with_held_tokens(self.tokens.clone());
+        let repo = store.ticket(ticket).map_err(store_error)?.repo;
+        let live =
+            live_ports(&self.config, &self.yard, Some(&repo), &self.tokens).map_err(store_error)?;
+        let host = &ticket_host(&store, &self.config, ticket).map_err(store_error)?;
+        let lanes = self.jobs(host, live.jobs)?;
+        // A review job on the review worker is reached there.
+        let routed = ReviewRouter {
+            lanes: &*lanes,
+            review: self.review_jobs(&repo).map_err(store_error)?,
+            store: &store,
+        };
+        routed.send(job, text)
+    }
+
     fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
@@ -1606,6 +1651,15 @@ pub fn main() -> Result<(), ServiceError> {
         };
         std::thread::spawn(move || console.serve(tcp));
     }
+    // Decisions, notes and subject posts reach running sessions
+    // (`docs/design/harness.md` section 2).
+    let deliverer = crate::sends::Deliverer {
+        config: config.clone(),
+        clock: clock.clone(),
+        lanes: lanes.clone(),
+        busy: Default::default(),
+    };
+    std::thread::spawn(move || deliverer.run());
     let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
     std::thread::spawn(move || dispatcher.run());
     let server = server::Server {

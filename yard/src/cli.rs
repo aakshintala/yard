@@ -304,7 +304,10 @@ pub enum Command {
         from: String,
         /// Who it is for: a name, or `all`. A reply or answer goes to the
         /// other party of its topic, so needs none; when given it must be
-        /// that party.
+        /// that party. `lane` with `--kind note --ticket <id>` is a note for
+        /// the job doing the ticket's work now: sent to it while it runs, or
+        /// put in the next author-side job's brief, once. A role or the
+        /// owner writes one, never a lane.
         #[arg(long)]
         to: Option<String>,
         /// question, answer, decision, alert, report, note or reply.
@@ -8367,6 +8370,71 @@ mod tests {
         let ran = [&override_[..], &["--ran"]].concat();
         let ran = world.yard(&ran).unwrap_err().to_string();
         assert!(ran.contains("could not read the commits"), "{ran}");
+    }
+
+    /// harness.md section 2 (H6): a note to the lane with no job running is
+    /// at the head of the next author-side brief under `## Notes`, and not
+    /// in the one after; a lane's token may not write one, nor anything but
+    /// a note on a ticket. Every brief says how a message from yard arrives.
+    #[test]
+    fn a_note_to_the_lane_is_in_the_next_author_brief_once() {
+        const LANE_NOTE: &str = "The fixture you need is on main now, merge it.";
+        let world = World::new("lane-note");
+        world.new_ticket("Work", &[]);
+        let to_lane = |caller: &str, kind: &str, ticket: Option<&str>| {
+            let mut args = vec![
+                "post", "--from", "surveyor", "--to", "lane", "--kind", kind, "--text", LANE_NOTE,
+            ];
+            if let Some(ticket) = ticket {
+                args.extend(["--ticket", ticket]);
+            }
+            world.yard_as(caller, &args)
+        };
+        let refused = to_lane("lane:t-1", "note", Some("t-1"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("never a lane"), "{refused}");
+        let refused = to_lane("surveyor", "alert", Some("t-1"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("--kind note"), "{refused}");
+        let refused = to_lane("surveyor", "note", None).unwrap_err().to_string();
+        assert!(refused.contains("--ticket"), "{refused}");
+        let note = to_lane("surveyor", "note", Some("t-1")).unwrap().value["id"]
+            .as_i64()
+            .unwrap();
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+
+        // The question pass is the first job doing the ticket's work.
+        let started = world.jobs.started();
+        let authors: Vec<_> = started
+            .iter()
+            .filter(|spec| crate::store::author_side(spec.kind))
+            .collect();
+        assert_eq!(
+            authors.iter().map(|spec| spec.kind).collect::<Vec<_>>(),
+            [JobKind::Questions, JobKind::Build]
+        );
+        let line = format!("- P-{note} by surveyor: {LANE_NOTE}\n");
+        assert!(
+            authors[0].brief.starts_with("## Notes\n\n"),
+            "{}",
+            authors[0].brief
+        );
+        assert!(authors[0].brief.contains(&line), "{}", authors[0].brief);
+        for spec in started.iter().filter(|spec| spec.kind != JobKind::Check) {
+            assert!(
+                spec.brief.contains(crate::sends::HOW_IT_ARRIVES),
+                "{}: {}",
+                spec.kind,
+                spec.brief
+            );
+            if spec.kind != JobKind::Questions {
+                assert!(!spec.brief.contains(LANE_NOTE), "{}", spec.brief);
+            }
+        }
     }
 
     /// `unpark --note` records one `role` decision and one `unparked`; the
