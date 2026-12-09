@@ -7294,6 +7294,96 @@ fn a_repair_that_commits_no_merge_parks_with_the_worktree_as_it_was() {
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
+/// A repair may merge a later main than the one asked for: the head is a
+/// merge of the head before and a main that holds the one asked for, so it
+/// is accepted, and the main it merged is the one recorded (D-399-1).
+#[test]
+fn a_repair_that_merges_a_newer_main_is_accepted_and_records_the_main_it_merged() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_repair(FakeRepair::NewerMain);
+
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(
+        from_repair(&world, ticket),
+        [
+            "merge.repair_started",
+            "merge.repaired",
+            "merge.resolved",
+            "check.done",
+            "push.done"
+        ]
+    );
+    let events = world.store.events(ticket).unwrap();
+    let started = events
+        .iter()
+        .find(|e| e.name == "merge.repair_started")
+        .unwrap();
+    assert_eq!(started.payload["main"], "main1");
+    let repaired = events.iter().find(|e| e.name == "merge.repaired").unwrap();
+    assert_eq!(repaired.payload["main"], "main1+1");
+    assert_eq!(repaired.payload["commit"], "c2");
+    let head = sha("c2");
+    let parents = world.git.parents(&world.worktree(ticket), &head).unwrap();
+    assert_eq!(parents, [sha("c1"), sha("main1+1")]);
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
+
+    // The PR body's note names the main merged, not the one asked for.
+    let bodies = world.github.bodies();
+    assert!(
+        bodies[0].1.contains("- main main1+1, conflicted in src/widget.rs"),
+        "{}",
+        bodies[0].1
+    );
+
+    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+}
+
+/// A repair that merges a main older than the one asked for is refused: the
+/// branch would still lack the main it conflicted with.
+#[test]
+fn a_repair_that_merges_an_older_main_parks_with_the_worktree_as_it_was() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_repair(FakeRepair::OlderMain);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert!(
+        report.seen.starts_with(
+            "merging main main1 conflicts in src/widget.rs, and the repair made no merge \
+             commit: the head c2 is not a merge commit of c1 and main1 or a later main"
+        ),
+        "{}",
+        report.seen
+    );
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("c1")
+    );
+    assert_eq!(
+        from_repair(&world, ticket),
+        ["merge.repair_started", "parked"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
 /// A repaired merge that fails the local check sends the lane's last build
 /// back once, its own grant; a failure after that parks as the merge's
 /// (D-241-1).

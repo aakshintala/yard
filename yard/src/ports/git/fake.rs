@@ -154,6 +154,12 @@ pub enum FakeRepair {
     /// The merge dropped and a plain commit made on the head: no merge
     /// commit.
     Plain,
+    /// A merge commit of the head and a later main, `<main>+1`, whose
+    /// history holds the main asked for, every marker resolved.
+    NewerMain,
+    /// A merge commit of the head and an older main, `<main>-1`, which the
+    /// main asked for holds, every marker resolved.
+    OlderMain,
 }
 
 impl FakeGit {
@@ -545,13 +551,34 @@ impl FakeGit {
                 *self.merging.borrow_mut() = None;
                 return false;
             }
+            let merged = match repair {
+                FakeRepair::NewerMain => {
+                    let newer = CommitSha(format!("{main}+1"));
+                    self.parents
+                        .borrow_mut()
+                        .insert(newer.clone(), main.clone());
+                    // In main's history, its own history holding `main`.
+                    self.main_merges
+                        .borrow_mut()
+                        .insert(newer.clone(), main.clone());
+                    newer
+                }
+                FakeRepair::OlderMain => {
+                    let older = CommitSha(format!("{main}-1"));
+                    self.parents
+                        .borrow_mut()
+                        .insert(main.clone(), older.clone());
+                    older
+                }
+                _ => main,
+            };
             let merge = self.new_commit();
             self.parents
                 .borrow_mut()
                 .insert(merge.clone(), head.clone());
             self.merges
                 .borrow_mut()
-                .insert(merge.clone(), vec![head, main]);
+                .insert(merge.clone(), vec![head, merged]);
             self.conflicted
                 .borrow_mut()
                 .insert(merge.clone(), paths.clone());
@@ -584,16 +611,18 @@ impl FakeGit {
 
     /// Whether the branch's history holds the main a `merge_main` would
     /// merge: the `Merged` commit itself, or a merge whose second parent is
-    /// the `Conflict`'s main.
+    /// the `Conflict`'s main or a later main ([`FakeRepair::NewerMain`]).
     fn holds_main(&self, merge: &MergeMain) -> bool {
         let (parents, merges) = (self.parents.borrow(), self.merges.borrow());
+        let later = self.main_merges.borrow();
         let mut at = self.head.borrow().clone();
         while let Some(commit) = at {
             let held = match merge {
                 MergeMain::Merged(merged) => &commit == merged,
                 MergeMain::Conflict { main, .. } => merges
                     .get(&commit)
-                    .is_some_and(|parents| parents.get(1) == Some(main)),
+                    .and_then(|parents| parents.get(1))
+                    .is_some_and(|second| second == main || later.get(second) == Some(main)),
                 MergeMain::UpToDate => true,
             };
             if held {
