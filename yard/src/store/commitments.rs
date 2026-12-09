@@ -879,7 +879,9 @@ impl Store {
                 self.fire(&commitment, &format!("post: {}", post.id), post.ticket)?;
             }
         }
-        self.activate_on_post(post)
+        // A post sent to a running activation of its subject is read there
+        // (`docs/design/harness.md` section 2).
+        self.send_and_activate_on_post(post)
     }
 
     /// Fire every open commitment whose time has come, each once, and

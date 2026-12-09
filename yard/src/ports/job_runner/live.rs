@@ -52,9 +52,8 @@ use super::compactions;
 use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
-    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, QuotaView,
-    Quote, Usage,
+    CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
+    JobState, LaneToken, Pick, QuotaView, Quote, Usage,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
@@ -208,17 +207,6 @@ pub const REVIEW_BLOCK: &str = "yard-review";
 /// `"preexisting": [<finding id>, ...]`, `"causes": {"<finding id>": "<cause>"}`
 /// and `"elsewhere": ["..."]`.
 pub const VERIFY_BLOCK: &str = "yard-verify";
-/// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
-pub const QUESTIONS_BLOCK: &str = "yard-questions";
-/// The fenced block a diagnosis ends with: `{"verdict": "CAUSE CONFIRMED",
-/// "file": "...", "line": 42, "test": "...", "command": null, "local": true,
-/// "ci_job": null}` or `{"verdict": "CAUSE NOT FOUND", "ruled_out": ["..."]}`.
-pub const DIAGNOSIS_BLOCK: &str = "yard-diagnosis";
-
-/// The line a question pass gives before its block: which of the ticket's
-/// opening parts are missing.
-pub const DESCRIPTION_LINE: &str = "DESCRIPTION:";
-
 /// The model a kind of job runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -1042,7 +1030,8 @@ impl LiveJobRunner {
                 thread::sleep(POLL / 4);
             }
         }
-        if read(&exit)?.is_none() {
+        // An empty lock names no supervisor: there is no session to stop.
+        if read(&exit)?.is_none() && !lock.trim().is_empty() {
             stop_session(lock)?;
         }
         // A model job's harness ran in the supervisor's session: nothing
@@ -1673,6 +1662,95 @@ pub(crate) fn alive(lock: &str) -> bool {
     !gone && !start.is_empty() && process_start(pid).as_deref() == Some(start)
 }
 
+/// What the host says of a process's start time.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Start {
+    /// The process runs, and started then.
+    At(String),
+    /// There is no such process, or it only waits to be reaped.
+    Gone,
+    /// The host could not say: `ps` did not run or its answer was not read.
+    Unreadable,
+}
+
+/// The start time of `pid` as the host gives it, telling a process that is
+/// gone from a start time that could not be read.
+fn read_start(pid: u32) -> Start {
+    let Ok(out) = Command::new("ps")
+        .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Start::Unreadable;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let text = text.trim();
+    if text.is_empty() {
+        return match out.status.success() {
+            true => Start::Unreadable,
+            false => Start::Gone,
+        };
+    }
+    match text.split_once(' ') {
+        Some((state, _)) if state.starts_with('Z') => Start::Gone,
+        Some((_, start)) if out.status.success() && !start.trim().is_empty() => {
+            Start::At(start.trim().to_string())
+        }
+        _ => Start::Unreadable,
+    }
+}
+
+/// Whether the supervisor a `lock` file names, `<pid> <start time>`, still
+/// holds its job, as a listing of the job dirs reads it: [`alive`], except
+/// that where the start time cannot be had, from the lock (the host gave none
+/// to its supervisor) or from the host now, the pid alone decides.
+pub(crate) fn lock_held(lock: &str) -> bool {
+    lock_held_with(lock, read_start)
+}
+
+fn lock_held_with(lock: &str, start_of: impl Fn(u32) -> Start) -> bool {
+    let (pid, start) = lock.split_once(' ').unwrap_or((lock, ""));
+    let Ok(pid) = pid.trim().parse::<u32>() else {
+        return false;
+    };
+    // SAFETY: kill takes plain integers and touches no memory; signal 0
+    // only asks whether the pid exists.
+    let gone = unsafe { kill(pid as i32, 0) } != 0
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    if gone {
+        return false;
+    }
+    let start = start.trim();
+    if start.is_empty() {
+        return true;
+    }
+    match start_of(pid) {
+        Start::At(now) => now == start,
+        Start::Gone => false,
+        Start::Unreadable => true,
+    }
+}
+
+#[cfg(test)]
+mod lock_held_tests {
+    use super::*;
+
+    /// A recorded start time the host cannot now read falls back to the pid.
+    #[test]
+    fn a_start_time_the_host_cannot_read_falls_back_to_the_pid_test() {
+        let me = std::process::id();
+        let lock = format!("{me} Thu Jan  1 00:00:00 1970");
+        assert!(lock_held_with(&lock, |_| Start::Unreadable));
+        assert!(!lock_held_with(&lock, |_| Start::At("other".to_string())));
+        assert!(!lock_held_with(&lock, |_| Start::Gone));
+        assert!(lock_held_with(&lock, |_| Start::At(
+            "Thu Jan  1 00:00:00 1970".to_string()
+        )));
+    }
+}
+
 /// Block until the process `pid` ends, at most `timeout`: `true` once it has
 /// ended (or there was none), `false` when it still runs at the timeout. Any
 /// process's end, not only a child's, so a test can wait for a supervisor.
@@ -2016,32 +2094,6 @@ fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     (!body.contains("```")).then_some(body)
 }
 
-/// The `DESCRIPTION:` line a question pass gives on the line before its
-/// `yard-questions` block, or why it gives none that reads: the line is
-/// absent, or holds a token other than `ok`, `problem`, `after` or
-/// `problem,after`.
-fn description_line(text: &str) -> Result<Description, String> {
-    let open = format!("```{QUESTIONS_BLOCK}\n");
-    let before = text.find(&open).map_or("", |at| &text[..at]);
-    // Just before: a blank line between the two leaves the line empty.
-    let line = before
-        .strip_suffix('\n')
-        .and_then(|before| before.rsplit('\n').next())
-        .unwrap_or("");
-    let Some(token) = line.trim().strip_prefix(DESCRIPTION_LINE) else {
-        return Err(format!(
-            "no `{DESCRIPTION_LINE}` line before the `{QUESTIONS_BLOCK}` block: read as ok"
-        ));
-    };
-    Description::parse(token.trim()).ok_or_else(|| {
-        format!(
-            "the `{DESCRIPTION_LINE}` line holds {:?}, not ok, problem, after or \
-             problem,after: read as ok",
-            token.trim()
-        )
-    })
-}
-
 /// Whether `line` is a `STATUS: <WORD>` line: one word of capitals and
 /// underscores, such as `DONE` or `DONE_WITH_CONCERNS`.
 fn status_line(line: &str) -> bool {
@@ -2080,98 +2132,6 @@ struct VerifyBlock {
     elsewhere: Vec<String>,
     #[serde(default)]
     quotes: std::collections::BTreeMap<i64, Quote>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct QuestionsBlock {
-    questions: Vec<String>,
-}
-
-/// A diagnosis's block, before the checks of review-rounds.md section 2a.
-#[derive(Deserialize)]
-#[serde(tag = "verdict", deny_unknown_fields)]
-enum DiagnosisBlock {
-    #[serde(rename = "CAUSE CONFIRMED")]
-    Confirmed {
-        file: Option<String>,
-        line: Option<u64>,
-        #[serde(default)]
-        test: Option<String>,
-        #[serde(default)]
-        command: Option<String>,
-        /// Absent or null fails the block: the verdict does not assert a
-        /// location the diagnosis did not establish.
-        #[serde(default)]
-        local: Option<bool>,
-        #[serde(default)]
-        ci_job: Option<String>,
-    },
-    #[serde(rename = "CAUSE NOT FOUND")]
-    NotFound {
-        #[serde(default)]
-        ruled_out: Vec<String>,
-    },
-}
-
-impl DiagnosisBlock {
-    /// The verdict, or why the block cannot stand: a confirmed cause with
-    /// no file, no line, no reproduction or no `local`, or a cause not found that rules
-    /// nothing out. A blank string counts as none.
-    fn verdict(self) -> Result<Diagnosis, String> {
-        let given = |field: Option<String>| field.filter(|text| !text.trim().is_empty());
-        match self {
-            DiagnosisBlock::Confirmed {
-                file,
-                line,
-                test,
-                command,
-                local,
-                ci_job,
-            } => {
-                let (test, command) = (given(test), given(command));
-                let Some(file) = given(file) else {
-                    return Err("a confirmed cause names no `file`".to_string());
-                };
-                let Some(line) = line else {
-                    return Err("a confirmed cause names no `line`".to_string());
-                };
-                let Some(local) = local else {
-                    return Err(
-                        "a confirmed cause does not say whether it fails where the local check \
-                         runs: `local` is absent or null"
-                            .to_string(),
-                    );
-                };
-                if test.is_none() && command.is_none() {
-                    return Err(
-                        "a confirmed cause gives no reproduction: `test` and `command` are both null"
-                            .to_string(),
-                    );
-                }
-                Ok(Diagnosis::Confirmed {
-                    file,
-                    line,
-                    test,
-                    command,
-                    local,
-                    ci_job: given(ci_job),
-                })
-            }
-            DiagnosisBlock::NotFound { ruled_out } => {
-                let ruled_out: Vec<String> = ruled_out
-                    .into_iter()
-                    .filter(|entry| !entry.trim().is_empty())
-                    .collect();
-                match ruled_out.is_empty() {
-                    true => {
-                        Err("a cause not found rules nothing out: `ruled_out` is empty".to_string())
-                    }
-                    false => Ok(Diagnosis::NotFound { ruled_out }),
-                }
-            }
-        }
-    }
 }
 
 /// Why a job's text gave no output.
@@ -2279,40 +2239,16 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                 false => Err(Unparsed::Invalid),
             }
         }
-        JobKind::Diagnose => {
-            let parsed: DiagnosisBlock = decode(text, DIAGNOSIS_BLOCK)?;
-            parsed.verdict().map(JobOutput::Diagnosis).map_err(|error| {
-                Unparsed::NoBlock(format!(
-                    "the `{DIAGNOSIS_BLOCK}` block does not stand: {error}"
-                ))
-            })
-        }
-        JobKind::Questions => {
-            let parsed: QuestionsBlock = decode(text, QUESTIONS_BLOCK)?;
-            let (description, warning) = match description_line(text) {
-                Ok(description) => (description, None),
-                Err(warning) => (Description::Ok, Some(warning)),
-            };
-            Ok(JobOutput::Questions {
-                questions: parsed.questions,
-                description,
-                warning,
-            })
-        }
+        // An author's job gives its result through `yard job end`, which
+        // the conductor reads: nothing is parsed from its text.
         _ => Ok(JobOutput::None),
     }
 }
 
-/// Whether a job of `kind` answers with a block.
+/// Whether a job of `kind` answers with a block: a review or a verify. An
+/// author's job ends through `yard job end`.
 fn answers_with_block(kind: JobKind) -> bool {
-    matches!(
-        kind,
-        JobKind::Review
-            | JobKind::Behaviour
-            | JobKind::Verify
-            | JobKind::Questions
-            | JobKind::Diagnose
-    )
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
 /// Why a job of `kind` that ended with `record` failed only in delivering
@@ -2332,17 +2268,6 @@ fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option
             _ => None,
         },
     }
-}
-
-/// A build or fix that ends `STATUS: BLOCKED main_red: <what>` as its last
-/// line: what fails on main and stops its check repair
-/// (`docs/design/order.md`, section 4).
-fn main_red(text: &str) -> Option<JobOutput> {
-    let last = text.lines().rev().find(|line| !line.trim().is_empty())?;
-    let what = last.trim().strip_prefix("STATUS: BLOCKED main_red:")?;
-    Some(JobOutput::MainRed {
-        what: what.trim().to_string(),
-    })
 }
 
 /// Whether the record says `DONE` or `DONE_WITH_CONCERNS`.
@@ -2420,17 +2345,17 @@ fn usage(record: &Value) -> Usage {
 /// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
 /// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
 /// token count, if it has one, is well formed. Anything else failed: never a
-/// guess. One exception: a questions job that ends `NEEDS_CONTEXT` with one
-/// valid `yard-questions` block holding at least one question has done its
-/// job, since asking is what it is for (t-100).
+/// guess. An author's job ends through `yard job end`: for it the record
+/// says only whether its turn ended well, and what it recorded decides the
+/// rest. A questions job or a diagnosis that ends `NEEDS_CONTEXT` ended its
+/// turn well, as one that asked a question through the tool does.
 fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
     let output = text(record).and_then(|text| parse_output(kind, text, sent));
-    let asked = kind == JobKind::Questions
-        && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT")
-        && matches!(&output, Some(JobOutput::Questions { questions, .. }) if !questions.is_empty());
+    let asked = matches!(kind, JobKind::Questions | JobKind::Diagnose)
+        && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT");
     match (done(record) || asked) && output.is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,
@@ -2651,7 +2576,7 @@ impl JobRunner for LiveJobRunner {
 
     /// A job exists once its supervisor, or a stop, has taken the job dir's
     /// lock.
-    fn ends_through_tool(&self) -> bool {
+    fn ends_through_tool(&self, _kind: JobKind) -> bool {
         self.through_tool
     }
 
@@ -2878,24 +2803,9 @@ impl JobRunner for LiveJobRunner {
                     }
                     output
                 }),
-            JobState::Failed if timed_out.is_none() => record
-                .and_then(text)
-                .and_then(Blocked::parse)
-                .map(|mut blocked| {
-                    // Read here, on the host that ran the job: a worker's
-                    // result is read by the worker, not by yardd.
-                    if blocked.kind == BlockedKind::Environment {
-                        blocked.reading = Some(host_reading(&self.config.worktrees));
-                    }
-                    JobOutput::Blocked(blocked)
-                })
-                .or_else(|| match kind {
-                    JobKind::Build | JobKind::Fix => record.and_then(text).and_then(main_red),
-                    _ => None,
-                })
-                .or_else(|| {
-                    no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
-                }),
+            JobState::Failed if timed_out.is_none() => {
+                no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
+            }
             _ => None,
         };
         Ok(JobResult {

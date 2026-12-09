@@ -15,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone, WIP_SUBJECT, WIP_TRAILER,
-    WorkflowFile, WorkflowFiles, Worktree, WorktreeState, closed_ref, wip_ref,
+    Git, Located, MergeMain, MergeTree, Remerged, Resolution, Start, Undone, WIP_SUBJECT,
+    WIP_TRAILER, WorkflowFile, WorkflowFiles, Worktree, WorktreeState, closed_ref, wip_ref,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -1693,7 +1693,7 @@ impl Git for LiveGit {
         ticket: TicketId,
         recorded: &Worktree,
         branch: Option<&str>,
-        from_saved: bool,
+        start: &Start,
     ) -> Result<Located, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
@@ -1736,36 +1736,63 @@ impl Git for LiveGit {
             Ok(Some(local))
         };
         let pushed = fetch(&heads, format!("refs/remotes/{REMOTE}/{remote}"))?;
-        let saved = match from_saved {
-            true => fetch(&wip, wip.clone())?,
-            false => None,
+        let local = format!("refs/heads/{}", located.branch);
+        let from = match start {
+            Start::Wip => {
+                let saved = fetch(&wip, wip.clone())?;
+                match (pushed, saved) {
+                    (None, None) => None,
+                    (Some(start), None) | (None, Some(start)) => Some(start),
+                    (Some(pushed), Some(saved)) => {
+                        Some(self.saved_or_branch(&clone, &pushed, &saved)?)
+                    }
+                }
+            }
+            Start::Branch | Start::Base => pushed,
+            Start::Commit(commit) => {
+                // The wip ref moves with every save, one the record never
+                // saw included: the recorded commit is read by itself, from
+                // the wip ref when that still holds it, else by its name.
+                let _ = fetch(&wip, wip.clone())?;
+                if !self.exists(&clone, &commit.0)? {
+                    self.git(&clone, &["fetch", "--quiet", REMOTE, &commit.0])?;
+                }
+                Some(commit.0.clone())
+            }
         };
-        let start = match (pushed, saved) {
-            (None, None) => return Ok(Located::Missing),
-            (Some(start), None) | (None, Some(start)) => start,
-            (Some(pushed), Some(saved)) => self.saved_or_branch(&clone, &pushed, &saved)?,
+        let Some(from) = from else {
+            // A move that gave up all work leaves the local branch no start
+            // to be reset to: drop it, so the caller's fresh worktree starts
+            // from the base and not from the commits given up.
+            if *start == Start::Base && self.exists(&clone, &local)? {
+                self.git(&clone, &["worktree", "prune"])?;
+                self.git(&clone, &["update-ref", "-d", &local])?;
+            }
+            return Ok(Located::Missing);
         };
-        let start = self.git(&clone, &["rev-parse", &format!("{start}^{{commit}}")])?;
+        let from = self.git(&clone, &["rev-parse", &format!("{from}^{{commit}}")])?;
         // Saved uncommitted work starts from its parent, with its files laid
         // over as changes, as `worktree` restores it (parks.md section 3).
-        let (start, over) = match self.is_save(&clone, &start)? {
+        let (from, over) = match self.is_save(&clone, &from)? {
             true => (
-                self.git(&clone, &["rev-parse", &format!("{start}^")])?,
-                Some(start),
+                self.git(&clone, &["rev-parse", &format!("{from}^")])?,
+                Some(from),
             ),
-            false => (start, None),
+            false => (from, None),
         };
         let staging = restoring(&located.path);
         self.git(&clone, &["worktree", "prune"])?;
         self.clear_staging(&clone, &staging)?;
-        let local = format!("refs/heads/{}", located.branch);
         // A local branch that already holds the start keeps what it has, unless
-        // a move gave the saved work up: the local-only commits it holds are
-        // that work, and the branch starts at the remote head.
+        // a move gave work up: the local-only commits it holds are that work,
+        // and the branch starts at the start the move named.
         // `update-ref`, not `branch --force`, which refuses a branch that a
         // worktree of this clone, left at the old root, still has checked out.
-        if !from_saved || !self.exists(&clone, &local)? || !self.contains(&clone, &start, &local)? {
-            self.git(&clone, &["update-ref", &local, &start])?;
+        if *start != Start::Wip
+            || !self.exists(&clone, &local)?
+            || !self.contains(&clone, &from, &local)?
+        {
+            self.git(&clone, &["update-ref", &local, &from])?;
         }
         if remote != located.branch {
             let key = |name: &str| format!("branch.{}.{name}", located.branch);
@@ -2643,7 +2670,7 @@ mod tests {
     use super::header_path;
     use super::{GLOBAL_CONFIG, LiveGit, NOTHING_TO_COMMIT};
     use crate::ports::PortError;
-    use crate::ports::git::{Git, Located, MergeMain, Resolution, Undone, Worktree};
+    use crate::ports::git::{Git, Located, MergeMain, Resolution, Start, Undone, Worktree};
     use crate::types::{CommitSha, TicketId};
 
     const REPO: &str = "example/widgets";
@@ -3639,7 +3666,7 @@ mod tests {
         let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
         let located = sandbox
             .git
-            .locate(REPO, TICKET, &worktree, None, true)
+            .locate(REPO, TICKET, &worktree, None, &Start::Wip)
             .unwrap();
         assert_eq!(located, Located::Here);
     }
@@ -3650,7 +3677,7 @@ mod tests {
         let commit = pushed_and_lost(&sandbox);
         let located = sandbox
             .git
-            .locate(REPO, TICKET, &elsewhere(), None, true)
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Wip)
             .unwrap();
         let Located::Rerooted {
             worktree,
@@ -3672,13 +3699,13 @@ mod tests {
         // A second call finds the worktree the first one made.
         let again = sandbox
             .git
-            .locate(REPO, TICKET, &elsewhere(), None, true)
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Wip)
             .unwrap();
         assert!(matches!(again, Located::Rerooted { .. }), "{again:?}");
         assert_eq!(
             sandbox
                 .git
-                .locate(REPO, TICKET, &worktree, None, true)
+                .locate(REPO, TICKET, &worktree, None, &Start::Wip)
                 .unwrap(),
             Located::Here
         );
@@ -3697,13 +3724,75 @@ mod tests {
         sandbox.git.remove_worktree(REPO, TICKET).unwrap();
         let located = sandbox
             .git
-            .locate(REPO, TICKET, &elsewhere(), None, false)
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Branch)
             .unwrap();
         let Located::Rerooted { commit, worktree } = located else {
             panic!("{located:?}")
         };
         assert_eq!(commit.0, pushed.trim());
         assert!(!worktree.path.join("local").exists());
+    }
+
+    #[test]
+    fn a_move_to_a_recorded_save_starts_there_not_at_a_newer_wip_ref_or_surviving_commits() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let wip = "HEAD:refs/yard/wip/yard/t-7";
+        sandbox.write(&worktree.path, "one", "job 1\n");
+        let first = sandbox.git.commit(&worktree, "t-7: one").unwrap();
+        sandbox.run(&worktree.path, &["push", "--quiet", "origin", wip]);
+        // Job 2's save reached the remote but the record never saw it.
+        sandbox.write(&worktree.path, "two", "job 2\n");
+        sandbox.git.commit(&worktree, "t-7: two").unwrap();
+        sandbox.run(
+            &worktree.path,
+            &["push", "--quiet", "--force", "origin", wip],
+        );
+        sandbox.git.remove_worktree(REPO, TICKET).unwrap();
+        // The local branch survives, past the saved commit, as after a stay.
+        let clone = sandbox.git.clones.join(REPO);
+        let local = sandbox.run(&clone, &["rev-parse", "refs/heads/yard/t-7"]);
+        assert_ne!(local.trim(), first.0);
+
+        let located = sandbox
+            .git
+            .locate(
+                REPO,
+                TICKET,
+                &elsewhere(),
+                None,
+                &Start::Commit(first.clone()),
+            )
+            .unwrap();
+        let Located::Rerooted { commit, worktree } = located else {
+            panic!("{located:?}")
+        };
+        assert_eq!(commit, first);
+        assert!(worktree.path.join("one").exists());
+        assert!(!worktree.path.join("two").exists());
+        let local = sandbox.run(&clone, &["rev-parse", "refs/heads/yard/t-7"]);
+        assert_eq!(local.trim(), first.0);
+    }
+
+    #[test]
+    fn a_move_that_gave_everything_up_drops_a_surviving_local_branch_when_nothing_is_pushed() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "lost", "never saved\n");
+        sandbox.git.commit(&worktree, "t-7: lost").unwrap();
+        sandbox.git.remove_worktree(REPO, TICKET).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Base)
+            .unwrap();
+        assert_eq!(located, Located::Missing);
+        let local = sandbox.run(&clone, &["branch", "--list", "yard/t-7"]);
+        assert!(local.trim().is_empty(), "{local}");
+        // The caller's fresh worktree starts from the base.
+        let fresh = sandbox.git.worktree(REPO, TICKET).unwrap();
+        assert!(!fresh.path.join("lost").exists());
     }
 
     #[test]
@@ -3722,7 +3811,7 @@ mod tests {
         sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
         let located = sandbox
             .git
-            .locate(REPO, TICKET, &elsewhere(), None, true)
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Wip)
             .unwrap();
         let Located::Rerooted { commit, .. } = located else {
             panic!("{located:?}")
@@ -3736,7 +3825,7 @@ mod tests {
         sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
         let located = sandbox
             .git
-            .locate(REPO, TICKET, &elsewhere(), None, false)
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Branch)
             .unwrap();
         let Located::Rerooted { commit, .. } = located else {
             panic!("{located:?}")
@@ -3760,7 +3849,7 @@ mod tests {
         sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
         let located = sandbox
             .git
-            .locate(REPO, TICKET, &elsewhere(), None, true)
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Wip)
             .unwrap();
         let Located::Rerooted { commit, .. } = located else {
             panic!("{located:?}")
@@ -3801,7 +3890,7 @@ mod tests {
         sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
         let located = sandbox
             .git
-            .locate(REPO, TICKET, &elsewhere(), None, true)
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Wip)
             .unwrap();
         let Located::Rerooted {
             worktree,
@@ -3843,7 +3932,7 @@ mod tests {
         };
         let located = sandbox
             .git
-            .locate(REPO, TICKET, &recorded, None, true)
+            .locate(REPO, TICKET, &recorded, None, &Start::Wip)
             .unwrap();
         let Located::Rerooted {
             worktree,
@@ -3866,7 +3955,7 @@ mod tests {
         let sandbox = Sandbox::new();
         let located = sandbox
             .git
-            .locate(REPO, TICKET, &elsewhere(), None, true)
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Wip)
             .unwrap();
         assert_eq!(located, Located::Missing);
         assert!(!sandbox.git.worktrees.join("example/widgets/t-7").exists());

@@ -16,6 +16,7 @@ use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, JobSpec};
 use crate::service::Shared;
 use crate::service::workers::Listener;
 use crate::store::{NewTicket, Store, TicketKind};
+use crate::testing::wait::{self, wait_until};
 use crate::types::{TicketId, Tier};
 
 /// The worker token yardd's config holds in these tests.
@@ -173,32 +174,24 @@ fn yard_text(dir: &Path, listen: &str) -> String {
         )
 }
 
-/// How long a fake yardd waits for a connection, a line or a reply before
-/// the test fails with a message instead of hanging.
-const YARDD_BOUND: Duration = Duration::from_secs(30);
-
-/// Accept one connection on `listener` within [`YARDD_BOUND`], with reads
-/// bounded by it too.
+/// Accept one connection on `listener` within the shared wait bound, with
+/// reads bounded by it too, so a fake yardd fails the test instead of hanging.
 fn accept_bounded(listener: &TcpListener) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
-    let until = Instant::now() + YARDD_BOUND;
-    let stream = loop {
+    let mut accepted = None;
+    wait_until("a worker to connect", || {
         match listener.accept() {
-            Ok((stream, _)) => break stream,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(
-                    Instant::now() < until,
-                    "no worker connected within {YARDD_BOUND:?}"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            Ok((stream, _)) => accepted = Some(stream),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(error) => panic!("accepting the worker: {error}"),
         }
-    };
+        accepted.is_some()
+    });
+    let stream = accepted.unwrap();
     listener.set_nonblocking(false).unwrap();
     // An accepted socket may inherit the listener's non-blocking mode.
     stream.set_nonblocking(false).unwrap();
-    stream.set_read_timeout(Some(YARDD_BOUND)).unwrap();
+    stream.set_read_timeout(Some(wait::bound())).unwrap();
     stream
 }
 
@@ -217,23 +210,23 @@ impl FakeYardd {
         self.stream.write_all(message.line().as_bytes()).unwrap();
     }
 
-    /// The next line, within [`YARDD_BOUND`].
+    /// The next line, within the shared wait bound.
     fn recv(&mut self, what: &str) -> Message {
         match read(&mut self.reader) {
             Ok(Some(message)) => message,
-            other => panic!("no line within {YARDD_BOUND:?} while waiting for {what}: {other:?}"),
+            other => panic!(
+                "no line within {:?} while waiting for {what}: {other:?}",
+                wait::bound()
+            ),
         }
     }
 
-    /// Read lines until `pick` takes one, within [`YARDD_BOUND`] overall
-    /// however many heartbeats come meanwhile.
+    /// Read lines until `pick` takes one, within the shared wait bound
+    /// overall however many heartbeats come meanwhile.
     fn until<T>(&mut self, what: &str, mut pick: impl FnMut(Message) -> Option<T>) -> T {
-        let until = Instant::now() + YARDD_BOUND;
+        let deadline = wait::Deadline::new(what);
         loop {
-            assert!(
-                Instant::now() < until,
-                "timed out waiting for {what} within {YARDD_BOUND:?}"
-            );
+            deadline.left();
             if let Some(found) = pick(self.recv(what)) {
                 return found;
             }
@@ -287,16 +280,6 @@ fn check_order(lane: &Path) -> Order {
         tools: None,
         pin_tools: false,
         review: None,
-    }
-}
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    // The wait polls the condition, so a long limit costs a passing test
-    // nothing and holds on a host under a full lane load.
-    let until = Instant::now() + Duration::from_secs(120);
-    while !done() {
-        assert!(Instant::now() < until, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -571,10 +554,8 @@ fn a_worker_silent_past_the_limit_is_dropped_so_its_host_can_register_again() {
     let (silent, first) = register(&dir, &addr);
     assert!(matches!(first, Message::Registered { .. }), "{first:?}");
     // yardd closes the socket when it drops the worker: block until that
-    // event, with a deadline so a missing drop fails the test, not hangs it.
-    silent
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
+    // event, with the shared bound so a missing drop fails the test, not hangs it.
+    silent.set_read_timeout(Some(wait::bound())).unwrap();
     let mut closed = BufReader::new(silent.try_clone().unwrap());
     let end = read(&mut closed);
     let dropped = match &end {
@@ -957,7 +938,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     assert!(!env.contains("YARD_CONFIG="), "{env}");
     assert!(!env.contains(RIGHT), "{env}");
     // The conductor's git: the same URL and token.
-    let hook_env = fs::read_to_string(&seen).unwrap();
+    let hook_env = String::from_utf8_lossy(&fs::read(&seen).unwrap()).into_owned();
     assert!(
         hook_env.lines().any(|l| l == format!("YARD_TOKEN={token}")),
         "{hook_env}"
@@ -1225,6 +1206,9 @@ fn a_launch_held_on_the_ticket_lock_is_refused_as_soon_as_yardd_drops() {
     });
 
     yardd.drop_connection();
+    // This test measures time, so it keeps an explicit bound and not the
+    // shared wait: the reload thread's sleep is up to a second, and a link
+    // that closes only after joining it must fail here, not pass.
     let dropped = Instant::now();
     while runner.peer_count() > 0 {
         assert!(
@@ -1258,7 +1242,7 @@ fn a_confined_runner_refuses_a_connection_from_its_own_user() {
         let mut stream = UnixStream::connect(&config.runner).unwrap();
         // macOS refuses this with EINVAL once the peer has closed, as a
         // refusing runner does at once; the read then ends without waiting.
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_read_timeout(Some(wait::bound()));
         // The write may find the peer gone already.
         let _ = stream.write_all(Message::Jobs { id: 1 }.line().as_bytes());
         let answer = read(&mut BufReader::new(stream));
@@ -1307,17 +1291,14 @@ fn a_restarted_worker_sends_finished_for_a_job_it_did_not_launch() {
     let serving = restarted.clone();
     let _again = std::thread::spawn(move || serving.connect_once());
     let mut yardd = FakeYardd::accept(&listener);
-    yardd
-        .stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    yardd.stream.set_read_timeout(Some(wait::bound())).unwrap();
     wait_until("the restarted worker to wait on the job", || {
         runner_for(&restarted.config).lock_watching().contains(&key)
     });
     fs::write(lane.join("go"), "").unwrap();
 
     loop {
-        match read(&mut yardd.reader).expect("no finished within 5 s") {
+        match read(&mut yardd.reader).expect("no finished within the wait bound") {
             Some(Message::Finished { key: got, .. }) => {
                 assert_eq!(got, key);
                 break;
@@ -1344,10 +1325,7 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
     let serving = worker.clone();
     let _serving = std::thread::spawn(move || serving.connect_once());
     let mut yardd = FakeYardd::accept(&listener);
-    yardd
-        .stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    yardd.stream.set_read_timeout(Some(wait::bound())).unwrap();
     wait_until("the worker to wait on the job", || {
         runner_for(&worker.config).lock_watching().contains(key)
     });
@@ -1375,15 +1353,12 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
             "finished before the supervisor ended: {message:?}"
         );
     }
-    yardd
-        .stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    yardd.stream.set_read_timeout(Some(wait::bound())).unwrap();
     // The supervisor ends: `exit` whole, as it writes it.
     fs::write(job.join("exit.tmp"), "0").unwrap();
     fs::rename(job.join("exit.tmp"), job.join("exit")).unwrap();
     loop {
-        match read(&mut yardd.reader).expect("no finished within 5 s") {
+        match read(&mut yardd.reader).expect("no finished within the wait bound") {
             Some(Message::Finished { key: got, ended }) => {
                 assert_eq!(got, key);
                 assert_eq!(ended.exit, "0");
@@ -1431,7 +1406,8 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     let job_dir = worker.state.join(&job.key);
     fs::create_dir_all(&job_dir).unwrap();
     fs::write(job_dir.join("kind"), "build").unwrap();
-    fs::write(job_dir.join("lock"), "1 running").unwrap();
+    // Held by a live process: this one, which outlives the test.
+    fs::write(job_dir.join("lock"), held_lock()).unwrap();
 
     /// Admission refuses before any pass or stop.
     struct NoLanes;
@@ -1518,8 +1494,8 @@ case "$prompt" in
 *yard-verify*) printf '%s' "$prompt" > ../verify-prompt.md
   text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
 *yard-review*) text='```yard-review\n{\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\n```\nSTATUS: DONE' ;;
-*yard-questions*) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
-*'Fix review findings'*) text='[1] refuted: the fix report says plain is the spec\n[2] refuted: the fix report says plain is the spec\nSTATUS: DONE' ;;
+*'# Questions on'*) text='No questions.' ;;
+*'Fix review findings'*) text='the fix report says plain is the spec' ;;
 *) echo built > widget.txt
   : BUILD_GATE
   text='Built.\n\nSTATUS: DONE' ;;
@@ -1899,7 +1875,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         assert!(!order.contains("yard_lane_w"), "{order}");
     }
     // The base checkout's git ran as the lane too, not with no token.
-    let hook_env = fs::read_to_string(&seen).unwrap();
+    let hook_env = String::from_utf8_lossy(&fs::read(&seen).unwrap()).into_owned();
     assert!(
         hook_env
             .lines()
@@ -2007,7 +1983,9 @@ fn a_verify_after_a_fix_reads_the_fix_report_from_yardds_copy() {
         text.contains("the fix report says plain is the spec"),
         "{text}"
     );
-    // The verify's prompt carries that report's text.
+    // The verify's prompt carries the fix's claims, from its form, not that
+    // report's text: this runner's jobs cannot end through the tool, so
+    // there are none.
     let worktree = lane.payload("claim.done")["worktree"]["path"]
         .as_str()
         .map(PathBuf::from)
@@ -2015,7 +1993,8 @@ fn a_verify_after_a_fix_reads_the_fix_report_from_yardds_copy() {
     let prompt = fs::read_to_string(worktree.parent().unwrap().join("verify-prompt.md")).unwrap();
     assert!(
         prompt.contains("## Fix report")
-            && prompt.contains("the fix report says plain is the spec"),
+            && prompt.contains("(the fix recorded no claims)")
+            && !prompt.contains("the fix report says plain is the spec"),
         "{prompt}"
     );
 }
@@ -2173,6 +2152,7 @@ fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() 
     ));
     assert!(waiting.workers.insert(connection));
     assert_eq!(thread.join().unwrap().unwrap(), None);
+    // Timing is the subject: woken well inside the 30 s wait, not at its end.
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
@@ -3133,7 +3113,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         docs: String::new(),
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
-    let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
+    let prompt = prompt.recv_timeout(wait::bound()).unwrap();
     assert!(prompt.contains("## The local check failed"), "{prompt}");
     assert!(!prompt.contains("SECRET"), "{prompt}");
     let _ = fs::remove_dir_all(&dir);
@@ -3887,9 +3867,7 @@ fn a_closed_relay_ends_open_waiting_and_later_connections() {
         ("waiting", &mut waiting),
         ("later", &mut later),
     ] {
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(wait::bound())).unwrap();
         let mut byte = [0u8; 1];
         let read = stream.read(&mut byte);
         assert!(
@@ -3910,7 +3888,7 @@ fn accept_with(listener: &TcpListener, lease_secs: u64, stop: Vec<String>) -> (F
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let register = match read(&mut reader) {
         Ok(Some(message)) => message,
-        other => panic!("no register within {YARDD_BOUND:?}: {other:?}"),
+        other => panic!("no register within {:?}: {other:?}", wait::bound()),
     };
     assert!(matches!(register, Message::Register { .. }), "{register:?}");
     let mut yardd = FakeYardd { stream, reader };
@@ -4091,12 +4069,8 @@ fn a_worker_cut_off_past_its_lease_has_stopped_its_job() {
     // The lease ends now, by the file the worker would have stopped renewing.
     grant_lease(&worker.config, -1);
     let exit = worker.config.state.join(&key).join("exit");
-    // The supervisor looks at the lease every 10 s.
-    let until = Instant::now() + Duration::from_secs(120);
-    while !exit.exists() {
-        assert!(Instant::now() < until, "the job outlived its lease");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    // The supervisor looks at the lease every 10 s, well inside the bound.
+    wait_until("the job to end at its lease", || exit.exists());
     assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
     // A check's stderr goes to its stdout.
     let log = fs::read_to_string(worker.config.state.join(&key).join("stdout")).unwrap();
@@ -4209,7 +4183,7 @@ fn a_pending_launch_named_in_registered_stop_leaves_a_tombstone_and_never_starts
 fn register_raw(dir: &Path, addr: &str) -> FakeYardd {
     let config = worker_config(dir, addr, RIGHT);
     let stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(YARDD_BOUND)).unwrap();
+    stream.set_read_timeout(Some(wait::bound())).unwrap();
     let mut worker = FakeYardd {
         reader: BufReader::new(stream.try_clone().unwrap()),
         stream,
@@ -4357,7 +4331,7 @@ fn forget_waits_for_a_registration_in_progress_and_then_refuses_because_the_work
         ok: serde_json::Value::Null,
     });
     let refused = result
-        .recv_timeout(YARDD_BOUND)
+        .recv_timeout(wait::bound())
         .expect("forget never finished")
         .unwrap_err();
     assert!(refused.contains("connected"), "{refused}");
@@ -4435,7 +4409,7 @@ fn a_stop_that_fails_ends_the_connection_before_any_call_is_served() {
     });
     let (mut yardd, _) = accept_with(&listener, 7200, vec![key.clone()]);
     let error = served
-        .recv_timeout(YARDD_BOUND)
+        .recv_timeout(wait::bound())
         .expect("the worker kept serving after a stop it could not do")
         .unwrap_err();
     assert!(error.contains(&key), "{error}");
@@ -4517,10 +4491,6 @@ impl Drop for Gate {
     }
 }
 
-/// How long a pass these tests run on its own thread may take, even on a
-/// loaded host: past it the test fails rather than hangs.
-const PASS_BOUND: Duration = Duration::from_secs(180);
-
 /// A result being made on another thread.
 struct Bounded<T>(std::sync::mpsc::Receiver<T>);
 
@@ -4535,12 +4505,13 @@ fn in_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Bound
 }
 
 impl<T> Bounded<T> {
-    /// Wait at most [`PASS_BOUND`] for the result of `what`.
+    /// Wait at most the shared wait bound for the result of `what`.
     fn end(self, what: &str) -> T {
-        match self.0.recv_timeout(PASS_BOUND) {
+        let bound = wait::bound();
+        match self.0.recv_timeout(bound) {
             Ok(value) => value,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                panic!("timed out after {PASS_BOUND:?} waiting for {what}")
+                panic!("timed out after {bound:?} waiting for {what}")
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("{what} panicked"),
         }
@@ -5166,14 +5137,9 @@ fn the_host_card_closes_when_a_worker_for_the_host_registers() {
 
     let (_stream, reply) = register(&dir, &addr);
     assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while shared.workers.get("lane-host").is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the worker registered"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the worker to register", || {
+        shared.workers.get("lane-host").is_some()
+    });
     alert_down(&store, &config, &shared, started + alert_ms + 1);
     let topic = store.topic(root).unwrap();
     assert!(!topic.open, "the card closed");
@@ -5197,14 +5163,9 @@ fn a_host_alert_goes_to_the_owner_when_the_roles_only_waiter_is_on_that_host() {
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
     let alert_ms = config.service.host_alert_secs as i64 * 1000;
     let registered = |shared: &Shared| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while shared.workers.get("lane-host").is_none() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the worker registered"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_until("the worker to register", || {
+            shared.workers.get("lane-host").is_some()
+        });
     };
     let drop_worker = |shared: &Shared| {
         let connection = shared.workers.get("lane-host").unwrap();
@@ -5321,14 +5282,9 @@ fn a_host_alert_goes_to_the_role_when_its_only_waiter_is_on_that_host_and_it_can
 
     let (_stream, reply) = register(&dir, &addr);
     assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while shared.workers.get("lane-host").is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the worker registered"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the worker to register", || {
+        shared.workers.get("lane-host").is_some()
+    });
     let connection = shared.workers.get("lane-host").unwrap();
     shared.workers.remove(&connection);
     let since = shared.workers.down_since("lane-host").unwrap();
@@ -5560,14 +5516,9 @@ fn a_host_alert_from_before_cards_had_a_detail_stands_and_closes_when_the_worker
 
     let (_stream, reply) = register(&dir, &addr);
     assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while shared.workers.get("lane-host").is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the worker registered"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the worker to register", || {
+        shared.workers.get("lane-host").is_some()
+    });
     alert_down(&store, &config, &shared, started + alert_ms + 1);
     let topic = store.topic(old.id).unwrap();
     assert!(!topic.open, "the old alert closed");
@@ -7366,9 +7317,9 @@ fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
         },
         store: &store,
     };
-    assert!(!router.ends_through_tool());
+    assert!(!router.ends_through_tool(JobKind::Build));
     lanes.through_tool();
-    assert!(router.ends_through_tool());
+    assert!(router.ends_through_tool(JobKind::Build));
 }
 
 /// Identities 6, D-63-1: `trust-on` during a pass takes effect at its next
@@ -7824,7 +7775,7 @@ fn a_restart_of_the_worker_or_of_yardd_loses_and_repeats_no_event() {
     let job = worker.config.state.join(key);
     fs::create_dir_all(&job).unwrap();
     fs::write(job.join("kind"), "build").unwrap();
-    fs::write(job.join("lock"), "x").unwrap();
+    fs::write(job.join("lock"), held_lock()).unwrap();
     let events = job.join("events.jsonl");
     let append = |text: &str| {
         let mut file = fs::OpenOptions::new()
@@ -7932,7 +7883,7 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
         matches!(registered, Message::Registered { .. }),
         "{registered:?}"
     );
-    stream.set_read_timeout(Some(YARDD_BOUND)).unwrap();
+    stream.set_read_timeout(Some(wait::bound())).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut next_for =
         |stream: &mut TcpStream, job: &str, from: u64, events: Vec<serde_json::Value>| {
@@ -8052,3 +8003,219 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
 }
 
 mod park_bundle;
+
+/// The pid of a process that has ended, for a `lock` whose supervisor died.
+fn dead_pid() -> u32 {
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
+/// A check's job dir `key` under `state` with `lock` and no `exit`.
+fn locked_check(state: &Path, key: &str, lock: &str) -> PathBuf {
+    let at = state.join(key);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("kind"), "check").unwrap();
+    fs::write(at.join("lock"), lock).unwrap();
+    at
+}
+
+/// A `lock` that this test process holds, so it reads `running`.
+fn held_lock() -> String {
+    use crate::ports::job_runner::live::process_start;
+    let me = std::process::id();
+    format!("{me} {}", process_start(me).unwrap())
+}
+
+/// A start time no process has: a lock naming it names no live process,
+/// whoever has its pid now.
+const NO_START: &str = "Thu Jan  1 00:00:00 1970";
+
+/// worker.md section 5: a job dir whose `lock` names a process that has
+/// ended, with no `exit`, is `lost`; one whose holder lives is `running`, as
+/// is one a stop took. An empty lock is `running` for its first minute and
+/// `lost` after.
+#[test]
+fn a_job_dir_whose_lock_holder_died_is_listed_lost() {
+    use crate::ports::job_runner::live::process_start;
+    let dir = temp_dir("dir-state-lost");
+    let state = dir.join("state");
+    let me = std::process::id();
+    let mine = format!("{me} {}", process_start(me).unwrap());
+    let state_of = |key: &str, lock: &str| runner::dir_state(&locked_check(&state, key, lock));
+    assert_eq!(
+        state_of("t-1-check-1-1", &format!("{} {NO_START}", dead_pid())),
+        JobDirState::Lost
+    );
+    assert_eq!(state_of("t-1-check-1-2", &mine), JobDirState::Running);
+    // A live pid that something else took after the supervisor ended.
+    assert_eq!(
+        state_of("t-1-check-1-3", &format!("{me} {NO_START}")),
+        JobDirState::Lost
+    );
+    // A host that gives no start time: the pid alone.
+    assert_eq!(
+        state_of("t-1-check-1-4", &me.to_string()),
+        JobDirState::Running
+    );
+    assert_eq!(
+        state_of("t-1-check-1-5", &dead_pid().to_string()),
+        JobDirState::Lost
+    );
+    assert_eq!(state_of("t-1-check-1-6", STOPPED), JobDirState::Running);
+    let empty = locked_check(&state, "t-1-check-1-7", "");
+    // The lock's age is fixed and the clock is given, so no wall clock is read.
+    let written = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    fs::File::options()
+        .write(true)
+        .open(empty.join("lock"))
+        .unwrap()
+        .set_modified(written)
+        .unwrap();
+    let at = |after: Duration| runner::dir_state_at(&empty, written + after);
+    assert_eq!(at(Duration::ZERO), JobDirState::Running);
+    assert_eq!(
+        at(runner::EMPTY_LOCK_GRACE - Duration::from_secs(1)),
+        JobDirState::Running
+    );
+    assert_eq!(
+        at(runner::EMPTY_LOCK_GRACE + Duration::from_secs(1)),
+        JobDirState::Lost
+    );
+    // An `exit` ends it, whatever the lock says.
+    fs::write(state.join("t-1-check-1-1").join("exit"), "lost").unwrap();
+    assert_eq!(
+        runner::dir_state(&state.join("t-1-check-1-1")),
+        JobDirState::Ended
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A job whose supervisor died with no `exit` is listed `lost` in
+/// `register.jobs`, and a heartbeat's `running` counts only the one whose
+/// supervisor holds its lock.
+#[test]
+fn a_job_whose_supervisor_died_is_registered_lost_and_not_counted_running() {
+    use crate::ports::job_runner::live::process_start;
+    let dir = temp_dir("register-lost");
+    let (worker, listener, mut yardd, thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    // The runner serves the worker, so it has looked at the job dirs it
+    // started with: these come after, and nothing in it waits on them.
+    let state = worker.config.state.clone();
+    let lost = "t-1-check-1000-1";
+    locked_check(&state, lost, &format!("{} {NO_START}", dead_pid()));
+    let held = "t-2-check-1000-1";
+    let me = std::process::id();
+    locked_check(
+        &state,
+        held,
+        &format!("{me} {}", process_start(me).unwrap()),
+    );
+    let mut running = || {
+        yardd.until("a heartbeat", |line| match line {
+            Message::Heartbeat { running, .. } => Some(running),
+            _ => None,
+        })
+    };
+    let until = Instant::now() + Duration::from_secs(120);
+    while running() != 1 {
+        assert!(Instant::now() < until, "no heartbeat counted the held job");
+    }
+    for _ in 0..3 {
+        assert_eq!(running(), 1, "the lost job is not counted running");
+    }
+    yardd.drop_connection();
+    thread.join().unwrap();
+    let serving = worker.clone();
+    let _again = std::thread::spawn(move || drop(serving.connect_once()));
+    let (_yardd, register) = accept_with(&listener, 7200, Vec::new());
+    let Message::Register { jobs, .. } = register else {
+        unreachable!()
+    };
+    let listed = |key: &str| jobs.iter().find(|job| job.key == key).map(|job| job.state);
+    assert_eq!(listed(lost), Some(JobDirState::Lost));
+    assert_eq!(listed(held), Some(JobDirState::Running));
+    assert!(!state.join(lost).join("exit").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A runner that starts with a job dir listed `lost` waits on it as on a
+/// running one: the wait writes its `exit` as `lost`.
+#[test]
+fn a_runner_ends_a_lost_job_it_started_with_as_lost() {
+    let dir = temp_dir("runner-start-lost");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-check-1000-1";
+    let at = locked_check(&config.state, key, &format!("{} {NO_START}", dead_pid()));
+    assert_eq!(runner::dir_state(&at), JobDirState::Lost);
+    let _runner = runner_for(&config);
+    let exit = at.join("exit");
+    wait_until("the lost job's exit", || exit.exists());
+    assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A job dir whose empty `lock` is past its grace is listed `lost`, and the
+/// runner's wait ends it as `lost` too: an empty lock names no session to stop.
+#[test]
+fn a_runner_ends_an_old_empty_lock_job_as_lost() {
+    let dir = temp_dir("runner-empty-lock");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-check-1000-1";
+    let at = locked_check(&config.state, key, "");
+    let old = std::time::SystemTime::now() - runner::EMPTY_LOCK_GRACE - Duration::from_secs(600);
+    fs::File::options()
+        .write(true)
+        .open(at.join("lock"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    assert_eq!(runner::dir_state(&at), JobDirState::Lost);
+    let _runner = runner_for(&config);
+    let exit = at.join("exit");
+    wait_until("the lost job's exit", || exit.exists());
+    assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A job whose supervisor is killed ends as it did: its `exit` is written
+/// `lost`, and `finished` goes out once.
+#[test]
+fn a_job_whose_supervisor_is_killed_finishes_lost_once() {
+    let dir = temp_dir("supervisor-killed");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    let key = "t-1-check-1000-1";
+    let reply = launched(&mut yardd, 1, key, check_order(&lane));
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+    wait_until("the job to run", || lane.join("ran").exists());
+    let lock = fs::read_to_string(worker.config.state.join(key).join("lock")).unwrap();
+    let pid: libc::pid_t = lock.split_whitespace().next().unwrap().parse().unwrap();
+    // SAFETY: kill takes plain integers; the pid is the job's supervisor.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    let ended = yardd.until("the job to finish", |line| match line {
+        Message::Finished { key: got, ended } if got == key => Some(ended),
+        _ => None,
+    });
+    assert_eq!(ended.exit.trim(), "lost");
+    let exit = worker.config.state.join(key).join("exit");
+    assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    let mut beats = 0;
+    yardd.until("five heartbeats after the finish", |line| match line {
+        Message::Finished { key: got, .. } if got == key => panic!("{key} finished twice"),
+        Message::Heartbeat { running, .. } => {
+            assert_eq!(running, 0);
+            beats += 1;
+            (beats >= 5).then_some(())
+        }
+        _ => None,
+    });
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}

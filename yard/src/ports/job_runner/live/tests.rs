@@ -19,6 +19,7 @@ use std::thread;
 use super::*;
 use crate::ports::job_runner::MergeConflict;
 use crate::store::{Cause, Finding, FindingState, TicketKind};
+use crate::testing::wait::{self, wait_until};
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 /// A stand-in `claude`. Run `<n>` counts itself in `claude.count` and
@@ -265,20 +266,6 @@ impl Setup {
         .unwrap();
     }
 
-    /// Once the job `key` has ended, give its record `status`. The harness
-    /// layer reads a status from a bare `STATUS: <WORD>` line only, so a
-    /// line with a reason after the word, as the blocked forms have, is not
-    /// read as that status there; these tests start from a record that has
-    /// it.
-    fn ended_with_status(&self, key: &str, status: &str) {
-        let path = self.job_dir(key).join("record.json");
-        wait_for_file(&self.job_dir(key).join("exit"));
-        let mut record: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        record["status"] = Value::String(status.to_string());
-        record["result"]["status"] = Value::String(status.to_string());
-        fs::write(&path, record.to_string()).unwrap();
-    }
-
     /// How many times the harness was started.
     fn runs(&self) -> usize {
         fs::read_to_string(self.bin("claude.count")).map_or(0, |n| n.trim().parse().unwrap())
@@ -451,12 +438,10 @@ fn nearest_dir(path: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-/// Wait for `path` to appear, failing the test after a deadline. It blocks
-/// on a watch of the nearest directory above it, taken before each look.
+/// Wait for `path` to appear, failing the test at the shared wait bound. It
+/// blocks on a watch of the nearest directory above it, taken before each look.
 fn wait_for_file(path: &Path) {
-    // The wait wakes on the file itself, so a long limit costs a passing
-    // test nothing and holds on a host under a full lane load.
-    let deadline = Instant::now() + 2 * MINUTE;
+    let deadline = wait::Deadline::new(format!("{} to appear", path.display()));
     loop {
         let watch = DirWatch::new(&nearest_dir(path));
         if path.exists() {
@@ -466,9 +451,7 @@ fn wait_for_file(path: &Path) {
         if nearest_dir(path) != watch.dir {
             continue;
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "{} never appeared", path.display());
-        watch.wait(left);
+        watch.wait(deadline.left());
     }
 }
 
@@ -481,7 +464,7 @@ fn a_dir_watch_wakes_for_an_entry_made_after_it_was_taken() {
 
     fs::write(setup.root.join("made"), "").unwrap();
 
-    assert!(watch.wait(MINUTE));
+    assert!(watch.wait(wait::bound()));
 }
 
 /// A file in a directory that does not exist yet is waited for too.
@@ -501,6 +484,7 @@ fn wait_for_file_finds_a_file_in_a_directory_made_later() {
     maker.join().unwrap();
 }
 
+/// A job timeout and a start time the job-timeout tests set: time is their subject.
 const MINUTE: Duration = Duration::from_secs(60);
 
 fn p(path: &Path) -> &str {
@@ -549,7 +533,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     let job = runner.start(key, &spec).unwrap();
     wait_for_file(&setup.root.join(format!("state/{key}/exit")));
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     let result = runner.result(&job).unwrap();
@@ -584,7 +568,7 @@ fn a_review_job_runs_in_its_harness_and_its_findings_block_is_parsed() {
         .unwrap();
     assert_eq!(job, JobHandle("t-3-review-1-1".to_string()));
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     let result = runner.result(&job).unwrap();
@@ -680,7 +664,7 @@ fn a_job_delegate_does_not_call_done_fails_and_keeps_its_text() {
         .start("t-3-build-1-1", &setup.spec(JobKind::Build))
         .unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let result = runner.result(&job).unwrap();
@@ -708,7 +692,7 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
             .start("t-3-review-1-1", &setup.spec(JobKind::Review))
             .unwrap();
         assert_eq!(
-            runner.wait_for(&job, MINUTE).unwrap(),
+            runner.wait_for(&job, wait::bound()).unwrap(),
             Some(JobState::Failed)
         );
         // Done with no block that parses: the conductor's `no_block` retry.
@@ -720,98 +704,6 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
         );
         assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
     }
-}
-
-/// review-rounds.md section 2a: a diagnosis ends with one `yard-diagnosis`
-/// block. A confirmed cause needs a file, a line and a reproduction; a cause
-/// not found needs what it ruled out. Anything else is no output.
-#[test]
-fn a_diagnosis_block_is_read_with_the_checks_of_its_verdict() {
-    let diagnose = |block: &str| {
-        let text = format!("Found it.\n```yard-diagnosis\n{block}\n```\nSTATUS: DONE\n");
-        parse(JobKind::Diagnose, &text, &[])
-    };
-    assert_eq!(
-        diagnose(
-            "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"src/widget.rs\", \"line\": 42, \
-             \"test\": \"widget::drops_fourth_item\", \"command\": null, \"local\": true, \
-             \"ci_job\": null}"
-        ),
-        Ok(JobOutput::Diagnosis(Diagnosis::Confirmed {
-            file: "src/widget.rs".to_string(),
-            line: 42,
-            test: Some("widget::drops_fourth_item".to_string()),
-            command: None,
-            local: true,
-            ci_job: None,
-        }))
-    );
-    assert_eq!(
-        diagnose("{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": [\"the parser: passes\"]}"),
-        Ok(JobOutput::Diagnosis(Diagnosis::NotFound {
-            ruled_out: vec!["the parser: passes".to_string()],
-        }))
-    );
-    for block in [
-        // No reproduction: both null, or both absent.
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": null, \
-         \"command\": null, \"local\": true, \"ci_job\": null}",
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"local\": true}",
-        // No file, or no line.
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"line\": 1, \"test\": \"t\", \"local\": true}",
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"test\": \"t\", \"local\": true}",
-        // No answer to whether it fails where the local check runs: absent
-        // or null is not `true`.
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\"}",
-        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\", \
-         \"local\": null}",
-        // Nothing ruled out.
-        "{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": []}",
-        "{\"verdict\": \"CAUSE NOT FOUND\"}",
-        // A verdict of another form.
-        "{\"verdict\": \"confirmed\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\"}",
-    ] {
-        assert!(
-            matches!(diagnose(block), Err(Unparsed::NoBlock(_))),
-            "{block}: {:?}",
-            diagnose(block)
-        );
-    }
-    // A worker sends the output to yardd as JSON: it reads back the same.
-    let Ok(output) = diagnose("{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": [\"x\"]}") else {
-        panic!("parses");
-    };
-    let json = serde_json::to_string(&output).unwrap();
-    assert_eq!(serde_json::from_str::<JobOutput>(&json).unwrap(), output);
-    // A diagnosis with no block at all is no output either.
-    assert!(parse_output(JobKind::Diagnose, "The cause is in a.rs.", &[]).is_none());
-}
-
-/// A diagnosis job that ends done with a confirmed block with no
-/// reproduction fails: the conductor parks it `job_failed` after its one
-/// `no_block` retry.
-#[test]
-fn a_diagnosis_with_no_reproduction_fails_the_job() {
-    let setup = Setup::new("diagnosis-no-repro");
-    let runner = setup.runner();
-    setup.record(
-        "DONE",
-        "```yard-diagnosis\n{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \
-         \"line\": 1, \"test\": null, \"command\": null, \"local\": true, \"ci_job\": null}\n```",
-    );
-    let job = runner
-        .start("t-3-diagnose-1-1", &setup.spec(JobKind::Diagnose))
-        .unwrap();
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    let result = runner.result(&job).unwrap();
-    assert!(
-        matches!(&result.output, JobOutput::NoBlock { error } if error.contains("reproduction")),
-        "{:?}",
-        result.output
-    );
 }
 
 #[test]
@@ -833,7 +725,7 @@ fn a_job_still_running_when_the_wait_times_out_is_none() {
 
     fs::remove_file(setup.bin("claude.hold")).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
 }
@@ -862,16 +754,15 @@ while [ ! -f "$dir/go" ]; do sleep 0.02; done
     // No figure yet: none, not zero.
     assert_eq!(runner.reported_tokens(&job).unwrap(), None);
     fs::write(setup.bin("turn"), "").unwrap();
-    let until = std::time::Instant::now() + MINUTE;
-    while runner.reported_tokens(&job).unwrap().is_none() && std::time::Instant::now() < until {
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("a token figure", || {
+        runner.reported_tokens(&job).unwrap().is_some()
+    });
     assert_eq!(runner.reported_tokens(&job).unwrap(), Some(30_584));
 
     // Ended: the record's input plus output.
     fs::write(setup.bin("go"), "").unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     assert_eq!(runner.reported_tokens(&job).unwrap(), Some(1_200));
@@ -896,7 +787,7 @@ fn a_job_started_before_a_crash_is_found_by_its_key_and_not_started_twice() {
         started
     );
     assert_eq!(
-        runner.wait_for(&started, MINUTE).unwrap(),
+        runner.wait_for(&started, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     assert_eq!(setup.runs(), 1);
@@ -936,7 +827,7 @@ fn the_check_runs_in_the_worktree_with_its_own_temp_dir_which_is_removed_after()
 
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     let result = runner.result(&job).unwrap();
@@ -953,7 +844,7 @@ fn the_check_runs_in_the_worktree_with_its_own_temp_dir_which_is_removed_after()
     let runner = setup.runner();
     assert_eq!(runner.find(key).unwrap(), Some(job.clone()));
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
 }
@@ -1126,7 +1017,7 @@ fn a_check_that_outlasts_its_timeout_is_killed_and_fails() {
         None
     );
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
@@ -1167,7 +1058,7 @@ fn the_record_fields_read_are_these_and_the_supervisors_record_has_them() {
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     let record: Value =
@@ -1217,23 +1108,54 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
         assert!(brief.contains("{{brief}}"), "{kind}");
         assert!(brief.contains("Do not delegate further."), "{kind}");
         let sent = [FindingId(12), FindingId(14)];
-        if kind == JobKind::Diagnose {
+        if crate::store::node_of(kind).is_some_and(|node| !matches!(node, "review" | "verify")) {
             continue;
         }
         assert!(parse_output(kind, &brief, &sent).is_some(), "{kind}");
     }
-    // The diagnosis brief shows both verdicts: each example parses alone.
-    let brief = fs::read_to_string(briefs.join("diagnose.md")).unwrap();
-    let open = format!("```{DIAGNOSIS_BLOCK}\n");
-    let examples: Vec<&str> = brief
-        .match_indices(&open)
-        .map(|(at, _)| &brief[at..])
-        .collect();
-    assert_eq!(examples.len(), 2);
-    for example in examples {
-        let end = open.len() + example[open.len()..].find("```").unwrap() + 3;
-        let output = parse_output(JobKind::Diagnose, &example[..end], &[]);
-        assert!(matches!(output, Some(JobOutput::Diagnosis(_))), "{example}");
+}
+
+/// `docs/design/pipeline.md`, P3: every author brief ends through `yard job
+/// end` with its three outcomes, asks for no `STATUS:` line, and each JSON
+/// example in it passes its node's form for `done`.
+#[test]
+fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
+    let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    for (name, node) in [
+        ("build", "build"),
+        ("fix", "fix"),
+        ("diagnose", "diagnose"),
+        ("questions", "questions"),
+        ("merge", "merge"),
+    ] {
+        let brief = fs::read_to_string(briefs.join(format!("{name}.md"))).unwrap();
+        assert!(
+            brief.contains("`yard job end <outcome> --form <file>`"),
+            "{name}"
+        );
+        for outcome in ["`done`", "`question`", "`blocked`", "`checked`"] {
+            assert!(brief.contains(outcome), "{name}: {outcome}");
+        }
+        for kind in ["`environment`", "`denied`", "`other`"] {
+            assert!(brief.contains(kind), "{name}: {kind}");
+        }
+        assert!(!brief.contains("STATUS:"), "{name}");
+        assert!(!brief.contains("EVIDENCE"), "{name}");
+        let examples: Vec<&str> = brief
+            .split("```json\n")
+            .skip(1)
+            .map(|rest| &rest[..rest.find("```").unwrap()])
+            .collect();
+        assert!(examples.len() <= 2, "{name}");
+        for example in examples {
+            let checked = crate::store::validate(node, "done", example.trim());
+            assert!(checked.is_ok(), "{name}: {example}: {checked:?}");
+        }
+    }
+    for name in ["check-repair.md", TASK_QUESTIONS_BRIEF] {
+        let brief = fs::read_to_string(briefs.join(name)).unwrap();
+        assert!(!brief.contains("STATUS:"), "{name}");
+        assert!(!brief.contains("DESCRIPTION:"), "{name}");
     }
 }
 
@@ -1318,7 +1240,9 @@ fn a_check_reads_its_failed_tests_with_the_repos_pattern() {
 /// brief, as `prepare` assembles it, stays short around the ticket: under 360
 /// words for a `task`, which gets the two more checks and the description
 /// check again, and under 220 for a `bug` or `sweep`. The description check
-/// (`docs/design/descriptions.md`, section 3) is about 90 of them.
+/// (`docs/design/descriptions.md`, section 3) is about 90 of them. The
+/// `## How to end` section, the form every author brief ends with, is counted
+/// on its own: under 280 words.
 #[test]
 fn the_question_brief_is_short() {
     for (kind, limit) in [
@@ -1329,8 +1253,14 @@ fn the_question_brief_is_short() {
         let prompt = question_prompt(kind);
         let ticket = "Add the widget\n\nIt should hold three items.";
         assert!(prompt.contains(ticket), "{prompt}");
-        let words = prompt.replace(ticket, "").split_whitespace().count();
+        let prompt = prompt.replace(ticket, "");
+        let (body, end) = prompt
+            .split_once("## How to end")
+            .expect("the question brief ends through the tool");
+        let words = body.split_whitespace().count();
         assert!(words < limit, "{kind:?}: {words} words");
+        let words = end.split_whitespace().count();
+        assert!(words < 280, "{kind:?}: how to end: {words} words");
     }
 }
 
@@ -1372,7 +1302,7 @@ fn question_prompt(kind: TicketKind) -> String {
 
 /// A merge repair is a rare job with one narrow instruction: its brief
 /// stays under 120 words around the ticket and names every placeholder. The
-/// two `STATUS: BLOCKED` lines every status brief carries are not counted.
+/// way to end every author brief shares is not counted.
 #[test]
 fn the_merge_brief_is_short_and_names_main_and_the_files() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
@@ -1381,11 +1311,8 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
         assert!(brief.contains(placeholder), "{placeholder}");
     }
     assert!(brief.contains("Do not delegate further."));
-    let own: String = brief
-        .lines()
-        .filter(|line| !line.contains("STATUS: BLOCKED "))
-        .collect::<Vec<_>>()
-        .join("\n");
+    // The way to end, which every author brief shares, is not counted.
+    let own = &brief[..brief.find("## How to end").unwrap()];
     let words = own
         .replace("{{brief}}", "")
         .replace("{{docs}}", "")
@@ -1412,15 +1339,6 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
             JobOutput::Review { findings: vec![] },
         ),
         (
-            JobKind::Questions,
-            "DESCRIPTION: ok\n```yard-questions\n{\"questions\": []}\n```",
-            JobOutput::Questions {
-                questions: vec![],
-                description: Description::Ok,
-                warning: None,
-            },
-        ),
-        (
             JobKind::Verify,
             "```yard-verify\n{\"open\": [7]}\n```",
             JobOutput::Verify {
@@ -1440,53 +1358,9 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
     }
 }
 
-/// A question pass's `DESCRIPTION:` line, on the line before its block,
-/// reads as one of four tokens. The whitespace around each part is trimmed,
-/// so `problem, after` reads as `problem,after`. A missing line or any other
-/// token reads as `ok` with a warning, and the job still parses.
-#[test]
-fn the_description_line_reads_four_tokens_and_anything_else_is_ok_with_a_warning() {
-    let block = "```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE";
-    let read = |line: &str| {
-        let text = format!("Read the ticket.\n\n{line}{block}");
-        match parse_output(JobKind::Questions, &text, &[]) {
-            Some(JobOutput::Questions {
-                description,
-                warning,
-                ..
-            }) => (description, warning),
-            other => panic!("{line:?}: {other:?}"),
-        }
-    };
-    for (line, expected) in [
-        ("DESCRIPTION: ok\n", Description::Ok),
-        ("DESCRIPTION: problem\n", Description::Problem),
-        ("DESCRIPTION: after\n", Description::After),
-        ("DESCRIPTION: problem,after\n", Description::Both),
-        // Trimmed around each token.
-        ("DESCRIPTION:  problem, after \n", Description::Both),
-    ] {
-        assert_eq!(read(line), (expected, None), "{line:?}");
-    }
-    for line in [
-        "",
-        "DESCRIPTION: fine\n",
-        "DESCRIPTION: after,problem\n",
-        "DESCRIPTION: problem\nSomething else.\n",
-        // Not on the line just before the block.
-        "DESCRIPTION: problem\n\n",
-        "DESCRIPTION: problem\n\n\n",
-    ] {
-        let (description, warning) = read(line);
-        assert_eq!(description, Description::Ok, "{line:?}");
-        let warning = warning.unwrap_or_else(|| panic!("{line:?}: no warning"));
-        assert!(warning.contains("DESCRIPTION:"), "{warning}");
-    }
-}
-
 /// Both question briefs carry the description check of
 /// `docs/design/descriptions.md` section 3 word for word, and the brief
-/// asks for the `DESCRIPTION:` line before the block.
+/// asks for it in the form's `description`.
 #[test]
 fn the_question_briefs_carry_the_description_check_word_for_word() {
     let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/descriptions.md");
@@ -1505,7 +1379,7 @@ fn the_question_briefs_carry_the_description_check_word_for_word() {
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
     let brief = fs::read_to_string(path).unwrap();
-    assert!(brief.contains("DESCRIPTION: ok\n```yard-questions\n"));
+    assert!(brief.contains("`description`: `ok`, `problem`, `after` or `problem,after`"));
 }
 
 /// A verify job may only report the findings it was sent. An id it was not
@@ -1531,7 +1405,10 @@ fn a_verify_naming_a_finding_it_was_not_sent_fails_and_keeps_the_text() {
         let runner = setup.runner();
         assert_eq!(runner.find(key).unwrap(), Some(job.clone()));
 
-        assert_eq!(runner.wait_for(&job, MINUTE).unwrap(), Some(expected));
+        assert_eq!(
+            runner.wait_for(&job, wait::bound()).unwrap(),
+            Some(expected)
+        );
         let result = runner.result(&job).unwrap();
         assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
         if expected == JobState::Failed {
@@ -1664,7 +1541,7 @@ fn a_runner_dying_before_the_job_id_is_recorded_does_not_start_a_second_job() {
 
     fs::write(setup.bin("release"), "").unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     assert_eq!(setup.runs(), 1);
@@ -1756,9 +1633,9 @@ fn wait_gone_returns_only_once_the_process_has_ended() {
     assert!(!super::wait_gone(pid, Duration::from_millis(50)).unwrap());
 
     drop(child.stdin.take());
-    assert!(super::wait_gone(pid, MINUTE).unwrap());
+    assert!(super::wait_gone(pid, wait::bound()).unwrap());
     child.wait().unwrap();
-    assert!(super::wait_gone(pid, MINUTE).unwrap());
+    assert!(super::wait_gone(pid, wait::bound()).unwrap());
 }
 
 /// A supervisor killed before it recorded an exit leaves a failed job, and
@@ -2210,14 +2087,11 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
         verify("```yard-verify\n{\"open\": [7], \"surveyor\": [8]}\n```"),
         None
     );
-    let questions = "DESCRIPTION: problem\n```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```\nSTATUS: DONE";
+    // A question pass ends through `yard job end`: its text gives nothing.
+    let questions = "```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```";
     assert_eq!(
         parse_output(JobKind::Questions, questions, &[]),
-        Some(JobOutput::Questions {
-            questions: vec!["Which flag?".to_string()],
-            description: Description::Problem,
-            warning: None,
-        })
+        Some(JobOutput::None)
     );
     let behaviour = "```yard-review\n{\"findings\": []}\n```";
     assert_eq!(
@@ -2752,7 +2626,7 @@ fn a_review_that_ends_with_concerns_succeeded() {
         .unwrap();
     wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
 
@@ -2763,215 +2637,6 @@ fn a_review_that_ends_with_concerns_succeeded() {
             JobState::Failed,
             "{status}"
         );
-    }
-}
-
-/// A questions job that asks ends `NEEDS_CONTEXT`: with one block holding at
-/// least one question it succeeded and its questions are used, so the ticket
-/// parks `questions`. No block, two, or an empty list fail (`job_failed`).
-#[test]
-fn a_questions_job_that_ends_needing_context_with_its_questions_succeeded() {
-    let one = "```yard-questions\n{\"questions\": [\"Refuse or drop?\"]}\n```\n";
-    let setup = Setup::new("questions-context");
-    let mut config = setup.config();
-    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
-    config
-        .models
-        .insert((JobKind::Questions, Tier::Normal), reviewer);
-    let runner = LiveJobRunner::new(config);
-    setup.record("NEEDS_CONTEXT", one);
-    let key = "t-3-questions-1-1";
-    let job = runner.start(key, &setup.spec(JobKind::Questions)).unwrap();
-    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Succeeded)
-    );
-    let JobOutput::Questions { questions, .. } = runner.result(&job).unwrap().output else {
-        panic!("expected questions");
-    };
-    assert_eq!(questions, ["Refuse or drop?"]);
-
-    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": format!("{text}\nSTATUS: {status}") } });
-    let empty = "```yard-questions\n{\"questions\": []}\n```\n";
-    let two = format!("{one}{one}");
-    for (status, text, state) in [
-        ("NEEDS_CONTEXT", one, JobState::Succeeded),
-        ("NEEDS_CONTEXT", "I lack context.\n", JobState::Failed),
-        ("NEEDS_CONTEXT", two.as_str(), JobState::Failed),
-        ("NEEDS_CONTEXT", empty, JobState::Failed),
-        ("DONE", empty, JobState::Succeeded),
-        ("BLOCKED", one, JobState::Failed),
-        ("ERROR", one, JobState::Failed),
-    ] {
-        assert_eq!(
-            record_state(JobKind::Questions, Some(&record(status, text)), &[]),
-            state,
-            "{status}: {text}"
-        );
-    }
-    // A failed one gives no output and no `no_block` retry: it parks
-    // `job_failed` at once.
-    assert_eq!(
-        no_block(
-            JobKind::Questions,
-            Some(&record("NEEDS_CONTEXT", "none\n")),
-            &[]
-        ),
-        None
-    );
-    // Every other kind is unchanged: a review that needs context fails.
-    let review = "```yard-review\n{\"findings\": []}\n```\n";
-    assert_eq!(
-        record_state(JobKind::Review, Some(&record("NEEDS_CONTEXT", review)), &[]),
-        JobState::Failed
-    );
-}
-
-/// The live runner with each job run in `worktree`: the fake git's
-/// worktrees are names, not directories, and a harness starts in its job's.
-struct InWorktree<'a> {
-    runner: &'a LiveJobRunner,
-    worktree: PathBuf,
-}
-
-impl InWorktree<'_> {
-    fn spec(&self, spec: &JobSpec) -> JobSpec {
-        JobSpec {
-            worktree: self.worktree.clone(),
-            ..spec.clone()
-        }
-    }
-}
-
-impl JobRunner for InWorktree<'_> {
-    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
-        self.runner.pick(spec)
-    }
-    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.runner.start(key, &self.spec(spec))
-    }
-    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
-        self.runner.find(key)
-    }
-    fn stop(&self, key: &str) -> Result<(), PortError> {
-        self.runner.stop(key)
-    }
-    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
-        self.runner.wait(job)
-    }
-    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
-        self.runner.wait_for(job, timeout)
-    }
-    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
-        self.runner.result(job)
-    }
-    fn can_resume(&self, job: &JobHandle) -> bool {
-        self.runner.can_resume(job)
-    }
-    fn resume(
-        &self,
-        key: &str,
-        from: &JobHandle,
-        spec: &JobSpec,
-        prompt: &str,
-    ) -> Result<JobHandle, PortError> {
-        self.runner.resume(key, from, &self.spec(spec), prompt)
-    }
-}
-
-/// The conductor over the live runner and a record the harness wrote: a
-/// questions job ending `NEEDS_CONTEXT` with one block holding a question
-/// parks `questions` with that question; with no block, two, or an empty
-/// list it parks `job_failed`. `BLOCKED` parks `job_failed` whatever it holds.
-#[test]
-fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
-    use crate::conductor::{Conductor, Config, Outcome, ParkReason, Step};
-    use crate::ports::clock::fake::FakeClock;
-    use crate::ports::git::fake::FakeGit;
-    use crate::ports::github::fake::FakeGitHub;
-    use crate::store::{NewTicket, Store};
-    use crate::types::Timestamp;
-    use std::sync::Arc;
-
-    let one = "```yard-questions\n{\"questions\": [\"Refuse or drop?\"]}\n```\n";
-    let two = format!("{one}{one}");
-    let empty = "```yard-questions\n{\"questions\": []}\n```\n";
-    let cases = [
-        ("NEEDS_CONTEXT", one, Some(ParkReason::Questions)),
-        ("NEEDS_CONTEXT", "I lack context.\n", None),
-        ("NEEDS_CONTEXT", two.as_str(), None),
-        ("NEEDS_CONTEXT", empty, None),
-        ("BLOCKED", one, None),
-    ];
-    for (n, (status, text, parks)) in cases.into_iter().enumerate() {
-        let setup = Setup::new(&format!("questions-park-{n}"));
-        let mut config = setup.config();
-        let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
-        config
-            .models
-            .insert((JobKind::Questions, Tier::Normal), reviewer);
-        let live = LiveJobRunner::new(config);
-        let runner = InWorktree {
-            runner: &live,
-            worktree: setup.root.join("worktree"),
-        };
-        setup.record(status, text);
-
-        let store = Store::in_memory(Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
-        let ticket = store
-            .new_ticket(&NewTicket {
-                github_issue: None,
-                repo: "example/widgets".to_string(),
-                title: "Add the widget".to_string(),
-                body: "It should hold three items.".to_string(),
-                kind: TicketKind::Task,
-                internal: false,
-                blocked_by: Vec::new(),
-                tier: Tier::Normal,
-            })
-            .unwrap()
-            .id;
-        let (github, git) = (FakeGitHub::new(), FakeGit::new());
-        let conductor = Conductor {
-            store: &store,
-            github: &github,
-            jobs: &runner,
-            git: &git,
-            config: Config {
-                quota: Default::default(),
-                holder: "lane-a".to_string(),
-                host: "test-host".to_string(),
-                lease: Duration::from_secs(600),
-                passes: setup.root.join("passes"),
-                deep_paths: Vec::new(),
-                ci_start: Duration::from_secs(900),
-                required_checks: Vec::new(),
-                main_checks: Vec::new(),
-                waits: Default::default(),
-                environment_hints: Vec::new(),
-                docs: Default::default(),
-                merge: Default::default(),
-                receipt_days: 0,
-            },
-        };
-        let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
-            panic!("{status}: {text}: expected a park");
-        };
-        let events = store.events(ticket).unwrap();
-        let record: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
-        assert_eq!(report.step, Step::Questions, "{status}: {text}");
-        match parks {
-            Some(reason) => {
-                assert_eq!(report.reason, reason, "{status}: {text}");
-                assert!(report.seen.contains("Refuse or drop?"), "{}", report.seen);
-                assert!(record.contains(&"questions.done"), "{record:?}");
-            }
-            None => {
-                assert_eq!(report.reason, ParkReason::JobFailed, "{status}: {text}");
-                assert!(!record.contains(&"questions.done"), "{record:?}");
-            }
-        }
     }
 }
 
@@ -3006,7 +2671,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     };
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     assert_eq!(
@@ -3059,7 +2724,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
     };
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     assert_eq!(
@@ -3092,7 +2757,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
     };
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     assert_eq!(
@@ -3129,7 +2794,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
     };
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let base = setup.root.join(format!("state/{key}-base"));
@@ -3168,7 +2833,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
     };
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     assert_eq!(
@@ -3208,7 +2873,7 @@ fn run_check_under_order_timeouts(
     let key = "t-3-check-1-1";
     let job = runner.launch(key, &order).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let output = runner.result(&job).unwrap().output;
@@ -3292,14 +2957,13 @@ fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree(
     let job = runner.start(key, &spec).unwrap();
     // The check fails and its base run starts, and runs on.
     let base = setup.root.join(format!("state/{key}-base"));
-    let deadline = Instant::now() + MINUTE;
-    while !base.join("lock").exists() {
-        assert!(Instant::now() < deadline, "the base run never started");
+    wait_until("the base run to start", || {
         assert_eq!(
             runner.wait_for(&job, Duration::from_millis(20)).unwrap(),
             None
         );
-    }
+        base.join("lock").exists()
+    });
 
     runner.stop(key).unwrap();
     assert_eq!(fs::read_to_string(base.join("exit")).unwrap(), "stopped");
@@ -3307,7 +2971,7 @@ fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree(
     let clone = setup.root.join("clones/example/widgets");
     assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
 }
@@ -3341,7 +3005,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
     };
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     assert_eq!(
@@ -3376,7 +3040,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
     };
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     assert_eq!(
@@ -3414,20 +3078,19 @@ fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
     };
     let job = runner.start(key, &spec).unwrap();
     let base = setup.root.join(format!("state/{key}-base"));
-    let deadline = Instant::now() + MINUTE;
-    while !base.join("lock").exists() {
-        assert!(Instant::now() < deadline, "the base run never started");
+    wait_until("the base run to start", || {
         assert_eq!(
             runner.wait_for(&job, Duration::from_millis(20)).unwrap(),
             None
         );
-    }
+        base.join("lock").exists()
+    });
 
     // The restarted runner has `check_tests` unset.
     config.check_tests = None;
     let restarted = LiveJobRunner::new(config);
     assert_eq!(
-        restarted.wait_for(&job, MINUTE).unwrap(),
+        restarted.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     assert_eq!(fs::read_to_string(base.join("exit")).unwrap(), "stopped");
@@ -3459,7 +3122,7 @@ fn a_check_that_times_out_after_naming_failing_tests_skips_the_base_and_says_it_
     };
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let exit = setup.root.join(format!("state/{key}/exit"));
@@ -3518,7 +3181,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
         answers.send(runner.wait_for(&job, Duration::ZERO)).unwrap();
         done_tx.send(runner.wait(&job)).unwrap();
     });
-    let first = first.recv_timeout(MINUTE);
+    let first = first.recv_timeout(wait::bound());
     drop(held);
     assert_eq!(
         first
@@ -3527,7 +3190,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
         None
     );
     assert_eq!(
-        last.recv_timeout(MINUTE)
+        last.recv_timeout(wait::bound())
             .expect("the base run never ended")
             .unwrap(),
         JobState::Failed
@@ -3918,13 +3581,13 @@ fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen
     let lock = fs::read_to_string(setup.root.join(format!("state/{key}/lock"))).unwrap();
     let pid = lock.split_whitespace().next().unwrap().parse().unwrap();
     assert!(
-        super::wait_gone(pid, MINUTE).unwrap(),
+        super::wait_gone(pid, wait::bound()).unwrap(),
         "the supervisor did not end"
     );
     started_ago(&setup, key, 2 * MINUTE);
 
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     assert!(!setup.job_dir(key).join("timeout").exists());
@@ -3964,7 +3627,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         "timeout"
     );
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
@@ -4001,7 +3664,7 @@ fn a_resume_continues_the_first_jobs_harness_session() {
     let prompt = setup.root.join("state/t-3-review-1-2/prompt.md");
     assert_eq!(fs::read_to_string(prompt).unwrap(), "Reply with the block.");
     assert_eq!(
-        runner.wait_for(&second, MINUTE).unwrap(),
+        runner.wait_for(&second, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     assert_eq!(
@@ -4028,32 +3691,6 @@ fn a_resume_continues_the_first_jobs_harness_session() {
     assert!(argv.contains("--session-id\n"), "{argv}");
 }
 
-/// O6: a build or fix that ends blocked on a red main says what fails there; a block
-/// for another reason, or the line not last, is an ordinary failure.
-#[test]
-fn a_build_that_ends_blocked_on_a_red_main_says_what_fails() {
-    let setup = Setup::new("main-red");
-    let runner = setup.runner();
-    let text = "The check fails as main does.\n\nSTATUS: BLOCKED main_red: ci fails on main\n";
-    setup.result_text(text);
-    let job = runner
-        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
-        .unwrap();
-    setup.ended_with_status("t-3-build-1-1", "BLOCKED");
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    assert_eq!(
-        runner.result(&job).unwrap().output,
-        JobOutput::MainRed {
-            what: "ci fails on main".to_string()
-        }
-    );
-    assert_eq!(main_red("STATUS: BLOCKED no tool\n"), None);
-    assert_eq!(main_red("STATUS: BLOCKED main_red: x\nmore\n"), None);
-}
-
 /// H2: a job that ended done with no block, or one that does not parse,
 /// failed only in delivering it, and its result says so. A block that parses
 /// but names a finding not sent, or one twice, or a status other than done,
@@ -4069,7 +3706,7 @@ fn a_done_job_with_no_block_fails_with_the_parse_error() {
         .unwrap();
     wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let JobOutput::NoBlock { error } = runner.result(&job).unwrap().output else {
@@ -4121,20 +3758,6 @@ fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
     }
 }
 
-/// parks.md section 2: each status brief carries both `STATUS: BLOCKED`
-/// forms word for word. The build brief ends through `yard job end` instead.
-#[test]
-fn the_status_briefs_carry_both_blocked_forms() {
-    let environment = "end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.";
-    let denied = "End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.";
-    for name in ["fix", "merge", "check-repair", "diagnose"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
-        let brief = fs::read_to_string(path).unwrap();
-        assert!(brief.contains(environment), "{name}");
-        assert!(brief.contains(denied), "{name}");
-    }
-}
-
 /// `docs/design/pipeline.md`, P2: the build brief ends through `yard job
 /// end` with its three outcomes and asks for no `STATUS:` line.
 #[test]
@@ -4179,79 +3802,6 @@ fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
             assert!(brief.contains(part), "{name}: {part}");
         }
         assert!(!brief.contains("runs the full suite"), "{name}");
-    }
-}
-
-/// A failed job whose last line is a `STATUS: BLOCKED denied:` form gives a
-/// `blocked` output; a plain `STATUS: BLOCKED` gives none, as before.
-#[test]
-fn a_blocked_form_gives_a_blocked_output_and_a_plain_blocked_line_none() {
-    let setup = Setup::new("blocked-form");
-    let runner = setup.runner();
-    // The model's own last line, as it wrote it.
-    let text =
-        "Tried to push.\nSTATUS: BLOCKED denied: git push | cwd: /lane | refused by: no pushes";
-    setup.result_text(text);
-    let job = runner
-        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
-        .unwrap();
-    setup.ended_with_status("t-3-build-1-1", "BLOCKED");
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    let JobOutput::Blocked(blocked) = runner.result(&job).unwrap().output else {
-        panic!("expected a blocked output");
-    };
-    assert_eq!(blocked.command.as_deref(), Some("git push"));
-
-    let setup = Setup::new("blocked-plain");
-    let runner = setup.runner();
-    setup.record("BLOCKED", "The tests need a database.");
-    let job = runner
-        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
-        .unwrap();
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    assert_eq!(runner.result(&job).unwrap().output, JobOutput::None);
-}
-
-/// An `environment` result carries the reading of the host that ran the job,
-/// taken where the result is read (a worker reads its own); a `denied` one
-/// carries none.
-#[test]
-fn an_environment_result_carries_the_reading_of_the_host_that_ran_it() {
-    for (line, reading) in [
-        ("STATUS: BLOCKED environment: cargo killed: signal 9", true),
-        (
-            "STATUS: BLOCKED denied: git push | cwd: /lane | refused by: no",
-            false,
-        ),
-    ] {
-        let setup = Setup::new("blocked-reading");
-        let runner = setup.runner();
-        setup.result_text(&format!("Stopped.\n{line}"));
-        let job = runner
-            .start("t-3-build-1-1", &setup.spec(JobKind::Build))
-            .unwrap();
-        setup.ended_with_status("t-3-build-1-1", "BLOCKED");
-        assert_eq!(
-            runner.wait_for(&job, MINUTE).unwrap(),
-            Some(JobState::Failed)
-        );
-        let JobOutput::Blocked(blocked) = runner.result(&job).unwrap().output else {
-            panic!("expected a blocked output");
-        };
-        match reading {
-            true => {
-                let read = blocked.reading.unwrap();
-                assert!(read.starts_with("available memory"), "{read}");
-                assert!(read.contains("free disk"), "{read}");
-            }
-            false => assert_eq!(blocked.reading, None),
-        }
     }
 }
 
@@ -4403,7 +3953,7 @@ fn in_process_jobs_under_a_yard_config() {
     };
     let job = runner.start("t-0-activation-1000-9", &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
 
@@ -4492,7 +4042,7 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
         };
         let job = runner.start(key, &spec).unwrap();
         assert_eq!(
-            runner.wait_for(&job, MINUTE).unwrap(),
+            runner.wait_for(&job, wait::bound()).unwrap(),
             Some(JobState::Failed)
         );
         let want = format!("token={}", token.unwrap_or("unset"));
@@ -4538,7 +4088,7 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
             .unwrap();
         // A new runner: the first one's memory is gone.
         let restarted = LiveJobRunner::new(config);
-        let waited = restarted.wait_for(&job, MINUTE);
+        let waited = restarted.wait_for(&job, wait::bound());
         let base = setup.root.join("state").join(base_key(key));
         match lost {
             true => {
@@ -4669,7 +4219,7 @@ fn a_host_refusing_another_harness_runs_this_one() {
         .start("t-3-build-1-1", &setup.spec(JobKind::Build))
         .unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     assert_eq!(setup.runs(), 1);
@@ -4685,7 +4235,7 @@ fn a_builtin_job_is_held_by_the_supervisor() {
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     assert_eq!(setup.runs(), 1);
@@ -4763,7 +4313,7 @@ fn a_builtin_job_is_held_by_the_supervisor() {
         .resume("t-3-build-1-2", &job, &setup.spec(JobKind::Build), "go on")
         .unwrap();
     assert_eq!(
-        runner.wait_for(&next, MINUTE).unwrap(),
+        runner.wait_for(&next, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     let argv = fs::read_to_string(setup.bin("claude-2.argv")).unwrap();
@@ -4820,7 +4370,7 @@ fn a_harness_error_is_kept_to_stderr() {
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let error = "There's an issue with the selected model";
@@ -4884,7 +4434,7 @@ fn a_builtin_jobs_events_are_written_with_secrets_removed() {
     spec.token = Some(LaneToken(lane.clone()));
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     let dir = setup.job_dir(key);
@@ -4934,7 +4484,7 @@ fn a_builtin_job_starts_with_the_entrys_effort() {
     assert_eq!(harness.model, "example/reviewer");
     assert_eq!(harness.effort.as_deref(), Some("medium"));
     let job = runner.start("t-3-review-1-1", &spec).unwrap();
-    runner.wait_for(&job, MINUTE).unwrap();
+    runner.wait_for(&job, wait::bound()).unwrap();
     let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
     assert!(argv.contains("--model\nexample/reviewer\n"), "{argv}");
     assert!(argv.contains("--effort\nmedium\n"), "{argv}");
@@ -4955,14 +4505,10 @@ fn a_stopped_builtin_job_keeps_its_usage() {
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     let dir = setup.job_dir(key);
-    let until = Instant::now() + MINUTE;
-    while builtin::tokens_so_far(&dir).is_none() {
-        assert!(Instant::now() < until, "no usage");
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("usage", || builtin::tokens_so_far(&dir).is_some());
     runner.stop(key).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let result = runner.result(&job).unwrap();
@@ -4992,7 +4538,7 @@ fn a_builtin_job_whose_session_cannot_be_written_fails() {
     let runner = LiveJobRunner::new(setup.harnessed(&[]));
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
@@ -5011,7 +4557,7 @@ fn a_job_dir_left_by_the_delegate_era_cannot_be_resumed() {
     let runner = LiveJobRunner::new(setup.harnessed(&[]));
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     assert!(runner.can_resume(&job));
@@ -5039,11 +4585,7 @@ fn a_builtin_job_stops_through_ctl() {
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
     let dir = setup.job_dir(key);
-    let until = Instant::now() + MINUTE;
-    while !dir.join("session").exists() {
-        assert!(Instant::now() < until, "no session");
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("a session", || dir.join("session").exists());
     assert_eq!(
         runner.wait_for(&job, Duration::from_millis(50)).unwrap(),
         None
@@ -5108,15 +4650,13 @@ fn reading_one_message(setup: &Setup) {
 
 /// Wait until the job's supervisor has its `ctl` and the session has begun.
 fn wait_for_session(dir: &Path) {
-    let until = Instant::now() + MINUTE;
-    while !dir.join("session").exists() || !dir.join("ctl").exists() {
-        assert!(
-            Instant::now() < until,
-            "no session: {:?}",
-            fs::read_to_string(dir.join("supervise.log"))
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    let what = format!(
+        "a session and its ctl (see {})",
+        dir.join("supervise.log").display()
+    );
+    wait_until(&what, || {
+        dir.join("session").exists() && dir.join("ctl").exists()
+    });
 }
 
 const DECISION: &str = "[yard] decision P-1 by surveyor, while you work:\n\
@@ -5151,7 +4691,7 @@ fn a_send_from_the_jobs_own_uid_is_refused_and_counted() {
     assert!(refused.is_err(), "{refused:?}");
     runner.stop(key).unwrap();
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
     assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
@@ -5174,7 +4714,7 @@ fn on_a_one_user_host_a_decision_reaches_the_running_session() {
 
     assert_eq!(runner.send(&job, DECISION).unwrap(), harness::Sent::Sent);
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     let read: serde_json::Value =
@@ -5234,7 +4774,7 @@ fn a_send_through_the_send_socket_reaches_the_session_in_order() {
     assert_eq!(first.answer().unwrap(), harness::Sent::Sent);
     assert_eq!(second.answer().unwrap(), harness::Sent::Sent);
     assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
+        runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
     let read: Vec<String> = fs::read_to_string(setup.bin("claude.read"))
@@ -5278,6 +4818,6 @@ fn a_local_runner_with_send_mid_run_off_answers_ended() {
 
     assert_eq!(runner.send(&job, DECISION).unwrap(), harness::Sent::Ended);
     runner.stop(key).unwrap();
-    runner.wait_for(&job, MINUTE).unwrap();
+    runner.wait_for(&job, wait::bound()).unwrap();
     assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
 }

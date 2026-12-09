@@ -1186,6 +1186,12 @@ impl Store {
         ended: &Ended,
     ) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
+        // A post still on its way when the session ended was not read in
+        // it: it starts the activation again as it would have
+        // (`docs/design/harness.md` section 2).
+        if self.activation(id)?.state != ActivationState::Ended {
+            self.end_pending_sends(id)?;
+        }
         let row = self.activation(id)?;
         if row.state == ActivationState::Ended {
             return Err(StoreError::Activation(format!("A-{id} has already ended")));

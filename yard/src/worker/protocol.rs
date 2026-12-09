@@ -135,6 +135,10 @@ pub enum GitCall {
         /// branch's head, not the wip ref. Absent from a yardd before it.
         #[serde(default)]
         given_up: bool,
+        /// Where to start from, which `given_up` only approximates. Absent
+        /// from a yardd before it.
+        #[serde(default)]
+        start: Option<crate::ports::git::Start>,
     },
     WorktreeOn {
         repo: String,
@@ -1075,6 +1079,7 @@ mod tests {
             recorded,
             branch: None,
             given_up: false,
+            start: Some(crate::ports::git::Start::Commit(CommitSha("abc".into()))),
         };
         let message = Message::Git {
             id: 5,

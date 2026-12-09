@@ -1,6 +1,10 @@
 //! yardd in-process: the dispatcher and the socket server over the fakes,
 //! with a clock the test moves.
 
+#[path = "../src/test_wait.rs"]
+mod test_wait;
+use test_wait::wait_until;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -3481,15 +3485,6 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     assert_eq!(world.tick(), []);
 }
 
-/// Poll `check` for up to five seconds.
-fn wait_until(what: &str, check: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !check() {
-        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[test]
 fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     let world = World::new("board-wait");
@@ -5476,9 +5471,7 @@ fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     // yardd answers once it has read the limit and closes: had it buffered
     // the rest, all 64 MiB would be written.
     let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    client.set_read_timeout(Some(test_wait::bound())).unwrap();
     // Count what yardd accepted: at most the limit plus the socket's
     // buffers, so it cannot hold more than that.
     let chunk = vec![b'x'; 64 * 1024];
@@ -5527,24 +5520,19 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
         .collect();
     // macOS's listen backlog is 128: until yardd accepts one of the idle
     // connections, the queue is full and the kernel refuses the next connect.
-    // Retry until yardd is accepting; the deadline only ends a hang. The idle
-    // ones live `timeout` from their accept, so this connect still
-    // lands over the cap.
-    let waited = std::time::Instant::now();
-    let over = loop {
+    // Retry until yardd is accepting. The idle ones live `timeout` from their
+    // accept, so this connect still lands over the cap.
+    let mut over = None;
+    wait_until("yardd to accept a connection over the cap", || {
         match std::os::unix::net::UnixStream::connect(&socket) {
-            Ok(stream) => break stream,
-            Err(e)
-                if e.kind() == std::io::ErrorKind::ConnectionRefused
-                    && waited.elapsed() < Duration::from_secs(60) =>
-            {
-                std::thread::sleep(Duration::from_millis(10))
-            }
+            Ok(stream) => over = Some(stream),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {}
             Err(e) => panic!("connecting over the cap: {e}"),
         }
-    };
-    over.set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+        over.is_some()
+    });
+    let over = over.unwrap();
+    over.set_read_timeout(Some(test_wait::bound())).unwrap();
     let mut line = String::new();
     std::io::BufRead::read_line(&mut std::io::BufReader::new(over), &mut line).unwrap();
     match serde_json::from_str::<Response>(&line).unwrap() {
@@ -6867,13 +6855,16 @@ fn a_ticket_parked_environment_moves_and_its_park_stays_open() {
 fn a_move_with_no_save_after_the_last_job_is_refused_unless_from_branch() {
     let world = two_hosts("move-unsaved", |text| text);
     type Setup = fn(&World, TicketId);
-    let cases: [(&str, Setup, &str); 3] = [
+    // With nothing pushed, `--from-branch` records the newest save, or
+    // `none` when there is none (D-396-1).
+    let cases: [(&str, Setup, &str, &str); 3] = [
         (
             "no record",
             |world, t| {
                 ended_job(world, t);
             },
             "ended and nothing saved its work",
+            "none",
         ),
         (
             "failed",
@@ -6882,6 +6873,7 @@ fn a_move_with_no_save_after_the_last_job_is_refused_unless_from_branch() {
                 wip(world, t, "wip.failed", job);
             },
             "failed (refused)",
+            "none",
         ),
         (
             "older",
@@ -6891,9 +6883,10 @@ fn a_move_with_no_save_after_the_last_job_is_refused_unless_from_branch() {
                 ended_job(world, t);
             },
             "the last save is older than job",
+            "saved",
         ),
     ];
-    for (n, (case, setup, why)) in cases.into_iter().enumerate() {
+    for (n, (case, setup, why, saved)) in cases.into_iter().enumerate() {
         let ticket = placed_far(&world, case);
         setup(&world, ticket);
         let id = format!("t-{}", n + 1);
@@ -6908,12 +6901,120 @@ fn a_move_with_no_save_after_the_last_job_is_refused_unless_from_branch() {
         assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
 
         world.ask(&["ticket", "mark", &id, "host:lane-host", "--from-branch"]);
-        assert_eq!(
-            last_event(&world, ticket, "placement.moved")["saved"],
-            "branch"
+        let moved = last_event(&world, ticket, "placement.moved");
+        assert!(
+            moved["saved"].as_str().unwrap().starts_with(saved),
+            "{case}: {moved}"
         );
         assert_eq!(placed_on(&world, ticket).as_deref(), Some("lane-host"));
     }
+}
+
+/// The push step's success, as the conductor records it.
+fn pushed(world: &World, ticket: TicketId) {
+    let payload = json!({"commit": "pushed1"});
+    world
+        .store
+        .append_event(ticket, "push.done", &payload)
+        .unwrap();
+}
+
+/// t-396, D-396-1: a ticket whose wip saves all failed and whose branch was
+/// never pushed moves with `--from-branch` as `saved: none`, giving up the
+/// old host's worktree; the new host takes it and starts from main.
+#[test]
+fn a_move_with_every_save_failed_and_nothing_pushed_records_saved_none() {
+    let mut world = two_hosts("move-nothing-pushed", |text| text);
+    let a = placed_far(&world, "a");
+    let first = ended_job(&world, a);
+    wip(&world, a, "wip.failed", first);
+    let last = ended_job(&world, a);
+    wip(&world, a, "wip.failed", last);
+
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host", "--from-branch"]);
+    let moved = last_event(&world, a, "placement.moved");
+    assert_eq!(moved["saved"], "none");
+    assert_eq!(moved["after_job"], json!(last));
+    assert!(!yard::dispatcher::saved_given_up(
+        &world.store.events(a).unwrap()
+    ));
+    assert!(world.store.held_by("run@far-host").unwrap().is_empty());
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a]);
+
+    // The pass on the new host runs the ticket from a fresh claim; it does
+    // not park for want of the old host's worktree.
+    let after: Vec<_> = world
+        .store
+        .events(a)
+        .unwrap()
+        .into_iter()
+        .skip_while(|event| event.name != "placement.moved")
+        .map(|event| event.name)
+        .collect();
+    assert!(after.contains(&"claim.done".to_string()), "{after:?}");
+    assert!(after.contains(&"build.done".to_string()), "{after:?}");
+    assert!(!after.contains(&"parked".to_string()), "{after:?}");
+}
+
+/// t-396: a move with the branch pushed keeps today's behaviour:
+/// `--from-branch` records `branch`, even with a newer save in the record.
+#[test]
+fn a_move_from_the_branch_with_the_branch_pushed_records_branch() {
+    let world = two_hosts("move-pushed", |text| text);
+    let a = placed_far(&world, "a");
+    let first = ended_job(&world, a);
+    pushed(&world, a);
+    wip(&world, a, "wip.saved", first);
+    let last = ended_job(&world, a);
+    wip(&world, a, "wip.failed", last);
+
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host", "--from-branch"]);
+    let moved = last_event(&world, a, "placement.moved");
+    assert_eq!(moved["saved"], "branch");
+    assert_eq!(moved["after_job"], json!(last));
+    assert!(yard::dispatcher::saved_given_up(
+        &world.store.events(a).unwrap()
+    ));
+}
+
+/// D-396-1: job 1 saved, job 2's save failed, nothing pushed. The move
+/// starts the new host from job 1's save and gives up job 2's work; that
+/// save stands for a later move until another job ends.
+#[test]
+fn a_move_from_the_branch_with_only_an_older_save_starts_from_that_save() {
+    let world = two_hosts("move-older-save", |text| text);
+    let a = placed_far(&world, "a");
+    let first = ended_job(&world, a);
+    wip(&world, a, "wip.saved", first);
+    let second = ended_job(&world, a);
+    wip(&world, a, "wip.failed", second);
+
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host", "--from-branch"]);
+    let moved = last_event(&world, a, "placement.moved");
+    assert_eq!(moved["saved"], format!("saved{first}"));
+    assert_eq!(moved["after_job"], json!(second));
+    // The new host starts from job 1's commit, which the move names: the
+    // conductor locates with `Start::Commit` and resets a kept local branch.
+    assert!(!yard::dispatcher::saved_given_up(
+        &world.store.events(a).unwrap()
+    ));
+
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    // Moving back records the same start, still carrying the job given up,
+    // so the conductor resets the local branch this host kept.
+    let back = last_event(&world, a, "placement.moved");
+    assert_eq!(back["saved"], format!("saved{first}"));
+    assert_eq!(back["after_job"], json!(second));
+
+    // A job that ends after the move needs its own save.
+    let third = ended_job(&world, a);
+    wip(&world, a, "wip.failed", third);
+    let error = refused(&world, &["ticket", "mark", "t-1", "host:lane-host"]);
+    assert!(
+        error.contains("failed (refused)") && error.contains("--from-branch"),
+        "{error}"
+    );
 }
 
 /// parks.md section 3: a move that gave the saved work up (`--from-branch`)
@@ -6924,6 +7025,7 @@ fn a_second_move_keeps_the_saved_work_given_up_until_a_new_save() {
     let world = two_hosts("move-twice", |text| text);
     let a = placed_far(&world, "a");
     let job = ended_job(&world, a);
+    pushed(&world, a);
     wip(&world, a, "wip.saved", job);
     world.ask(&["ticket", "mark", "t-1", "host:lane-host", "--from-branch"]);
     assert!(yard::dispatcher::saved_given_up(
@@ -6957,6 +7059,7 @@ fn a_second_move_after_a_failed_save_of_a_later_job_is_refused() {
     let world = two_hosts("move-twice-failed", |text| text);
     let a = placed_far(&world, "a");
     let job = ended_job(&world, a);
+    pushed(&world, a);
     wip(&world, a, "wip.saved", job);
     world.ask(&["ticket", "mark", "t-1", "host:lane-host", "--from-branch"]);
     assert_eq!(
@@ -9937,6 +10040,58 @@ fn after_a_restart_a_pending_job_holds_its_job_slot_until_stopped() {
     );
     yard::service::stop_jobs(&world.store, "lane-host", &shared, &*jobs, c, None).unwrap();
     assert!(!fresh.job_tickets().contains(&c), "the stop frees it");
+}
+
+/// worker.md section 5: a job its worker lists `lost` (its supervisor died
+/// with no `exit`) holds no slot after a restart, beside one listed running
+/// that does. It is not ended as not started: its wait ends it `lost`.
+#[test]
+fn after_a_restart_a_job_listed_lost_holds_no_slot() {
+    use yard::worker::protocol::{JobDirState, JobEntry};
+    let world = job_world("restart-lost", 2, Some(2));
+    let job = |name: &str| {
+        let ticket = world.ticket(name, TicketKind::Task);
+        let run = world.store.start_run(ticket, "lane-host").unwrap();
+        let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        (ticket, job.key)
+    };
+    let (running, running_key) = job("running");
+    let (lost, lost_key) = job("lost");
+    let shared = Shared::new(2);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    let listed = [
+        JobEntry {
+            key: running_key,
+            state: JobDirState::Running,
+            tools: None,
+        },
+        JobEntry {
+            key: lost_key.clone(),
+            state: JobDirState::Lost,
+            tools: None,
+        },
+    ];
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        Some(&listed),
+    )
+    .unwrap();
+    let slots = shared.slots("lane-host");
+    assert_eq!(slots.jobs_in_use(), 1);
+    assert_eq!(
+        slots.job_tickets(),
+        std::collections::BTreeSet::from([running])
+    );
+    assert!(!slots.job_tickets().contains(&lost));
+    let unfinished = world.store.unfinished_jobs_on("lane-host").unwrap();
+    assert!(
+        unfinished.iter().any(|job| job.key == lost_key),
+        "the lost job is left for its wait to end"
+    );
 }
 
 /// One lane, and milestones so a ticket filed later can sort ahead of an
