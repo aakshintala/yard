@@ -901,8 +901,12 @@ impl LiveJobRunner {
         dir: &Path,
         cwd: &Path,
         shell: &[String],
+        builds: Option<u32>,
     ) -> Result<Command, PortError> {
-        let mut order = self.check_order();
+        let mut order = CheckOrder {
+            builds,
+            ..self.check_order()
+        };
         order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
         self.check_command_for(key, dir, cwd, shell, &order)
     }
@@ -1255,7 +1259,14 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let mut command = self.base_command(base, &dir, &checkout, &shell)?;
+            // The cap is the check's, recorded in its order: this runner's
+            // own config carries none on an in-process host.
+            let recorded = read(&self.dir(key).join(ORDER))?
+                .and_then(|text| serde_json::from_str::<Order>(&text).ok());
+            let builds = recorded
+                .and_then(|order| order.check)
+                .map_or(self.config.builds, |check| check.builds);
+            let mut command = self.base_command(base, &dir, &checkout, &shell, builds)?;
             // The base run uses its check's tools.
             self.tools_env(&mut command, &self.dir(key), &[]);
             let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;

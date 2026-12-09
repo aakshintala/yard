@@ -3603,7 +3603,9 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
 
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
-    let late = runner.base_command(&base, &dir, &checkout, &shell).unwrap();
+    let late = runner
+        .base_command(&base, &dir, &checkout, &shell, None)
+        .unwrap();
     runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);
@@ -5139,6 +5141,49 @@ fn a_started_check_runs_with_its_share_and_a_check_env_value_wins() {
     let threads = format!("RUST_TEST_THREADS={cores}");
     assert!(log.lines().any(|l| l == threads), "{log}");
     assert!(log.lines().any(|l| l == "CARGO_BUILD_JOBS=3"), "{log}");
+}
+
+/// On an in-process host the runner's config carries no cap: a failed
+/// check's base rerun takes the cap its order recorded, so it runs with the
+/// same share as the check did.
+#[test]
+fn a_base_rerun_gets_the_share_its_checks_order_recorded() {
+    let setup = Setup::new("base-share");
+    let lane = setup.repo();
+    let seen = setup.root.join("base-env");
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        &format!(
+            "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then env > {}; fi\n\
+             echo 'test widgets::a ... FAILED'\n\
+             exit 101\n",
+            p(&seen)
+        ),
+    );
+    config.check_tests = Some(config.check.clone());
+    assert_eq!(config.builds, None);
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        builds: Some(1),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+
+    let env = fs::read_to_string(&seen).unwrap();
+    let cores = std::thread::available_parallelism().unwrap().get();
+    assert!(
+        env.lines().any(|l| l == format!("RUST_TEST_THREADS={cores}")),
+        "{env}"
+    );
+    assert!(
+        env.lines().any(|l| l == format!("CARGO_BUILD_JOBS={cores}")),
+        "{env}"
+    );
 }
 
 /// The stand-in's `claude.pre` for a send test: the recorded stream up to
