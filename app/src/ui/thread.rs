@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::MissingImage;
+use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
 use super::{Device, Screen, State, home, mark};
@@ -77,20 +78,27 @@ pub enum Read {
 
 /// A reply whose send got no answer (console-api.md, Amendment 2026-12-07 (17), "A send that
 /// got no answer").
+///
+/// It is kept with the app's settings as well, so leaving the thread or the app does not turn it
+/// into a draft that Send offers again before a read has said whether the reply went through.
+#[derive(Serialize, Deserialize)]
 struct Unsure {
     /// The draft as it stood, and what was sent of it.
     draft: String,
     words: String,
     /// When the send started, on the device's clock.
     at: i64,
+    #[serde(skip)]
     check: Check,
     /// The read that checks it.
+    #[serde(skip)]
     read: Option<u64>,
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Default)]
 enum Check {
     /// Waiting for a read of the thread.
+    #[default]
     Reading,
     /// The read failed: the next one checks again.
     Failed,
@@ -125,6 +133,12 @@ fn draft_key(origin: &str, id: u64) -> String {
     format!("draft:thread:{origin}:{id}")
 }
 
+/// Where the reply of thread `id` that got no answer is kept until a read says whether it went
+/// through.
+fn unsure_key(origin: &str, id: u64) -> String {
+    format!("unsure:thread:{origin}:{id}")
+}
+
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
@@ -153,6 +167,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
             .get::<String>(&draft_key(&origin, id))
             .unwrap_or_default(),
     );
+    let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
     st.opened += 1;
     let thread = Thread {
         origin,
@@ -165,7 +180,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         draft,
         sending: false,
         error: None,
-        unsure: None,
+        unsure,
         seq: 0,
         reading: false,
         marked: 0,
@@ -225,8 +240,12 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         None if matches!(t.read, Read::Ready(_)) => {}
         None => t.read = Read::Failed,
     }
+    let origin = t.origin.clone();
     if sent && let Some(u) = t.unsure.take() {
         taken(st, id, &u.draft, tx);
+    }
+    if find(st, id).is_some_and(|t| !t.checking()) {
+        let _ = st.prefs.remove(&unsure_key(&origin, id));
     }
     mark_seen(st, id);
 }
@@ -380,6 +399,8 @@ pub fn send(st: &mut State, id: u64) {
     t.error = None;
     t.unsure = None;
     let (uid, origin) = (t.uid, t.origin.clone());
+    let _ = st.prefs.remove(&unsure_key(&origin, id));
+    let kept = origin.clone();
     let sent = words.clone();
     let work = move |fetch: &dyn crate::client::Fetch| client::reply(fetch, &origin, id, &sent);
     let started = super::run(st, work, move |st, answer, tx| {
@@ -390,14 +411,17 @@ pub fn send(st: &mut State, id: u64) {
             Ok(()) => taken(st, id, &draft, tx),
             // Nothing answered: the console may have it. The next read says.
             Err(WriteError::NoAnswer) => {
+                let unsure = Unsure {
+                    draft,
+                    words,
+                    at: now,
+                    check: Check::Reading,
+                    read: None,
+                };
+                // Kept even when the thread has closed: it is opened with Send held.
+                let _ = st.prefs.set(&unsure_key(&kept, id), &unsure);
                 if let Some(t) = find_uid(st, id, uid) {
-                    t.unsure = Some(Unsure {
-                        draft,
-                        words,
-                        at: now,
-                        check: Check::Reading,
-                        read: None,
-                    });
+                    t.unsure = Some(unsure);
                     refresh(st, id);
                 }
             }
@@ -1301,6 +1325,58 @@ mod tests {
         rt.update(|st, _| refresh(st, 10));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
         assert_eq!(draft_text(&mut rt), "");
+    }
+
+    #[test]
+    fn a_reply_yardd_took_whose_answer_was_lost_is_not_posted_again_by_a_press_before_the_read_back_finds_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(true);
+        type_reply(&mut rt, "Yes");
+        // The thread cannot be read yet, so the read-back has not seen the post.
+        fake.serve("/api/topics/10", "not json");
+        rt.click("send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Failed))
+        });
+        rt.frame(1.0 / 60.0);
+        for _ in 0..2 {
+            rt.click("send");
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|st, _| send(st, 10));
+        assert!(!read(&mut rt, |st| shown(st).unwrap().sending), "a press does nothing");
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "no second post");
+        assert_eq!(draft_text(&mut rt), "Yes");
+        // The read-back reads the thread and finds the post.
+        fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        rt.update(|st, _| refresh(st, 10));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert_eq!(draft_text(&mut rt), "");
+        assert!(has(&rt, "post-99"));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "still one post");
+    }
+
+    #[test]
+    fn a_reply_lost_after_the_owner_left_is_still_held_until_a_read_back_finds_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        rt.update(|st, _| {
+            set_draft(st, "Yes");
+            send(st, 10);
+            crate::ui::back(st);
+        });
+        // The answer is lost with no thread open to hear it.
+        until(&mut rt, |st| st.prefs.get::<Unsure>(&unsure_key(KEPT, 10)).is_some());
+        assert_eq!(kept_draft(&mut rt, 10).as_deref(), Some("Yes"));
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held on reopening");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
+        assert_eq!(draft_text(&mut rt), "", "the post is there: the draft is done with");
+        assert_eq!(kept_draft(&mut rt, 10), None);
+        assert_eq!(writes(&fake, 10, "reply").len(), 1);
     }
 
     #[test]
