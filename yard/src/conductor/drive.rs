@@ -3214,8 +3214,9 @@ impl Conductor<'_> {
 
     /// Send the merge of main left in progress to a fix job with the merge
     /// brief, and judge the worktree it leaves: a clean tree whose head is a
-    /// merge commit of the head before and `main`, with no conflict marker in
-    /// the conflicted files, is recorded as `merge.repaired`. Anything else
+    /// merge commit of the head before and `main` or a later main, with no
+    /// conflict marker in the conflicted files, is recorded as
+    /// `merge.repaired` with the main it merged. Anything else
     /// puts the worktree back at the head before and parks with
     /// `merge_conflict`. A pass that died while the job ran waits on that job,
     /// and one that died after it finished judges what it left: the job is
@@ -3320,53 +3321,64 @@ impl Conductor<'_> {
             let commit = self.git.current_head(worktree)?;
             let parents = self.git.parents(worktree, &commit)?;
             let markers = self.git.conflict_markers(worktree, &pending.files)?;
-            if parents != [head.clone(), main.clone()] {
-                Some(format!(
+            // The job may merge a newer main than the one asked for: a second
+            // parent whose history holds `main` is accepted, whether or not
+            // it is still in main's history (main may have been force-pushed
+            // meanwhile), and it is the main recorded, since it is what the
+            // head contains (D-399-1).
+            let merged = match &parents[..] {
+                [first, second] if first == head => (second == main
+                    || self.git.is_ancestor(worktree, main, second)?)
+                .then(|| second.clone()),
+                _ => None,
+            };
+            match merged {
+                None => Some(format!(
                     "the repair made no merge commit: the head {commit} is not a merge commit \
-                     of {head} and {main}"
-                ))
-            } else if !markers.is_empty() {
-                Some(format!(
+                     of {head} and {main} or a later main"
+                )),
+                Some(_) if !markers.is_empty() => Some(format!(
                     "the repair left conflict markers in {}",
                     markers.join(", ")
-                ))
-            } else {
-                let resolved = self.merge_resolved(worktree, &commit)?;
-                let full = match &resolved {
-                    Some(Event::MergeResolved { full, .. }) => *full,
-                    _ => None,
-                };
-                let mut repairs = facts.repairs.clone();
-                repairs.push(Repaired {
-                    main: main.clone(),
-                    files: pending.files.clone(),
-                    commit: commit.clone(),
-                    full,
-                });
-                // The PR opened with the ticket's body: say which review rule
-                // applied to each repaired merge. Idempotent, so a pass that
-                // dies before the event repeats it.
-                if let Some(pr) = facts.pr {
-                    let note = merge_note(&repairs);
-                    let body = self.pr_body(ticket, Some(&note))?;
-                    self.github
-                        .for_ticket(ticket.id)
-                        .set_pr_body(&ticket.repo, pr, &body)?;
+                )),
+                Some(merged) => {
+                    let resolved = self.merge_resolved(worktree, &commit)?;
+                    let full = match &resolved {
+                        Some(Event::MergeResolved { full, .. }) => *full,
+                        _ => None,
+                    };
+                    let mut repairs = facts.repairs.clone();
+                    repairs.push(Repaired {
+                        main: merged.clone(),
+                        files: pending.files.clone(),
+                        commit: commit.clone(),
+                        full,
+                    });
+                    // The PR opened with the ticket's body: say which review rule
+                    // applied to each repaired merge. Idempotent, so a pass that
+                    // dies before the event repeats it.
+                    if let Some(pr) = facts.pr {
+                        let note = merge_note(&repairs);
+                        let body = self.pr_body(ticket, Some(&note))?;
+                        self.github
+                            .for_ticket(ticket.id)
+                            .set_pr_body(&ticket.repo, pr, &body)?;
+                    }
+                    let event = Event::MergeRepaired {
+                        job,
+                        commit: commit.clone(),
+                        main: merged,
+                        files: pending.files.clone(),
+                    };
+                    // The report lands in the transaction that records the repair,
+                    // so a failure before it leaves the repair to judge again.
+                    let report = match repairs.len().is_multiple_of(REPAIRS_REPORTED) {
+                        true => Some(self.repairs_report(ticket, worktree, &repairs)?),
+                        false => None,
+                    };
+                    self.append_merge_resolved(ticket.id, event, resolved, report)?;
+                    return Ok(());
                 }
-                let event = Event::MergeRepaired {
-                    job,
-                    commit: commit.clone(),
-                    main: main.clone(),
-                    files: pending.files.clone(),
-                };
-                // The report lands in the transaction that records the repair,
-                // so a failure before it leaves the repair to judge again.
-                let report = match repairs.len().is_multiple_of(REPAIRS_REPORTED) {
-                    true => Some(self.repairs_report(ticket, worktree, &repairs)?),
-                    false => None,
-                };
-                self.append_merge_resolved(ticket.id, event, resolved, report)?;
-                return Ok(());
             }
         };
         let why = failed.unwrap_or_default();
