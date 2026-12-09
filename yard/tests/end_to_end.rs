@@ -14121,9 +14121,13 @@ fn a_move_with_nothing_saved_and_nothing_pushed_starts_a_fresh_worktree() {
     moved(&world, ticket, "none");
     world.git.locate_next(Located::Missing);
     let made = world.git.worktree_calls();
+    let fresh = world.git.fresh_worktree_calls();
 
     assert_eq!(world.run(ticket), done());
     assert!(world.git.worktree_calls() > made);
+    // t-461: the fresh worktree never reads the wip ref, which a save that
+    // failed or went unrecorded may have moved.
+    assert_eq!(world.git.fresh_worktree_calls(), fresh + 1);
     assert!(
         world
             .record(ticket)
