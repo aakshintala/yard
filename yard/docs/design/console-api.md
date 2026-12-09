@@ -2535,10 +2535,10 @@ One column at every width. In order:
 
 | Item | Rule |
 |---|---|
-| Order | Newest first by ticket number, one row each, open tickets only by default |
+| Order | Newest first by ticket number, one row each, every ticket open or done, so any ticket is found here |
 | A row | State mark, `t-<n>`, the title on one line, then what it is doing or waiting on: a park's cause, for whom and for how long; a running ticket's step and host; a hold's date; "waits on t-<n>" |
 | Group | A menu over the list: None (the default), Workstream, State. Workstream groups by the piece of work the ticket was filed under, each heading with "<done> of <all> done" and a bar; tickets with none come last. State groups as Parked, Running, Queued, Waiting, each open by default and cut to 8 rows with "Show more" |
-| Filters | A text filter, and chips for state (open by default; Parked, Running, Queued, Waiting, Done), repo, workstream and kind |
+| Filters | A text filter, and chips for state (any by default; Open, Parked, Running, Queued, Waiting, Done), repo, workstream and kind |
 | Workstream | The Tickets page's word for a piece of work: the same row in `works` as the channel of that name, named for what it groups here |
 | A press | Opens the ticket page in the right pane |
 
