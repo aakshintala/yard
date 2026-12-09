@@ -2664,7 +2664,9 @@ impl Conductor<'_> {
             .locate(&ticket.repo, ticket.id, recorded, branch, &start)?;
         let nothing_saved = moved.is_some_and(|event| event.payload["saved"] == "none");
         if located == Located::Missing && nothing_saved && ticket.branch.is_none() {
-            let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
+            // Never from the wip ref: a save that failed or went unrecorded
+            // may have moved it, and that work was given up.
+            let worktree = self.git.fresh_worktree(&ticket.repo, ticket.id)?;
             let commit = self.git.current_head(&worktree)?;
             return Ok(Located::Rerooted { worktree, commit });
         }
