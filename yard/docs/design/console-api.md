@@ -2493,6 +2493,24 @@ The console began as a forum: a list of threads, each a title with its headline,
 | Between roles | Holds only threads between roles with no channel of their own, that is, General's. A role thread about a channel's subject is in that channel |
 | Bold and counts | A channel is bold while a thread the owner is in holds an unread post. Its count is the threads in it that need the owner |
 
+### Notices live on the ticket; chat is conversation
+
+| Item | Rule |
+|---|---|
+| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role as now. It opens no thread and is drawn in no channel |
+| A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`), stored on the log line. "Unparked by coordinator" with no reason is refused |
+| A notice to the owner | Is in Needs you and opens the ticket's page with its park at the top. One with no ticket (main red, CI queued, GitHub not answering) is a post from coordinator in its Direct conversation |
+| Existing notice threads | yardd's roots with no reply from a role or the owner are archived; their lines stay in each ticket's log |
+
+### The ticket page
+
+One column at every width. In order:
+- The park, when parked: its reason, then Unpark, Move to a role and Reply in a thread when it is the owner's.
+- The title, then one line of facts: state, `t-<n>`, the pull request, Changes, the issue, review rounds, and jobs with their cost. A fact with no value is left out.
+- Problem as prose, then Done when as a checklist, ticked once the ticket merges.
+- Activity: one timeline, oldest first. Failed checks with their log, review findings inline, parks, a role's action with its reason, the merge, and threads about the ticket stand out. Each run of routine steps between them is one quiet line naming them, which opens to the steps.
+- Decisions, Spend and Blocks are drawn only when they hold something.
+
 ### Done is a state, not a button
 
 | Item | Rule |
@@ -2547,7 +2565,7 @@ Anyone in a thread may react to a post: the owner and every role. A reaction is 
 
 Amendment 10's "A done entry is dimmed and reads 'Done' beside the name", its "Done" row's places and foot line, and "Opening a done thread"'s header. The ticket 38 criteria on the dimmed entry and the Done controls. Amendment 5's entry "cut at 600 bytes with 'Show more'", "the marks of up to three roles that replied, latest first" from 900px, and "One entry per open thread". The headline-first drawing of a role's post in "A thread" (Amendment 2) and Amendment 15's "in any open thread". The muted sort and "Muted" heading of Amendment 4. The "all threads" link, "Needs you first" and "Yours, nothing needed" of the three-column layout. Amendment 18's Between roles order, paging and entry, and "any other channel lists the owner's threads only". Every rule that sets a stream apart from a piece of work: a channel with a keeper keeps only what the table gives. Amendment 17's "Where the owner starts". Amendment 20's hover bar and its swipe-free iPhone post. Amendment 10's swipe left to Done and right to mute. Home from 900px.
 
-Rejected: keeping Done as an owner button that files threads away. Needs you already clears itself when nothing is owed, so a Done button mostly repeats it, and it carries the forum's filing habit into a chat. Rejected: removing done entirely. Roles would have no signal that a conversation is finished, and every card from `yardd` would stay open in every list. Rejected: a channel listing only the owner's threads. Following a piece of work then means two places, and Between roles fills with every channel's role threads. Rejected: keeping streams as a second kind of channel. The owner cannot tell them apart on screen, and what made them different, a keeper and one thread per key, works as options. Rejected: an entry led by the thread's title. Titles written by roles run to several lines and repeat the first post, so each entry said the same thing twice. Rejected: a Home page at Mac width. The left column is always in view and holds what a home page would, and a home page costs a press each time the app opens. Rejected: reactions that only the owner's wake. A role's text wakes another role, and a reaction is the same act made smaller. Rejected: a fixed set of reactions that act and others that only show: every emoji would need a meaning the owner has to remember. Rejected: 👍 for agreement. It reads as "go ahead", which is a different thing to say. Rejected: a link in Share. It opens only for the owner.
+Rejected: keeping Done as an owner button that files threads away. Needs you already clears itself when nothing is owed, so a Done button mostly repeats it, and it carries the forum's filing habit into a chat. Rejected: removing done entirely. Roles would have no signal that a conversation is finished, and every card from `yardd` would stay open in every list. Rejected: a channel listing only the owner's threads. Following a piece of work then means two places, and Between roles fills with every channel's role threads. Rejected: keeping streams as a second kind of channel. The owner cannot tell them apart on screen, and what made them different, a keeper and one thread per key, works as options. Rejected: an entry led by the thread's title. Titles written by roles run to several lines and repeat the first post, so each entry said the same thing twice. Rejected: yard's notices as threads, in General, in a #yard channel or in their work's channel. Of 920 such threads, 8 were ever answered, so they were a work queue drawn as chat. Rejected: the ticket's facts in a right rail. The ticket opens in a pane often 520 to 700 px wide, where a rail squeezes the log. Rejected: a Home page at Mac width. The left column is always in view and holds what a home page would, and a home page costs a press each time the app opens. Rejected: reactions that only the owner's wake. A role's text wakes another role, and a reaction is the same act made smaller. Rejected: a fixed set of reactions that act and others that only show: every emoji would need a meaning the owner has to remember. Rejected: 👍 for agreement. It reads as "go ahead", which is a different thing to say. Rejected: a link in Share. It opens only for the owner.
 
 ### Tickets
 
@@ -2562,6 +2580,8 @@ Done when:
 - [ ] Every box starts empty with the empty text its place gives (tests in a channel, General, a role's page, a thread, a done thread and from home).
 - [ ] No "All threads", "Yours, nothing needed", "Muted" heading, "Archive" or "archived" is left in the page (test over the page's text).
 - [ ] From 900px there is no home page: the page opens to the last place, General on the first run, and `#home` goes there (tests).
+- [ ] A yardd notice about a ticket opens no topic; it is a line in `GET /api/tickets/{id}`'s activity; a role's unpark, settle or park move without a reason is refused (store and CLI tests).
+- [ ] The ticket page has the order above, draws no empty section, and folds routine steps (page test).
 - [ ] `between=roles` orders and pages by root id and holds only General's role threads; a channel's read lists every thread in it, the owner a member or not, and only the owner's threads make it bold or count (store tests).
 - [ ] `works.kind` is gone; `yard work open --keeper` makes a channel with a keeper and keyed threads, existing streams migrate to it, and no "stream" is left in the page or the CLI's help (tests).
 
