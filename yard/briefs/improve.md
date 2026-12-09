@@ -17,7 +17,7 @@ After this text and your charter, for the period since your last run's start (at
 - Commitments added, fired, done and dropped; fired but not done first.
 - Cross-subject: no-ticket decisions made by overlapping activations, `repo` decisions naming the same document, questions and alerts.
 - Reach: your live `repo` decisions, then pairs of your `ticket` decisions on different tickets sharing 8 or more words.
-- Live lessons, with how often each was left out of a brief.
+- Your changes the last stand-up dropped, then live lessons, with how often each was left out of a brief.
 - Your journal lines of the period, newest first, closed ones marked.
 - Your last run's report.
 
@@ -31,7 +31,7 @@ Every write cites evidence that exists: a post `P-<id>`, an event `E-<seq>`, a m
 
 | Write | Command |
 |---|---|
-| Lesson changes | `yard lesson add`, `yard lesson rescope`, `yard lesson retire`, each with `--evidence` |
+| Lesson changes, proposed | `yard lesson add`, `yard lesson rescope`, `yard lesson retire`, each with `--evidence`. Each is a proposal, `LC-<n>`, and changes no lesson now: it applies at the stand-up's close unless another role's objection stands. A change the stand-up dropped is listed first under Live lessons; bring it back changed, or not at all |
 | A ticket, when the root cause is a defect in yard or a tool | `yard ticket new`. `yardd` records this activation on it and labels it `improve` |
 | Commitments: add, drop, close out fired ones not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` |
 | A miss on one of your own posts | `yard miss <post> --kind context|commitment --why <s>` |

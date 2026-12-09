@@ -649,7 +649,16 @@ mod tests {
             .iter()
             .find(|(name, _)| name.ends_with("_major_decisions"))
             .unwrap();
-        let before: Vec<_> = all[..upto].iter().chain([detail, major]).copied().collect();
+        // And the stand-up's tables, which a reply looks up (roles.md R20).
+        let standup = all
+            .iter()
+            .find(|(name, _)| name.ends_with("_standup"))
+            .unwrap();
+        let before: Vec<_> = all[..upto]
+            .iter()
+            .chain([detail, major, standup])
+            .copied()
+            .collect();
         store.migrate_with(&before).unwrap();
         let note = |body: &str| crate::store::NewPost {
             sender: "owner".to_string(),
