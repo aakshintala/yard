@@ -143,8 +143,13 @@ impl Listener {
     /// Accept workers until the listener fails, one thread each. A
     /// connection over [`MAX_UNREGISTERED`] is closed unanswered.
     pub fn serve(self, listener: TcpListener) {
+        self.serve_counting(listener, Arc::new(AtomicUsize::new(0)));
+    }
+
+    /// [`Listener::serve`], with the count of places taken in `unregistered`
+    /// where a test can watch it.
+    fn serve_counting(self, listener: TcpListener, unregistered: Arc<AtomicUsize>) {
         let me = Arc::new(self);
-        let unregistered = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
@@ -587,8 +592,10 @@ impl Listener {
     fn hold_jobs(&self, host: &str, listed: &[JobEntry]) -> Result<(), ServiceError> {
         let slots = self.shared.slots(host);
         let pending = |entry: &JobEntry| entry.state == JobDirState::Pending;
+        // A lost job holds no slot: its supervisor died, and nothing runs.
         let keys: Vec<(String, bool)> = listed
             .iter()
+            .filter(|entry| entry.state != JobDirState::Lost)
             .map(|entry| (entry.key.clone(), pending(entry)))
             .collect();
         slots.reconcile_jobs(&keys);
@@ -600,7 +607,7 @@ impl Listener {
             let Some(entry) = listed.iter().find(|entry| entry.key == job.key) else {
                 continue;
             };
-            if !super::gate::takes_a_job(job.kind) {
+            if !super::gate::takes_a_job(job.kind) || entry.state == JobDirState::Lost {
                 continue;
             }
             let handle = (!pending(entry)).then(|| JobHandle(job.key.clone()));
@@ -688,14 +695,41 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::wait::{self, wait_until};
     use std::cell::Cell;
     use std::io::{Read, Write};
 
     const TOKEN: &str = "a-worker-token-of-thirty-two-byt";
 
+    /// A connection to the listener at `addr` whose reads give up after the
+    /// shared test wait bound ([`wait::bound`]). A reply that never comes
+    /// still fails the test, through [`reply`].
+    fn connect(addr: &str) -> TcpStream {
+        let stream = TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(wait::bound())).unwrap();
+        stream
+    }
+
+    /// The next line yardd sends on `reader`: `what` names it in the panic
+    /// when it does not arrive.
+    fn reply(reader: &mut impl BufRead, what: &str) -> String {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => panic!("yardd closed the connection before the {what}"),
+            Ok(_) => line,
+            Err(error) => panic!("no {what} from yardd within {:?}: {error}", wait::bound()),
+        }
+    }
+
     /// A listener on a fresh loopback port whose lane-host token file holds
     /// `token`, and its address.
     fn listening(name: &str, token: &str) -> (PathBuf, String) {
+        let (dir, addr, _) = listening_counted(name, token);
+        (dir, addr)
+    }
+
+    /// [`listening`], and the count of unregistered places the listener holds.
+    fn listening_counted(name: &str, token: &str) -> (PathBuf, String, Arc<AtomicUsize>) {
         let dir = std::env::temp_dir().join(format!("yard-listen-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -710,8 +744,10 @@ mod tests {
 
             silence: SILENCE,
         };
-        std::thread::spawn(move || listener.serve(tcp));
-        (dir, addr)
+        let open = Arc::new(AtomicUsize::new(0));
+        let counting = open.clone();
+        std::thread::spawn(move || listener.serve_counting(tcp, counting));
+        (dir, addr, open)
     }
 
     fn config(dir: &Path, listen: &str, token: &str) -> Config {
@@ -734,10 +770,7 @@ mod tests {
     /// Send a `register` for `host` with `token` and return yardd's answer
     /// line.
     fn register(addr: &str, host: &str, token: &str) -> String {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(addr);
         let message = Message::Register {
             host: host.to_string(),
             token: token.to_string(),
@@ -750,9 +783,7 @@ mod tests {
             scope: Default::default(),
         };
         stream.write_all(message.line().as_bytes()).unwrap();
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).unwrap();
-        line
+        reply(&mut BufReader::new(stream), "answer to the register")
     }
 
     /// A register that lists `keys` as running jobs: the keys the answer
@@ -777,13 +808,9 @@ mod tests {
             tools: None,
             scope: Default::default(),
         };
-        let mut stream = TcpStream::connect(&addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(&addr);
         stream.write_all(message.line().as_bytes()).unwrap();
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).unwrap();
+        let line = reply(&mut BufReader::new(stream), "answer to the register");
         let _ = std::fs::remove_dir_all(&dir);
         match serde_json::from_str::<Message>(&line).unwrap() {
             Message::Registered { stop, .. } => stop,
@@ -794,10 +821,7 @@ mod tests {
     /// Send the review worker's `register`, with `scope.review`, and return
     /// yardd's answer line.
     fn register_review(addr: &str, token: &str) -> String {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(addr);
         let message = Message::Register {
             host: "review".to_string(),
             token: token.to_string(),
@@ -810,9 +834,7 @@ mod tests {
             scope: crate::worker::protocol::Scope { review: true },
         };
         stream.write_all(message.line().as_bytes()).unwrap();
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).unwrap();
-        line
+        reply(&mut BufReader::new(stream), "answer to the register")
     }
 
     /// A `worker:review` token in the store of the listener in `dir`.
@@ -922,22 +944,17 @@ mod tests {
             tools: None,
             scope: crate::worker::protocol::Scope { review: true },
         };
-        let mut stream = TcpStream::connect(&addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(&addr);
         stream.write_all(register.line().as_bytes()).unwrap();
-        let mut line = String::new();
-        BufReader::new(stream.try_clone().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        let line = reply(
+            &mut BufReader::new(stream.try_clone().unwrap()),
+            "answer to the register",
+        );
         assert!(line.contains("registered"), "{line}");
         // The connection is inserted after the slots are held.
-        let until = Instant::now() + Duration::from_secs(10);
-        while shared.workers.get(REVIEW_WORKER).is_none() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(shared.workers.get(REVIEW_WORKER).is_some());
+        wait_until("the review worker to be in the table", || {
+            shared.workers.get(REVIEW_WORKER).is_some()
+        });
         let slots = shared.slots(REVIEW_WORKER);
         assert_eq!(slots.jobs_in_use(), 2);
         assert_eq!(slots.job_tickets(), std::collections::BTreeSet::from([id]));
@@ -968,10 +985,7 @@ mod tests {
             Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();
         store.trust_reviews("admin").unwrap();
         let token = review_token(&dir, &addr);
-        let mut stream = TcpStream::connect(&addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(&addr);
         let register = Message::Register {
             host: "review".to_string(),
             token,
@@ -985,8 +999,7 @@ mod tests {
         };
         stream.write_all(register.line().as_bytes()).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
+        let line = reply(&mut reader, "answer to the register");
         assert!(line.contains("registered"), "{line}");
         let beat = |seq| Message::Heartbeat {
             seq,
@@ -995,8 +1008,7 @@ mod tests {
         };
         // Live: acked.
         stream.write_all(beat(1).line().as_bytes()).unwrap();
-        line.clear();
-        reader.read_line(&mut line).unwrap();
+        let line = reply(&mut reader, "heartbeat_ack to the live heartbeat");
         assert!(line.contains("heartbeat_ack"), "{line}");
         assert!(shared.workers.get(REVIEW_WORKER).is_some());
 
@@ -1004,19 +1016,14 @@ mod tests {
             .revoke_tokens(&crate::store::Revoke::Identity(REVIEW_WORKER), "admin")
             .unwrap();
         stream.write_all(beat(2).line().as_bytes()).unwrap();
-        line.clear();
-        reader.read_line(&mut line).unwrap();
+        let mut line = reply(&mut reader, "refusal of the revoked token's heartbeat");
         assert!(line.contains("refused"), "{line}");
         assert!(!line.contains("heartbeat_ack"), "{line}");
         line.clear();
         assert_eq!(reader.read_line(&mut line).unwrap(), 0, "{line}");
-        for _ in 0..100 {
-            if shared.workers.get(REVIEW_WORKER).is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(shared.workers.get(REVIEW_WORKER).is_none());
+        wait_until("the revoked connection to leave the table", || {
+            shared.workers.get(REVIEW_WORKER).is_none()
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1108,7 +1115,9 @@ mod tests {
 
             silence: SILENCE,
         };
-        std::thread::spawn(move || listener.serve(tcp));
+        let open = Arc::new(AtomicUsize::new(0));
+        let counting = open.clone();
+        std::thread::spawn(move || listener.serve_counting(tcp, counting));
         let message = Message::Register {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
@@ -1127,7 +1136,10 @@ mod tests {
                 stream
             })
             .collect();
-        std::thread::sleep(Duration::from_millis(500));
+        wait_until(
+            "the listener to take a place for every checked peer",
+            || open.load(Ordering::SeqCst) == MAX_UNREGISTERED,
+        );
         let started = Instant::now();
         let mut over = TcpStream::connect(&addr).unwrap();
         over.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -1154,7 +1166,7 @@ mod tests {
         drop(place);
         assert_eq!(open.load(Ordering::SeqCst), 0);
         // `stream` is still held here, yet the peer sees the end.
-        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.set_read_timeout(Some(wait::bound())).unwrap();
         let mut byte = [0_u8; 1];
         assert_eq!(peer.read(&mut byte).unwrap(), 0);
         drop(stream);
@@ -1162,12 +1174,14 @@ mod tests {
 
     #[test]
     fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
-        let (dir, addr) = listening("idle", TOKEN);
+        let (dir, addr, open) = listening_counted("idle", TOKEN);
         let idle: Vec<TcpStream> = (0..MAX_UNREGISTERED)
             .map(|_| TcpStream::connect(&addr).unwrap())
             .collect();
         // Let the listener take every idle one before the next arrives.
-        std::thread::sleep(Duration::from_millis(200));
+        wait_until("the listener to take a place for every idle peer", || {
+            open.load(Ordering::SeqCst) == MAX_UNREGISTERED
+        });
         let started = Instant::now();
         let mut over = TcpStream::connect(&addr).unwrap();
         over.set_read_timeout(Some(Duration::from_secs(2))).unwrap();

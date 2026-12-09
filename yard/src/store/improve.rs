@@ -32,7 +32,7 @@ pub const SHARED_WORDS: usize = 8;
 /// An activation's tokens: the sum of its four usage fields when it has
 /// any (the live runner's `tokens` leaves the cache out), else its reported
 /// total, which is all a running activation has.
-const TOKENS: &str = "(CASE WHEN tokens_in IS NOT NULL OR cache_read IS NOT NULL
+pub(super) const TOKENS: &str = "(CASE WHEN tokens_in IS NOT NULL OR cache_read IS NOT NULL
                           OR cache_write IS NOT NULL OR tokens_out IS NOT NULL
      THEN COALESCE(tokens_in, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)
           + COALESCE(tokens_out, 0)
@@ -125,6 +125,8 @@ impl Store {
                 queued.push(id);
             }
         }
+        // The runs queued at this tick are one stand-up's (section 4).
+        self.start_standup(&queued)?;
         tx.commit()?;
         Ok(queued)
     }
@@ -796,6 +798,9 @@ impl Store {
         role: &str,
         period: &ImprovePeriod,
     ) -> Result<Vec<String>, StoreError> {
+        // A change the stand-up dropped comes first: the run may bring it
+        // back, changed (section 4).
+        let dropped = self.dropped_changes(role, period.since)?;
         let lessons = self.live_lessons(role)?;
         let mut counted = Vec::with_capacity(lessons.len());
         let mut statement = self.conn.prepare(
@@ -818,9 +823,9 @@ impl Store {
                 lesson.id,
             )
         });
-        Ok(counted
-            .iter()
-            .map(|(out, lesson)| {
+        Ok(dropped
+            .into_iter()
+            .chain(counted.iter().map(|(out, lesson)| {
                 let applied = lesson
                     .last_applied_at
                     .map_or("never".to_string(), when);
@@ -833,7 +838,7 @@ impl Store {
                     when(lesson.created_at),
                     one_line(&lesson.text)
                 )
-            })
+            }))
             .collect())
     }
 }
@@ -919,6 +924,7 @@ mod tests {
                 max_minutes: 60,
                 max_tokens_per_day: None,
                 improve_every_hours: every,
+                always_max_bytes: 8000,
             },
         );
         (store.with_routing(routing), clock)

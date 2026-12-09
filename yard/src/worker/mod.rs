@@ -91,8 +91,8 @@ fn epoch_ms(at: SystemTime) -> u128 {
 }
 
 /// `worker.toml`. The keys `url`, `lanes`, `builds`, `only_marked`,
-/// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`,
-/// `max_mem_pressure`, `check_env`, `refuse_harness`, `review`, `socket`,
+/// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`, `clear_below_gb`,
+/// `max_mem_pressure`, `check_env`, `test_threads`, `refuse_harness`, `review`, `socket`,
 /// `remote` and `[skills]` are optional, each with the default its field
 /// names; every other key is required and an unknown key is an error. A
 /// relative path is read against the file's directory.
@@ -165,11 +165,22 @@ pub struct WorkerConfig {
     /// Optional: the ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Optional: free space on the lanes disk, in GB, under which `yardd`
+    /// clears idle worktrees' build output before a launch (repos.md
+    /// section 5). Default 30.
+    #[serde(default = "crate::gauges::default_clear_below_gb")]
+    pub clear_below_gb: u64,
     /// Optional: environment entries a check on this host gets, appended
     /// after the ones the repo's order brings: a name the check inherits, or
     /// `NAME=value`, which sets it and so overrides the repo's.
     #[serde(default)]
     pub check_env: Vec<String>,
+    /// Optional: the `RUST_TEST_THREADS` each model job this worker
+    /// launches gets, over any the order or the worker's own environment
+    /// gives (worker.md section 6c). A check gets none. 0 sets nothing.
+    /// Default 4.
+    #[serde(default = "crate::config::default_test_threads")]
+    pub test_threads: u32,
     /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
     /// a loopback address. Set on a host other than `yardd`'s: each job and
     /// each git command runs with it as `YARD_URL`, the lane's token as
@@ -305,6 +316,7 @@ impl WorkerConfig {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            clear_below_gb: self.clear_below_gb,
         }
         .read(&self.worktrees)
     }
@@ -321,6 +333,7 @@ impl WorkerConfig {
     /// brings its own.
     pub(crate) fn live(&self) -> LiveConfig {
         LiveConfig {
+            builds: None,
             lease: Some(self.lease()),
             yard: self.yard.clone(),
             path: None,
@@ -348,6 +361,7 @@ impl WorkerConfig {
             api_url: None,
             own_uid_sends: false,
             send_dir: Some(self.send_dir()),
+            test_threads: self.test_threads,
         }
     }
 
@@ -1120,6 +1134,7 @@ impl Worker {
             only_marked,
             refuse_harness: self.config.refuse_harness.clone(),
             check_env: self.config.check_env.clone(),
+            test_threads: Some(self.config.test_threads),
         });
     }
 
@@ -1636,7 +1651,13 @@ impl Worker {
         };
         let counting: Vec<&JobEntry> = jobs
             .iter()
-            .filter(|job| matches!(job.state, JobDirState::Pending | JobDirState::Running))
+            // A lost job's session may still run until its wait stops it.
+            .filter(|job| {
+                matches!(
+                    job.state,
+                    JobDirState::Pending | JobDirState::Running | JobDirState::Lost
+                )
+            })
             .filter(|job| Some(job.key.as_str()) != ended)
             .collect();
         let in_use: std::collections::HashSet<String> = counting

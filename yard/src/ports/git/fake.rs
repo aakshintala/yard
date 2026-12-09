@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Remerged, Resolution, Start, Undone,
     WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
@@ -35,6 +35,8 @@ pub struct FakeGit {
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
+    /// Each ticket whose build output `clear_build` deleted, in order.
+    cleared: RefCell<Vec<TicketId>>,
     fail_remove: Cell<bool>,
     /// The next `merge_main` fails, as a pass that dies after its worktree
     /// is made.
@@ -114,8 +116,8 @@ pub struct FakeGit {
     diff_stat: RefCell<String>,
     /// What the next `locate` answers; `Here` when unset.
     locate: RefCell<Option<Located>>,
-    /// The `from_saved` each `locate` was called with, in order.
-    located_from_saved: RefCell<Vec<bool>>,
+    /// The `start` each `locate` was called with, in order.
+    located_starts: RefCell<Vec<Start>>,
     /// Each remote branch `push_saved` wrote, with its head.
     branches: RefCell<HashMap<String, CommitSha>>,
     /// Called with the branch at the start of each `push_saved`. Unit tests
@@ -169,6 +171,7 @@ impl FakeGit {
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             removed: RefCell::new(Vec::new()),
+            cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
             fail_diff_stat: Cell::new(false),
@@ -209,7 +212,7 @@ impl FakeGit {
                 "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
             ),
             locate: RefCell::new(None),
-            located_from_saved: RefCell::new(Vec::new()),
+            located_starts: RefCell::new(Vec::new()),
             branches: RefCell::new(HashMap::new()),
             #[cfg(test)]
             on_push_saved: RefCell::new(None),
@@ -480,6 +483,11 @@ impl FakeGit {
         self.merge_main_by_hand(commit);
     }
 
+    /// Each ticket whose build output was cleared, in order.
+    pub fn cleared(&self) -> Vec<TicketId> {
+        self.cleared.borrow().clone()
+    }
+
     /// Every worktree removed so far, oldest first.
     pub fn removed(&self) -> Vec<Worktree> {
         self.removed.borrow().clone()
@@ -505,9 +513,15 @@ impl FakeGit {
         *self.locate.borrow_mut() = Some(located);
     }
 
-    /// The `from_saved` each `locate` was called with, in order.
+    /// Whether each `locate` started from the wip ref (`Start::Wip`), in order.
     pub fn located_from_saved(&self) -> Vec<bool> {
-        self.located_from_saved.borrow().clone()
+        let starts = self.located_starts.borrow();
+        starts.iter().map(|start| *start == Start::Wip).collect()
+    }
+
+    /// The `start` each `locate` was called with, in order.
+    pub fn located_starts(&self) -> Vec<Start> {
+        self.located_starts.borrow().clone()
     }
 
     /// How many times `worktree` was called: each returns the ticket's one
@@ -641,9 +655,9 @@ impl Git for FakeGit {
         _ticket: TicketId,
         _recorded: &Worktree,
         _branch: Option<&str>,
-        from_saved: bool,
+        start: &Start,
     ) -> Result<Located, PortError> {
-        self.located_from_saved.borrow_mut().push(from_saved);
+        self.located_starts.borrow_mut().push(start.clone());
         let located = self.locate.borrow_mut().take().unwrap_or(Located::Here);
         if let Located::Rerooted { commit, .. } = &located {
             *self.head.borrow_mut() = Some(commit.clone());
@@ -1047,6 +1061,11 @@ impl Git for FakeGit {
         self.existing.borrow_mut().retain(|t| *t != ticket);
         self.removed.borrow_mut().push(worktree.clone());
         Ok(worktree)
+    }
+
+    fn clear_build(&self, _repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+        self.cleared.borrow_mut().push(ticket);
+        Ok(0)
     }
 
     fn delete_branch(

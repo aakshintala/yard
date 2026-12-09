@@ -94,6 +94,11 @@ pub struct Config {
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]
     pub role_order: Vec<String>,
+    /// `[roles] standup_chair` and `standup_wait_minutes`: the two keys of
+    /// `[roles]` that are not a role's table (`docs/design/roles.md`,
+    /// section 4, "The stand-up").
+    #[serde(skip)]
+    pub standup: Standup,
     /// The absolute path this config was loaded from; none when parsed from
     /// text. A lane's credential helper is given it, so it finds this
     /// config from a check's clean environment.
@@ -1863,15 +1868,40 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Free space on the lanes disk, in GB, under which idle worktrees'
+    /// build output is cleared before a launch (repos.md section 5).
+    /// Default 30.
+    #[serde(default = "crate::gauges::default_clear_below_gb")]
+    pub clear_below_gb: u64,
     /// Optional: whether a running job on this host is given messages
     /// (`docs/design/harness.md` section 2, "The path"). False answers each
     /// `ended`, so a decision or a note reaches the next brief instead.
     /// Default true.
     #[serde(default = "yes")]
     pub send_mid_run: bool,
+    /// For a host that runs in `yardd`, the `RUST_TEST_THREADS` each model
+    /// job it launches gets (worker.md section 6c); 0 sets nothing. A
+    /// worker's host takes `worker.toml`'s. Default 4.
+    #[serde(default = "default_test_threads")]
+    pub test_threads: u32,
+}
+
+/// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none
+/// (worker.md section 6c).
+pub fn default_test_threads() -> u32 {
+    4
 }
 
 impl Host {
+    /// `host`'s `test_threads`; the default for a host the config does not
+    /// list.
+    pub fn test_threads_of(config: &Config, host: &str) -> u32 {
+        config
+            .hosts
+            .get(host)
+            .map_or_else(default_test_threads, |h| h.test_threads)
+    }
+
     /// `host`'s `send_mid_run`; true for a host the config does not list,
     /// such as the review worker's.
     pub fn sends_mid_run(config: &Config, host: &str) -> bool {
@@ -1884,6 +1914,7 @@ impl Host {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            clear_below_gb: self.clear_below_gb,
         }
     }
 }
@@ -2288,6 +2319,68 @@ const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
 pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
      on its own host reaches it at as its lane: set [client] url or [console] listen";
 
+/// The keys of `[roles]` that are settings, not a role's table.
+pub const STANDUP_KEYS: [&str; 2] = ["standup_chair", "standup_wait_minutes"];
+
+/// The default `[roles] standup_wait_minutes`.
+pub const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
+
+/// `[roles] standup_chair` and `standup_wait_minutes` (roles.md section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standup {
+    /// The role that chairs the stand-up; `flywheel`, whose area it is,
+    /// when unset.
+    pub chair: String,
+    /// Minutes after the stand-up opens that the chair's activation starts
+    /// though the others have not all ended.
+    pub wait_minutes: u64,
+}
+
+impl Default for Standup {
+    fn default() -> Standup {
+        Standup {
+            chair: "flywheel".to_string(),
+            wait_minutes: DEFAULT_STANDUP_WAIT_MINUTES,
+        }
+    }
+}
+
+/// Take `[roles] standup_chair` and `standup_wait_minutes` out of `text`'s
+/// `[roles]` table: `None` when it has neither, so the text deserializes as
+/// written; else the table without them and their values.
+fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml::de::Error> {
+    let mut table: toml::Table = toml::from_str(text)?;
+    let Some(toml::Value::Table(roles)) = table.get_mut("roles") else {
+        return Ok(None);
+    };
+    if !STANDUP_KEYS.iter().any(|key| roles.contains_key(*key)) {
+        return Ok(None);
+    }
+    let mut standup = Standup::default();
+    let given = roles.contains_key("standup_chair");
+    match roles.remove("standup_chair") {
+        Some(toml::Value::String(chair)) => standup.chair = chair,
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_chair is a role's name, a string",
+            ));
+        }
+        None => {}
+    }
+    match roles.remove("standup_wait_minutes") {
+        Some(toml::Value::Integer(minutes)) if minutes >= 1 => {
+            standup.wait_minutes = minutes as u64
+        }
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_wait_minutes is a whole number of minutes, at least 1",
+            ));
+        }
+        None => {}
+    }
+    Ok(Some((table, standup, given)))
+}
+
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
@@ -2440,6 +2533,7 @@ impl Config {
                         max_minutes: role.activation_max_minutes,
                         max_tokens_per_day: role.max_tokens_per_day,
                         improve_every_hours: role.improve_every_hours,
+                        always_max_bytes: role.lessons_always_max_bytes,
                     };
                     (name.to_string(), activating)
                 })
@@ -2456,6 +2550,7 @@ impl Config {
                 .flatten()
                 .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
                 .collect(),
+            standup: self.standup.clone(),
         }
     }
 
@@ -2609,7 +2704,16 @@ impl Config {
 
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
-        let mut config: Config = toml::from_str(text)?;
+        // `[roles]` holds two settings beside the roles' tables: read them
+        // out first, so the rest deserializes as the role tables it is.
+        let (mut config, standup, chair_given): (Config, Standup, bool) = match standup_keys(text)?
+        {
+            None => (toml::from_str(text)?, Standup::default(), false),
+            Some((table, standup, given)) => {
+                (toml::Value::Table(table).try_into()?, standup, given)
+            }
+        };
+        config.standup = standup;
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
             let mut listed = BTreeSet::new();
@@ -2628,6 +2732,35 @@ impl Config {
             }
         }
         config.role_order = table_order(text, "roles")?;
+        config
+            .role_order
+            .retain(|name| !STANDUP_KEYS.contains(&name.as_str()));
+        // A chair named must be a configured role (roles.md section 4).
+        if chair_given
+            && !config
+                .roles
+                .iter()
+                .flatten()
+                .any(|(name, _)| *name == config.standup.chair)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not a configured role: name one with a \
+                 [roles.<name>] table",
+                config.standup.chair
+            )));
+        }
+        // With two moved roles a stand-up runs, and its chair must be one of
+        // them: else each stand-up would close with no chair's turn, measure
+        // or summary, whether the chair was named or left to its default.
+        let moved = config.activating_roles();
+        if moved.len() >= 2 && !moved.iter().any(|(name, _)| *name == config.standup.chair) {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not one of the {} roles that start activations: \
+                 name one of them with standup_chair",
+                config.standup.chair,
+                moved.len()
+            )));
+        }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -2998,6 +3131,68 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
 
+    /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
+    /// roles' tables; a chair that is not a configured role fails the load
+    /// (roles.md section 4).
+    #[test]
+    fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
+        let dir = Path::new("/tmp");
+        let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+        let config = Config::parse(
+            &with(
+                "[roles]\nstandup_chair = \"surveyor\"\nstandup_wait_minutes = 45\n\n\
+                 [roles.surveyor]\nmax_parallel = 3\n",
+            ),
+            dir,
+        )
+        .unwrap();
+        assert_eq!(
+            config.standup,
+            Standup {
+                chair: "surveyor".to_string(),
+                wait_minutes: 45
+            }
+        );
+        assert_eq!(config.role("surveyor").max_parallel, 3);
+        assert_eq!(config.role_order, ["surveyor"]);
+        assert_eq!(config.park_routing().standup.chair, "surveyor");
+        // Unset: flywheel chairs, 30 minutes.
+        let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
+        assert_eq!(config.standup, Standup::default());
+        assert_eq!(config.standup.wait_minutes, 30);
+        let error = Config::parse(
+            &with("[roles]\nstandup_chair = \"nobody\"\n\n[roles.surveyor]\nmax_parallel = 3\n"),
+            dir,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("standup_chair \"nobody\" is not a configured role"),
+            "{error}"
+        );
+        // Two moved roles and a chair that is not one of them: a stand-up
+        // would close with no chair's turn, so the load fails.
+        let charters = crate::testing::TempDir::new("config-chair", "charter");
+        let charter = charters.join("c.md");
+        std::fs::write(&charter, "# C\n").unwrap();
+        let moved = |name: &str| {
+            format!(
+                "[roles.{name}]\ncharter = {:?}\n\
+                 model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+                charter.display().to_string()
+            )
+        };
+        let two = format!("{}\n{}", moved("surveyor"), moved("switchyard"));
+        let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+        assert!(error.contains("standup_chair \"flywheel\""), "{error}");
+        let chaired = format!("[roles]\nstandup_chair = \"surveyor\"\n\n{two}");
+        Config::parse(&with(&chaired), dir).unwrap();
+        let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("standup_wait_minutes"), "{error}");
+    }
+
     /// A limit pattern that does not compile fails config load, naming
     /// it; patterns that compile load, with the backoff's default.
     #[test]
@@ -3163,7 +3358,9 @@ mod tests {
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                clear_below_gb: 30,
                 send_mid_run: true,
+                test_threads: 4,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -4465,6 +4662,25 @@ mod tests {
         config.hosts.insert("a-service".into(), service);
         config.hosts.insert("z-worker".into(), worker);
         assert_eq!(config.file_limits().floor_bytes, 20_000_000_000);
+    }
+
+    /// Each host that runs in `yardd` gives its own `test_threads`, 4 when
+    /// it sets none; a host the config does not list has the default
+    /// (worker.md section 6c).
+    #[test]
+    fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 4);
+        assert_eq!(Host::test_threads_of(&config, "unlisted"), 4);
+        let set = text.replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\ntest_threads = 0\n",
+            1,
+        );
+        assert_ne!(set, text);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 0);
     }
 
     #[test]

@@ -38,10 +38,12 @@ pub mod check_perms;
 pub mod doctor;
 mod file;
 mod journal;
+mod ledger;
 mod lessons;
 mod search;
 pub use archive::ArchiveCommand;
 pub use journal::JournalCommand;
+pub use ledger::LedgerCommand;
 pub use lessons::{LessonCommand, SessionCommand};
 
 /// Exit codes of `yard run`, one per outcome.
@@ -169,6 +171,14 @@ pub enum Command {
         #[arg(long)]
         #[serde(default)]
         waive_proof: bool,
+        /// On a `job_failed` park at the check step: the host, not the
+        /// change, failed the check, so it runs again before any repair. A
+        /// pass goes on to push and leaves a ruling unused; a failure sends
+        /// the job that made the head to repair it, with the ruling. Refused
+        /// on any other park.
+        #[arg(long)]
+        #[serde(default)]
+        recheck: bool,
         /// Override a `denied` park: a guard refused the command and a
         /// ratified team decision, `--decision`, rules the refusal false.
         /// The next job runs the recorded command once, word for word.
@@ -176,7 +186,7 @@ pub enum Command {
             long = "override",
             id = "override",
             requires = "decision",
-            conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "ci_job", "waive_proof"]
+            conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "ci_job", "waive_proof", "recheck"]
         )]
         #[serde(default)]
         overrides: bool,
@@ -271,6 +281,11 @@ pub enum Command {
         /// milliseconds. Default: now.
         #[arg(long, requires = "owner_said")]
         said_at: Option<String>,
+        /// For a job's `question` park: the earlier job node of the
+        /// ticket's pipeline to run next, as when the answer shows the
+        /// diagnosis was wrong. Default: the node that asked runs again.
+        #[arg(long)]
+        then: Option<String>,
     },
     /// Record a decision.
     Decision {
@@ -302,7 +317,10 @@ pub enum Command {
         from: String,
         /// Who it is for: a name, or `all`. A reply or answer goes to the
         /// other party of its topic, so needs none; when given it must be
-        /// that party.
+        /// that party. `lane` with `--kind note --ticket <id>` is a note for
+        /// the job doing the ticket's work now: sent to it while it runs, or
+        /// put in the next author-side job's brief, once. A role or the
+        /// owner writes one, never a lane.
         #[arg(long)]
         to: Option<String>,
         /// question, answer, decision, alert, report, note or reply.
@@ -665,6 +683,12 @@ pub enum Command {
     Improve {
         #[command(subcommand)]
         command: ImproveCommand,
+    },
+    /// The stand-up's ledger: each change, the figure it should move and
+    /// whether it did (roles.md section 4).
+    Ledger {
+        #[command(subcommand)]
+        command: LedgerCommand,
     },
     /// Stop a ticket's running jobs, move a job to other tools, or show a
     /// job. yardd only.
@@ -1320,7 +1344,8 @@ pub enum TicketCommand {
         #[arg(long)]
         clear: bool,
         /// On a placed ticket: move it even though its last job's work is not
-        /// saved, giving that work up and starting from the branch's head.
+        /// saved, giving that work up. The new host starts from the pushed
+        /// branch, else the newest save, else fresh from the base.
         #[arg(long, conflicts_with = "clear")]
         from_branch: bool,
         /// With --clear and a `not-harness:` mark: remove it from every
@@ -1656,7 +1681,8 @@ pub enum ParkCommand {
     /// (parks.md section 3b): the held head, or what a close saves. The
     /// runner on the ticket's host writes a git bundle holding one ref at
     /// that commit; it lands at `--out`. Prints the commit and the ref to
-    /// push it to, and records `park.bundled`. Only the park's taker may.
+    /// push it to, and records `park.bundled`. Only the park's taker may,
+    /// and `admin` while roles share `yardd`'s user (identities.md section 5).
     Bundle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -1848,6 +1874,7 @@ fn cost_line(day: &crate::store::CostDay) -> String {
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
          journal {} lines, {per} per activation, {} activations wrote none\t\
          lookups {} searches, {} queries, {} found nothing, {} session shows\t\
+         improve runs {} tokens, stand-up {} tokens\t\
          long session: {session}",
         day.role,
         day.day,
@@ -1868,6 +1895,8 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         day.queries,
         day.lookups_empty,
         day.session_shows,
+        day.improve_tokens,
+        day.standup_tokens,
     )
 }
 
@@ -2062,13 +2091,24 @@ fn activation_command(
     }
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
-    let brief = crate::brief::build(
+    let mut brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &charter, &triage,
     )
     .map_err(|error| match error {
         crate::brief::BriefError::Store(error) => CliError::from(error),
         other => CliError::Usage(other.to_string()),
     })?;
+    // A stand-up's topic ends on the stand-up's text and ask (roles.md
+    // section 4), as its activation's brief does.
+    if subject.kind == crate::store::SubjectKind::Topic
+        && let Some(id) = subject.id
+        && let Some(standup) = store.standup_of_topic(id)?
+    {
+        let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
+        let chair = role == store.standup_chair();
+        let part = crate::standup::part(&text, standup, id, chair).map_err(CliError::Usage)?;
+        crate::standup::into_brief(&mut brief, part);
+    }
     let text = brief.text();
     let value = json!({
         "brief": text,
@@ -2774,6 +2814,7 @@ pub fn live_ports(
     git.yard = Some(crate::ports::git::live::cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
+        builds: None,
         yard: yard.to_path_buf(),
         path: config.jobs.path.clone().map(Into::into),
         state: config.jobs.state.clone(),
@@ -2805,6 +2846,9 @@ pub fn live_ports(
         // yardd runs these jobs itself, as their own user: a one-user host.
         own_uid_sends: true,
         send_dir: None,
+        // The service host's; a pass on another host in this process sets
+        // that host's (`LiveJobRunner::with_test_threads`).
+        test_threads: crate::config::Host::test_threads_of(config, &config.service.host),
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -3075,6 +3119,7 @@ pub fn execute_store_on(
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
+        Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search {
             words,
             kind,
@@ -3689,6 +3734,7 @@ pub fn execute_store_on(
             not_a_gap,
             ci_job,
             waive_proof,
+            recheck,
             ..
         } => {
             let by = named(by)?;
@@ -3707,7 +3753,7 @@ pub fn execute_store_on(
                     return Err(CliError::Usage("--doc needs --ruling".to_string()));
                 }
                 (None, None) => {
-                    let row = store.unpark(*ticket, by, guard)?;
+                    let row = store.unpark_rechecking(*ticket, by, *recheck, guard)?;
                     let text = event_line(&row);
                     return Output::new(row, text);
                 }
@@ -3746,21 +3792,20 @@ pub fn execute_store_on(
             }
             // After a brake or a CI failure, one fix round runs with the
             // ruling; on a `spec_gap` park it answers the open gaps.
-            let decision = store.unpark_with_ruling(
-                *ticket,
-                crate::store::DecisionKind::Role,
-                by,
+            let ruled = crate::store::Ruled {
+                kind: crate::store::DecisionKind::Role,
                 ruling,
-                doc.as_deref(),
-                body.as_deref(),
-                *not_a_gap,
-                match (ci_job, waive_proof) {
+                doc: doc.as_deref(),
+                body: body.as_deref(),
+                not_a_gap: *not_a_gap,
+                proof: match (ci_job, waive_proof) {
                     (Some(job), _) => Some(crate::store::Proof::CiJob(job)),
                     (None, true) => Some(crate::store::Proof::Waived),
                     (None, false) => None,
                 },
-                guard,
-            )?;
+            };
+            let decision =
+                store.unpark_with_ruling_rechecking(*ticket, by, ruled, *recheck, guard)?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -3823,6 +3868,7 @@ pub fn execute_store_on(
             text_file,
             owner_said,
             said_at,
+            then,
         } => {
             let by = named(by)?;
             let said = match owner_said {
@@ -3838,20 +3884,70 @@ pub fn execute_store_on(
             if answer.trim().is_empty() {
                 return Err(CliError::Service("the answer is blank".to_string()));
             }
-            // Only a ticket whose last record is the question pass's park
-            // takes an answer: the park and `questions.done` go in together,
-            // so an answer cannot land between them and be parked over.
-            let parked_on_questions = |rows: &[EventRow]| match crate::store::last_record(rows)
+            // Only a ticket whose last record is the question pass's park,
+            // or a job's `question` park, takes an answer: the park and
+            // `questions.done` go in together, so an answer cannot land
+            // between them and be parked over.
+            let last_park = |rows: &[EventRow]| match crate::store::last_record(rows)
                 .map(Event::from_row)
             {
-                Some(Ok(Event::Parked(report))) if report.reason == ParkReason::Questions => Ok(()),
+                Some(Ok(Event::Parked(report)))
+                    if matches!(report.reason, ParkReason::Questions | ParkReason::Question) =>
+                {
+                    Ok(report.reason)
+                }
                 _ => Err(format!(
-                    "{ticket} has no unanswered questions: its last record is not the questions park"
+                    "{ticket} has no unanswered questions: its last record is not a questions \
+                     or question park"
                 )),
             };
-            let answered = Event::QuestionsAnswered { by: by.to_string() }.to_row()?;
+            let reason = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
+            // A default answer runs the node that asked again: it is
+            // recorded as that node, so a head an earlier send-back left
+            // standing cannot read the node as done.
+            let mut then = then.clone();
+            if let (None, ParkReason::Question) = (&then, reason) {
+                let asked = store
+                    .newest_question(*ticket)?
+                    .map_or_else(String::new, |asked| asked.node);
+                let pipeline = crate::conductor::Pipeline::default_pipeline();
+                if !asked.is_empty() && pipeline.refuse_then(&asked, &asked).is_none() {
+                    then = Some(asked);
+                }
+            }
+            if let Some(then) = &then {
+                if reason != ParkReason::Question {
+                    return Err(CliError::Service(format!(
+                        "`--then {then}`: only a job's `question` park sends the ticket to \
+                         another node"
+                    )));
+                }
+                let asked = store
+                    .newest_question(*ticket)?
+                    .map_or_else(String::new, |asked| asked.node);
+                let pipeline = crate::conductor::Pipeline::default_pipeline();
+                if let Some(refused) = pipeline.refuse_then(then, &asked) {
+                    return Err(CliError::Service(refused));
+                }
+            }
+            let answered = match reason {
+                ParkReason::Question => Event::QuestionAnswered {
+                    by: by.to_string(),
+                    then,
+                },
+                _ => Event::QuestionsAnswered { by: by.to_string() },
+            }
+            .to_row()?;
             let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
-            let before = |rows: &[EventRow]| parked_on_questions(rows).map(|()| Vec::new());
+            // Checked again in the write's transaction: the park read above
+            // may have been released since.
+            let before = |rows: &[EventRow]| match last_park(rows) {
+                Ok(now) if now == reason => Ok(Vec::new()),
+                Ok(_) => Err(format!(
+                    "{ticket}'s park changed while the answer was written"
+                )),
+                Err(error) => Err(error),
+            };
             let events = |_: &crate::store::Decision| vec![answered, unparked];
             let decision = match said {
                 Some((_, said_at)) => store.record_owner_answer(
@@ -4286,6 +4382,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Role {
             command: RoleCommand::Mark { by, .. } | RoleCommand::Picture { by, .. },
+        }
+        | Command::Ledger {
+            command: LedgerCommand::Measure { by, .. } | LedgerCommand::Outcome { by, .. },
         }
         | Command::File {
             command:
@@ -4784,6 +4883,7 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
         not_a_gap,
         ci_job,
         waive_proof,
+        recheck,
         ..
     } = command
     else {
@@ -4791,10 +4891,10 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
     };
     let ruled = ruling.is_some() || ruling_file.is_some();
     let proof = ci_job.is_some() || *waive_proof;
-    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap || proof) {
+    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap || proof || *recheck) {
         return Err(CliError::Usage(
-            "--override takes no --ruling, --ruling-file, --doc, --body, --not-a-gap, --ci-job \
-             or --waive-proof"
+            "--override takes no --ruling, --ruling-file, --doc, --body, --not-a-gap, --ci-job, \
+             --waive-proof or --recheck"
                 .to_string(),
         ));
     }
@@ -7110,6 +7210,7 @@ mod tests {
             not_a_gap: false,
             ci_job: Some("check;rm".to_string()),
             waive_proof: false,
+            recheck: false,
             overrides: false,
             decision: None,
             ran: false,
@@ -8204,6 +8305,87 @@ mod tests {
         assert_eq!(world.value(&["events", "t-1"])[3]["name"], "unparked");
     }
 
+    /// `docs/design/pipeline.md`, P3: a job's `question` park takes an
+    /// answer, which records `question.answered` (not `questions.answered`)
+    /// and unparks. `--then` names an earlier job node of the ticket's
+    /// pipeline; one that comes after the node that asked, or one the
+    /// pipeline does not have, is refused and nothing is written.
+    #[test]
+    fn answer_then_sends_a_question_back_only_to_an_earlier_node() {
+        use crate::conductor::{ParkReport, Step};
+        use crate::ports::job_runner::JobKind;
+
+        let world = World::new("answer-then");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let asked = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+        store
+            .insert_handoff(job.id, id, "build", "question", &asked)
+            .unwrap();
+        let park = Event::Parked(ParkReport {
+            step: Step::Build,
+            reason: ParkReason::Question,
+            seen: "the build job asks (design): Refuse or evict?".to_string(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        let before = store.events(id).unwrap().len();
+        let answer = |then: &str| {
+            world.yard(&[
+                "answer", "t-1", "--by", "surveyor", "--text", "Refuse.", "--then", then,
+            ])
+        };
+
+        for (then, says) in [
+            ("fix", "comes after build"),
+            ("format", "pipeline default has no node format"),
+            ("check", "not a job node"),
+        ] {
+            let error = answer(then).unwrap_err().to_string();
+            assert!(error.contains(says), "{then}: {error}");
+            assert_eq!(store.events(id).unwrap().len(), before, "{then}");
+            assert!(store.decisions(id).unwrap().is_empty(), "{then}");
+        }
+
+        answer("questions").unwrap();
+        let events = store.events(id).unwrap();
+        let names: Vec<&str> = events.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names[before..], ["question.answered", "unparked"]);
+        assert_eq!(
+            events[before].payload,
+            json!({"by": "surveyor", "then": "questions"})
+        );
+        assert_eq!(store.decisions(id).unwrap().len(), 1);
+    }
+
+    /// `--then` is for a job's question: the question pass's park refuses it.
+    #[test]
+    fn answer_then_is_refused_on_the_question_pass_park() {
+        use crate::conductor::{ParkReport, Step};
+
+        let world = World::new("answer-then-pass");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let park = Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "questions no doc answers".to_string(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        let error = world
+            .yard(&[
+                "answer", "t-1", "--by", "surveyor", "--text", "A fade.", "--then", "build",
+            ])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("only a job's `question` park"), "{error}");
+    }
+
     /// A park moved to another taker is still the ticket's last park: the
     /// new taker answers its questions.
     #[test]
@@ -8341,6 +8523,71 @@ mod tests {
         let ran = [&override_[..], &["--ran"]].concat();
         let ran = world.yard(&ran).unwrap_err().to_string();
         assert!(ran.contains("could not read the commits"), "{ran}");
+    }
+
+    /// harness.md section 2 (H6): a note to the lane with no job running is
+    /// at the head of the next author-side brief under `## Notes`, and not
+    /// in the one after; a lane's token may not write one, nor anything but
+    /// a note on a ticket. Every brief says how a message from yard arrives.
+    #[test]
+    fn a_note_to_the_lane_is_in_the_next_author_brief_once() {
+        const LANE_NOTE: &str = "The fixture you need is on main now, merge it.";
+        let world = World::new("lane-note");
+        world.new_ticket("Work", &[]);
+        let to_lane = |caller: &str, kind: &str, ticket: Option<&str>| {
+            let mut args = vec![
+                "post", "--from", "surveyor", "--to", "lane", "--kind", kind, "--text", LANE_NOTE,
+            ];
+            if let Some(ticket) = ticket {
+                args.extend(["--ticket", ticket]);
+            }
+            world.yard_as(caller, &args)
+        };
+        let refused = to_lane("lane:t-1", "note", Some("t-1"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("never a lane"), "{refused}");
+        let refused = to_lane("surveyor", "alert", Some("t-1"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("--kind note"), "{refused}");
+        let refused = to_lane("surveyor", "note", None).unwrap_err().to_string();
+        assert!(refused.contains("--ticket"), "{refused}");
+        let note = to_lane("surveyor", "note", Some("t-1")).unwrap().value["id"]
+            .as_i64()
+            .unwrap();
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+
+        // The question pass is the first job doing the ticket's work.
+        let started = world.jobs.started();
+        let authors: Vec<_> = started
+            .iter()
+            .filter(|spec| crate::store::author_side(spec.kind))
+            .collect();
+        assert_eq!(
+            authors.iter().map(|spec| spec.kind).collect::<Vec<_>>(),
+            [JobKind::Questions, JobKind::Build]
+        );
+        let line = format!("- P-{note} by surveyor: {LANE_NOTE}\n");
+        assert!(
+            authors[0].brief.starts_with("## Notes\n\n"),
+            "{}",
+            authors[0].brief
+        );
+        assert!(authors[0].brief.contains(&line), "{}", authors[0].brief);
+        for spec in started.iter().filter(|spec| spec.kind != JobKind::Check) {
+            assert!(
+                spec.brief.contains(crate::sends::HOW_IT_ARRIVES),
+                "{}: {}",
+                spec.kind,
+                spec.brief
+            );
+            if spec.kind != JobKind::Questions {
+                assert!(!spec.brief.contains(LANE_NOTE), "{}", spec.brief);
+            }
+        }
     }
 
     /// `unpark --note` records one `role` decision and one `unparked`; the
@@ -9982,6 +10229,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             activation: None,
             docs: String::new(),
             head: None,
+            builds: None,
         };
         let order = |config: &Config| {
             let live = live_ports(
@@ -10302,11 +10550,10 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The `yard` binary, which runs the job supervisor. `cargo test` builds
-    /// it beside the test binary's `deps` dir.
+    /// The `yard` binary, which runs the job supervisor, built if a filtered
+    /// test run left it out.
     fn yard_binary() -> PathBuf {
-        let exe = std::env::current_exe().unwrap();
-        exe.parent().unwrap().parent().unwrap().join("yard")
+        crate::testing::yard_binary()
     }
 
     #[test]

@@ -57,10 +57,8 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
   const finish = code => { browser.kill("SIGKILL"); farServer.close(); listed.close(); process.exit(code); };
   setTimeout(() => { console.error("files_browser.js: timed out"); finish(1); }, 90000);
 
-  let port = null;
-  for (let i = 0; i < 200 && !port; i++) {
-    try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { await sleep(100); }
-  }
+  // ready_file.js sits beside this script: the Rust test writes both.
+  const port = await require(path.join(__dirname, "ready_file.js")).devtoolsPort(profile);
   const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const ws = new WebSocket(pages.find(p => p.type === "page").webSocketDebuggerUrl);
   await new Promise(r => ws.addEventListener("open", r));
