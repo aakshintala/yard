@@ -350,8 +350,8 @@ worker_token_days = 30
 # Default none: that path is 404.
 # app_ids = ["ABCDE12345.com.example.yard"]
 # Days with no post after which yardd closes a topic the owner started, or
-# its own alert to the owner, that holds no unanswered question.
-# idle_close_days = 14
+# its own alert to the owner, that holds no unanswered question. 0 is off.
+# idle_close_days = 0
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
