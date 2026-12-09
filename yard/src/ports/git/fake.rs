@@ -44,6 +44,8 @@ pub struct FakeGit {
     fail_diff_stat: Cell<bool>,
     /// How many times `worktree` was called.
     worktrees: Cell<u32>,
+    /// How many of those were `fresh_worktree`.
+    fresh: Cell<u32>,
     /// The tickets with a worktree now, and how many were made in all: a
     /// call for a ticket in the first is found, not made.
     existing: RefCell<Vec<TicketId>>,
@@ -154,6 +156,14 @@ pub enum FakeRepair {
     /// The merge dropped and a plain commit made on the head: no merge
     /// commit.
     Plain,
+    /// A merge commit of the head and a later main, `<main>+1`, whose
+    /// history holds the main asked for, every marker resolved.
+    NewerMain,
+    /// As `NewerMain`, but the merged commit is no longer in main's history.
+    NewerMainOffMain,
+    /// A merge commit of the head and an older main, `<main>-1`, which the
+    /// main asked for holds, every marker resolved.
+    OlderMain,
 }
 
 impl FakeGit {
@@ -176,6 +186,7 @@ impl FakeGit {
             fail_merge: Cell::new(false),
             fail_diff_stat: Cell::new(false),
             worktrees: Cell::new(0),
+            fresh: Cell::new(0),
             existing: RefCell::new(Vec::new()),
             made: Cell::new(0),
             deleted: RefCell::new(Vec::new()),
@@ -530,6 +541,12 @@ impl FakeGit {
         self.worktrees.get()
     }
 
+    /// How many times `fresh_worktree` was called, each counted by
+    /// [`FakeGit::worktree_calls`] too.
+    pub fn fresh_worktree_calls(&self) -> u32 {
+        self.fresh.get()
+    }
+
     /// How many worktrees `worktree` made, as opposed to found: a ticket's
     /// second call finds the first's unless `remove_worktree` came between.
     pub fn worktrees_made(&self) -> u32 {
@@ -551,13 +568,41 @@ impl FakeGit {
                 *self.merging.borrow_mut() = None;
                 return false;
             }
+            let merged = match repair {
+                FakeRepair::NewerMain => {
+                    let newer = CommitSha(format!("{main}+1"));
+                    self.parents
+                        .borrow_mut()
+                        .insert(newer.clone(), main.clone());
+                    // In main's history, its own history holding `main`.
+                    self.main_merges
+                        .borrow_mut()
+                        .insert(newer.clone(), main.clone());
+                    newer
+                }
+                FakeRepair::NewerMainOffMain => {
+                    let newer = CommitSha(format!("{main}+1"));
+                    self.parents
+                        .borrow_mut()
+                        .insert(newer.clone(), main.clone());
+                    newer
+                }
+                FakeRepair::OlderMain => {
+                    let older = CommitSha(format!("{main}-1"));
+                    self.parents
+                        .borrow_mut()
+                        .insert(main.clone(), older.clone());
+                    older
+                }
+                _ => main,
+            };
             let merge = self.new_commit();
             self.parents
                 .borrow_mut()
                 .insert(merge.clone(), head.clone());
             self.merges
                 .borrow_mut()
-                .insert(merge.clone(), vec![head, main]);
+                .insert(merge.clone(), vec![head, merged]);
             self.conflicted
                 .borrow_mut()
                 .insert(merge.clone(), paths.clone());
@@ -590,16 +635,22 @@ impl FakeGit {
 
     /// Whether the branch's history holds the main a `merge_main` would
     /// merge: the `Merged` commit itself, or a merge whose second parent is
-    /// the `Conflict`'s main.
+    /// the `Conflict`'s main or a later main ([`FakeRepair::NewerMain`]).
     fn holds_main(&self, merge: &MergeMain) -> bool {
         let (parents, merges) = (self.parents.borrow(), self.merges.borrow());
+        let later = self.main_merges.borrow();
         let mut at = self.head.borrow().clone();
         while let Some(commit) = at {
             let held = match merge {
                 MergeMain::Merged(merged) => &commit == merged,
                 MergeMain::Conflict { main, .. } => merges
                     .get(&commit)
-                    .is_some_and(|parents| parents.get(1) == Some(main)),
+                    .and_then(|parents| parents.get(1))
+                    .is_some_and(|second| {
+                        second == main
+                            || later.get(second) == Some(main)
+                            || parents.get(second) == Some(main)
+                    }),
                 MergeMain::UpToDate => true,
             };
             if held {
@@ -673,6 +724,11 @@ impl Git for FakeGit {
             self.made.set(self.made.get() + 1);
         }
         Ok(located(ticket))
+    }
+
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        self.fresh.set(self.fresh.get() + 1);
+        self.worktree(repo, ticket)
     }
 
     fn worktree_on(

@@ -179,6 +179,7 @@ fn world_from(
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
         file_max_bytes: 10_000_000,
         files_max_total_bytes: 5_000_000_000,
         file_kinds: crate::store::FileKind::ALL.to_vec(),
@@ -205,6 +206,7 @@ fn world_from(
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+            quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
             file_max_bytes: 10_000_000,
             files_max_total_bytes: 5_000_000_000,
             file_kinds: crate::store::FileKind::ALL.to_vec(),
@@ -597,7 +599,7 @@ fn api_system_lists_at_most_the_newest_200_recorded_answers() {
 #[test]
 fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
     let world = world("system-answers-topic", Duration::from_secs(5));
-    let question = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+    let question = r#"{"topic": "t", "keep_list": false, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
     let topic = world
         .store
         .new_post(&crate::store::NewPost {

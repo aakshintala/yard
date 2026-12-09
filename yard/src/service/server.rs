@@ -1164,7 +1164,7 @@ impl Server {
                 "{id}'s worktree could not be read, so nothing was stopped: {error}"
             ))
         })?;
-        record_lane_stop(&store, id, by, why, state.as_ref())?;
+        let (_, warning) = record_lane_stop(&store, id, by, why, state.as_ref())?;
         dispatcher::park_stopped(
             &store,
             id,
@@ -1188,7 +1188,7 @@ impl Server {
             text,
             code: 0,
             raw: false,
-            notes: Vec::new(),
+            notes: warning.into_iter().collect(),
         })
     }
 
@@ -1776,7 +1776,10 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
-            command: DecisionCommand::Record { by, .. },
+            command:
+                DecisionCommand::Record { by, .. }
+                | DecisionCommand::Use { by, .. }
+                | DecisionCommand::End { by, .. },
         }
         | Command::Pause { by, .. }
         | Command::Job {

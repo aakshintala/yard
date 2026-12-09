@@ -135,10 +135,15 @@ fn build_args(yard: &Path) -> Vec<std::ffi::OsString> {
 /// call `yard_binary()` runs this at whatever moment that is; so nothing a
 /// test may have changed reaches the build. `PATH`, `RUSTC` and
 /// `RUSTC_WRAPPER` are as cargo had them at compile time.
+///
+/// So are the variables cargo keeps in a build's fingerprint: a build that
+/// differs in one rebuilds what it covers, and so does the next cargo run
+/// with the outer value. `LIBSQLITE3_FLAGS` (CI sets it) rebuilds SQLite and
+/// all above it; `CARGO_INCREMENTAL` (CI's cache sets it) rebuilds this crate.
 fn build_command(cargo: &std::ffi::OsStr, yard: &Path) -> std::process::Command {
     let mut command = std::process::Command::new(cargo);
     command.args(build_args(yard)).env_clear();
-    let pinned: [(&str, Option<&str>); 7] = [
+    let pinned: [(&str, Option<&str>); 9] = [
         ("PATH", option_env!("PATH")),
         ("HOME", option_env!("HOME")),
         ("CARGO_HOME", option_env!("CARGO_HOME")),
@@ -146,6 +151,8 @@ fn build_command(cargo: &std::ffi::OsStr, yard: &Path) -> std::process::Command 
         ("RUSTUP_TOOLCHAIN", option_env!("RUSTUP_TOOLCHAIN")),
         ("RUSTC", option_env!("RUSTC")),
         ("RUSTC_WRAPPER", option_env!("RUSTC_WRAPPER")),
+        ("LIBSQLITE3_FLAGS", option_env!("LIBSQLITE3_FLAGS")),
+        ("CARGO_INCREMENTAL", option_env!("CARGO_INCREMENTAL")),
     ];
     for (name, value) in pinned {
         if let Some(value) = value {
@@ -233,6 +240,8 @@ mod tests {
             "RUSTUP_TOOLCHAIN",
             "RUSTC",
             "RUSTC_WRAPPER",
+            "LIBSQLITE3_FLAGS",
+            "CARGO_INCREMENTAL",
         ];
         for (name, value) in command.get_envs() {
             let name = name.to_str().unwrap();
@@ -242,6 +251,28 @@ mod tests {
         if let Some(path) = option_env!("PATH") {
             let set = command.get_envs().find(|(n, _)| *n == "PATH");
             assert_eq!(set.and_then(|(_, v)| v), Some(std::ffi::OsStr::new(path)));
+        }
+    }
+
+    /// The build gets the SQLite flags and incremental setting this crate
+    /// was compiled with: with either changed, cargo rebuilds what it covers,
+    /// and the next cargo run, with the old value, rebuilds it back.
+    #[test]
+    fn the_build_keeps_the_settings_cargo_rebuilds_for() {
+        let cargo = std::ffi::OsStr::new(env!("CARGO"));
+        let command = build_command(cargo, Path::new("/t/target/debug/yard"));
+        let get = |name: &str| {
+            command
+                .get_envs()
+                .find(|(n, _)| *n == name)
+                .and_then(|(_, v)| v)
+        };
+        let compiled = [
+            ("LIBSQLITE3_FLAGS", option_env!("LIBSQLITE3_FLAGS")),
+            ("CARGO_INCREMENTAL", option_env!("CARGO_INCREMENTAL")),
+        ];
+        for (name, value) in compiled {
+            assert_eq!(get(name), value.map(std::ffi::OsStr::new), "{name}");
         }
     }
 

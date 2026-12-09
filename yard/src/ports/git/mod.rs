@@ -211,6 +211,13 @@ pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
+    /// As [`Git::worktree`], but never reading the ticket's [`wip_ref`]: a
+    /// worktree it makes starts from the branch's local or pushed head, else
+    /// the base. For a ticket whose move gave all its work up (`saved:
+    /// "none"`): a save that failed or went unrecorded may still have moved
+    /// the wip ref, and that work stays given up.
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
+
     /// As [`Git::worktree`], for a ticket whose work is on the remote branch
     /// `branch`: the ticket's branch starts from it and tracks it, and a push
     /// or fetch of the worktree goes to it. `None` when neither the ticket's
