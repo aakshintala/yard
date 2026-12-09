@@ -1322,7 +1322,8 @@ mod tests {
             | ParkReason::WorkflowEdit
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound
-            | ParkReason::NoCiJob => ParkReason::ALL.contains(&reason),
+            | ParkReason::NoCiJob
+            | ParkReason::Question => ParkReason::ALL.contains(&reason),
         };
         assert!(ParkReason::ALL.iter().all(|reason| listed(*reason)));
         let mut unique = park_reasons();

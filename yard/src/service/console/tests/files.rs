@@ -573,12 +573,13 @@ fn probe(leave: &str) -> Vec<u8> {
 <script>
 const r = {{ ran: true, listed: typeof listedLoaded !== "undefined" }};
 try {{ r.cookie = document.cookie; }} catch (e) {{ r.cookie = "refused " + e.name; }}
-Promise.all([
+// The unlisted host first: a file's blocked loads are reported once a minute,
+// so the console address its reads try must not be the one that is reported.
+fetch("http://far.example/fetch").then(() => "reached", () => "refused").then(far => Promise.all([
   fetch("/api/topics").then(x => x.text()).then(t => "read " + t.length, () => "refused"),
   fetch("/api/topics", {{ method: "POST", headers: {{ "content-type": "application/json" }},
     body: JSON.stringify({{ text: "from a file", to: "surveyor" }}) }}).then(x => "wrote " + x.status, () => "refused"),
-  fetch("http://far.example/fetch").then(() => "reached", () => "refused"),
-]).then(([read, write, far]) => {{
+]).then(([read, write]) => [read, write, far])).then(([read, write, far]) => {{
   Object.assign(r, {{ read, write, far }});
   try {{ r.open = window.open("http://far.example/open") ? "opened" : "refused"; }} catch (e) {{ r.open = "refused"; }}
   const s = document.createElement("script");
@@ -599,35 +600,116 @@ Promise.all([
     .into_bytes()
 }
 
+/// Headless Chrome and `node` for the browser test. A local check runs with
+/// a cleared environment, so `PATH` may miss where they are installed: each
+/// is looked for where its variable (`CHROME`, `NODE`) names it, then on
+/// `PATH`, then in the usual install places. The error names what is missing
+/// and where it was looked for.
+fn browser_tools() -> Result<(PathBuf, PathBuf), String> {
+    let home = crate::testing::opt_in("HOME").map(PathBuf::from);
+    let chrome = find_tool(
+        "CHROME",
+        &[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+        ],
+        &[
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "~/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+        ],
+        home.as_deref(),
+    );
+    let node = find_tool(
+        "NODE",
+        &["node"],
+        &[
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+            "/usr/bin/node",
+        ],
+        home.as_deref(),
+    );
+    match (chrome, node) {
+        (Ok(chrome), Ok(node)) => Ok((chrome, node)),
+        (chrome, node) => Err([chrome.err(), node.err()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("; ")),
+    }
+}
+
+/// Whether `path` is a regular file the process may run.
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+/// The first executable of: the file `var` names, a file called one of `names` on
+/// `PATH`, one of `places` (a leading `~/` is `home`).
+fn find_tool(
+    var: &str,
+    names: &[&str],
+    places: &[&str],
+    home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let named = crate::testing::opt_in(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let path = crate::testing::opt_in("PATH").unwrap_or_default();
+    let on_path =
+        std::env::split_paths(&path).flat_map(|dir| names.iter().map(move |name| dir.join(name)));
+    let usual = places
+        .iter()
+        .filter_map(|place| match place.strip_prefix("~/") {
+            Some(rest) => home.map(|home| home.join(rest)),
+            None => Some(PathBuf::from(place)),
+        });
+    named
+        .into_iter()
+        .chain(on_path)
+        .chain(usual)
+        // The path goes to node as an argument, which only carries UTF-8.
+        .find(|candidate| candidate.to_str().is_some() && is_executable(candidate))
+        .ok_or_else(|| {
+            format!(
+                "no {} (set {var}, or put it on PATH or in {})",
+                names.first().unwrap_or(&var),
+                places.join(", ")
+            )
+        })
+}
+
 /// The browser test the amendment asks for: an HTML file's script runs in
 /// the viewer, reads no console cookie, reads nothing of the console and
 /// writes nothing, loads a script from a listed host, and reaches no
 /// unlisted host by script, fetch, image, form, new window, link, or the
 /// frame's or the top window's address; its blocked loads are reported.
-/// Needs headless Chrome (`CHROME` names it, else a usual place) and `node`;
+/// Needs headless Chrome and `node`, each found by [`browser_tools`];
 /// without them it fails, and only `YARD_SKIP_BROWSER_TEST=1` skips it, with
 /// a line saying so.
 #[test]
 fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
-    let chrome = [
-        crate::testing::opt_in("CHROME").unwrap_or_default(),
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
-        "/usr/bin/google-chrome".into(),
-        "/usr/bin/chromium".into(),
-        "/usr/bin/chromium-browser".into(),
-    ]
-    .into_iter()
-    .find(|path| !path.is_empty() && Path::new(path).exists());
-    let node = crate::testing::find_tool("node");
-    let (Some(chrome), Some(node)) = (chrome, node) else {
-        let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
-        assert!(
-            crate::testing::opt_in("YARD_SKIP_BROWSER_TEST").is_some_and(|skip| skip == "1"),
-            "{name} needs headless Chrome (set CHROME) and node; \
-             YARD_SKIP_BROWSER_TEST=1 skips it"
-        );
-        eprintln!("{name}: no Chrome or node, skipped on request");
-        return;
+    let (chrome, node) = match browser_tools() {
+        Ok(tools) => tools,
+        Err(missing) => {
+            let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
+            assert!(
+                crate::testing::opt_in("YARD_SKIP_BROWSER_TEST").is_some_and(|skip| skip == "1"),
+                "{name} needs headless Chrome and node: {missing}; \
+                 YARD_SKIP_BROWSER_TEST=1 skips it"
+            );
+            eprintln!("{name}: {missing}, skipped on request");
+            return;
+        }
     };
     let (world, phone) = enrolled_with("files-browser", false);
     let session = phone.session.clone();
@@ -664,13 +746,9 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     let base = format!("http://{}", world.addr);
     let out = crate::testing::command(&node)
         .arg(&script)
-        .args([
-            &chrome,
-            &base,
-            &session,
-            &files.join(","),
-            work.to_str().unwrap(),
-        ])
+        .arg(&chrome)
+        .args([&base, &session, &files.join(",")])
+        .arg(&work)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -759,4 +837,68 @@ fn an_answer_with_a_refused_file_is_refused_whole_and_leaves_the_question_open()
     assert_eq!(code, "200", "{reply}");
     let read = topic(&world, s, question);
     assert_eq!(read["posts"][1]["files"][0]["id"], shot);
+}
+
+#[test]
+fn tool_discovery_skips_a_file_that_is_not_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::testing::temp_path("find-tool");
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = dir.join("plain");
+    let runs = dir.join("runs");
+    std::fs::write(&plain, "x").unwrap();
+    std::fs::write(&runs, "x").unwrap();
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!is_executable(&plain));
+    assert!(is_executable(&runs));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A tool path that is not UTF-8 would reach node mangled; discovery passes
+/// it over for the next place instead of returning it.
+#[test]
+fn a_tool_path_that_is_not_utf8_is_passed_over() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::testing::temp_path("find-tool");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Never created: macOS refuses a non-UTF-8 file name, and find_tool
+    // must pass the candidate over before it asks the filesystem anything.
+    let bad = dir.join(std::ffi::OsStr::from_bytes(b"tool\xff"));
+    let good = dir.join("tool");
+    std::fs::write(&good, "").unwrap();
+    std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: a unique variable name no other test reads.
+    unsafe { std::env::set_var("YARD_TEST_FIND_TOOL", &bad) };
+    let found = find_tool("YARD_TEST_FIND_TOOL", &[], &[good.to_str().unwrap()], None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, Ok(good));
+}
+
+/// A `CHROME` that is not UTF-8 is passed over for the next place, as for any
+/// tool: discovery falls through without panicking.
+#[test]
+fn a_chrome_path_that_is_not_utf8_is_passed_over() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::testing::temp_path("find-chrome");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Never created, as above.
+    let bad = dir.join(std::ffi::OsStr::from_bytes(b"chrome\xff"));
+    let good = dir.join("chrome");
+    std::fs::write(&good, "").unwrap();
+    std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: a unique variable name no other test reads.
+    unsafe { std::env::set_var("YARD_TEST_FIND_CHROME", &bad) };
+    let found = find_tool(
+        "YARD_TEST_FIND_CHROME",
+        &[],
+        &[good.to_str().unwrap()],
+        None,
+    );
+    let none = find_tool("YARD_TEST_FIND_CHROME", &[], &[], None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, Ok(good));
+    assert!(none.is_err());
 }

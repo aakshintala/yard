@@ -26,7 +26,8 @@ mod tests {
         let mut command = build_command(cargo.as_os_str(), Path::new("/t/target/debug/yard"));
         assert!(Path::new(command.get_program()).is_absolute());
         let out = command.output().unwrap();
-        let text = String::from_utf8(out.stdout).unwrap();
+        // Lossy: another test may have left a non-UTF-8 variable in the process.
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
         // Cargo sets this for every test process: a setting the build was
         // given that is not one of the pinned names still arrives.
         assert!(

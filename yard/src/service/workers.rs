@@ -592,8 +592,10 @@ impl Listener {
     fn hold_jobs(&self, host: &str, listed: &[JobEntry]) -> Result<(), ServiceError> {
         let slots = self.shared.slots(host);
         let pending = |entry: &JobEntry| entry.state == JobDirState::Pending;
+        // A lost job holds no slot: its supervisor died, and nothing runs.
         let keys: Vec<(String, bool)> = listed
             .iter()
+            .filter(|entry| entry.state != JobDirState::Lost)
             .map(|entry| (entry.key.clone(), pending(entry)))
             .collect();
         slots.reconcile_jobs(&keys);
@@ -605,7 +607,7 @@ impl Listener {
             let Some(entry) = listed.iter().find(|entry| entry.key == job.key) else {
                 continue;
             };
-            if !super::gate::takes_a_job(job.kind) {
+            if !super::gate::takes_a_job(job.kind) || entry.state == JobDirState::Lost {
                 continue;
             }
             let handle = (!pending(entry)).then(|| JobHandle(job.key.clone()));

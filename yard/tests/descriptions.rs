@@ -1,6 +1,7 @@
 //! The PR body (descriptions.md, section 4) through the conductor, with the
-//! fakes: the job's `CHANGED:` and `CHECK:` blocks, the body written again
-//! at every push, closing references and the redaction at the GitHub port.
+//! fakes: the newest author handoff's `changed` and `check`, the body
+//! written again at every push, closing references and the redaction at the
+//! GitHub port.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
@@ -40,17 +41,33 @@ impl Drop for World {
 }
 
 impl World {
+    /// A world whose build and fix end through `yard job end`; its store is
+    /// a file, so a job's own connection can record its form.
     fn new(name: &str) -> World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         let passes = hermetic::temp_path(&format!("desc-{name}"));
         let _ = std::fs::remove_dir_all(&passes);
+        std::fs::create_dir_all(&passes).unwrap();
+        let jobs = FakeJobRunner::new();
+        jobs.through_tool_for(&[JobKind::Build, JobKind::Fix]);
         World {
+            store: Store::open(&passes.join("yard.db"), clock).unwrap(),
             passes,
-            store: Store::in_memory(clock).unwrap(),
             github: FakeGitHub::new(),
-            jobs: FakeJobRunner::new(),
+            jobs,
             git: FakeGit::new(),
         }
+    }
+
+    /// The next job of `kind` on `ticket` ends `done` with `form`.
+    fn hands(&self, kind: JobKind, ticket: TicketId, form: serde_json::Value) {
+        let path = self.passes.join("yard.db");
+        self.jobs.on_start(kind, move |key| {
+            let store = Store::open(&path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
+            store
+                .end_job_with_form(ticket, Some(key), key, "done", &form.to_string())
+                .unwrap();
+        });
     }
 
     fn ticket(&self, body: &str, issue: Option<i64>) -> TicketId {
@@ -97,9 +114,9 @@ impl World {
         self.run_with(&self.github, ticket)
     }
 
-    fn build_says(&self, text: &str) {
-        let (ok, none) = (JobState::Succeeded, JobOutput::None);
-        self.jobs.script_text(JobKind::Build, ok, none, text);
+    /// The build hands over `changed` and `check`.
+    fn build_says(&self, ticket: TicketId, changed: &str, check: &str) {
+        self.hands(JobKind::Build, ticket, form(changed, check));
     }
 
     /// The PR's body once the ticket has merged.
@@ -107,8 +124,9 @@ impl World {
         self.github.body(PR).unwrap()
     }
 
-    /// A review that finds one thing, so a fix job runs, saying `text`.
-    fn fix_says(&self, text: &str) {
+    /// A review that finds one thing, so a fix job runs, handing over
+    /// `changed` and `check`.
+    fn fix_says(&self, ticket: TicketId, changed: &str, check: &str) {
         let review = JobOutput::Review {
             findings: vec![(
                 "The widget drops its fourth item.".to_string(),
@@ -117,8 +135,11 @@ impl World {
         };
         self.jobs
             .script(JobKind::Review, JobState::Succeeded, review);
-        let (ok, none) = (JobState::Succeeded, JobOutput::None);
-        self.jobs.script_text(JobKind::Fix, ok, none, text);
+        let mut form = form(changed, check);
+        form["claims"] = serde_json::json!({
+            "F-1": {"claim": "fixed", "line": "src/widget.rs:4 fourth_item_is_refused"}
+        });
+        self.hands(JobKind::Fix, ticket, form);
     }
 
     /// Run a ticket whose review asked for a fix: the first pass waits on
@@ -131,14 +152,19 @@ impl World {
     }
 }
 
-const BOTH: &str = "Done.\n\nCHANGED:\n- A full widget refuses a fourth item with an error.\n\
-                    CHECK:\n- `cargo test widget_full`: 1 test passes\n\nSTATUS: DONE\n";
+/// A build or fix form with `changed` and `check`.
+fn form(changed: &str, check: &str) -> serde_json::Value {
+    serde_json::json!({"changed": changed, "check": check, "left_out": "", "weakened": "none"})
+}
+
+const CHANGED: &str = "- A full widget refuses a fourth item with an error.";
+const CHECK: &str = "- `cargo test widget_full`: 1 test passes";
 
 #[test]
 fn a_build_with_both_blocks_gives_the_body_every_part_in_order() {
     let world = World::new("both");
     let ticket = world.ticket(TICKET, None);
-    world.build_says(BOTH);
+    world.build_says(ticket, CHANGED, CHECK);
 
     world.run(ticket);
 
@@ -158,33 +184,19 @@ fn a_build_with_both_blocks_gives_the_body_every_part_in_order() {
 }
 
 #[test]
-fn a_build_with_no_blocks_leaves_the_two_parts_out_and_is_not_failed() {
-    let world = World::new("none");
-    let ticket = world.ticket(TICKET, None);
-    world.build_says("Done.\n\nSTATUS: DONE\n");
-
-    let report = world.run(ticket);
-
-    assert_eq!(report.outcome, yard::conductor::Outcome::Done, "{report:?}");
-    let body = world.body();
-    assert!(!body.contains("## What changed"), "{body}");
-    assert!(!body.contains("## How to check"), "{body}");
-    assert!(body.contains("## Problem"), "{body}");
-}
-
-#[test]
 fn a_ticket_with_neither_heading_shows_its_text_before_done_when() {
     let world = World::new("noheading");
     let ticket = world.ticket(
         "A full widget drops items.\n\n## Done when\n\n- [ ] a test\n",
         None,
     );
+    world.build_says(ticket, CHANGED, CHECK);
 
     world.run(ticket);
 
     let body = world.body();
     assert!(
-        body.starts_with("A full widget drops items.\n\n## Done when"),
+        body.starts_with("A full widget drops items.\n\n## What changed"),
         "{body}"
     );
 }
@@ -193,11 +205,11 @@ fn a_ticket_with_neither_heading_shows_its_text_before_done_when() {
 fn a_fix_with_blocks_replaces_the_builds_at_its_push_with_no_decision() {
     let world = World::new("fixblocks");
     let ticket = world.ticket(TICKET, None);
-    world.build_says(BOTH);
+    world.build_says(ticket, CHANGED, CHECK);
     world.fix_says(
-        "F-1: FIXED src/widget.rs:4 fourth_item_is_refused\n\nCHANGED:\n\
-         - A fourth item is refused before it is stored.\nCHECK:\n\
-         - `cargo test fourth_item_is_refused`: passes\n\nSTATUS: DONE\n",
+        ticket,
+        "- A fourth item is refused before it is stored.",
+        "- `cargo test fourth_item_is_refused`: passes",
     );
 
     world.run(ticket);
@@ -217,68 +229,14 @@ fn a_fix_with_blocks_replaces_the_builds_at_its_push_with_no_decision() {
 }
 
 #[test]
-fn a_fix_with_no_blocks_keeps_the_builds() {
-    let world = World::new("fixnone");
-    let ticket = world.ticket(TICKET, None);
-    world.build_says(BOTH);
-    world.fix_says("F-1: FIXED src/widget.rs:4 fourth_item_is_refused\nSTATUS: DONE\n");
-
-    world.run_through_fix(ticket);
-
-    let body = world.body();
-    assert!(
-        body.contains("- A full widget refuses a fourth item with an error."),
-        "{body}"
-    );
-    assert!(body.contains("`cargo test widget_full`"), "{body}");
-}
-
-#[test]
-fn a_fix_with_only_changed_keeps_the_builds_check_on_a_ticket_with_no_handoffs() {
-    // A record from before handoffs: the build's blocks are in its text, and
-    // no handoff row holds them. The store is a file so the row can go.
-    let passes = hermetic::temp_path("desc-legacy");
-    let _ = std::fs::remove_dir_all(&passes);
-    std::fs::create_dir_all(&passes).unwrap();
-    let path = passes.join("yard.db");
-    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-    let world = World {
-        passes: passes.clone(),
-        store: Store::open(&path, clock).unwrap(),
-        github: FakeGitHub::new(),
-        jobs: FakeJobRunner::new(),
-        git: FakeGit::new(),
-    };
-    let ticket = world.ticket(TICKET, None);
-    world.build_says(BOTH);
-    world.fix_says(
-        "F-1: FIXED src/widget.rs:4 fourth_item_is_refused\n\nCHANGED:\n\
-         - A fourth item is refused before it is stored.\n\nSTATUS: DONE\n",
-    );
-    world.jobs.on_start(JobKind::Fix, move |_| {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute("DELETE FROM handoffs", []).unwrap();
-    });
-
-    world.run_through_fix(ticket);
-
-    let body = world.body();
-    assert!(
-        body.contains("- A fourth item is refused before it is stored."),
-        "{body}"
-    );
-    assert!(
-        body.contains("## How to check\n\n- `cargo test widget_full`: 1 test passes"),
-        "{body}"
-    );
-}
-
-#[test]
 fn only_the_conductors_link_line_closes_an_issue() {
     let world = World::new("closing");
     let ticket = world.ticket(TICKET, Some(7));
-    world
-        .build_says("CHANGED:\n- This fixes #12 and closes: example/widgets#13. Also fixes #14! and Resolves #15? This fixes #16… and closes #17.\n\nSTATUS: DONE\n");
+    world.build_says(
+        ticket,
+        "- This fixes #12 and closes: example/widgets#13. Also fixes #14! and Resolves #15? This fixes #16… and closes #17.",
+        CHECK,
+    );
 
     world.run(ticket);
 
@@ -318,13 +276,17 @@ fn job_written_text_reaches_github_with_no_secret_path_or_host() {
             None,
         )
         .unwrap();
-    world.build_says(&format!(
-        "CHANGED:\n- Used {token} and {loaded} on lane-host and LANE-HOST.\n\
-         - Edited /Users/builder/yard-run/worktrees/example/widgets/t-1/src/widget.rs\n\
-         - Read /home/nobody-yardd-knows/notes.txt on box.tail1234.ts.net\n\
-         - yard serves example/widgets\n\
-         - Also edited /opt/worker/worktrees/example/widgets/t-1/src/other.rs\n\nSTATUS: DONE\n"
-    ));
+    world.build_says(
+        ticket,
+        &format!(
+            "- Used {token} and {loaded} on lane-host and LANE-HOST.\n\
+             - Edited /Users/builder/yard-run/worktrees/example/widgets/t-1/src/widget.rs\n\
+             - Read /home/nobody-yardd-knows/notes.txt on box.tail1234.ts.net\n\
+             - yard serves example/widgets\n\
+             - Also edited /opt/worker/worktrees/example/widgets/t-1/src/other.rs"
+        ),
+        CHECK,
+    );
 
     world.run_with(&github, ticket);
 
@@ -363,7 +325,7 @@ fn a_pr_opened_by_hand_gets_the_conductors_body_when_the_ticket_has_no_decision(
             body: "An old description.".to_string(),
         })
         .unwrap();
-    world.build_says(BOTH);
+    world.build_says(ticket, CHANGED, CHECK);
 
     world.run(ticket);
 

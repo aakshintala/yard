@@ -700,3 +700,35 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
     assert!(done.last.text.contains("PELICAN"), "{}", done.last.text);
     assert_eq!(handle.send("after the end"), harness::Sent::Ended);
 }
+
+/// The hub gives a session its own environment, so the host's
+/// `RUST_TEST_THREADS` reaches a Fiber job as a line of its prompt; a job
+/// whose environment sets none gets none.
+#[test]
+fn the_hosts_test_threads_reach_the_session_in_its_prompt() {
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&h);
+    s.env.push(("RUST_TEST_THREADS".into(), "4".into()));
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE", "{:?}", done.last);
+    let cmds = commands(&h);
+    let prompt = named(&cmds, "prompt")[0]["args"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(prompt.starts_with("do it"), "{prompt}");
+    assert!(
+        prompt.contains("RUST_TEST_THREADS=4 cargo test"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("STATUS: NEEDS_CONTEXT."), "{prompt}");
+
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    harness::run(&spec(&h), &Handle::default(), &mut |_| {});
+    let cmds = commands(&h);
+    let prompt = named(&cmds, "prompt")[0]["args"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!prompt.contains("RUST_TEST_THREADS"), "{prompt}");
+}

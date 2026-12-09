@@ -1877,9 +1877,29 @@ pub struct Host {
     /// Default true.
     #[serde(default = "yes")]
     pub send_mid_run: bool,
+    /// For a host that runs in `yardd`, the `RUST_TEST_THREADS` each model
+    /// job it launches gets (worker.md section 6c); 0 sets nothing. A
+    /// worker's host takes `worker.toml`'s. Default 4.
+    #[serde(default = "default_test_threads")]
+    pub test_threads: u32,
+}
+
+/// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none
+/// (worker.md section 6c).
+pub fn default_test_threads() -> u32 {
+    4
 }
 
 impl Host {
+    /// `host`'s `test_threads`; the default for a host the config does not
+    /// list.
+    pub fn test_threads_of(config: &Config, host: &str) -> u32 {
+        config
+            .hosts
+            .get(host)
+            .map_or_else(default_test_threads, |h| h.test_threads)
+    }
+
     /// `host`'s `send_mid_run`; true for a host the config does not list,
     /// such as the review worker's.
     pub fn sends_mid_run(config: &Config, host: &str) -> bool {
@@ -3338,6 +3358,7 @@ mod tests {
                 max_mem_pressure: None,
                 clear_below_gb: 30,
                 send_mid_run: true,
+                test_threads: 4,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -4639,6 +4660,25 @@ mod tests {
         config.hosts.insert("a-service".into(), service);
         config.hosts.insert("z-worker".into(), worker);
         assert_eq!(config.file_limits().floor_bytes, 20_000_000_000);
+    }
+
+    /// Each host that runs in `yardd` gives its own `test_threads`, 4 when
+    /// it sets none; a host the config does not list has the default
+    /// (worker.md section 6c).
+    #[test]
+    fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 4);
+        assert_eq!(Host::test_threads_of(&config, "unlisted"), 4);
+        let set = text.replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\ntest_threads = 0\n",
+            1,
+        );
+        assert_ne!(set, text);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 0);
     }
 
     #[test]

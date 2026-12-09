@@ -415,6 +415,21 @@ pub trait Lanes: Send + Sync {
         None
     }
 
+    /// Give the running job `job` of `ticket`, or the running activation
+    /// `job` when `ticket` is none, the message `text` through the runner
+    /// its passes use, and return its supervisor's answer
+    /// (`docs/design/harness.md` section 2). Lanes that start no job answer
+    /// `ended`.
+    fn send(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let _ = (ticket, job, text);
+        Ok(harness::Sent::Ended)
+    }
+
     /// The job runner activations start on: `[service] host`'s
     /// (`docs/design/roles.md`, section 3). Lanes that start no job have
     /// none.
@@ -671,7 +686,8 @@ pub fn run_pass(
 /// the call: a live job must never go without its slot.
 ///
 /// For a worker host, `listed` is the job dirs its `register` named: a job
-/// is found when it is listed and not `pending`, without a call per job.
+/// is found when it is listed and not `pending`, without a call per job. One
+/// listed `lost` holds no slot and is not stopped: its wait ends it `lost`.
 pub fn reserve_unfinished(
     store: &Store,
     config: &Config,
@@ -687,6 +703,13 @@ pub fn reserve_unfinished(
             .any(|entry| entry.key == key && entry.state != JobDirState::Pending)
             .then(|| JobHandle(key.to_string()))),
         None => jobs.find(key),
+    };
+    let lost = |key: &str| {
+        listed.is_some_and(|listed| {
+            listed
+                .iter()
+                .any(|entry| entry.key == key && entry.state == JobDirState::Lost)
+        })
     };
     // What the build was promised when it started, so it counts against its
     // repo's build ceiling and the host's memory and disk as it did.
@@ -710,6 +733,10 @@ pub fn reserve_unfinished(
         }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
+        } else if lost(&job.key) {
+            // Its supervisor died with no `exit`: nothing runs to hold a
+            // slot for. The wait on it ends it as `lost`.
+            continue;
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
                 slots.reserve_with(&job.key, Some(&handle), need(&job)?);
@@ -873,7 +900,8 @@ impl Lanes for LiveLanes {
         known(&self.config, host)?;
         live.jobs = live
             .jobs
-            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host));
+            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host))
+            .with_test_threads(crate::config::Host::test_threads_of(&self.config, host));
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
@@ -1073,6 +1101,7 @@ impl Lanes for LiveLanes {
             not_harness: ticket.not_harness,
             quota: quota.clone(),
             head: None,
+            builds: None,
             token: None,
         };
         jobs.pick(&spec)
@@ -1120,6 +1149,36 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = ticket_host(&store, &self.config, ticket)?;
         Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
+    }
+
+    fn send(
+        &self,
+        ticket: Option<TicketId>,
+        job: &crate::ports::job_runner::JobHandle,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        let store_error = |error: StoreError| PortError::Failed {
+            port: "job_runner",
+            message: error.to_string(),
+        };
+        let Some(ticket) = ticket else {
+            return self.activation_jobs()?.send(job, text);
+        };
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .map_err(store_error)?
+            .with_held_tokens(self.tokens.clone());
+        let repo = store.ticket(ticket).map_err(store_error)?.repo;
+        let live =
+            live_ports(&self.config, &self.yard, Some(&repo), &self.tokens).map_err(store_error)?;
+        let host = &ticket_host(&store, &self.config, ticket).map_err(store_error)?;
+        let lanes = self.jobs(host, live.jobs)?;
+        // A review job on the review worker is reached there.
+        let routed = ReviewRouter {
+            lanes: &*lanes,
+            review: self.review_jobs(&repo).map_err(store_error)?,
+            store: &store,
+        };
+        routed.send(job, text)
     }
 
     fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
@@ -1283,7 +1342,8 @@ impl LiveLanes {
                 send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
             }),
             false => Box::new(
-                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host)),
+                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host))
+                    .with_test_threads(crate::config::Host::test_threads_of(&self.config, host)),
             ),
         })
     }
@@ -1594,6 +1654,15 @@ pub fn main() -> Result<(), ServiceError> {
         };
         std::thread::spawn(move || console.serve(tcp));
     }
+    // Decisions, notes and subject posts reach running sessions
+    // (`docs/design/harness.md` section 2).
+    let deliverer = crate::sends::Deliverer {
+        config: config.clone(),
+        clock: clock.clone(),
+        lanes: lanes.clone(),
+        busy: Default::default(),
+    };
+    std::thread::spawn(move || deliverer.run());
     let dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone())?;
     std::thread::spawn(move || dispatcher.run());
     let server = server::Server {

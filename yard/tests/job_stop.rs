@@ -325,7 +325,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     let claude = bin.join("claude");
     std::fs::write(&claude, FAKE_CLAUDE).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
+    let text = "Read it.\n\nSTATUS: DONE";
     let result = serde_json::json!({
         "type": "result", "is_error": false, "session_id": "s-1", "result": text,
         "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -361,6 +361,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         session_log: Default::default(),
     };
     let jobs = LiveJobRunner::new(LiveConfig {
+        builds: None,
         lease: None,
         credential_config: None,
         url: None,
@@ -368,6 +369,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         api_url: None,
         own_uid_sends: false,
         send_dir: None,
+        test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         path: None,
         state: root.join("state"),
@@ -395,7 +397,8 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         worktree,
     };
     let ticket = world.ticket();
-
+    // This runner's jobs cannot reach `yard job end`: the question pass,
+    // job-1, reads as no questions.
     let outcome = world.run(ticket, &jobs);
 
     let build = world.store.jobs(ticket).unwrap();
