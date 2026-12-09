@@ -2518,7 +2518,7 @@ The page's places are Chat (Needs you, channels, Direct), Tickets, System and Re
 | Item | Rule |
 |---|---|
 | A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role as now. It opens no thread and is drawn in no channel |
-| A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`). It is stored as `ruling` on the event the command appends (`unparked`, `settled`, `park.moved`; contracts.md) and drawn on that event's activity line. The command with no reason is refused: "a role's <command> needs --ruling: the reason, in one line" |
+| A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`). It is stored as `ruling` on the event the command appends (`unparked`, `findings.settled`, `park.moved`; contracts.md) and drawn on that event's activity line. The command with no reason is refused: "a role's <command> needs --ruling: the reason, in one line" |
 | A notice to the owner | Is in Needs you and opens the ticket's page with its park at the top. One with no ticket (main red, CI queued, GitHub not answering) is a post from coordinator in its Direct conversation |
 | Existing notice threads | yardd's roots with no reply from a role or the owner are closed (done) by a migration; their lines stay in each ticket's log |
 
@@ -2541,7 +2541,7 @@ Every fact on a ticket is one of three sorts, by who sets it and what reads it.
 | Set at filing, read by code | Repo; kind (bug, task); tier; goal, one or none; priority | Fields, checked on entry, one value each |
 | Added to find things | Labels: free text, any number. An area is a label, `area:<name>`, since it never finishes and a ticket can touch two | No code acts on a label |
 
-A goal is what the work is for and finishes when its last ticket merges. Goals have a rank (`yard goal rank <name> <n>`, lower first; a new goal ranks last); a ticket with no goal ranks after every goal. A goal is, for Fiber, a release (`v0.0.2`), for yard a goal such as an amendment's tickets or `health`. Work runs in goal order, and within a goal by priority, which puts what needs the owner's iteration ahead of internals. Today's `milestone` becomes the goal, the empty `labels` field holds labels, the series word in a title ("Console 62:") becomes an `area:` label and a goal, and the unused `works.kind = design` goes.
+A goal is what the work is for and finishes when its last ticket merges. Goals are rows of `goals` (`name`, `rank`); `yard goal rank <name> <n>` sets the rank, lower first, and a goal first named on a ticket is created ranked last. The migration creates one goal per existing milestone, ranked in the order the milestones were first used; a ticket with no goal ranks after every goal. A goal is, for Fiber, a release (`v0.0.2`), for yard a goal such as an amendment's tickets or `health`. Work runs in goal order, and within a goal by priority, which puts what needs the owner's iteration ahead of internals. Today's `milestone` becomes the goal, the empty `labels` field holds labels, the series word in a title ("Console 62:") becomes an `area:` label and a goal, and the unused `works.kind = design` goes.
 
 Rejected: labels for everything, as GitHub does. GitHub has no state machine, so its labels carry state (`blocked`, `needs-plan`); yard's state is kept by yard, and a field read by the dispatcher cannot be misspelled. Rejected: goal order alone, with no priority. Within a goal, the owner's loop needs to run ahead of internals.
 
@@ -2657,12 +2657,12 @@ Done when:
 - [ ] An entry's root is drawn as Markdown and cut at three lines from 560px and two below, with no "Show more" (tests with a list, code and bold).
 - [ ] A done entry is drawn as an open one, with no dimming and no "Done"; a muted entry stays in started order with its glyph (test over a channel holding open, done and muted threads).
 - [ ] Every box starts empty with the empty text its place gives (tests in a channel, General, a role's page, a thread, a done thread and from home).
-- [ ] No "All threads", "Yours, nothing needed", "Muted" heading, "Archive" or "archived" is left in the page, and none of the store's words in "Words on the page" (stream, topic, piece of work, closed) is shown where the page's word applies (test over the page's text).
+- [ ] No "All threads", "Yours, nothing needed", "Muted" heading, "Archive" or "archived" is left in the page, and no store word from the right column of "Words on the page" is shown where its page word applies (test over the page's text, one case per row).
 - [ ] From 900px there is no home page: the page opens to the last place, General on the first run, and `#home` goes there (tests).
 - [ ] A yardd notice about a ticket opens no topic; it is a line in `GET /api/tickets/{id}`'s activity; a role's unpark, settle or park move without a reason is refused with the given text, and the reason is `ruling` on the event and on its activity line (store and CLI tests). A migration closes the existing notice threads no role or owner replied in (test).
 - [ ] The ticket page has the order above, draws no empty section, and folds routine steps (page test).
 - [ ] The page draws no Between roles and `between=roles` is unchanged for the CLI; a channel's read lists every thread in it, the owner a member or not, and only the owner's threads make it bold or count (store tests).
-- [ ] `works.kind` is gone; `yard work open --keeper` makes a channel with a keeper and keyed threads, existing streams migrate to it, and no "stream" is left in the page or the CLI's help (tests).
+- [ ] `works.kind` is gone; `yard work open --keeper` makes a channel with a keeper and keyed threads, existing streams migrate to it with their keeper and their keyed threads (each thread's key unchanged), and no "stream" is left in the page or the CLI's help (tests).
 
 ### 64. Reactions in the store and the CLI
 
