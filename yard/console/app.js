@@ -35,7 +35,9 @@ function source(name) {
   if (!FIXTURES) return `api/${name}`;
   if (name.startsWith("topics?")) return threadQuery(name) ? "fixtures/threads.json" : "fixtures/topics.json";
   if (/^topics\/\d+$/.test(name)) return `fixtures/threads/${name.slice(7)}.json`;
-  return `fixtures/${name.split("?")[0]}.json`;
+  // A page before keeps its cursor in the address, so a test's server can answer it as yardd would; a file server ignores it.
+  const before = new URLSearchParams(name.split("?")[1] || "").get("before");
+  return `fixtures/${name.split("?")[0]}.json` + (before != null ? `?before=${encodeURIComponent(before)}` : "");
 }
 /* Fixtures mode: a list file holds every topic, so the app applies the query itself, as yardd would. */
 function fixtureTopics(name, text) {
