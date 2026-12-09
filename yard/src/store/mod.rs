@@ -55,7 +55,9 @@ mod session_read;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;
+mod settings;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
+pub use settings::{ADMIN, SettingEvent, SettingRow};
 mod slots;
 mod standup;
 pub use standup::{
@@ -390,6 +392,10 @@ pub enum StoreError {
     /// The session log's readers (harness.md section 3) refused the call.
     #[error("{0}")]
     SessionRefused(String),
+    /// `yard set` refused: the value is out of bounds, fails the load
+    /// check, or was set by admin (`docs/design/settings.md`).
+    #[error("{0}")]
+    SettingRefused(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
@@ -506,8 +512,15 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
-            .try_with_routing(config.park_routing())?
+        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        // Who gets each alert, as `yard set` left it
+        // (`docs/design/settings.md`).
+        let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
+            false => config.park_routing(),
+            true => routed(config, &store),
+        };
+        let store = store
+            .try_with_routing(routing)?
             .with_environment_hints(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
@@ -728,6 +741,13 @@ impl Store {
     pub fn now(&self) -> Timestamp {
         self.clock.now()
     }
+}
+
+/// The park routing of the config in force. Apart, so the config it
+/// builds is on this frame's stack only when a value is set.
+#[inline(never)]
+fn routed(config: &crate::config::Config, store: &Store) -> ParkRouting {
+    crate::settings::in_force(config, store).park_routing()
 }
 
 /// The name of the last applied migration (`user_version_<n>` before

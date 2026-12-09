@@ -87,7 +87,11 @@ pub const MAX_ERRORS: u32 = 3;
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct Dispatcher {
+    /// The config in force: `file` with the set values, read again at each
+    /// tick (`docs/design/settings.md`).
     config: Config,
+    /// The config file as loaded.
+    file: Config,
     store: Store,
     clock: Arc<dyn Clock>,
     lanes: Arc<dyn Lanes>,
@@ -127,7 +131,8 @@ impl Dispatcher {
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
         Ok(Dispatcher {
-            config,
+            config: crate::settings::in_force(&config, &store),
+            file: config,
             store,
             clock,
             lanes,
@@ -169,6 +174,9 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         self.passes.retain(|pass| !pass.is_finished());
+        // A value `yard set` stored since the last tick is in force from
+        // this one; a pass started before keeps its own.
+        self.config = crate::settings::in_force(&self.file, &self.store);
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config

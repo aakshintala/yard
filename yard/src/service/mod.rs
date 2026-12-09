@@ -895,16 +895,19 @@ impl Lanes for LiveLanes {
         // say now which hosts take only marked tickets.
         let store = self.pass_store(shared)?;
         let repo = store.ticket(ticket)?.repo;
-        let mut live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
-        let host = &shared.host_of(ticket, &self.config);
-        known(&self.config, host)?;
+        // The values in force now: this pass's jobs start on them, and a
+        // `yard set` meanwhile is the next pass's (`docs/design/settings.md`).
+        let config = &crate::settings::in_force(&self.config, &store);
+        let mut live = live_ports(config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = &shared.host_of(ticket, config);
+        known(config, host)?;
         live.jobs = live
             .jobs
-            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host));
+            .with_send_mid_run(crate::config::Host::sends_mid_run(config, host));
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
-        let remote = self.config.remote(host) && !forgotten;
+        let remote = config.remote(host) && !forgotten;
         let github = live.github;
         let (remote_jobs, remote_git);
         let (jobs, git): (&dyn JobRunner, &dyn Git) = match remote {
@@ -921,7 +924,7 @@ impl Lanes for LiveLanes {
                     lane_token: self.lane_token(),
                     policy: live.jobs,
                     review: None,
-                    send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
+                    send_mid_run: crate::config::Host::sends_mid_run(config, host),
                 };
                 (&remote_jobs, &remote_git)
             }
@@ -941,7 +944,7 @@ impl Lanes for LiveLanes {
             jobs,
             git,
         };
-        run_pass(ports, &self.config, shared, host, ticket)
+        run_pass(ports, config, shared, host, ticket)
     }
 
     fn stop_jobs(
@@ -1587,6 +1590,9 @@ pub fn main() -> Result<(), ServiceError> {
     {
         return Err(ServiceError::ReviewTrust(why));
     }
+    // A stored value the file no longer allows is ignored, and yardd starts
+    // (`docs/design/settings.md`); the file alone was checked by its load.
+    crate::settings::at_start(&config, &store)?;
     let shared = started(&config, &store, keys)?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.

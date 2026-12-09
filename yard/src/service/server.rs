@@ -400,6 +400,16 @@ impl Server {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 token_command(command, caller, &store, &self.config)
             }
+            // As the caller, never a name it typed.
+            Command::Set(_) | Command::Settings => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                crate::cli::settings_command(
+                    &request.command,
+                    &store,
+                    &self.config,
+                    &caller.actor.name(),
+                )
+            }
             Command::Owner { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
@@ -1626,6 +1636,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Pause { .. }
         | Command::Resume { .. }
         | Command::Caps { .. }
+        | Command::Set(_)
+        | Command::Settings
         | Command::Status { .. }
         | Command::Read { .. }
         | Command::Close { .. }
