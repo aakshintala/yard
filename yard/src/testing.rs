@@ -364,3 +364,7 @@ mod tests {
         fallback_makes_a_runnable_yard(Some("x86_64-unknown-linux-gnu"));
     }
 }
+
+/// The one wait every test shares; see the file.
+#[path = "test_wait.rs"]
+pub(crate) mod wait;
