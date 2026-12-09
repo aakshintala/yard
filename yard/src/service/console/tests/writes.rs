@@ -1550,7 +1550,7 @@ fn park_reasons(world: &World, id: TicketId) -> Vec<String> {
 }
 
 #[test]
-fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all() {
+fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all() {
     let (world, phone) = enrolled_with("w-stop-slot", false);
     let id = widget(&world, "build");
     let mine = crate::service::holder(&world.config.service.host);
@@ -1560,8 +1560,8 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         .store
         .start_run(id, &world.config.service.host)
         .unwrap();
-    let job = world.store.new_job(run, id, JobKind::Build).unwrap();
-    // The host's one build slot is taken, so the build waits for it.
+    let job = world.store.new_job(run, id, JobKind::Check).unwrap();
+    // The host's one build slot is taken, so the check waits for it.
     world
         .shared
         .slots(&world.config.service.host)
@@ -1590,6 +1590,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
 
     let building = std::thread::spawn(move || {
@@ -1608,10 +1609,10 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
             queue: Duration::from_secs(600),
             retry: Duration::from_secs(60),
         };
-        let build = gate.start(&job.key, &spec(JobKind::Build));
+        let build = gate.start(&job.key, &spec(JobKind::Check));
         let answer = runner.answer();
         // Once Stop has parked the ticket, a start reads the park. (Not a
-        // build: the one build slot is the first build's.)
+        // check: the one build slot is the first check's.)
         let again = gate.start("t-1-review-1-99", &spec(JobKind::Review));
         (build, answer, again, runner.seen.take())
     });
@@ -1627,7 +1628,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
 
     assert_eq!(code, "200", "{value}");
     assert!(build.is_ok(), "{build:?}");
-    // The build started before the park, and before Stop's scan for the
+    // The check started before the park, and before Stop's scan for the
     // ticket's jobs, which so finds it.
     assert_eq!(seen, [(false, false)]);
     assert_eq!(world.lanes.stopped(), [id]);

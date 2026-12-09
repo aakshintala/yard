@@ -15,6 +15,7 @@ pub mod hosts;
 mod lines;
 pub mod owner;
 pub mod server;
+pub mod slot;
 pub mod tokens;
 pub mod tools;
 pub mod workers;
@@ -674,6 +675,22 @@ pub fn reserve_unfinished(
     // What it asks includes whether it is its repo's fix of a red main, so
     // the exemption a fix that ran over a role's cap used is still used.
     let ask = |job: &UnfinishedJob| gate::job_ask_of(store, job.ticket);
+    // The slot a check's `check.started` names, so it keeps its checkout.
+    let slot = |job: &UnfinishedJob| -> Result<Option<u32>, StoreError> {
+        let id = store
+            .jobs(job.ticket)?
+            .into_iter()
+            .find(|row| row.key == job.key)
+            .map(|row| row.id);
+        Ok(store.events(job.ticket)?.iter().rev().find_map(|row| {
+            match crate::conductor::Event::from_row(row) {
+                Ok(crate::conductor::Event::CheckStarted { job, slot }) if Some(job) == id => {
+                    Some(slot)
+                }
+                _ => None,
+            }
+        }))
+    };
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
         // A job sent to the review worker is its, not this host's: the pass
@@ -686,7 +703,7 @@ pub fn reserve_unfinished(
             STOPPED
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
-                slots.reserve_with(&job.key, Some(&handle), need(&job)?);
+                slots.reserve_numbered(&job.key, Some(&handle), need(&job)?, slot(&job)?);
             }
             if gate::takes_a_job(job.kind) {
                 slots.reserve_job(&job.key, Some(&handle), ask(&job)?);
@@ -706,7 +723,7 @@ pub fn reserve_unfinished(
             Err(error) => {
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
                 if gate::takes_a_slot(job.kind) {
-                    slots.reserve_with(&job.key, None, need(&job)?);
+                    slots.reserve_numbered(&job.key, None, need(&job)?, slot(&job)?);
                 }
                 if gate::takes_a_job(job.kind) {
                     slots.reserve_job(&job.key, None, ask(&job)?);
@@ -1048,6 +1065,7 @@ impl Lanes for LiveLanes {
             quota: quota.clone(),
             head: None,
             token: None,
+            slot: None,
         };
         jobs.pick(&spec)
     }

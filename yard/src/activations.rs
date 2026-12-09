@@ -296,6 +296,7 @@ fn start(
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
         }),
+        slot: None,
     };
     // A resume that fails starts fresh, from the full brief.
     let resumed = match resume {

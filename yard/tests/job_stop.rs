@@ -342,6 +342,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         failed_test_pattern: None,
         job_timeout: Some(Duration::from_secs(60)),
         harness: Default::default(),
+        cache_max_gb: None,
     });
     let ticket = world.ticket();
 

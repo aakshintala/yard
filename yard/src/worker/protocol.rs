@@ -459,7 +459,7 @@ pub enum Message {
     Launch {
         id: u64,
         key: String,
-        order: Order,
+        order: Box<Order>,
         /// The lane's token, which the job gets as `YARD_TOKEN` and the
         /// worker never writes to disk. Absent until yardd issues lane
         /// tokens (identities.md, ticket 3).
@@ -883,6 +883,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                cache_max_gb: None,
             }),
             job_timeout_ms: None,
             resume: None,
@@ -898,6 +899,8 @@ mod tests {
             }),
             pin_tools: true,
             review: None,
+            slot: None,
+            head: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());
@@ -905,7 +908,7 @@ mod tests {
             Message::Launch {
                 id: 1,
                 key,
-                order,
+                order: Box::new(order),
                 token,
             },
             "launch",

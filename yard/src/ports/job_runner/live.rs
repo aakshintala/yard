@@ -49,6 +49,7 @@ use serde_json::Value;
 
 use super::builtin;
 use super::reading::host_reading;
+use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
@@ -303,6 +304,9 @@ pub struct LiveConfig {
     /// The repo's `failed_test_pattern`: a regex whose first group names a
     /// failed test in the check's log. `None`: the libtest line.
     pub failed_test_pattern: Option<String>,
+    /// The repo's `cache_max_gb`: a slot directory over it is removed before
+    /// the next build in it. `None`: no cap.
+    pub cache_max_gb: Option<u64>,
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
@@ -471,6 +475,15 @@ pub struct Order {
     /// configured harness serves: such a job runs through `delegate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessOrder>,
+    /// The build slot a check holds, from 1: it runs in that slot's
+    /// checkout with `check_env` filled for it (repos.md section 3). `None`
+    /// for every other job, and for a check started with no slot, which
+    /// runs in the lane's worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u32>,
+    /// The commit a check checks: its slot's checkout is checked out there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<crate::types::CommitSha>,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -522,6 +535,10 @@ pub struct CheckOrder {
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
     pub failed_test_pattern: Option<String>,
+    /// The repo's `cache_max_gb`: a slot directory over it is removed
+    /// before the next build in it. Absent: no cap.
+    #[serde(default)]
+    pub cache_max_gb: Option<u64>,
 }
 
 impl LiveConfig {
@@ -535,6 +552,7 @@ impl LiveConfig {
         self.base_timeout =
             Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
         self.failed_test_pattern = check.failed_test_pattern.clone();
+        self.cache_max_gb = check.cache_max_gb;
         self
     }
 }
@@ -962,8 +980,9 @@ impl LiveJobRunner {
         dir: &Path,
         cwd: &Path,
         shell: &[String],
+        check: &CheckOrder,
     ) -> Result<Command, PortError> {
-        let mut order = self.check_order();
+        let mut order = check.clone();
         order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
         self.check_command_for(key, dir, cwd, shell, &order)
     }
@@ -1417,16 +1436,43 @@ impl LiveJobRunner {
                 "check {key} ran with a lane token this runner lost in a restart: its base run cannot run as the lane"
             )));
         }
-        let lane = self.lane(key)?;
         self.write_base_inputs(base)?;
         let dir = self.dir(base);
-        let checkout = dir.join("checkout");
-        // Always through the clone's lock, which tests for the checkout: a
-        // checkout that exists may be one another start is still writing.
-        self.git_for(key)
-            .add_base_worktree(&lane, &checkout, &self.config.base_branch)?;
-        // Read after the checkout: a stop that claimed the run before this read
-        // has locked it, and one that claims it later removes the checkout.
+        // A stop that claimed the run first has locked it: the slot's
+        // checkout is left as the check left it.
+        if dir.join("lock").exists() {
+            return Ok(());
+        }
+        // The same slot checks out the base branch, as last fetched, and
+        // runs the failed tests there (repos.md section 3).
+        let order = self
+            .recorded_order(key)?
+            .ok_or_else(|| failed(format!("check {key} recorded no order")))?;
+        let check = order.check.clone().unwrap_or_else(|| self.check_order());
+        let rev = format!("refs/remotes/origin/{}", self.config.base_branch);
+        let (checkout, check) = match order.slot {
+            Some(_) => self.ready_slot(key, &order, &check, Some(&rev))?,
+            // A check started with no slot, outside the gate, has its base
+            // run in a checkout of its own, removed when it ends. Always
+            // through the clone's lock, which tests for the checkout: one
+            // that exists may be one another start is still writing.
+            None => {
+                let checkout = dir.join("checkout");
+                self.git_for(key).add_base_worktree(
+                    &self.lane(key)?,
+                    &checkout,
+                    &self.config.base_branch,
+                )?;
+                let check = CheckOrder {
+                    check_env: slots::fill_check_env(&check.check_env, None),
+                    ..check
+                };
+                (checkout, check)
+            }
+        };
+        // Read after the checkout: a stop that claimed the run before this
+        // read has locked it, and one that claims it later removes the
+        // checkout, or, in a slot, waits for this start to end first.
         if read(&dir.join("lock"))?.is_some_and(|lock| lock.trim() == STOPPED) {
             return self.drop_base(key, base);
         }
@@ -1434,7 +1480,7 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let mut command = self.base_command(base, &dir, &checkout, &shell)?;
+            let mut command = self.base_command(base, &dir, &checkout, &shell, &check)?;
             // The base run uses its check's tools.
             self.tools_env(&mut command, &self.dir(key), &[]);
             let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
@@ -1454,6 +1500,50 @@ impl LiveJobRunner {
             .remove_base_worktree(&lane, &self.dir(base).join("checkout"))
     }
 
+    /// Where the check `order` runs, at `rev`, and its settings with
+    /// `check_env` filled (repos.md section 3). A check that holds a slot
+    /// runs in that slot's checkout, made ready for `rev` (the commit to
+    /// check, or the base branch for its base run), with `{slot}`,
+    /// `{cache}` and `{slot_dir}` filled and the slot's directory made, or
+    /// removed first when over `cache_max_gb`. Any failure is the start's:
+    /// no check runs. One with no slot, or no commit, runs in the lane's
+    /// worktree, and the entries that use a placeholder are left out.
+    fn ready_slot(
+        &self,
+        key: &str,
+        order: &Order,
+        check: &CheckOrder,
+        rev: Option<&str>,
+    ) -> Result<(PathBuf, CheckOrder), PortError> {
+        let mut check = check.clone();
+        let (Some(slot), Some(rev)) = (order.slot, rev) else {
+            check.check_env = slots::fill_check_env(&check.check_env, None);
+            return Ok((order.worktree.clone(), check));
+        };
+        let worktrees = &self.config.worktrees;
+        let repo = slots::repo_of(worktrees, &order.worktree).ok_or_else(|| {
+            failed(format!(
+                "{} is not a lane under {}",
+                order.worktree.display(),
+                worktrees.display()
+            ))
+        })?;
+        let paths = slots::SlotPaths::new(worktrees, &repo, slot);
+        self.git_for(key)
+            .ready_slot_checkout(&order.worktree, &paths.checkout, rev)?;
+        paths
+            .make(check.cache_max_gb)
+            .map_err(io_failed(&paths.slot_dir))?;
+        check.check_env = slots::fill_check_env(&check.check_env, Some(&paths));
+        Ok((paths.checkout, check))
+    }
+
+    /// The order recorded in the job dir `key`, if it can be read.
+    fn recorded_order(&self, key: &str) -> Result<Option<Order>, PortError> {
+        let text = read(&self.dir(key).join(ORDER))?;
+        Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
     /// The check settings this runner's config gives.
     pub(crate) fn check_order(&self) -> CheckOrder {
         let config = &self.config;
@@ -1467,6 +1557,7 @@ impl LiveJobRunner {
                 u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
             ),
             failed_test_pattern: config.failed_test_pattern.clone(),
+            cache_max_gb: config.cache_max_gb,
         }
     }
 
@@ -1507,9 +1598,13 @@ impl LiveJobRunner {
             pin_tools: false,
             review: None,
             harness: None,
+            slot: None,
+            head: None,
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
+            order.slot = spec.slot;
+            order.head = spec.head.clone();
             return Ok(order);
         }
         // An activation's model is its role's, and its prompt the brief
@@ -1601,8 +1696,9 @@ impl LiveJobRunner {
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let shell = ["-c".to_string(), check.check.clone()];
-                let mut command =
-                    self.check_command_for(key, &dir, &order.worktree, &shell, check)?;
+                let rev = order.head.as_ref().map(|head| head.0.clone());
+                let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
+                let mut command = self.check_command_for(key, &dir, &cwd, &shell, &check)?;
                 self.tools_env(&mut command, &dir, &[]);
                 command
             }
@@ -1677,6 +1773,7 @@ impl LiveJobRunner {
             let base = base_key(key);
             self.write_base_inputs(&base)?;
             self.stop_run(&base)?;
+            self.await_base_start(&base);
             self.drop_base(key, &base)?;
         }
         Ok(())
@@ -1691,7 +1788,22 @@ impl LiveJobRunner {
             return Ok(());
         }
         self.stop_run(&base)?;
+        self.await_base_start(&base);
         self.drop_base(key, &base)
+    }
+
+    /// Wait for a start of the base run `base` still running on its own
+    /// thread: it may be checking out the slot's checkout, which must not
+    /// change once the slot is freed for the next build.
+    fn await_base_start(&self, base: &str) {
+        let setup = self
+            .setups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(base);
+        if let Some(setup) = setup {
+            let _ = setup.recv();
+        }
     }
 
     /// How long the model job `key` has left before its order's timeout,

@@ -154,6 +154,7 @@ impl Setup {
             api_url: None,
             own_uid_sends: false,
             send_dir: None,
+            cache_max_gb: None,
         }
     }
 
@@ -309,6 +310,7 @@ impl Setup {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            slot: None,
         }
     }
 }
@@ -1403,6 +1405,17 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
         .split_whitespace()
         .count();
     assert!(words < 120, "{words} words");
+}
+
+/// A job that builds runs each build through `yard slot run`, so it holds
+/// a build slot only while it builds (repos.md section 3).
+#[test]
+fn the_build_fix_and_merge_briefs_name_yard_slot_run() {
+    for brief in ["build", "fix", "merge"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{brief}.md"));
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("`yard slot run --"), "{brief}");
+    }
 }
 
 /// The first real run: `delegate` gave a review's text as the block, a
@@ -3275,6 +3288,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
         check_env: Vec::new(),
         base_timeout_ms: Some(600_000),
         failed_test_pattern: None,
+        cache_max_gb: None,
     };
     let runner = LiveJobRunner::new(setup.config().with_check(&order));
     assert_eq!(runner.check_order(), order);
@@ -3618,12 +3632,14 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
     runner.write_base_inputs(&base).unwrap();
     runner
         .git
-        .add_base_worktree(&lane, &checkout, "main")
+        .ready_slot_checkout(&lane, &checkout, "refs/remotes/origin/main")
         .unwrap();
 
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
-    let late = runner.base_command(&base, &dir, &checkout, &shell).unwrap();
+    let late = runner
+        .base_command(&base, &dir, &checkout, &shell, &runner.check_order())
+        .unwrap();
     runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);
@@ -3696,11 +3712,11 @@ fn adding_a_base_worktree_that_is_already_there_keeps_it() {
     let checkout = setup.root.join("state/t-3-check-1-1-base/checkout");
     runner
         .git
-        .add_base_worktree(&lane, &checkout, "main")
+        .ready_slot_checkout(&lane, &checkout, "refs/remotes/origin/main")
         .unwrap();
     runner
         .git
-        .add_base_worktree(&lane, &checkout, "main")
+        .ready_slot_checkout(&lane, &checkout, "refs/remotes/origin/main")
         .unwrap();
     assert!(checkout.exists());
 }
@@ -5299,4 +5315,130 @@ fn a_local_runner_with_send_mid_run_off_answers_ended() {
     runner.stop(key).unwrap();
     runner.wait_for(&job, MINUTE).unwrap();
     assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
+}
+
+/// A check given a slot runs in that slot's own checkout at the commit it
+/// checks, with `{slot_dir}` filled; a later check in the same slot runs in
+/// the same path. What a check left in the checkout, a new file and a
+/// changed tracked one, is gone for the next, and the slot's build
+/// directory, outside the checkout, is kept.
+#[test]
+fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_directory() {
+    let setup = Setup::new("slot-checkout");
+    let lane = setup.repo();
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let mut config = setup.config();
+    config.check_env = vec!["CARGO_TARGET_DIR={slot_dir}/target".to_string()];
+    config.check = setup.script(
+        "check.sh",
+        "pwd\n\
+         git rev-parse HEAD\n\
+         echo \"target $CARGO_TARGET_DIR\"\n\
+         if [ -e left.txt ]; then echo 'saw left.txt'; fi\n\
+         if ! git diff --quiet; then echo 'saw a change'; fi\n\
+         if [ -e \"$CARGO_TARGET_DIR/built\" ]; then echo 'build kept'; fi\n\
+         mkdir -p \"$CARGO_TARGET_DIR\" && touch \"$CARGO_TARGET_DIR/built\"\n\
+         echo left > left.txt\n\
+         echo changed >> lib.rs\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let check = |key: &str, slot: u32| {
+        let spec = JobSpec {
+            head: Some(CommitSha(head.clone())),
+            worktree: lane.clone(),
+            slot: Some(slot),
+            ..setup.spec(JobKind::Check)
+        };
+        let job = runner.start(key, &spec).unwrap();
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(JobState::Succeeded)
+        );
+        fs::read_to_string(runner.result(&job).unwrap().log).unwrap()
+    };
+    let worktrees = setup.root.join("worktrees");
+    let first = check("t-3-check-1-1", 1);
+    let second = check("t-3-check-2-1", 2);
+    let again = check("t-3-check-3-1", 1);
+    let slot = |n: u32| worktrees.join(format!(".slots/example/widgets/{n}"));
+    let target = |n: u32| worktrees.join(format!(".cache/example/widgets/slot-{n}/target"));
+    let first: Vec<&str> = first.lines().collect();
+    assert_eq!(Path::new(first[0]), fs::canonicalize(slot(1)).unwrap());
+    assert_eq!(first[1], head);
+    assert_eq!(first[2], format!("target {}", target(1).display()));
+    assert_eq!(first.len(), 3, "{first:?}");
+    let second: Vec<&str> = second.lines().collect();
+    assert_eq!(Path::new(second[0]), fs::canonicalize(slot(2)).unwrap());
+    let again: Vec<&str> = again.lines().collect();
+    assert_eq!(again[0], first[0]);
+    assert_eq!(again[1..], [head.as_str(), first[2], "build kept"]);
+    // The lane's own worktree is left as it was.
+    assert!(!lane.join("left.txt").exists());
+}
+
+/// A failed check's base run uses the same slot's checkout, at the base
+/// branch's tip, and the check's own changes there are gone.
+#[test]
+fn a_failed_checks_base_run_uses_the_same_slot() {
+    let setup = Setup::new("slot-base");
+    let lane = setup.repo();
+    let tip = setup.advance_main();
+    run_git(&lane, &["merge", "--quiet", "--no-edit", "origin/main"]);
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo \"at $(pwd) $(git rev-parse HEAD)\"\n\
+         if [ -e left.txt ]; then echo 'saw left.txt'; fi\n\
+         echo left > left.txt\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: Some(CommitSha(head.clone())),
+        worktree: lane,
+        slot: Some(2),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let checkout = fs::canonicalize(setup.root.join("worktrees/.slots/example/widgets/2")).unwrap();
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert!(
+        log.contains(&format!("at {} {head}", checkout.display())),
+        "{log}"
+    );
+    let base = setup.root.join(format!("state/{key}-base"));
+    let log = fs::read_to_string(base.join("stdout")).unwrap();
+    assert!(
+        log.contains(&format!("at {} {tip}", checkout.display())),
+        "{log}"
+    );
+    assert!(!log.contains("saw left.txt"), "{log}");
+}
+
+/// A check whose checkout cannot be made ready, here because the commit
+/// it names does not exist, fails to start and runs nothing.
+#[test]
+fn a_check_whose_slot_checkout_cannot_be_readied_runs_no_check() {
+    let setup = Setup::new("slot-bad-head");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    let ran = setup.root.join("ran");
+    config.check = format!("touch {}", ran.display());
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        head: Some(CommitSha("0".repeat(40))),
+        worktree: lane,
+        slot: Some(1),
+        ..setup.spec(JobKind::Check)
+    };
+    assert!(runner.start("t-3-check-1-1", &spec).is_err());
+    assert!(!ran.exists());
 }

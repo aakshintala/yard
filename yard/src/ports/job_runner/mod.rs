@@ -6,6 +6,7 @@ pub mod fake;
 pub mod live;
 pub mod reading;
 pub mod remote;
+pub mod slots;
 pub mod supervise;
 
 use std::fmt;
@@ -140,6 +141,11 @@ pub struct JobSpec {
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
     pub head: Option<crate::types::CommitSha>,
+    /// The build slot a check holds, numbered from 1 (repos.md section 3):
+    /// it runs in that slot's checkout with `check_env` filled for it. Set
+    /// by the gate as it takes the slot; `None` before, and for every job
+    /// that takes none.
+    pub slot: Option<u32>,
 }
 
 /// The quota readings as a pick reads them.
@@ -689,6 +695,14 @@ pub trait JobRunner {
     /// runner cannot tell: such a check neither uses a receipt nor writes
     /// one.
     fn check_command(&self) -> Option<Vec<String>> {
+        None
+    }
+
+    /// The number of the build slot the job started under `key` holds, from
+    /// 1, when its runner gives slots numbers: the check's `check.started`
+    /// records it. `None` otherwise.
+    fn slot(&self, key: &str) -> Option<u32> {
+        let _ = key;
         None
     }
 

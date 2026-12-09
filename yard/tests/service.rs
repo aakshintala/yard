@@ -2929,7 +2929,9 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let b = world.ticket("b", TicketKind::Task);
     let here = world.store.start_run(a, "lane-host").unwrap();
     let there = world.store.start_run(a, "other-host").unwrap();
-    let build = world.store.new_job(here, a, JobKind::Build).unwrap();
+    // A build job holds no slot (repos.md section 3); a running check does.
+    world.store.new_job(here, a, JobKind::Build).unwrap();
+    let build = world.store.new_job(here, a, JobKind::Check).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
         quota: Default::default(),
@@ -2938,7 +2940,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         token: None,
         ticket: a,
         ticket_kind: TicketKind::Task,
-        kind: JobKind::Build,
+        kind: JobKind::Check,
         worktree: PathBuf::from("w"),
         brief: String::new(),
         revision: 1,
@@ -2951,6 +2953,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     jobs.start(&build.key, &spec).unwrap();
     world.store.new_job(here, a, JobKind::Review).unwrap();
@@ -3124,8 +3127,18 @@ impl World {
     /// A build of `ticket` on this host that a pass started and no pass
     /// waits on now: unfinished, running in the runner, holding a slot.
     fn running_build(&self, ticket: TicketId) -> String {
+        self.running_job(ticket, JobKind::Build)
+    }
+
+    /// A check of `ticket` running as `running_build`'s build does: a check
+    /// is the job that holds a build slot.
+    fn running_check(&self, ticket: TicketId) -> String {
+        self.running_job(ticket, JobKind::Check)
+    }
+
+    fn running_job(&self, ticket: TicketId, kind: JobKind) -> String {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
-        let build = self.store.new_job(run, ticket, JobKind::Build).unwrap();
+        let build = self.store.new_job(run, ticket, kind).unwrap();
         let spec = JobSpec {
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -3133,7 +3146,7 @@ impl World {
             token: None,
             ticket,
             ticket_kind: TicketKind::Task,
-            kind: JobKind::Build,
+            kind,
             worktree: PathBuf::from("w"),
             brief: String::new(),
             revision: 1,
@@ -3146,6 +3159,7 @@ impl World {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            slot: None,
         };
         let jobs = self.lanes.jobs.lock().unwrap();
         let handle = jobs.start(&build.key, &spec).unwrap();
@@ -3297,12 +3311,12 @@ fn a_restart_stops_and_ends_a_parked_ticket_s_build_instead_of_reserving_it() {
     assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
 }
 
-/// yardd restarts with `ticket`'s unfinished build on this host whose stop
-/// fails: startup completes, the build keeps its slot and its ticket is
+/// yardd restarts with `ticket`'s unfinished check on this host whose stop
+/// fails: startup completes, the check keeps its slot and its ticket is
 /// unstopped; the next tick stops it, ends it and frees the slot.
 fn a_failed_stop_at_restart_is_tried_again_on_the_next_tick(mut world: World, ticket: TicketId) {
     let run = world.store.start_run(ticket, "lane-host").unwrap();
-    let build = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let build = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.fail_next_stop();
     yard::service::reserve_unfinished(
@@ -3347,14 +3361,14 @@ fn a_restart_whose_stop_of_a_job_the_runner_cannot_find_fails_carries_on() {
     a_failed_stop_at_restart_is_tried_again_on_the_next_tick(world, a);
 }
 
-/// A restart reserved a slot for a build whose stop failed; the next
+/// A restart reserved a slot for a check whose stop failed; the next
 /// reservation (a worker host retries it) stops it, which frees that slot.
 #[test]
 fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
     let world = World::new("recover-retry-frees");
     let a = world.ticket("a", TicketKind::Task);
     let run = world.store.start_run(a, "lane-host").unwrap();
-    let build = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let build = world.store.new_job(run, a, JobKind::Check).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.fail_next_stop();
     yard::service::reserve_unfinished(
@@ -3393,9 +3407,9 @@ fn a_tick_stops_again_only_the_job_whose_stop_failed() {
         .store
         .claim(a, "run@lane-host", Duration::from_secs(3600))
         .unwrap();
-    let healthy = world.running_build(a);
+    let healthy = world.running_check(a);
     let run = world.store.start_run(a, "lane-host").unwrap();
-    let lost = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let lost = world.store.new_job(run, a, JobKind::Check).unwrap();
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         jobs.fail_next_stop();
@@ -7517,7 +7531,7 @@ fn a_build_waits_for_the_first_capacity_of_a_worker_that_connected_between_jobs(
             *peer.lock().unwrap() = Some(far);
         },
     );
-    assert_eq!(started, [JobKind::Questions]);
+    assert_eq!(started.0, [JobKind::Questions]);
 }
 
 #[test]
@@ -7653,12 +7667,13 @@ fn worker_with_ceiling(
 /// Run one pass over a new ticket on far-host, whose configured build cap
 /// is 2 and one of whose slots another pass holds. `before` runs before the
 /// pass and `between` after its first job, the questions job, and before its
-/// build, with no tick between. The kinds of the jobs it started.
+/// build and check, with no tick between. The kinds of the jobs it started,
+/// and the pass's outcome.
 fn pass_with_change_before_the_build<T>(
     name: &str,
     before: impl FnOnce(&Shared) -> T,
     between: impl FnOnce(&Shared, &T),
-) -> Vec<JobKind> {
+) -> (Vec<JobKind>, String) {
     // A short lease, so a build queued for a slot gives up in a second.
     let world = two_hosts(name, |text| {
         text.replacen("lease_secs = 7200\n", "lease_secs = 2\n", 1)
@@ -7685,8 +7700,9 @@ fn pass_with_change_before_the_build<T>(
         jobs: &jobs,
         git: &*git,
     };
-    run_pass(ports, world.config(), &world.shared, "far-host", a).unwrap();
-    fakes.started().into_iter().map(|spec| spec.kind).collect()
+    let report = run_pass(ports, world.config(), &world.shared, "far-host", a).unwrap();
+    let kinds = fakes.started().into_iter().map(|spec| spec.kind).collect();
+    (kinds, format!("{:?}", report.outcome))
 }
 
 #[test]
@@ -7707,8 +7723,10 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
             });
         },
     );
-    // The build after the questions job is queued, not started.
-    assert_eq!(started, [JobKind::Questions]);
+    // A build job takes no slot; the check after it is queued, not started.
+    let (started, outcome) = started;
+    assert_eq!(started, [JobKind::Questions, JobKind::Build]);
+    assert!(outcome.contains("Held"), "{outcome}");
 }
 
 #[test]
@@ -7723,8 +7741,10 @@ fn a_newly_connected_hosts_own_build_ceiling_holds_for_the_next_build_taken() {
         },
     );
     assert!(peer.lock().unwrap().is_some());
-    // The build after the questions job is queued, not started.
-    assert_eq!(started, [JobKind::Questions]);
+    // A build job takes no slot; the check after it is queued, not started.
+    let (started, outcome) = started;
+    assert_eq!(started, [JobKind::Questions, JobKind::Build]);
+    assert!(outcome.contains("Held"), "{outcome}");
 }
 
 #[test]
@@ -8992,8 +9012,8 @@ fn a_build_found_after_a_restart_counts_against_its_repos_build_ceiling() {
         .store
         .claim(a, "run@lane-host", Duration::from_secs(3600))
         .unwrap();
-    world.running_build(a);
-    // A restarted yardd: new slots, the runner still has the build.
+    world.running_check(a);
+    // A restarted yardd: new slots, the runner still has the check.
     let shared = Shared::new(2);
     let jobs = world.lanes.jobs.lock().unwrap();
     yard::service::reserve_unfinished(
@@ -10125,6 +10145,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            slot: None,
         },
     )
     .unwrap();

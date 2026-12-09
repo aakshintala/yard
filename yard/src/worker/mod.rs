@@ -356,6 +356,7 @@ impl WorkerConfig {
             api_url: None,
             own_uid_sends: false,
             send_dir: Some(self.send_dir()),
+            cache_max_gb: None,
         }
     }
 
@@ -1337,7 +1338,7 @@ impl Worker {
                     self.answer(number, Message::Error { id, error });
                     return;
                 }
-                self.launch(link, id, key, order, token)
+                self.launch(link, id, key, *order, token)
             }
             Message::Tools {
                 sha,
@@ -1500,7 +1501,7 @@ impl Worker {
         let call = || Message::Launch {
             id,
             key: key.clone(),
-            order: order.clone(),
+            order: Box::new(order.clone()),
             token: token.clone(),
         };
         let _picking = self

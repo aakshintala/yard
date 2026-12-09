@@ -385,6 +385,11 @@ pub enum Event {
     /// appends this.
     #[serde(rename = "job.started")]
     JobStarted { job: JobId, revision: i64 },
+    /// The check `job` holds build slot `slot`, numbered from 1, and runs
+    /// in that slot's checkout (repos.md section 3). Appended once the check
+    /// has started, after its `job.started`.
+    #[serde(rename = "check.started")]
+    CheckStarted { job: JobId, slot: u32 },
     /// The entry the job `job` starts on, and each entry of its list passed
     /// over before it with why (`docs/design/models.md`, section 3): the
     /// job's start. `revision` is the ticket revision its brief was built

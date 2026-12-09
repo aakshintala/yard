@@ -78,28 +78,29 @@ A build tool may tie its cache to the path and the file times of the source it b
 |---|---|
 | The slot's checkout | `<worktrees>/.slots/<owner>/<name>/<slot>`, a worktree of the repo's clone that the worker makes once |
 | Before a check | The worker checks out the commit to be checked there, detached. Git rewrites only the files that differ from the last checkout, so paths never change and file times change only where content did |
-| Its source state | Before the checkout the worker runs `git reset --hard` and `git clean -fdx` there, so tracked files a check changed and files it made do not reach the next commit's check. The build directory is outside the checkout (`{cache}`), so the clean does not touch it. A repo whose build writes its cache inside the source tree must move it with `check_env`, or every check is cold. After the checkout the worker reads the head; when it is not the commit asked for, or any step failed, the pass ends as a failed pass and no check runs |
+| Its source state | Before the checkout the worker runs `git reset --hard` and `git clean -fdx` there, so tracked files a check changed and files it made do not reach the next commit's check. The build directory is outside the checkout (`{slot_dir}`, under `{cache}`), so the clean does not touch it. A repo whose build writes its cache inside the source tree must move it with `check_env`, or every check is cold. After the checkout the worker reads the head; when it is not the commit asked for, or any step failed, the pass ends as a failed pass and no check runs |
 | The check | Runs in that checkout, with `check_env` filled. It checks a commit, which is what the conductor's check already does: the worktree's head, read before the check (contracts.md) |
 | The base run | After a failed check, the same slot checks out the base branch and runs the check again under `base_timeout_secs`, then is free. No separate base worktree (#184, D17) |
 
-`check_env` values take two placeholders, filled when the build starts:
+`check_env` values take three placeholders, filled when the build starts:
 
 | Placeholder | Value |
 |---|---|
 | `{slot}` | The number of the build slot held, from 1 |
 | `{cache}` | `<worktrees>/.cache/<owner>/<name>`, a directory the worker makes, on the lanes disk |
+| `{slot_dir}` | `{cache}/slot-{slot}`, the slot's own directory, which the worker makes |
 
-A Rust repo sets `check_env = ["CARGO_TARGET_DIR={cache}/target-{slot}", "CARGO_INCREMENTAL=0"]`. Yard knows nothing about cargo; any build tool with a cache directory uses the same two placeholders.
+A Rust repo sets `check_env = ["CARGO_TARGET_DIR={slot_dir}/target", "CARGO_INCREMENTAL=0"]`. Yard knows nothing about cargo; any build tool with a cache directory uses the same placeholders. `{slot_dir}` is the slot's build directory: the unit of `cache_max_gb`, of the size `yard status` shows (`slot_dir_gb`), and of `build_free_gb`'s "empty or just removed". Anything else a repo puts under `{cache}` is shared by its slots: kept, removed by `yard cache clear`, and outside the per-slot cap.
 
 ### Builds inside a job's session take a slot too
 
-A build or fix job runs the narrowest tests for its change, and a merge-repair job runs the full check, inside its own session. On the large repo those are most of the builds and most of the disk. Today they hold no slot.
+A build or fix job runs the narrowest tests for its change, and a merge-repair job runs the full check, inside its own session. On the large repo those are most of the builds and most of the disk. Until S3 these jobs held a slot for their whole session, idle while the model thought. A slot is a build, not a session: build and fix jobs take no build slot, and each `yard slot run` takes one for its command alone, with its own promise of `build_mem_gb` and `build_free_gb`.
 
 | Rule | Detail |
 |---|---|
 | The command | `yard slot run -- <command>`, on the job's PATH. It waits for a build slot on the job's host, runs the command in the job's worktree with the repo's `check_env` filled for that slot, and frees the slot when the command ends, when the caller dies, or after `check_timeout_secs`. The command runs in its own process group under the runner. Before the slot is freed in the last two cases, the runner kills the group, waits until no process of it is left, and only then releases the slot, so no build outlives its hold on the directory. The same holds for a conductor check that times out |
 | The briefs | Every brief that tells a job to build or test tells it to do so through `yard slot run`. A repo that already wraps its build tool to take a slot points the wrapper at `yard slot run` |
-| Its build directory | The repo's `job_build_dir`: `slot` (default) uses the slot's directory through `check_env`; `worktree` leaves the build in the lane's worktree and only takes the slot |
+| Its build directory | The repo's `job_build_dir`: `slot` (default) uses the slot's directory through `check_env`, every entry filled; `worktree` leaves the build in the lane's worktree and only takes the slot, setting every `check_env` entry that uses no placeholder and leaving out those that use `{slot}`, `{cache}` or `{slot_dir}`. A check always fills every entry |
 | Without it | A job that runs its build tool directly still works, in its worktree, outside the cap. `yard slot run` is the fast path, not a fence. Yard cannot see a build it did not start. What shows an ignored brief is indirect: `job_builds` near zero for a repo whose jobs must build, and lane worktrees that hold build output (`worktree_build_gb`, section 6) under `job_build_dir = "slot"` |
 
 A job's build runs from the lane's worktree, a different path each ticket, so with `slot` it may rebuild the workspace's own crates every time while keeping its dependencies warm. With `worktree` it is warm after the first build and costs a build directory per lane. Which is cheaper depends on the repo, so it is a key, and S0 measures it before the default is trusted.
@@ -108,9 +109,9 @@ A job's build runs from the lane's worktree, a different path each ticket, so wi
 
 | Rule | Detail |
 |---|---|
-| Size cap | `cache_max_gb` per repo (default none). Before a build, a slot directory over the cap is removed and that build is cold. A directory gathers what every branch built in it, so without a cap it only grows |
-| By hand | `yard cache clear --repo <r> [--host <h>]` removes them while no build of the repo runs on that host |
-| Shown | `yard status` reports free space on each guarded disk (section 5) and each slot directory's size |
+| Size cap | `cache_max_gb` per repo (default none). Before a build, a `{slot_dir}` over the cap is removed and that build is cold. A directory gathers what every branch built in it, so without a cap it only grows |
+| By hand | `yard cache clear --repo <r> [--host <h>]` removes the repo's whole `{cache}` on that host, and is refused while a build of the repo runs there |
+| Shown | `yard status` reports free space on each guarded disk (section 5) and each `{slot_dir}`'s size |
 
 Rejected: one shared build directory per repo. Two builds at once would wait on its lock, which makes every extra slot worthless. Rejected: a build directory per lane, kept warm, as the only choice. With a dozen lanes it is a dozen copies of the largest thing on the disk.
 
@@ -164,7 +165,7 @@ A floor read when a ticket is placed does not stop three link steps peaking toge
 | Rule | Detail |
 |---|---|
 | Memory | Each running build holds a promise of `build_mem_gb`. A new build starts only while available memory, minus what the running builds may still grow by (each one's promise less the memory it uses now, never below zero), is at least its own `build_mem_gb` plus the floor. The read, the test and the new promise happen under one lock in yardd's build slots for the host, against the host's latest reading, so two builds cannot pass on one reading. Until S6 records a build's own memory, a running build's whole promise counts. The promise is dropped when the build ends. A build that does not fit waits for its slot as if none were free |
-| Disk | The same, with `build_free_gb` on the lanes disk, promised only to a build whose slot directory is empty or was just removed by the cap: a warm directory already holds its space |
+| Disk | The same, with `build_free_gb` on the lanes disk, promised only to a build whose `{slot_dir}` is empty or was just removed by the cap: a warm directory already holds its space |
 | Setting them | Section 6 reports each repo's peak memory per build and its build directory's size; the role that owns the host sets the two keys from those. Until they are set, `builds` alone bounds the host, as today |
 
 A build's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or its test runner's thread variable in `check_env`. Builds at once times threads per build should not pass the host's cores; `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` does. `worker.toml` gains `check_env`, appended after the repo's, so a small host can lower them for itself: an entry `NAME=value` sets the variable, and as it comes later it overrides the repo's.

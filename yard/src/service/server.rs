@@ -23,11 +23,11 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
-    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
-    RestartCommand, ReviewCommand, SessionCommand, TicketCommand, ToolsCommand, TopicCommand,
-    WorkCommand, adopted, execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs,
-    stop_why, wait_output,
+    ActivationCommand, CacheCommand, CliError, Command, CommitmentCommand, DecisionCommand,
+    DiagnoseCommand, HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output,
+    Pace, ParkCommand, RestartCommand, ReviewCommand, SessionCommand, SlotCommand, TicketCommand,
+    ToolsCommand, TopicCommand, WorkCommand, adopted, execute_store_on, named, outcome,
+    record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -678,6 +678,34 @@ impl Server {
                     notes: Vec::new(),
                 })
             }
+            Command::Slot { command } => {
+                let name = caller.actor.name();
+                let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
+                    return Err(CliError::Service(format!(
+                        "{name} may not take a build slot: only a lane does"
+                    )));
+                };
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                match command {
+                    SlotCommand::Take { job } => super::slot::take(
+                        &self.config,
+                        &store,
+                        &self.shared,
+                        lane,
+                        job,
+                        super::slot::TAKE_WAIT,
+                    ),
+                    SlotCommand::Free { key } => {
+                        super::slot::free(&self.config, &store, &self.shared, lane, key)
+                    }
+                    SlotCommand::Run { .. } => Err(CliError::Usage(
+                        "slot run runs on the caller's side, not in yardd".to_string(),
+                    )),
+                }
+            }
+            Command::Cache {
+                command: CacheCommand::Clear { repo, host },
+            } => super::slot::clear_cache(&self.config, &self.shared, repo, host.as_deref()),
             Command::Job {
                 command: JobCommand::Stop { ticket, by, why },
             } => {
@@ -1328,10 +1356,32 @@ pub fn status(
         let down_since = super::hosts::down_since(&store, config, shared, name)?;
         let now = crate::ports::job_runner::remote::now_ms();
         let alert = super::hosts::alerting(config, down_since, now);
+        // The guarded disks' free space and, for a host whose builds run
+        // here, each slot directory's size (repos.md section 3).
+        let gauges = host_slots.gauges();
+        let disks: Vec<String> = gauges
+            .iter()
+            .flat_map(|read| &read.disks)
+            .map(|disk| format!("{} {} GB free", disk.path, disk.free_gb))
+            .collect();
+        let slot_dirs = match in_process {
+            true => super::slot::slot_dirs(&config.worktrees),
+            false => Vec::new(),
+        };
+        let mut sizes: Vec<String> = slot_dirs
+            .iter()
+            .map(|(repo, dir, gb)| format!("{repo} {dir} {gb} GB"))
+            .collect();
+        if !disks.is_empty() {
+            sizes.insert(0, format!("disks: {}", disks.join(", ")));
+        }
         hosts.push(json!({
             "name": name,
             "connected": connected,
             "in_process": in_process,
+            "slot_dirs": slot_dirs.iter().map(|(repo, dir, gb)| json!({
+                "repo": repo, "dir": dir, "slot_dir_gb": gb,
+            })).collect::<Vec<_>>(),
             "down_since": down_since,
             "alert": alert,
             "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
@@ -1364,6 +1414,9 @@ pub fn status(
             caps.builds,
             past.concat()
         ));
+        if !sizes.is_empty() {
+            host_lines.push(format!("\n  {}", sizes.join("; ")));
+        }
     }
     // The review worker registers as its own host, with job slots and no
     // lanes (worker.md section 6a); it is shown while connected.
@@ -1632,6 +1685,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Activation { .. }
         | Command::Improve { .. }
         | Command::Job { .. }
+        | Command::Slot { .. }
+        | Command::Cache { .. }
         | Command::Tools { .. }
         | Command::Host { .. }
         | Command::Alert { .. }

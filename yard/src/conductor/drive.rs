@@ -1507,6 +1507,7 @@ impl Conductor<'_> {
                 merge_review: None,
                 activation: None,
                 docs: String::new(),
+                slot: None,
             };
             self.job(step, run, &spec, on)
         };
@@ -1757,6 +1758,7 @@ impl Conductor<'_> {
                     merge_review: None,
                     activation: None,
                     docs: String::new(),
+                    slot: None,
                 };
                 let (job, state, result, _) =
                     self.run_job(step, run, &spec, Some(&commit), false)?;
@@ -2134,6 +2136,7 @@ impl Conductor<'_> {
                             merge_review: Some(sections.join("\n\n")),
                             activation: None,
                             docs: String::new(),
+                            slot: None,
                         };
                         self.job(step, run, &spec, Some(&commit))?
                     }
@@ -3092,6 +3095,7 @@ impl Conductor<'_> {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            slot: None,
         };
         let (job, log, spent) = match recovered {
             Some(done) => {
@@ -3224,6 +3228,7 @@ impl Conductor<'_> {
                     merge_review: None,
                     activation: None,
                     docs: String::new(),
+                    slot: None,
                 };
                 let (job, state, result) = loop {
                     let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);
@@ -4299,7 +4304,17 @@ impl Conductor<'_> {
                     };
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
-                    self.start_or_resume(step, &started, &job)?
+                    let handle = self.start_or_resume(step, &started, &job)?;
+                    // A check names the build slot it holds (repos.md
+                    // section 3), so a restart keeps it on that slot.
+                    if let Some(slot) = self.jobs.slot(&job.key) {
+                        let (name, payload) = Event::CheckStarted { job: job.id, slot }
+                            .to_row()
+                            .map_err(StoreError::Json)?;
+                        self.store
+                            .append_held(self.held(spec.ticket), &name, &payload)?;
+                    }
+                    handle
                 }
             };
             self.store.set_job_handle(job.id, &handle.0)?;

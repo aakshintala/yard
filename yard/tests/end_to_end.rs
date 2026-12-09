@@ -2964,6 +2964,7 @@ fn running_build(world: &World) -> (TicketId, String) {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -4925,6 +4926,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
         activation: None,
         docs: String::new(),
         head: None,
+        slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -5714,6 +5716,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -6106,6 +6109,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -7855,7 +7859,16 @@ struct FullHost {
 impl FullHost {
     fn new() -> FullHost {
         let shared = yard::service::Shared::new(1);
-        shared.slots("test-host").reserve("other-ticket-job", None);
+        // Another ticket's job holds the host's one job slot: a build or
+        // fix job takes a job slot, not a build slot (D-178-2).
+        let slots = shared.slots("test-host");
+        slots.set_job_caps(Some(1), Some(1));
+        let other = yard::service::gate::JobAsk {
+            ticket: None,
+            repo: "example/other".to_string(),
+            fix: false,
+        };
+        slots.reserve_job("other-ticket-job", None, other);
         FullHost {
             shared,
             starts: Default::default(),
@@ -7959,14 +7972,15 @@ fn a_build_that_never_started_before_a_restart_runs_again_and_does_not_park() {
         report.outcome
     );
     assert_eq!(count(&world, JobKind::Build), 0);
-
+    // A build held for a job slot records no job (D-178-2: it waits for a
+    // job slot, not a build slot), so the restart has none to end.
     let restarted = restart_yardd(&world);
-    let ended = rows_of(&world, ticket, JobKind::Build);
-    assert_eq!(ended.len(), 1);
-    assert!(ended[0].never_started(), "{:?}", ended[0].log);
+    for job in rows_of(&world, ticket, JobKind::Build) {
+        assert!(job.never_started(), "{:?}", job.log);
+    }
 
     assert_eq!(restarted.run(&world, ticket).unwrap(), done());
-    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 2);
+    assert_eq!(count(&world, JobKind::Build), 1);
     assert!(!world.record(ticket).contains(&"parked".to_string()));
 }
 
@@ -8597,6 +8611,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
@@ -9507,6 +9522,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         merge_review: None,
         activation: None,
         docs: String::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -13760,6 +13776,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         activation: None,
         docs: String::new(),
         not_harness: Vec::new(),
+        slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();

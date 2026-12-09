@@ -1,0 +1,391 @@
+//! `yard slot run -- <command>` (repos.md section 3): take a build slot of
+//! the caller's host with the lane's token, run the command with the repo's
+//! `check_env` filled for the slot, and free the slot.
+//!
+//! The command runs under a guard: a `yard slot-guard` in a session of its
+//! own, so a kill of the caller's process group does not reach it. The guard
+//! runs the command in a process group of its own and reads its stdin, a pipe
+//! from `yard slot run`: end of file means the caller died. At that, or at
+//! the timeout, the guard kills the command's group, waits until no process
+//! of it is left, and only then frees the slot. On a normal exit it does the
+//! same for anything the command left running.
+
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command as Process, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::{CliError, Command, Output, SlotCommand};
+use crate::ports::job_runner::slots::{SlotPaths, fill_check_env};
+
+/// The exit code when the command was killed at the timeout, as
+/// `timeout(1)` gives.
+pub const EXIT_TIMEOUT: i32 = 124;
+/// The exit code when the caller died and the command was killed.
+pub const EXIT_CALLER_GONE: i32 = 137;
+
+/// `yard slot run`: take a slot through `ask`, waiting while every slot is
+/// held, then run `command` under a guard and answer with its exit code.
+pub fn run(
+    job: &str,
+    command: &[String],
+    config: Option<&Path>,
+    ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
+) -> Result<Output, CliError> {
+    let take = Command::Slot {
+        command: SlotCommand::Take {
+            job: job.to_string(),
+        },
+    };
+    let mut said = None;
+    let taken = loop {
+        let answer = ask(take.clone(), String::new())?.value;
+        match answer["held"].as_str() {
+            None => break answer,
+            Some(_) => {
+                let why = answer["why"].as_str().unwrap_or_default().to_string();
+                if said.as_ref() != Some(&why) {
+                    eprintln!("yard: waiting for a build slot: {why}");
+                    said = Some(why);
+                }
+            }
+        }
+    };
+    let field = |name: &str| {
+        taken[name]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| CliError::Service(format!("yardd's slot answer holds no {name}")))
+    };
+    let key = field("key")?;
+    let free = |key: &str, ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>| {
+        let command = Command::Slot {
+            command: SlotCommand::Free {
+                key: key.to_string(),
+            },
+        };
+        ask(command, String::new()).map(|_| ())
+    };
+    let env = match slot_env(&taken) {
+        Ok(env) => env,
+        Err(error) => {
+            free(&key, ask)?;
+            return Err(error);
+        }
+    };
+    let timeout = taken["timeout_secs"].as_u64().unwrap_or(0);
+    let exe = std::env::current_exe().map_err(CliError::Exe)?;
+    let mut guard = Process::new(exe);
+    guard
+        .arg("slot-guard")
+        .arg(&key)
+        .arg(timeout.to_string())
+        .arg(config.map_or_else(PathBuf::new, Path::to_path_buf))
+        .args(command)
+        .stdin(Stdio::piped());
+    for entry in &env {
+        if let Some((name, value)) = entry.split_once('=') {
+            guard.env(name, value);
+        }
+    }
+    // SAFETY: setsid takes no arguments and only changes the new child's
+    // session; it is async-signal-safe.
+    unsafe {
+        guard.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    let mut guard = match guard.spawn() {
+        Ok(guard) => guard,
+        Err(error) => {
+            free(&key, ask)?;
+            return Err(CliError::Usage(format!(
+                "starting the slot's guard: {error}"
+            )));
+        }
+    };
+    // Held open until this process ends: the guard reads its end of file as
+    // the caller gone.
+    let _caller = guard.stdin.take();
+    let status = guard
+        .wait()
+        .map_err(|error| CliError::Usage(format!("waiting for the slot's guard: {error}")))?;
+    let code = status.code().unwrap_or(1);
+    Ok(Output {
+        value: serde_json::json!({ "slot": taken["slot"], "code": code }),
+        text: String::new(),
+        code: u8::try_from(code).unwrap_or(1),
+        raw: false,
+        notes: Vec::new(),
+    })
+}
+
+/// The `check_env` entries for the slot yardd answered with: filled for
+/// it under `job_build_dir = "slot"`, after making `{cache}` and
+/// `{slot_dir}` in the lane's host; under `worktree`, the entries with no
+/// placeholder.
+fn slot_env(taken: &Value) -> Result<Vec<String>, CliError> {
+    let entries: Vec<String> = taken["check_env"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.as_str().map(str::to_string))
+        .collect();
+    if taken["job_build_dir"].as_str() == Some("worktree") {
+        return Ok(fill_check_env(&entries, None));
+    }
+    let repo = taken["repo"].as_str().unwrap_or_default();
+    let slot = taken["slot"]
+        .as_u64()
+        .and_then(|slot| u32::try_from(slot).ok())
+        .ok_or_else(|| CliError::Service("yardd's slot answer holds no slot".to_string()))?;
+    let worktrees = worktrees_root(repo)?;
+    let paths = SlotPaths::new(&worktrees, Path::new(repo), slot);
+    paths
+        .make(taken["cache_max_gb"].as_u64())
+        .map_err(|error| CliError::Usage(format!("making the slot's directory: {error}")))?;
+    Ok(fill_check_env(&entries, Some(&paths)))
+}
+
+/// The worktrees root of the lane this runs in: the lane's worktree is
+/// `<worktrees>/<owner>/<name>/<ticket>`, and `repo` is `<owner>/<name>`.
+fn worktrees_root(repo: &str) -> Result<PathBuf, CliError> {
+    let top = Process::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| CliError::Usage(format!("running git: {error}")))?;
+    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    let lane = top.parent().filter(|parent| parent.ends_with(repo));
+    lane.and_then(|lane| lane.parent()?.parent())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            CliError::Usage(format!(
+                "run yard slot run inside the lane's worktree of {repo}"
+            ))
+        })
+}
+
+/// How a guarded command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// It exited on its own, with this code.
+    Exited(i32),
+    /// It ran past the timeout and was killed.
+    TimedOut,
+    /// The caller died and it was killed.
+    CallerGone,
+}
+
+impl Ended {
+    pub fn code(self) -> i32 {
+        match self {
+            Ended::Exited(code) => code,
+            Ended::TimedOut => EXIT_TIMEOUT,
+            Ended::CallerGone => EXIT_CALLER_GONE,
+        }
+    }
+}
+
+/// Run `command` in a process group of its own until it exits, `timeout`
+/// passes (`None`: no limit) or `caller_gone` says the caller died. Then
+/// kill the group, wait until no process of it is left, and call `free`.
+pub fn guard(
+    command: &mut Process,
+    timeout: Option<Duration>,
+    caller_gone: &Receiver<()>,
+    free: impl FnOnce(),
+) -> std::io::Result<Ended> {
+    let mut child = command.process_group(0).stdin(Stdio::null()).spawn();
+    let child = match child.as_mut() {
+        Ok(child) => child,
+        Err(_) => {
+            free();
+            return child.map(|_| Ended::Exited(1));
+        }
+    };
+    let group = libc::pid_t::try_from(child.id()).unwrap_or(0);
+    let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    let ended = loop {
+        if let Some(status) = child.try_wait()? {
+            break Ended::Exited(status.code().unwrap_or(1));
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            break Ended::TimedOut;
+        }
+        match caller_gone.recv_timeout(Duration::from_millis(50)) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => break Ended::CallerGone,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    };
+    end_group(group, child);
+    free();
+    Ok(ended)
+}
+
+/// Kill every process of `group`, reap `child`, its leader, and wait until
+/// the group is gone.
+fn end_group(group: libc::pid_t, child: &mut std::process::Child) {
+    if group > 0 {
+        // SAFETY: kill takes plain integers; a negative pid names the group.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let _ = child.wait();
+    if group <= 0 {
+        return;
+    }
+    // SAFETY: as above; signal 0 only asks whether any process is left.
+    while unsafe { libc::kill(-group, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    {
+        // SAFETY: as above.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// `yard slot-guard <key> <timeout-secs> <config> <command>...`: started
+/// by [`run`], never by hand. Frees the slot through yardd with the
+/// caller's token, under `<config>` when it names one.
+pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
+    let [key, timeout, config, command @ ..] = args else {
+        eprintln!("yard slot-guard: started without its arguments");
+        return 2;
+    };
+    let Some(program) = command.first() else {
+        eprintln!("yard slot-guard: no command");
+        return 2;
+    };
+    let key = key.to_string_lossy().into_owned();
+    let timeout = timeout
+        .to_str()
+        .and_then(|secs| secs.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs);
+    let (gone, caller_gone) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut sink = [0u8; 256];
+        let mut stdin = std::io::stdin();
+        while stdin.read(&mut sink).is_ok_and(|read| read > 0) {}
+        let _ = gone.send(());
+    });
+    let mut process = Process::new(program);
+    process.args(&command[1..]);
+    let free = || {
+        let mut argv = vec![std::ffi::OsString::from("yard")];
+        if !config.is_empty() {
+            argv.push("--config".into());
+            argv.push(config.clone());
+        }
+        argv.extend(["slot".into(), "free".into(), key.clone().into()]);
+        for attempt in 0..3 {
+            let freed = <super::Cli as clap::Parser>::try_parse_from(&argv)
+                .map_err(|error| CliError::Usage(error.to_string()))
+                .and_then(|cli| super::run(&cli));
+            match freed {
+                Ok(_) => return,
+                Err(error) if attempt == 2 => {
+                    eprintln!("yard slot-guard: freeing {key}: {error}");
+                }
+                Err(_) => std::thread::sleep(Duration::from_secs(1)),
+            }
+        }
+    };
+    match guard(&mut process, timeout, &caller_gone, free) {
+        Ok(Ended::TimedOut) => {
+            eprintln!("yard: the command ran past the repo's check timeout and was killed");
+            EXIT_TIMEOUT
+        }
+        Ok(ended) => ended.code(),
+        Err(error) => {
+            eprintln!("yard slot-guard: {error}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Whether any process of `group` is left.
+    fn alive(group: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only asks.
+        unsafe { libc::kill(-group, 0) == 0 }
+    }
+
+    #[test]
+    fn when_the_caller_dies_no_process_of_the_group_is_left_when_the_slot_frees() {
+        let dir = std::env::temp_dir().join(format!("yard-slot-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let pid_file = dir.join("pid");
+        // The command, its group's leader, leaves a child of its own in the
+        // group, and says its pid: the group's id.
+        let mut command = Process::new("sh");
+        command.args([
+            "-c",
+            &format!("echo $$ > {}; sleep 300 & sleep 300", pid_file.display()),
+        ]);
+        let (gone, caller_gone) = mpsc::channel();
+        let watched = pid_file.clone();
+        std::thread::spawn(move || {
+            while std::fs::read_to_string(&watched).map_or(true, |pid| !pid.ends_with('\n')) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            // The caller dies: its end of the pipe closes.
+            drop(gone);
+        });
+        let left = Arc::new(Mutex::new(None));
+        let at_free = left.clone();
+        let ended = guard(&mut command, None, &caller_gone, || {
+            let group: libc::pid_t = std::fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            *at_free.lock().unwrap() = Some(alive(group));
+        })
+        .unwrap();
+        assert_eq!(ended, Ended::CallerGone);
+        assert_eq!(
+            *left.lock().unwrap(),
+            Some(false),
+            "a process of the group was alive at the free"
+        );
+    }
+
+    #[test]
+    fn a_command_past_the_timeout_is_killed_before_the_slot_frees() {
+        let (_gone, caller_gone) = mpsc::channel::<()>();
+        let mut command = Process::new("sh");
+        command.args(["-c", "sleep 300"]);
+        let freed = Arc::new(Mutex::new(false));
+        let at_free = freed.clone();
+        let ended = guard(
+            &mut command,
+            Some(Duration::from_millis(200)),
+            &caller_gone,
+            || *at_free.lock().unwrap() = true,
+        )
+        .unwrap();
+        assert_eq!(ended, Ended::TimedOut);
+        assert!(*freed.lock().unwrap());
+    }
+
+    #[test]
+    fn a_command_that_exits_frees_with_its_code() {
+        let (_gone, caller_gone) = mpsc::channel::<()>();
+        let mut command = Process::new("sh");
+        command.args(["-c", "exit 3"]);
+        let ended = guard(&mut command, None, &caller_gone, || {}).unwrap();
+        assert_eq!(ended, Ended::Exited(3));
+    }
+}

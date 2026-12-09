@@ -2,7 +2,7 @@
 
 You are building one ticket in this worktree. Do not delegate further.
 
-Read the repo's own docs first: its README, contributing or workflow docs, and any spec the ticket names. Make the change the ticket asks for and nothing else, with tests. Run the narrowest affected tests in the foreground until they pass. Leave your changes uncommitted: yard commits them.
+Read the repo's own docs first: its README, contributing or workflow docs, and any spec the ticket names. Make the change the ticket asks for and nothing else, with tests. Run the narrowest affected tests in the foreground until they pass. Run every build and test command through `yard slot run -- <command>`: it waits for one of the host's build slots and runs the command with the repo's build settings. Leave your changes uncommitted: yard commits them.
 
 {{docs}}
 ## Ticket

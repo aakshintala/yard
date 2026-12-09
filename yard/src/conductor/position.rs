@@ -464,7 +464,10 @@ impl Facts {
                 // and so would the end a job records through `yard job end`.
                 Event::Other { name, .. } if crate::store::is_wip(name) => {}
                 Event::JobEnded { .. } => {}
-                Event::Parked(_) | Event::JobModelPicked { .. } | Event::JobStarted { .. } => {
+                Event::Parked(_)
+                | Event::JobModelPicked { .. }
+                | Event::JobStarted { .. }
+                | Event::CheckStarted { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -939,6 +942,7 @@ impl Facts {
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
+                | Event::CheckStarted { .. }
                 | Event::JobEnded { .. } => {}
                 Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
