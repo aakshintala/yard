@@ -66,6 +66,10 @@ pub struct Config {
     /// How long the store keeps what it records.
     #[serde(default)]
     pub store: StoreSettings,
+    /// `[owner]` (`docs/design/identities.md`, section 4a): how long an
+    /// owner answer recorded in session holds. A kept setting.
+    #[serde(default)]
+    pub owner: OwnerSettings,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -94,6 +98,11 @@ pub struct Config {
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]
     pub role_order: Vec<String>,
+    /// `[roles] standup_chair` and `standup_wait_minutes`: the two keys of
+    /// `[roles]` that are not a role's table (`docs/design/roles.md`,
+    /// section 4, "The stand-up").
+    #[serde(skip)]
+    pub standup: Standup,
     /// The absolute path this config was loaded from; none when parsed from
     /// text. A lane's credential helper is given it, so it finds this
     /// config from a check's clean environment.
@@ -201,6 +210,28 @@ impl Default for StoreSettings {
             wait_days: default_wait_days(),
         }
     }
+}
+
+/// `[owner]` (`docs/design/settings.md`, kept).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSettings {
+    /// Days a topic's `once` record holds, and a pending record waits for
+    /// the owner's confirmation, from when it was written: at least 1.
+    #[serde(default = "default_once_days")]
+    pub once_days: u32,
+}
+
+impl Default for OwnerSettings {
+    fn default() -> OwnerSettings {
+        OwnerSettings {
+            once_days: default_once_days(),
+        }
+    }
+}
+
+fn default_once_days() -> u32 {
+    crate::store::ONCE_DAYS
 }
 
 impl SessionLog {
@@ -927,7 +958,7 @@ pub struct Console {
     pub session_days: u32,
     /// Days with no post after which `yardd` closes a topic the owner
     /// started, or its own alert to the owner, that holds no unanswered
-    /// question.
+    /// question. 0, the default, is off.
     #[serde(default = "idle_close_days")]
     pub idle_close_days: u32,
     /// Whether a keep-list answer, `pause`, `resume` and each action button
@@ -948,6 +979,10 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// Under this percent left, System names the subscription that runs out
+    /// first (console-api.md Amendment 13). 1 to 100; default 20.
+    #[serde(default = "quota_warn_pct")]
+    pub quota_warn_pct: u32,
     /// The largest file a post may carry, in bytes (console-api.md,
     /// Amendment 2026-12-06 (12)). Default 10 MB.
     #[serde(default = "file_max_bytes")]
@@ -1076,6 +1111,13 @@ fn workflow_diff_max_lines() -> usize {
     DEFAULT_WORKFLOW_DIFF_MAX_LINES
 }
 
+/// `[console] quota_warn_pct` when none is given.
+pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
+
+fn quota_warn_pct() -> u32 {
+    DEFAULT_QUOTA_WARN_PCT
+}
+
 /// `[console] triage` when none is given.
 pub const DEFAULT_TRIAGE: &str = "surveyor";
 
@@ -1083,8 +1125,10 @@ fn triage() -> String {
     DEFAULT_TRIAGE.to_string()
 }
 
+/// Off: Done closes a thread, so nothing is closed for being idle
+/// (console-api.md, Amendment 2026-12-06 (10)).
 fn idle_close_days() -> u32 {
-    14
+    0
 }
 
 fn session_days() -> u32 {
@@ -1276,6 +1320,13 @@ pub struct Repo {
     /// `test <name> ... FAILED`. Checked to compile, with a group, at load.
     #[serde(default)]
     pub failed_test_pattern: Option<String>,
+    /// A regex with one group, the test's name, matched against each line
+    /// of a check's log once it is killed at its timeout: the tests still
+    /// running then. Unset: libtest's
+    /// `test <name> has been running for over 60 seconds`. Checked as
+    /// `failed_test_pattern` is.
+    #[serde(default)]
+    pub running_test_pattern: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -1861,15 +1912,40 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Free space on the lanes disk, in GB, under which idle worktrees'
+    /// build output is cleared before a launch (repos.md section 5).
+    /// Default 30.
+    #[serde(default = "crate::gauges::default_clear_below_gb")]
+    pub clear_below_gb: u64,
     /// Optional: whether a running job on this host is given messages
     /// (`docs/design/harness.md` section 2, "The path"). False answers each
     /// `ended`, so a decision or a note reaches the next brief instead.
     /// Default true.
     #[serde(default = "yes")]
     pub send_mid_run: bool,
+    /// For a host that runs in `yardd`, the `RUST_TEST_THREADS` each model
+    /// job it launches gets (worker.md section 6c); 0 sets nothing. A
+    /// worker's host takes `worker.toml`'s. Default 4.
+    #[serde(default = "default_test_threads")]
+    pub test_threads: u32,
+}
+
+/// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none
+/// (worker.md section 6c).
+pub fn default_test_threads() -> u32 {
+    4
 }
 
 impl Host {
+    /// `host`'s `test_threads`; the default for a host the config does not
+    /// list.
+    pub fn test_threads_of(config: &Config, host: &str) -> u32 {
+        config
+            .hosts
+            .get(host)
+            .map_or_else(default_test_threads, |h| h.test_threads)
+    }
+
     /// `host`'s `send_mid_run`; true for a host the config does not list,
     /// such as the review worker's.
     pub fn sends_mid_run(config: &Config, host: &str) -> bool {
@@ -1882,6 +1958,7 @@ impl Host {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            clear_below_gb: self.clear_below_gb,
         }
     }
 }
@@ -2286,6 +2363,68 @@ const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
 pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
      on its own host reaches it at as its lane: set [client] url or [console] listen";
 
+/// The keys of `[roles]` that are settings, not a role's table.
+pub const STANDUP_KEYS: [&str; 2] = ["standup_chair", "standup_wait_minutes"];
+
+/// The default `[roles] standup_wait_minutes`.
+pub const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
+
+/// `[roles] standup_chair` and `standup_wait_minutes` (roles.md section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standup {
+    /// The role that chairs the stand-up; `flywheel`, whose area it is,
+    /// when unset.
+    pub chair: String,
+    /// Minutes after the stand-up opens that the chair's activation starts
+    /// though the others have not all ended.
+    pub wait_minutes: u64,
+}
+
+impl Default for Standup {
+    fn default() -> Standup {
+        Standup {
+            chair: "flywheel".to_string(),
+            wait_minutes: DEFAULT_STANDUP_WAIT_MINUTES,
+        }
+    }
+}
+
+/// Take `[roles] standup_chair` and `standup_wait_minutes` out of `text`'s
+/// `[roles]` table: `None` when it has neither, so the text deserializes as
+/// written; else the table without them and their values.
+fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml::de::Error> {
+    let mut table: toml::Table = toml::from_str(text)?;
+    let Some(toml::Value::Table(roles)) = table.get_mut("roles") else {
+        return Ok(None);
+    };
+    if !STANDUP_KEYS.iter().any(|key| roles.contains_key(*key)) {
+        return Ok(None);
+    }
+    let mut standup = Standup::default();
+    let given = roles.contains_key("standup_chair");
+    match roles.remove("standup_chair") {
+        Some(toml::Value::String(chair)) => standup.chair = chair,
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_chair is a role's name, a string",
+            ));
+        }
+        None => {}
+    }
+    match roles.remove("standup_wait_minutes") {
+        Some(toml::Value::Integer(minutes)) if minutes >= 1 => {
+            standup.wait_minutes = minutes as u64
+        }
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_wait_minutes is a whole number of minutes, at least 1",
+            ));
+        }
+        None => {}
+    }
+    Ok(Some((table, standup, given)))
+}
+
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
@@ -2438,6 +2577,7 @@ impl Config {
                         max_minutes: role.activation_max_minutes,
                         max_tokens_per_day: role.max_tokens_per_day,
                         improve_every_hours: role.improve_every_hours,
+                        always_max_bytes: role.lessons_always_max_bytes,
                     };
                     (name.to_string(), activating)
                 })
@@ -2454,6 +2594,7 @@ impl Config {
                 .flatten()
                 .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
                 .collect(),
+            standup: self.standup.clone(),
         }
     }
 
@@ -2544,6 +2685,13 @@ impl Config {
             .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
     }
 
+    /// `[console] quota_warn_pct`, or its default with no console.
+    pub fn quota_warn_pct(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
+    }
+
     /// `[console] idle_close_days`, or its default with no console.
     pub fn idle_close_days(&self) -> u32 {
         self.console
@@ -2607,7 +2755,16 @@ impl Config {
 
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
-        let mut config: Config = toml::from_str(text)?;
+        // `[roles]` holds two settings beside the roles' tables: read them
+        // out first, so the rest deserializes as the role tables it is.
+        let (mut config, standup, chair_given): (Config, Standup, bool) = match standup_keys(text)?
+        {
+            None => (toml::from_str(text)?, Standup::default(), false),
+            Some((table, standup, given)) => {
+                (toml::Value::Table(table).try_into()?, standup, given)
+            }
+        };
+        config.standup = standup;
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
             let mut listed = BTreeSet::new();
@@ -2624,8 +2781,43 @@ impl Config {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                 })?;
             }
+            if let Some(pattern) = &repo.running_test_pattern {
+                crate::ports::github::FailedTestPattern::for_key("running_test_pattern", pattern)
+                    .map_err(|error| {
+                        serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                    })?;
+            }
         }
         config.role_order = table_order(text, "roles")?;
+        config
+            .role_order
+            .retain(|name| !STANDUP_KEYS.contains(&name.as_str()));
+        // A chair named must be a configured role (roles.md section 4).
+        if chair_given
+            && !config
+                .roles
+                .iter()
+                .flatten()
+                .any(|(name, _)| *name == config.standup.chair)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not a configured role: name one with a \
+                 [roles.<name>] table",
+                config.standup.chair
+            )));
+        }
+        // With two moved roles a stand-up runs, and its chair must be one of
+        // them: else each stand-up would close with no chair's turn, measure
+        // or summary, whether the chair was named or left to its default.
+        let moved = config.activating_roles();
+        if moved.len() >= 2 && !moved.iter().any(|(name, _)| *name == config.standup.chair) {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not one of the {} roles that start activations: \
+                 name one of them with standup_chair",
+                config.standup.chair,
+                moved.len()
+            )));
+        }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -2713,6 +2905,11 @@ impl Config {
                 "[store] wait_days is {}: it is from 1 to 90",
                 config.store.wait_days
             )));
+        }
+        if config.owner.once_days == 0 {
+            return Err(serde::de::Error::custom(
+                "[owner] once_days is 0: it is at least 1",
+            ));
         }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
@@ -2829,6 +3026,12 @@ impl Config {
                 return Err(serde::de::Error::custom(format!(
                     "[console] workflow_diff_max_lines is {}: it is at least 20",
                     console.workflow_diff_max_lines
+                )));
+            }
+            if !(1..=100).contains(&console.quota_warn_pct) {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] quota_warn_pct is {}: it is 1 to 100",
+                    console.quota_warn_pct
                 )));
             }
         }
@@ -2996,6 +3199,68 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
 
+    /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
+    /// roles' tables; a chair that is not a configured role fails the load
+    /// (roles.md section 4).
+    #[test]
+    fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
+        let dir = Path::new("/tmp");
+        let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+        let config = Config::parse(
+            &with(
+                "[roles]\nstandup_chair = \"surveyor\"\nstandup_wait_minutes = 45\n\n\
+                 [roles.surveyor]\nmax_parallel = 3\n",
+            ),
+            dir,
+        )
+        .unwrap();
+        assert_eq!(
+            config.standup,
+            Standup {
+                chair: "surveyor".to_string(),
+                wait_minutes: 45
+            }
+        );
+        assert_eq!(config.role("surveyor").max_parallel, 3);
+        assert_eq!(config.role_order, ["surveyor"]);
+        assert_eq!(config.park_routing().standup.chair, "surveyor");
+        // Unset: flywheel chairs, 30 minutes.
+        let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
+        assert_eq!(config.standup, Standup::default());
+        assert_eq!(config.standup.wait_minutes, 30);
+        let error = Config::parse(
+            &with("[roles]\nstandup_chair = \"nobody\"\n\n[roles.surveyor]\nmax_parallel = 3\n"),
+            dir,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("standup_chair \"nobody\" is not a configured role"),
+            "{error}"
+        );
+        // Two moved roles and a chair that is not one of them: a stand-up
+        // would close with no chair's turn, so the load fails.
+        let charters = crate::testing::TempDir::new("config-chair", "charter");
+        let charter = charters.join("c.md");
+        std::fs::write(&charter, "# C\n").unwrap();
+        let moved = |name: &str| {
+            format!(
+                "[roles.{name}]\ncharter = {:?}\n\
+                 model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+                charter.display().to_string()
+            )
+        };
+        let two = format!("{}\n{}", moved("surveyor"), moved("switchyard"));
+        let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+        assert!(error.contains("standup_chair \"flywheel\""), "{error}");
+        let chaired = format!("[roles]\nstandup_chair = \"surveyor\"\n\n{two}");
+        Config::parse(&with(&chaired), dir).unwrap();
+        let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("standup_wait_minutes"), "{error}");
+    }
+
     /// A limit pattern that does not compile fails config load, naming
     /// it; patterns that compile load, with the backoff's default.
     #[test]
@@ -3161,7 +3426,9 @@ mod tests {
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                clear_below_gb: 30,
                 send_mid_run: true,
+                test_threads: 4,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -3497,6 +3764,16 @@ mod tests {
             let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
             assert!(error.to_string().contains("failed_test_pattern"), "{error}");
         }
+        for bad in [
+            "running_test_pattern = '('",
+            "running_test_pattern = 'running .*'",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("running_test_pattern"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -3509,6 +3786,7 @@ mod tests {
             base_timeout_secs: None,
             check_env: None,
             failed_test_pattern: None,
+            running_test_pattern: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
@@ -4146,6 +4424,23 @@ mod tests {
     }
 
     #[test]
+    fn owner_once_days_defaults_to_7_and_is_at_least_1() {
+        let full = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&full, Path::new("")).unwrap().owner.once_days,
+            7
+        );
+        let set = format!("{full}\n[owner]\nonce_days = 3\n");
+        assert_eq!(
+            Config::parse(&set, Path::new("")).unwrap().owner.once_days,
+            3
+        );
+        let zero = format!("{full}\n[owner]\nonce_days = 0\n");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("once_days"), "{error}");
+    }
+
+    #[test]
     fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
         let full = testing::text("yard.db");
         let text = full
@@ -4318,6 +4613,19 @@ mod tests {
     }
 
     #[test]
+    fn the_idle_sweep_is_off_unless_idle_close_days_is_set() {
+        let text = testing::text("yard.db");
+        let none = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(none.idle_close_days(), 0, "no console section");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let omitted = Config::parse(&on, Path::new("")).unwrap();
+        assert_eq!(omitted.idle_close_days(), 0, "console without the key");
+        let set = format!("{on}idle_close_days = 14\n");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
+    }
+
+    #[test]
     fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
         let text = testing::text("yard.db");
         let alerts = Config::parse(&text, Path::new(""))
@@ -4384,6 +4692,42 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn quota_warn_pct_defaults_to_20_and_is_set_from_1_to_100() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        for pct in [1, 35, 100] {
+            let set = console(&format!("quota_warn_pct = {pct}\n"));
+            assert_eq!(
+                Config::parse(&set, Path::new("")).unwrap().quota_warn_pct(),
+                pct
+            );
+        }
+        for pct in [0, 101] {
+            let error = Config::parse(
+                &console(&format!("quota_warn_pct = {pct}\n")),
+                Path::new(""),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("[console] quota_warn_pct is"), "{error}");
+            assert!(error.contains("1 to 100"), "{error}");
+        }
     }
 
     #[test]
@@ -4463,6 +4807,25 @@ mod tests {
         config.hosts.insert("a-service".into(), service);
         config.hosts.insert("z-worker".into(), worker);
         assert_eq!(config.file_limits().floor_bytes, 20_000_000_000);
+    }
+
+    /// Each host that runs in `yardd` gives its own `test_threads`, 4 when
+    /// it sets none; a host the config does not list has the default
+    /// (worker.md section 6c).
+    #[test]
+    fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 4);
+        assert_eq!(Host::test_threads_of(&config, "unlisted"), 4);
+        let set = text.replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\ntest_threads = 0\n",
+            1,
+        );
+        assert_ne!(set, text);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 0);
     }
 
     #[test]

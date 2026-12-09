@@ -2,13 +2,13 @@
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
 :root {
-  --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff;
+  --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff; --tint: rgba(28, 42, 36, .04);
   --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --red: #A8201A;
 }
 /* Dark follows the device, with the palette of console-home-sketch-dark.html. A role's mark takes its colour's dark value. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --ballast: #111613; --sheet: #161c18; --ink: #EEF1EC; --quiet: #93A097; --rule: #2A332D; --card: #1B221E;
+    --ballast: #111613; --sheet: #161c18; --ink: #EEF1EC; --quiet: #93A097; --rule: #2A332D; --card: #1B221E; --tint: rgba(255, 255, 255, .04);
     --lamp-soft: #3A3115; --owner: #7FC8A4; --owner-ink: #111613; --tick: #6F8FF0; --red: #EF6B6B;
     color-scheme: dark;
   }
@@ -94,6 +94,33 @@ a { color: var(--owner); }
 .ico.un svg path:nth-child(3) { display: none; }
 .empty { color: var(--quiet); padding: 0 18px 18px; font-size: 15px; }
 
+/* A channel or a role's page as a chat (Amendment 2026-12-05 (5)): one entry per thread, by when it started, with day lines.
+   An entry is the starter's mark, name and time, the root's text, and one line of the replies. */
+.chattools { display: flex; gap: 8px; flex: none; align-items: center; }
+.chat .trow.entry { margin: 0 0 6px; }
+.chat .t.e { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 12px; border: 0; border-radius: 10px; padding: 8px 10px; background: none; }
+.chat .t.e:hover { background: var(--ballast); }
+.chat .t.e[aria-current="true"] { background: var(--ballast); }
+.t.e .eb { display: block; min-width: 0; }
+.t.e .eh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.t.e .eh time { position: static; font-size: 13px; color: var(--quiet); }
+.t.e .etext { display: block; margin-top: 3px; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.45; }
+.t.e .eseen, .t.e .eact { display: block; margin-top: 4px; font-size: 13px; color: var(--quiet); }
+.t.e .rl { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 14px; color: var(--quiet); }
+.t.e .rl .mark.sm { width: 20px; height: 20px; font-size: 11px; }
+.t.e .rl .rn { margin-left: 4px; }
+.t.e .rl.new { color: var(--ink); font-weight: 700; }
+.t.e .udot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--owner); margin-left: 4px; align-self: center; }
+.t.e.ask { box-shadow: none; }
+.etag { font-size: 12px; border-radius: 6px; padding: 0 6px; }
+.etag.ask { background: var(--lamp); color: #1C2A24; font-weight: 700; }   /* yellow: what the owner owes, and nothing else */
+.etag.done { border: 1px solid var(--rule); color: var(--quiet); }
+.trow.is-done .t.e { opacity: .6; }
+.showmore { display: block; margin: -4px 0 4px 52px; background: none; border: 0; padding: 4px 0; color: var(--owner); font-weight: 700; font-size: 14px; }
+.chat .older { display: block; margin: 0 auto 12px; }
+.chat .rowacts { bottom: auto; top: 6px; }
+.threads .chat { padding: 0 8px 12px; }
+
 /* column 3: the thread, or a pane */
 .thread { background: var(--sheet); display: flex; flex-direction: column; min-width: 0; height: 100vh; overflow: auto; }
 .thread > header { padding: 18px 28px 14px; border-bottom: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; justify-content: space-between; }
@@ -172,11 +199,32 @@ details:not([open]) summary .less { display: none; }
 .foldbtn { display: block; background: none; border: 0; padding: 4px 0; min-height: 44px; cursor: pointer; color: var(--owner); font: inherit; font-size: 14px; font-weight: 700; text-align: left; }
 .body { margin-top: 8px; font-size: 15px; color: #33423B; border-left: 3px solid var(--rule); padding-left: 12px; }
 .body a { font-weight: 700; }
-.reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
-.reply[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
-/* From 900px a post's Reply shows while the post is hovered or has focus; under it there is none (a long press, the menu key). */
-.post .reply { opacity: 0; }
-.post:hover .reply, .post:focus-within .reply, .post .reply[aria-pressed="true"] { opacity: 1; }
+/* A post's actions (Amendment 2026-12-07 (20)). From 900px a bar at the post's top right, over its top edge by 14px, shows
+   while the post is hovered or has focus, and the post takes a faint tint; under 900px there is none (a long press, the
+   menu key). The bar is hidden, not transparent, so Tab passes it until the post has focus. */
+.post { position: relative; border-radius: 8px; scroll-margin-top: 24px; }   /* opened at its top, its bar and tint still show */
+.post:hover, .post:focus-within, .post.menu-on { background: var(--tint); box-shadow: 0 0 0 8px var(--tint); }
+.pbar { position: absolute; top: -14px; right: 0; z-index: 3; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet); box-shadow: 0 1px 4px rgba(28, 42, 36, .12); visibility: hidden; }
+.post:hover > .pbar, .post:focus-within > .pbar, .post.menu-on > .pbar { visibility: visible; }
+.pb { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--quiet); cursor: pointer; }
+.pb:hover, .pb:focus-visible, .pb[aria-expanded="true"] { color: var(--ink); background: var(--ballast); }
+.pb svg, .mrow svg, .srow svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.pb svg circle, .mrow svg circle, .srow svg circle { fill: currentColor; stroke: none; }
+/* A post's menu: at the pointer or under ⋯, placed by the page inside the window. */
+.pmenu { position: fixed; z-index: 30; min-width: 200px; padding: 4px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); box-shadow: 0 8px 24px rgba(28, 42, 36, .22); }
+.pmenu[hidden] { display: none; }
+.mrow { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.mrow:hover, .mrow:focus { background: var(--ballast); }
+.mrow:focus-visible { outline: 2px solid var(--owner); outline-offset: -2px; }
+.mrow .ml { flex: 1; }
+.mrow kbd { color: var(--quiet); border: 0; padding: 0; font-size: 12px; }
+/* Under 900px the same rows as a sheet: compact rows, each with its icon, not full-width buttons. */
+.acts.rows { gap: 0; }
+.srow { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 4px; border: 0; border-top: 1px solid var(--rule); background: none; color: var(--ink); font: inherit; font-size: 16px; text-align: left; }
+.srow:first-child { border-top: 0; }
+.acts.rows .new[data-sheet] { margin-top: 12px; align-self: flex-end; }
+/* A post a post's address opened: marked for 2 seconds. */
+.post.marked, .question.marked { background: var(--lamp-soft); box-shadow: 0 0 0 8px var(--lamp-soft); }
 .post:focus-visible { outline-offset: 6px; border-radius: 6px; }
 /* Quote, beside text selected in a post: placed by the page, below the selection under 900px and above it from 900px. */
 .quotebtn { position: fixed; z-index: 5; min-height: 44px; padding: 0 16px; border: 1px solid var(--rule); border-radius: 22px; background: var(--sheet); color: var(--ink); font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, .18); }
@@ -396,7 +444,6 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 40; background: var(--ink); color: var(--sheet); padding: 10px 16px; border-radius: 10px; font-size: 14px; max-width: 92%; }
 /* Always rendered: a live region that appears already holding its text is not announced. Empty, it is invisible. */
 .toast:empty { opacity: 0; pointer-events: none; }
-.toast .undo { background: none; border: 0; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; margin-left: 8px; min-height: 44px; padding: 0 8px; }
 #foot { position: fixed; right: 8px; bottom: 4px; font-size: 12px; color: var(--quiet); }
 #foot.err { color: var(--red); background: var(--sheet); padding: 2px 6px; border-radius: 6px; }
 
@@ -422,7 +469,9 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .thread > header.one > div { min-width: 0; }
   .thread > header .place, .thread > header .sep, .thread > header .people { display: none; }   /* in ⋯'s sheet */
   .thread > header.one h2 { font-size: 17px; }
-  .post .reply { display: none; }
+  .pbar { display: none; }
+  .posts .post { scroll-margin-top: 84px; }   /* clear of the pinned bar over the page */
+  .post:hover, .post:focus-within { background: none; box-shadow: none; }
   .posts .post { -webkit-touch-callout: none; }
   /* Every post reads at one size, the phone's reading size; code keeps the size it had (.88 of 15px). */
   .post .text, .post .head, .post .body { font-size: 17px; }
@@ -432,12 +481,12 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .picker { left: 16px; width: calc(100% - 32px); }
   .formbody, .screen { padding: 18px 16px; }
   .archbar { padding: 12px 16px 16px; position: sticky; bottom: 0; background: var(--sheet); }
-  .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice, .reply { min-height: 44px; }
+  .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice { min-height: 44px; }
   .x { min-width: 44px; min-height: 44px; }
   .attach { min-height: 44px; padding: 10px; }
   .attach .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* the glyph alone on a phone; the name stays for a screen reader */
   .ico { min-width: 44px; height: 44px; }
-  /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left and Done on the right. */
+  /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left. */
   .rowacts { display: none; }
   /* The way in for a keyboard or a screen reader: clipped away until it has focus. */
   .rowmenu { display: block; position: absolute; z-index: 2; right: 8px; top: 8px; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; }
@@ -445,12 +494,15 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .t .in { padding-right: 0; }
   .trow { overflow: hidden; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   .trow .t { background: #F2F4EF; z-index: 1; touch-action: pan-y; }
+  .chat .trow.entry .t.e { background: var(--sheet); }
+  /* Show more stands above the swipe layer, opaque and full width so no action shows through, and slides with its entry. */
+  .showmore { position: relative; z-index: 1; width: 100%; margin: -4px 0 0; padding: 4px 0 4px 52px; text-align: left; background: var(--sheet); }
+  .chattools .new { min-height: 44px; }
   .trow.is-muted .t { opacity: 1; }
   .trow.is-muted .t > * { opacity: .78; }   /* the row stays opaque over the swipe actions */
   .swipe { display: flex; justify-content: space-between; position: absolute; inset: 0; }
   .sw { border: 0; min-width: 96px; font-weight: 700; font-size: 15px; }
   .sw.mute { background: var(--quiet); color: #fff; }
-  .sw.done { background: var(--owner); color: var(--owner-ink); }
 }
 @media (prefers-reduced-motion: no-preference) { .t, .work button, .pick { transition: background-color .12s; } }
 

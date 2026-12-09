@@ -34,7 +34,7 @@ A new number in code that fits none of these is a review finding. contracts.md, 
 | Operating | The file gives the default; `yard set` gives the value in force | Any role, and admin | The next use: the next job, the next tick |
 | Kept | The file only | Admin, with `yard config reload` | At the reload |
 
-Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check` and `check_tests` commands, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's.
+Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check` and `check_tests` commands, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's. `[owner] once_days` (default 7) is kept too: it decides how long a `once` owner answer on a topic, and a `pending` one, approve, so it is part of what the owner's answers mean (identities.md section 4a).
 
 Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload.
 
@@ -124,6 +124,10 @@ A check's `PATH` and environment are settings too, and today part of them is nob
 
 A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is, its paths, its ceilings, its guards, its `check_env`. They are kept settings of that host. The worker rereads its two ceilings on a signal (worker.md); every other key takes a restart of the worker, which running jobs outlive. `yard settings` prints, per connected host, the worker's version and ceilings as it registered them, so what a host runs with is read in one place.
 
+| Key | Where it is described |
+|---|---|
+| `test_threads` | worker.md section 6c: the `RUST_TEST_THREADS` each model job on the host gets, default 4, 0 for none. A host in `yardd` sets it in `[hosts.<name>]`. `yard settings` shows it per host beside the ceilings; until that command exists, `yard status` does |
+
 ## Pause outlives a restart
 
 `yard pause` is held in memory, so a restarted `yardd` launches again with no one having said so. The pause, its reason, who and since are stored, and a start reads them. This is a fault found by the same read of the source, fixed here because a restart is what this page makes rarer and never impossible.
@@ -195,5 +199,5 @@ Depends on nothing. Done when:
 Depends on nothing. Done when:
 - [ ] A job and a check started by `yardd` or by a worker get `PATH` from `[jobs] path` (the worker's file on a worker host) and nothing from the starting process's `PATH`; test: `yardd` started with an empty `PATH` runs a check that finds its program.
 - [ ] `yard doctor` names a repo's check program that is not found on that `PATH`.
-- [ ] `yard settings` prints each connected host's worker version and ceilings. INSTALL.md says each lane host needs the `delegate` wrapper until harness.md H10.
+- [ ] `yard settings` prints each connected host's worker version, ceilings and `test_threads` (worker.md section 6c; `yard status` shows the last until this command exists). INSTALL.md says each lane host needs the `delegate` wrapper until harness.md H10.
 

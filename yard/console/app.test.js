@@ -642,7 +642,7 @@ test("a row is unread when yardd says so; opening a thread clears its own", asyn
 
 test("a stream lists its keyed threads with how often each was seen", async () => {
   const page = await at("#w/flaky-tests");
-  const html = page.el("#list").innerHTML;
+  const html = page.el("#thread").innerHTML;
   assert.match(html, /3 open, kept by switchyard/);
   assert.match(html, /Seen 2 times in 7 days/);
   assert.match(html, /Seen once in 7 days/);
@@ -827,6 +827,14 @@ test("a recommendation starting with the key and a full stop is drawn without it
   assert.doesNotMatch(none, /recommends this/);
 });
 
+test("a marked answer post marks its folded question card, and a redraw keeps it", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  page.run(`state.marked = { id: 35, until: Date.now() + 2000 }; renderOpen(false)`);
+  assert.match(postOf(page.el("#posts").innerHTML, 34), /<section class="question done folded marked"[^>]*data-answer="35"/);
+  page.run(`state.marked = null; renderOpen(false)`);
+  assert.doesNotMatch(postOf(page.el("#posts").innerHTML, 34), /folded marked/);
+});
+
 test("an answered card folds to a tick, the question, the chosen option's chip and Show; its answer post is not drawn and its note shows under the row", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML, q = postOf(html, 34);
@@ -962,8 +970,8 @@ test("a question inside a thread is answered by its own id", async () => {
 test("Reply on a post quotes it, and the reply carries reply_to", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/10", posts);
-  assert.match(page.el("#thread").innerHTML, /<button type="button" class="reply" data-sel="12" aria-pressed="false" aria-label="Reply to Design, [A-Za-z0-9: ]+">Reply<\/button>/);
-  await page.click({ dataset: { sel: "12" } });
+  assert.match(page.el("#thread").innerHTML, /<button type="button" class="pb" data-replyto="12" aria-label="Reply" title="Reply"><svg/);
+  await page.click({ dataset: { replyto: "12" } });
   assert.match(page.el(".ctop").innerHTML, /Replying to Design: The touch only stops an agent/);
   box(page, 10, "Why not both?");
   await page.click({ dataset: { send: "10" }, disabled: false });
@@ -1017,17 +1025,12 @@ test("Enter sends and Shift+Enter makes a new line; Enter while composing or on 
   }
 });
 
-test("Archive is on each open row, named Archive, and closes after a confirm; the thread's bar has it only in ⋯", async () => {
-  const posts = [];
-  const page = await liveAt("#needs/topic/10", posts);
-  const glyph = /<button type="button" class="ico" data-archive="10" aria-label="Archive" title="Archive">/;
-  assert.match(page.el("#list").innerHTML, glyph);
-  assert.doesNotMatch(page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0], /data-archive=/, "the bar holds no Archive of its own (Amendment 2026-12-07 (19))");
-  await page.click({ dataset: { archive: "10" } });
-  assert.match(page.el("#sheet-body").innerHTML, /Archive this thread\? It becomes read-only\./);
-  assert.deepEqual(posts, [], "nothing before the confirm");
-  await page.click({ dataset: { sheet: "ok" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics/10/close", {}, false]]);
+test("no Done control is on a row, in a swipe, in the thread's bar or in a done entry, and Done leaves no Undo line (Amendment 2026-12-08 (22))", async () => {
+  for (const open of [liveAt, phoneAt]) {
+    const page = await open("#needs/topic/10", []);
+    assert.doesNotMatch(page.el("#list").innerHTML, /data-done=|aria-label="Done"/);
+    assert.doesNotMatch(page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0], /data-done=|Done/);
+  }
 });
 
 test("Mute and Unmute are one control on each row and in the thread's ⋯ menu", async () => {
@@ -1055,13 +1058,19 @@ test("New thread is an empty thread with the box only, opens with its channel pi
   assert.equal(page.ctx.location.hash, "w/eval/topic/99");
 });
 
-test("an archived thread and the one continuing it link to each other; Continue starts a thread that continues it", async () => {
+test("a done thread has a box that reopens it; it and the one continuing it link to each other; Continue starts a thread that continues it", async () => {
   const posts = [];
   const page = await liveAt("#w/identities/topic/80", posts);
   let html = page.el("#thread").innerHTML;
-  assert.match(html, /This thread is archived\./);
+  assert.doesNotMatch(html.match(/<header class="one">[\s\S]*?<\/header>/)[0], /Done/, "no Done in the header: how a done thread is drawn is Console 63");
   assert.match(html, /Continued in <a href="#w\/identities\/topic\/85">Sign-in page, second pass<\/a>/);
-  assert.doesNotMatch(html, /data-archive=|<textarea/);
+  assert.match(html, /<textarea[^>]*aria-label="Write in this thread, which reopens it"/);
+  await page.click({ dataset: { more: "80" } });
+  assert.deepEqual([...page.el("#sheet-body").innerHTML.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").trim()), ["Continue in a new thread", "Your picture", "Cancel"]);
+  page.el("#sheet").close();
+  typeIn(page, boxNow(page, 80), "One more thing");
+  await page.click({ dataset: { send: "80" }, disabled: false });
+  assert.equal(posts.shift()[0], "api/topics/80/reply", "the owner's reply to a done thread is sent; the server reopens it");
   page.go("w/identities/topic/85"); await settle();
   assert.match(page.el("#thread").innerHTML, /Continues <a href="#w\/identities\/topic\/80">Sign-in page wording<\/a>/);
   page.go("w/identities/topic/80"); await settle();
@@ -1109,6 +1118,9 @@ test("keys: g then n, g or s switch view; the removed tabs' keys are gone", asyn
   assert.notEqual(act("r", true), "view:roles");
   assert.equal(act("j", false), "next");
   assert.equal(act("?", false), "help");
+  assert.equal(page.run(`keyAction({ key: "r" }, { typing: false, composer: false, sheet: false, g: false, touch: false, post: true })`), null, "D-389-1: r on a focused post does nothing");
+  assert.equal(act("r", false), "reply", "r off a post still writes in the open thread");
+  assert.match(fs.readFileSync(path.join(__dirname, "app.css"), "utf8"), /\.post\.marked, \.question\.marked \{/, "a folded question card takes the mark too");
   page.go("needs/topic/10"); await settle();
   page.key("Escape");
   assert.equal(page.ctx.location.hash, "needs");
@@ -1332,12 +1344,12 @@ test("empty lists say what is true in one line, and an empty piece of work offer
   await settle();
   assert.match(needs.el("#list").innerHTML, /<p class="empty">Nothing needs you\.<\/p>/);
   const work = await at("#w/release-notes");
-  const html = work.el("#list").innerHTML;
+  const html = work.el("#thread").innerHTML;
   assert.match(html, /No threads here yet\./);
   assert.match(html, /data-go="w\/release-notes\/new\/thread">New thread<\/button>/);
   const general = boot({ fixtures: true, fetch: empty, hash: "#general", wide: true });
   await settle();
-  assert.match(general.el("#list").innerHTML, /<p class="empty">No threads here yet\.<\/p>/);
+  assert.match(general.el("#thread").innerHTML, /<p class="empty">No threads here yet\.<\/p>/);
   const dm = await at("#dm/design");
   assert.match(dm.el("#thread").innerHTML, /Nothing between you and design yet\./);
 });
@@ -1429,13 +1441,14 @@ test("All threads says finished channels are included and that a thread you're n
   assert.match(page.el("#list").innerHTML, /finished channels included\. A thread you're not in is read-only until you write in it\./);
 });
 
-test("All threads lists archived topics and threads the owner is not in, and the latter offer a write that adds the owner", async () => {
+test("All threads lists done topics and threads the owner is not in, and the latter offer a write that adds the owner", async () => {
   const page = await at("#all");
   const list = page.el("#list").innerHTML;
   const row = id => list.match(new RegExp(`<div class="trow[^"]*" data-row="${id}">[\\s\\S]*?</button>`));
-  assert.ok(row(80), "the archived topic is listed");
-  assert.match(row(80)[0], /archived/);
-  assert.doesNotMatch(list, /data-archive="80"/, "an archived topic offers no Archive");
+  assert.ok(row(80), "the done topic is listed");
+  assert.match(row(80)[0], /class="trow[^"]*is-done/);
+  assert.match(row(80)[0], /Done/);
+  assert.doesNotMatch(list, /data-done="80"/, "a done topic offers no Done");
   assert.ok(row(50), "a topic the owner is not in is listed");
   assert.match(row(50)[0], /not you/);
   const open = await at("#all/topic/50");
@@ -1650,8 +1663,8 @@ test("Direct: a thread that starts after Show older does not drop the one that l
   } });
   await settle();
   const first = page.run(`data["direct/coordinator"].next_before`);
-  await page.click({ dataset: { dmOlder: String(first) } });
-  const shownIds = () => new Set(page.run(`dmTopics(data["direct/coordinator"]).concat(data["direct/coordinator"].topics).map(t => t.id)`));
+  await page.click({ dataset: { chatOlder: String(first) } });
+  const shownIds = () => new Set(page.run(`chatTopics(data["direct/coordinator"]).concat(data["direct/coordinator"].topics).map(t => t.id)`));
   assert.equal(shownIds().size, 30);
   ids = [...ids, 31];   // a thread starts: the newest page now begins one higher
   await page.run("refresh()"); await settle();
@@ -1670,12 +1683,12 @@ test("Direct: an older thread read or replied to elsewhere is refreshed by the n
     return m ? { ok: true, status: 200, text: async () => JSON.stringify(pageOf(m[1])) } : base(u, o);
   } });
   await settle();
-  await page.click({ dataset: { dmOlder: "7" } });
-  assert.match(page.el("#dm-posts").innerHTML, /class="t unread"[^>]*data-id="5"/);
+  await page.click({ dataset: { chatOlder: "7" } });
+  assert.match(page.el("#chat-posts").innerHTML, /class="t e unread"[^>]*data-id="5"/);
   unreadOlder = false;   // read on another device: the newest page's cursor does not move
   await page.run("refresh()"); await settle();
-  assert.doesNotMatch(page.el("#dm-posts").innerHTML, /class="t unread"[^>]*data-id="5"/);
-  assert.match(page.el("#dm-posts").innerHTML, /data-id="5"/);
+  assert.doesNotMatch(page.el("#chat-posts").innerHTML, /class="t e unread"[^>]*data-id="5"/);
+  assert.match(page.el("#chat-posts").innerHTML, /data-id="5"/);
 });
 
 test("a question not put to the owner is not an owner card, and is labelled with who it was put to", async () => {
@@ -1691,7 +1704,7 @@ test("a question not put to the owner is not an owner card, and is labelled with
 test("Direct with an open thread and no standing topic replies in the newest open thread", async () => {
   const posts = [];
   const page = await liveAt("#dm/coordinator", posts);
-  assert.match(page.el("#dm-posts").innerHTML, /data-open="topic" data-id="90"/);
+  assert.match(page.el("#chat-posts").innerHTML, /data-open="topic" data-id="90"/);
   page.run(`data["direct/coordinator"].standing = null`);
   box(page, "dm.coordinator", "hello");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
@@ -1715,9 +1728,9 @@ test("Direct with no open thread starts a note with the role", async () => {
 test("a Direct poll redraws the rows and leaves the composer alone", async () => {
   const page = await liveAt("#dm/coordinator", []);
   const writes = countWrites(page.el("#thread"));
-  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.concat([{ ...data["direct/coordinator"].topics[0], id: 99, title: "Newest" }]) }; renderPane()`);
+  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.concat([{ ...data["direct/coordinator"].topics[0], id: 99, title: "Newest", root_text: "Newest" }]) }; renderPane()`);
   assert.equal(writes(), 0);
-  assert.match(page.el("#dm-posts").innerHTML, /Newest/);
+  assert.match(page.el("#chat-posts").innerHTML, /Newest/);
 });
 
 test("Direct with only closed threads on its newest page replies in an open thread on an older page, loaded or not", async () => {
@@ -1733,24 +1746,24 @@ test("Direct with only closed threads on its newest page replies in an open thre
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
   assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page not loaded");
   page = mount(); await settle();
-  await page.click({ dataset: { dmOlder: "90" } });
-  page.run(`dmOlder.topics = dmOlder.topics.map(t => ({ ...t, state: "open" }))`);
+  await page.click({ dataset: { chatOlder: "90" } });
+  page.run(`chatOlder.topics = chatOlder.topics.map(t => ({ ...t, state: "open" }))`);
   box(page, "dm.coordinator", "again");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
   assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page loaded");
 });
 
 test("Direct shows Show older when a page has next_before, and prepends what it fetches", async () => {
-  const base = live([]), old = { ...fixture("direct/coordinator.json").topics[0], id: 40, title: "from long ago", state: "closed" };
+  const base = live([]), old = { ...fixture("direct/coordinator.json").topics[0], id: 40, title: "from long ago", root_text: "from long ago", state: "closed" };
   const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
   const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) =>
     /direct\/coordinator\?before=90$/.test(u) ? reply({ role: "coordinator", topics: [old], next_before: null })
       : /direct\/coordinator$/.test(u) ? reply({ ...fixture("direct/coordinator.json"), next_before: 90 }) : base(u, o) });
   await settle();
-  assert.match(page.el("#thread").innerHTML, /data-dm-older="90"/);
-  await page.click({ dataset: { dmOlder: "90" } });
-  assert.match(page.el("#dm-posts").innerHTML, /from long ago/);
-  assert.doesNotMatch(page.el("#dm-posts").innerHTML, /data-dm-older/);
+  assert.match(page.el("#thread").innerHTML, /data-chat-older="90"/);
+  await page.click({ dataset: { chatOlder: "90" } });
+  assert.match(page.el("#chat-posts").innerHTML, /from long ago/);
+  assert.doesNotMatch(page.el("#chat-posts").innerHTML, /data-chat-older/);
 });
 
 test("a poll leaves the New piece of work form as typed", async () => {
@@ -2724,7 +2737,7 @@ test("a role's thread reply shows no quote line; the owner's Reply does, unless 
   const dm = id => page.run(`(() => { const t = ${JSON.stringify(d)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
   assert.deepEqual(quoted(dm(82)), ['<div class="quote">Design: Opening</div>'], "in Direct the first message is quoted like any other");
   assert.deepEqual(quoted(dm(83)), []);
-  assert.match(dm(80), /class="reply" data-sel="80"/, "in Direct the first message keeps Reply");
+  assert.match(dm(80), /class="pb" data-replyto="80"/, "in Direct the first message keeps Reply");
 });
 
 test("the fixtures draw a quote row only for a reply to an earlier post that is not the root", async () => {
@@ -2743,9 +2756,9 @@ test("the fixtures draw a quote row only for a reply to an earlier post that is 
 test("a thread's root has no Reply, in the button or the menu; every other post keeps it", async () => {
   const page = await at("#needs/topic/10");
   const html = page.el("#thread").innerHTML;
-  assert.doesNotMatch(html, /data-sel="10"/, "the root has no Reply button");
-  assert.match(html, /id="post-10"[^>]*aria-label="You, [^"]*\. Menu key for Copy text"/);
-  for (const id of [12, 13, 14, 15, 16]) assert.match(html, new RegExp(`class="reply" data-sel="${id}"`), `post ${id} keeps Reply`);
+  assert.doesNotMatch(html, /data-replyto="10"/, "the root has no Reply button");
+  assert.match(html, /id="post-10"[^>]*aria-label="You, [^"]*\. Menu key for Copy text and Copy link"/);
+  for (const id of [12, 13, 14, 15, 16]) assert.match(html, new RegExp(`class="pb" data-replyto="${id}"`), `post ${id} keeps Reply`);
   assert.ok(page.run(`postSheet(10)`));
   assert.doesNotMatch(page.el("#sheet-body").innerHTML, /data-replyto/, "the root's menu has no Reply");
   assert.match(page.el("#sheet-body").innerHTML, /data-copy="10"/, "the root's menu keeps Copy text");
@@ -2807,17 +2820,11 @@ test("⋯ opens Rename, Move, Mute and Done at 390px and 1280px, and each works;
     assert.equal(page.el("#sheet").open, false, JSON.stringify(ds));
     assert.deepEqual(posts.splice(0), [want]);
   }
-  // Done leaves a line with Undo for 8 seconds; Undo reopens.
-  const waits = [], realSet = page.ctx.setTimeout;
-  page.ctx.setTimeout = (f, ms) => { waits.push(ms); return 1; };
+  // Done leaves no foot line with Undo (Amendment 2026-12-08 (22)).
   await more();
   await page.click({ dataset: { done: "10" } });
   posts.splice(0);
-  assert.match(page.el("#toast").innerHTML, /^Done <button type="button" class="undo" data-undo="10">Undo<\/button>$/);
-  assert.equal(waits[waits.length - 1], 8000);
-  page.ctx.setTimeout = realSet;
-  await page.click({ dataset: { undo: "10" } });
-  assert.deepEqual(posts.splice(0), [["api/topics/10/reopen", {}, false]]);
+  assert.doesNotMatch(page.el("#toast").innerHTML, /Undo|data-undo/);
   }
 });
 
@@ -2837,14 +2844,15 @@ test("answer buttons are in the question's card and nothing is pinned above the 
   assert.doesNotMatch(answered, /data-pick/);
 });
 
-test("under 900px a row has no buttons of its own: it swipes left to Done and right to Mute, and a long press gives both", async () => {
+test("under 900px a row has no buttons of its own: it swipes right to Mute, and a long press gives it", async () => {
   const [wideCss, phone] = phoneCss();
   assert.match(phone, /\.rowacts \{ display: none; \}/, "no icon buttons on a row under 900px");
   assert.match(wideCss, /\.trow:hover \.rowacts, \.trow:focus-within \.rowacts \{ opacity: 1; \}/, "from 900px they show on hover and focus");
   const posts = [];
   const page = await phoneAt("#needs", posts);
   const row10 = page.el("#list").innerHTML.match(/<div class="trow[^"]*" data-row="10">[\s\S]*?<\/span><\/div>/)[0];
-  assert.match(row10, /<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="10" data-muted="false">Mute<\/button><button type="button" class="sw done" tabindex="-1" data-done="10"><span>✓<\/span> Done<\/button><\/span>/);
+  assert.match(row10, /<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="10" data-muted="false">Mute<\/button><\/span>/);
+  assert.doesNotMatch(row10, /data-done=/, "a row has no Done: not in its hover controls, not in its swipe");
   const row = id => { const t = { style: {} }; return { dataset: { row: String(id) }, offsetWidth: 390, querySelector: () => t, t }; };
   const swipe = (r, dx, dy = 0) => {
     const target = { closest: sel => sel === ".trow" ? r : null };
@@ -2852,20 +2860,21 @@ test("under 900px a row has no buttons of its own: it swipes left to Done and ri
     const moves = [page.fire("touchmove", { target, touches: [{ clientX: 200 + dx / 2, clientY: 100 + dy / 2 }] }), page.fire("touchmove", { target, touches: [{ clientX: 200 + dx, clientY: 100 + dy }] })];
     return { moves, end: page.fire("touchend", { target }) };
   };
-  // A full swipe left is Done, a full swipe right is Mute; Unmute on a muted row.
+  // A full swipe right is Mute; Unmute on a muted row. A swipe left does nothing.
   swipe(row(10), -300); await settle();
   swipe(row(10), 300); await settle();
   swipe(row(75), 300); await settle();
-  assert.deepEqual(posts.splice(0), [["api/topics/10/close", {}, false], ["api/topics/10/mute", { muted: true }, false], ["api/topics/75/mute", { muted: false }, false]]);
+  assert.deepEqual(posts.splice(0), [["api/topics/10/mute", { muted: true }, false], ["api/topics/75/mute", { muted: false }, false]]);
   // A shorter swipe uncovers the action and does nothing yet; the uncovered button does it.
-  const r = row(10), s = swipe(r, -80);
-  assert.equal(r.dataset.swiped, "done");
-  assert.equal(r.t.style.transform, "translateX(-96px)");
+  const r = row(10), s = swipe(r, 80);
+  assert.equal(r.dataset.swiped, "mute");
+  assert.equal(r.t.style.transform, "translateX(96px)");
   assert.ok(s.moves[1].prevented && s.end.prevented, "a sideways swipe neither scrolls nor opens the thread");
   assert.deepEqual(posts, []);
-  await page.click({ dataset: { done: "10" } });
-  assert.deepEqual(posts.splice(0), [["api/topics/10/close", {}, false]]);
-  assert.equal(swipe(row(10), 80).moves.length, 2);
+  await page.click({ dataset: { mute: "10", muted: "false" } });
+  assert.deepEqual(posts.splice(0), [["api/topics/10/mute", { muted: true }, false]]);
+  const left = row(10); swipe(left, -80);
+  assert.equal(left.dataset.swiped, undefined, "a short swipe left uncovers nothing");
   // A mostly vertical move is a scroll.
   const v = row(10), vs = swipe(v, 20, 120);
   assert.equal(v.dataset.swiped, undefined);
@@ -2877,18 +2886,17 @@ test("under 900px a row has no buttons of its own: it swipes left to Done and ri
   assert.match(phone, /\.rowmenu:focus \{[^}]*clip-path: none;/, "and drawn while it has focus");
   await page.click({ dataset: { rowmenu: "10" } });
   assert.equal(page.el("#sheet").open, true);
-  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button><button type="button" class="new" data-done="10">/);
   page.el("#sheet").close();
   // A phone that interrupts a swipe puts the row back where it was.
   const cancelled = row(10), cs = { closest: sel => sel === ".trow" ? cancelled : null };
   page.fire("touchstart", { target: cs, touches: [{ clientX: 200, clientY: 100 }] });
-  page.fire("touchmove", { target: cs, touches: [{ clientX: 150, clientY: 100 }] });
-  page.fire("touchmove", { target: cs, touches: [{ clientX: 100, clientY: 100 }] });
-  assert.equal(cancelled.t.style.transform, "translateX(-100px)");
+  page.fire("touchmove", { target: cs, touches: [{ clientX: 250, clientY: 100 }] });
+  page.fire("touchmove", { target: cs, touches: [{ clientX: 300, clientY: 100 }] });
+  assert.equal(cancelled.t.style.transform, "translateX(100px)");
   page.fire("touchcancel", {});
   assert.equal(cancelled.t.style.transform, "", "no stray offset");
   assert.equal(cancelled.dataset.swiped, undefined);
-  // A long press opens both actions as a sheet, and the lifted finger opens nothing.
+  // A long press opens the action as a sheet, and the lifted finger opens nothing.
   page.run("SWIPE.hold = 1");
   const target = { closest: sel => sel === ".trow" ? row(10) : null };
   const timers = [], realSet = page.ctx.setTimeout;
@@ -2898,7 +2906,8 @@ test("under 900px a row has no buttons of its own: it swipes left to Done and ri
   assert.equal(page.el("#sheet").open, false, "nothing opens before the hold time");
   timers.find(([, ms]) => ms === 1)[0]();   // the hold timer, run by hand
   assert.equal(page.el("#sheet").open, true);
-  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button><button type="button" class="new" data-done="10"><span aria-hidden="true">✓<\/span> Done<\/button>/);
+  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button>/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /data-done=/);
   assert.ok(page.fire("touchend", { target }).prevented);
   await page.click({ dataset: { mute: "10", muted: "false" } });
   assert.equal(page.el("#sheet").open, false);
@@ -3218,8 +3227,10 @@ test("each row of Where a new thread goes sends its work, to, tags and cc", asyn
     ["no channel and no tag, a copy only", [["cc", "flywheel"]], { work: null, to: null, tags: [], cc: ["flywheel"] }],
     ["General, a copy of the triage role only", [["chan", ""], ["cc", "surveyor"]], { work: null, to: null, tags: [], cc: ["surveyor"] }],
     ["no channel, one tag, nothing copied", [["tag", "design"]], { work: null, to: "design", tags: [], cc: [] }],
-    ["General, one tag, nothing copied", [["chan", ""], ["tag", "design"]], { work: null, to: "design", tags: [], cc: [] }],
+    ["General, one tag, nothing copied", [["chan", ""], ["tag", "design"]], { work: null, to: null, tags: ["design"], cc: [] }],
+    ["General, one tag and copies", [["chan", ""], ["tag", "design"], ["cc", "flywheel"], ["cc", "switchyard"]], { work: null, to: null, tags: ["design"], cc: ["flywheel", "switchyard"] }],
     ["no channel, one tag and copies", [["tag", "design"], ["cc", "flywheel"], ["cc", "switchyard"]], { work: null, to: "design", tags: [], cc: ["flywheel", "switchyard"] }],
+    ["General, several tags", [["chan", ""], ["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [], cc: [] }],
     ["no channel, several tags", [["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [], cc: [] }],
   ];
   for (const [what, picks, want] of rows) {
@@ -3299,24 +3310,29 @@ test("the owner's post shows a grey tick, a filled blue one when picked up by al
 test("the owner's closing post carries a grey tick; a role's closing post carries none", async () => {
   const page = await at("#w/identities/topic/80");
   const closed = page.el("#thread").innerHTML.match(/<p class="event" id="post-82">[^]*?<\/p>/)[0];
-  assert.match(closed, /You archived this thread at [^.]*\.<span class="tick" role="img" aria-label="Sent"/);
+  assert.match(closed, /You marked this thread done at [^.]*\.<span class="tick" role="img" aria-label="Sent"/);
   assert.doesNotMatch(page.run(`postHtml({ id: 9, at: 1, sender: "flywheel", kind: "closed", text: "", tags: [], cc: [], picked_up: [], picked_up_by_all: false }, threadCtx({ id: 1, posts: [] }))`), /tick/);
 });
 
 test("the activity line: the indicator, then the names in the list's order, at the foot of the thread and on its row", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const foot = page.el("#thread").innerHTML.split('id="activity"')[1];
-  assert.match(foot, /^><span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span aria-hidden="true">flywheel, surveyor<\/span><span class="sr">flywheel, surveyor working<\/span>/);
-  assert.doesNotMatch(foot, /is working|has it|min/);
+  // One working and one holding: it moves, and its name says each state.
+  assert.match(foot, /^><span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span aria-hidden="true">flywheel, surveyor<\/span><span class="sr">Flywheel is working and Surveyor has it<\/span>/);
+  const shown = foot.replace(/<span class="sr">[^<]*<\/span>/g, "").split("</p>")[0];
+  assert.doesNotMatch(shown, /working|has it|min/, "the names alone are drawn, no words for the state");
   const row = page.el("#list").innerHTML.split('data-row="30"')[1].split("</div>")[0];
-  assert.match(row, /<span class="last"><span class="activity moving">[^]*flywheel, surveyor working<\/span><\/span><\/span>/, "in place of the last line");
+  assert.match(row, /<span class="eact"><span class="activity moving">[^]*Flywheel is working and Surveyor has it<\/span><\/span><\/span>/, "on its entry, after the reply line");
+  // One holding: drawn still, with the indicator and the name.
   page.go("w/identities/topic/85"); await settle();
-  assert.match(page.el("#thread").innerHTML, /<span class="activity"><span class="ind"[^>]*><\/span><span aria-hidden="true">design<\/span><span class="sr">design has this<\/span>/);
-  assert.match(page.run(`activityHtml([{ role: "design", state: "has_it", since: 1 }, { role: "surveyor", state: "has_it", since: 2 }])`), /<span class="activity">[^]*design, surveyor have this/);
+  assert.match(page.el("#thread").innerHTML, /<span class="activity"><span class="ind"[^>]*><\/span><span aria-hidden="true">design<\/span><span class="sr">Design has it<\/span>/);
+  assert.match(page.run(`activityHtml([{ role: "design", state: "has_it", since: 1 }, { role: "surveyor", state: "has_it", since: 2 }])`), /^<span class="activity"><span class="ind"[^>]*><\/span><span aria-hidden="true">design, surveyor<\/span><span class="sr">Design and Surveyor have it<\/span>/, "two holding: still");
+  // Two working.
+  assert.match(page.run(`activityHtml([{ role: "design", state: "working", since: 1 }, { role: "flywheel", state: "working", since: 2 }])`), /^<span class="activity moving"><span class="ind"[^>]*><\/span><span aria-hidden="true">design, flywheel<\/span><span class="sr">Design and Flywheel are working<\/span>/);
   page.go("needs/topic/10"); await settle();
   assert.doesNotMatch(page.el("#thread").innerHTML, /class="activity/, "nothing drawn for an empty list");
   assert.equal(page.run("activityHtml(null)"), "");
-  assert.match(page.run(`activityHtml({ role: "flywheel", state: "working", since: 1 })`), /class="activity moving"[^]*flywheel working/, "one object is a list of one");
+  assert.match(page.run(`activityHtml({ role: "flywheel", state: "working", since: 1 })`), /class="activity moving"[^]*Flywheel is working/, "one object is a list of one");
 });
 
 test("the activity line goes when the role posts, and Direct draws it too", async () => {
@@ -3326,7 +3342,7 @@ test("the activity line goes when the role posts, and Direct draws it too", asyn
   assert.match(page.el("#posts").innerHTML, /Moved\./);
   assert.doesNotMatch(page.el("#posts").innerHTML, /id="activity"/);
   const dm = await liveAt("#dm/coordinator", []);
-  assert.match(dm.el("#dm-posts").innerHTML, /class="activity moving"[^]*coordinator working/);
+  assert.match(dm.el("#chat-posts").innerHTML, /class="activity moving"[^]*Coordinator is working/);
 });
 
 /* ---------- one layout for every post (console-api.md, Amendment 2026-12-05 (7), ticket 33) ---------- */
@@ -3480,7 +3496,9 @@ async function menuAt(hash, posts, wide, clock, now = null) {
   await settle();
   return { page, copied };
 }
-const sheetActions = page => [...page.el("#sheet-body").innerHTML.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1]);
+const sheetActions = page => [...page.el("#sheet-body").innerHTML.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, ""));
+/* The rows of a post's menu from 900px, each its label and its key; null while it is closed. */
+const menuRows = page => !page.run("state.menu") || page.el("#pmenu").hidden ? null : [...page.el("#pmenu").innerHTML.matchAll(/<button [^>]*role="menuitem"[^>]*>[\s\S]*?<span class="ml">([^<]*)<\/span>(?:<kbd>([^<]*)<\/kbd>)?<\/button>/g)].map(m => m[2] ? `${m[1]} ${m[2]}` : m[1]);
 const focusPost = (page, id) => { page.document.activeElement = { dataset: { pid: String(id), sender: "design" }, classList: { contains: c => c === "post" } }; };
 
 test("the bar is one row: the place, the title on one line, the members and ⋯; the title shows the whole title under the bar until pressed again, Escape or a scroll", async () => {
@@ -3541,11 +3559,11 @@ test("the first block holds the ticket and continuation lines when the thread ha
   assert.doesNotMatch(page.run(`threadPosts(data["topics/10"])`), /id="thread-intro"/, "a thread with none has no first block");
 });
 
-test("under 900px a post has no Reply control and a long press opens Reply and Copy text; a reply made so carries reply_to and quotes the post", async () => {
+test("under 900px a post has no bar and a long press opens Reply, Copy text and Copy link as compact rows; a reply made so carries reply_to and quotes the post", async () => {
   const [wideCss, phone] = phoneCss();
-  assert.match(phone, /\.post \.reply \{ display: none; \}/, "no Reply control under 900px");
-  assert.match(wideCss, /\.post:hover \.reply, \.post:focus-within \.reply, \.post \.reply\[aria-pressed="true"\] \{ opacity: 1; \}/, "from 900px it shows on hover and focus");
-  assert.match(wideCss, /\.post \.reply \{ opacity: 0; \}/);
+  assert.match(phone, /\.pbar \{ display: none; \}/, "no bar under 900px");
+  assert.match(wideCss, /\.post:hover > \.pbar, \.post:focus-within > \.pbar, \.post\.menu-on > \.pbar \{ visibility: visible; \}/, "from 900px it shows on hover and focus");
+  assert.match(wideCss, /\n\.pbar \{[^}]*visibility: hidden;/);
   const posts = [];
   const clock = fakeClock();
   const { page, copied } = await menuAt("#needs/topic/10", posts, false, clock);
@@ -3565,10 +3583,19 @@ test("under 900px a post has no Reply control and a long press opens Reply and C
   clock.advance(1);
   assert.equal(page.el("#sheet").open, true, "a press held still for half a second opens the post's menu");
   assert.ok(page.fire("touchend", { target: onPost }).prevented, "the lifted finger does nothing else");
-  assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Cancel"]);
-  assert.match(page.el("#sheet-body").innerHTML, /<h3 id="sheet-title">Design, [^<]+<\/h3>/);
+  assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Copy link", "Cancel"]);
+  const body = page.el("#sheet-body").innerHTML;
+  assert.match(body, /<h3 id="sheet-title">Design, [^<]+<\/h3>/);
+  assert.match(body, /<div class="acts list-acts rows">/, "the rows are compact rows");
+  for (const [attr, label] of [["data-replyto", "Reply"], ["data-copy", "Copy text"], ["data-copylink", "Copy link"]])
+    assert.match(body, new RegExp(`<button type="button" class="srow" ${attr}="12"><svg[^>]*aria-hidden="true">[\\s\\S]*?</svg><span>${label}</span></button>`), `${label}: a row with its icon`);
+  assert.equal(page.run("state.menu"), null, "no menu beside the post under 900px");
   await page.click({ dataset: { copy: "12" } }); await settle();
   assert.deepEqual(copied, [page.run(`data["topics/10"].posts.find(p => p.id === 12).text`)], "Copy text copies the post's text");
+  assert.equal(page.el("#sheet").open, false);
+  press(onPost); clock.advance(600); page.fire("touchend", { target: onPost });
+  await page.click({ dataset: { copylink: "12" } }); await settle();
+  assert.equal(copied[1], "https://yard.example/#needs/topic/10/post/12", "Copy link copies the post's address");
   assert.equal(page.el("#sheet").open, false);
   press(onPost); clock.advance(600); page.fire("touchend", { target: onPost });
   await page.click({ dataset: { replyto: "12" } });
@@ -3579,25 +3606,40 @@ test("under 900px a post has no Reply control and a long press opens Reply and C
   assert.deepEqual(posts, [["api/topics/10/reply", { text: "Why not both?", reply_to: 12, tags: [], cc: [] }, false]]);
 });
 
-test("at 390px and at 1280px a focused post opens Reply and Copy text by the menu key and by Shift+F10", async () => {
+test("a focused post's menu key and Shift+F10 open its sheet at 390px and its menu under ⋯ at 1280px, with Reply, Copy text and Copy link", async () => {
   for (const wide of [false, true]) {
     const posts = [], at = wide ? "1280px" : "390px";
     const { page } = await menuAt("#needs/topic/10", posts, wide);
     assert.match(page.el("#thread").innerHTML, /<article class="post[^"]*" id="post-14" data-sender="[a-z]+" data-pid="14" tabindex="0" aria-label="[^"]+">/, `${at}: a post takes focus`);
-    if (wide) assert.match(page.el("#thread").innerHTML, /data-sel="14"[^>]*>Reply<\/button>/, `${at}: the post carries its Reply control`);
+    const bar = page.el("#thread").innerHTML.match(/id="post-14"[\s\S]*?<div class="pbar" role="toolbar" aria-label="Actions on this post">((?:<button [^>]*>[\s\S]*?<\/button>)+)<\/div><\/article>/);
+    assert.ok(bar, `${at}: the post carries its bar`);
+    assert.deepEqual([...bar[1].matchAll(/aria-label="([^"]+)" title="([^"]+)"/g)].map(m => m[1] === m[2] && m[1]), ["Reply", "Copy text", "Copy link", "More actions"], `${at}: each with its accessible name and tooltip`);
+    assert.match(bar[1], /data-pmenu="\d+" aria-haspopup="menu" aria-expanded="false"/);
     for (const [label, key, mods] of [["the menu key", "ContextMenu", {}], ["Shift+F10", "F10", { shiftKey: true }]]) {
       focusPost(page, 14);
       const e = page.key(key, mods);
-      assert.ok(e.prevented && page.el("#sheet").open, `${at}: ${label} opens the menu`);
-      assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Cancel"], `${at}: ${label}`);
-      page.el("#sheet").close();
+      if (wide) {
+        assert.ok(e.prevented && !page.el("#sheet").open, `${at}: ${label} opens no dialog`);
+        assert.deepEqual(menuRows(page), ["Reply R", "Copy text Ctrl+C", "Copy link"], `${at}: ${label} opens the menu`);
+        assert.equal(page.run("state.menu.pid"), "14");
+        assert.ok(page.fire("contextmenu", { target: Object.assign(inPost(14), { dataset: { pid: "14" } }), clientX: 900, clientY: 700 }).prevented, `${at}: the contextmenu the key also sends is the page's`);
+        assert.equal(page.run("state.menu.pid"), "14");
+        page.key("Escape");
+        assert.equal(menuRows(page), null, `${at}: Escape closes it`);
+        assert.equal(page.run("state.open && state.open.id"), "10", `${at}: and only it`);
+      } else {
+        assert.ok(e.prevented && page.el("#sheet").open, `${at}: ${label} opens the sheet`);
+        assert.deepEqual(sheetActions(page), ["Reply", "Copy text", "Copy link", "Cancel"], `${at}: ${label}`);
+        page.el("#sheet").close();
+      }
     }
     focusPost(page, 14);
-    assert.ok(!page.key("F10").prevented && !page.el("#sheet").open, `${at}: F10 alone does nothing`);
+    assert.ok(!page.key("F10").prevented && !page.el("#sheet").open && menuRows(page) === null, `${at}: F10 alone does nothing`);
     page.document.activeElement = { tagName: "TEXTAREA", id: "reply-text", dataset: {}, classList: { contains: () => false } };
-    assert.ok(!page.key("ContextMenu").prevented && !page.el("#sheet").open, `${at}: the menu key in the box is the box's`);
+    assert.ok(!page.key("ContextMenu").prevented && !page.el("#sheet").open && menuRows(page) === null, `${at}: the menu key in the box is the box's`);
     focusPost(page, 14); page.key("ContextMenu");
     await page.click({ dataset: { replyto: "14" } });
+    assert.equal(menuRows(page), null, `${at}: Reply closes the menu`);
     assert.match(page.el(".ctop").innerHTML, /Replying to /, `${at}: the reply quotes the post`);
     box(page, 10, "Agreed.");
     await page.click({ dataset: { send: "10" }, disabled: false });
@@ -3873,35 +3915,135 @@ test("a quote past 2,000 bytes as written is cut to at most 2,000 ending > …: 
   assert.equal(cut("short\n" + "日".repeat(1000)), "> short\n> …");
 });
 
-test("from 900px the menu key and a right click on selected text offer Quote; under 900px the menu stays Reply and Copy text", async () => {
+test("from 900px a right click anywhere on a post opens its menu at the pointer, with Quote only while text of the post is selected; the sheet has the same rows (Quote too)", async () => {
   for (const wide of [true, false]) {
     const at = wide ? "1280px" : "390px";
     const { page } = await menuAt("#needs/topic/10", [], wide);
     const ta = box(page, 10, "");
     select(page, "Written up as a design change.", 14);
     focusPost(page, 14);
-    assert.ok(page.key("ContextMenu").prevented && page.el("#sheet").open, `${at}: the menu key opens the post's menu`);
-    assert.deepEqual(sheetActions(page), wide ? ["Quote", "Reply", "Copy text", "Cancel"] : ["Reply", "Copy text", "Cancel"], at);
-    page.el("#sheet").close();
-    if (!wide) continue;
+    assert.ok(page.key("ContextMenu").prevented, `${at}: the menu key opens the post's menu`);
+    if (!wide) { assert.deepEqual(sheetActions(page), ["Quote", "Reply", "Copy text", "Copy link", "Cancel"], at); page.el("#sheet").close(); continue; }
+    assert.deepEqual(menuRows(page), ["Quote Q", "Reply R", "Copy text Ctrl+C", "Copy link"], at);
+    page.key("Escape");
     // Shift+F10 is the menu key's twin; the Quote it offers writes the selection.
     select(page, "Written up as a design change.", 14);
     focusPost(page, 14); page.key("F10", { shiftKey: true });
     await page.click({ dataset: { quote: "sheet" } });
-    assert.equal(page.el("#sheet").open, false);
+    assert.equal(menuRows(page), null, "Quote closes the menu");
     assert.equal(ta.value, "> Written up as a design change.\n\n");
     assert.equal(page.run("state.sel"), 14);
-    // A right click on the selected text, with focus elsewhere.
+    // A right click on the selected text, with focus elsewhere: the menu at the pointer.
     select(page, "Fine by me.", 15);
     page.document.activeElement = null;
-    assert.ok(page.fire("contextmenu", { target: inPost(15) }).prevented, "the right click is the page's");
-    assert.deepEqual(sheetActions(page), ["Quote", "Reply", "Copy text", "Cancel"]);
-    page.el("#sheet").close();
-    // Over another post, or with nothing selected, the browser keeps its own menu.
-    assert.ok(!page.fire("contextmenu", { target: inPost(12) }).prevented, "a right click on another post");
+    const m = page.el("#pmenu");
+    Object.assign(m, { offsetWidth: 200, offsetHeight: 160 });
+    Object.assign(page.ctx.window, { innerWidth: 1280, innerHeight: 800 });
+    assert.ok(page.fire("contextmenu", { target: inPost(15), clientX: 300, clientY: 200 }).prevented, "the right click is the page's");
+    assert.deepEqual(menuRows(page), ["Quote Q", "Reply R", "Copy text Ctrl+C", "Copy link"]);
+    assert.deepEqual([m.style.left, m.style.top], ["300px", "200px"], "at the pointer");
+    assert.ok(!page.el("#sheet").open, "no dialog");
+    // Over another post, or with nothing selected, the menu has no Quote.
+    assert.ok(page.fire("contextmenu", { target: inPost(12), clientX: 1250, clientY: 780 }).prevented, "a right click on another post");
+    assert.deepEqual(menuRows(page), ["Reply R", "Copy text Ctrl+C", "Copy link"]);
+    assert.deepEqual([m.style.left, m.style.top], ["1050px", "620px"], "kept inside the window");
     select(page, "", 15);
-    assert.ok(!page.fire("contextmenu", { target: inPost(15) }).prevented, "a right click with nothing selected");
+    assert.ok(page.fire("contextmenu", { target: inPost(15), clientX: 10, clientY: 10 }).prevented, "a right click with nothing selected");
+    assert.deepEqual(menuRows(page), ["Reply R", "Copy text Ctrl+C", "Copy link"]);
+    // Outside a post the browser keeps its own menu; a press outside closes the post's.
+    assert.ok(!page.fire("contextmenu", { target: inPost(null), clientX: 10, clientY: 10 }).prevented, "a right click outside a post");
+    page.fire("mousedown", { target: { closest: () => null } });
+    assert.equal(menuRows(page), null, "a click outside closes it");
+    page.fire("contextmenu", { target: inPost(12), clientX: 10, clientY: 10 });
+    page.fire("scroll", { target: page.document });
+    assert.equal(menuRows(page), null, "scrolling the thread closes it");
   }
+});
+
+test("a post's menu is placed at the pointer or under ⋯, and kept 8px inside the window at each corner", async () => {
+  const page = await at("#needs");
+  const place = (a, w = 200, h = 160) => JSON.parse(page.run(`JSON.stringify(placeMenu(${JSON.stringify(a)}, ${w}, ${h}, 1280, 800))`));
+  assert.deepEqual(place({ x: 300, y: 200 }), { left: 300, top: 200 }, "at the pointer");
+  assert.deepEqual(place({ x: 2, y: 3 }), { left: 8, top: 8 }, "top left");
+  assert.deepEqual(place({ x: 1275, y: 4 }), { left: 1072, top: 8 }, "top right: it opens to the pointer's left");
+  assert.deepEqual(place({ x: 3, y: 790 }), { left: 8, top: 630 }, "bottom left: it opens above the pointer");
+  assert.deepEqual(place({ x: 1279, y: 799 }), { left: 1072, top: 632 }, "bottom right");
+  assert.deepEqual(place({ x: 600, y: 400 }, 1400, 900), { left: 8, top: 8 }, "a menu larger than the window starts at its top left");
+  const dots = { top: 100, bottom: 128, left: 900, right: 930 };
+  assert.deepEqual(place({ under: dots }), { left: 730, top: 132 }, "under ⋯, its right edge at ⋯'s");
+  assert.deepEqual(place({ under: { ...dots, top: 700, bottom: 728 } }), { left: 730, top: 536 }, "above ⋯ when there is no room under it");
+});
+
+test("Q, R and ⌘C act only while a post's menu is open (D-389-1)", async () => {
+  const { page, copied } = await menuAt("#needs/topic/10", [], true);
+  strict(page, "#pmenu");
+  box(page, 10, "");
+  const clicks = sel => page.el(sel).clicked || 0;
+  // The menu closed: a focused post takes none of them.
+  focusPost(page, 14);
+  for (const [k, mods] of [["q", {}], ["c", { metaKey: true }], ["c", { ctrlKey: true }]]) assert.ok(!page.key(k, mods).prevented, `${k} with the menu closed`);
+  assert.equal(clicks("[data-copy]") + clicks("[data-quote]"), 0);
+  assert.deepEqual(copied, [], "⌘C with the menu closed is the browser's");
+  // The menu open: each does what its row does.
+  for (const [k, mods, sel] of [["r", {}, "[data-replyto]"], ["R", {}, "[data-replyto]"], ["c", { metaKey: true }, "[data-copy]"], ["c", { ctrlKey: true }, "[data-copy]"]]) {
+    focusPost(page, 14); page.key("ContextMenu");
+    const was = clicks(sel);
+    assert.ok(page.key(k, mods).prevented, `${k} in the menu`);
+    assert.equal(clicks(sel), was + 1, `${k} presses ${sel}`);
+    page.key("Escape");
+  }
+  focusPost(page, 14); page.key("ContextMenu");
+  assert.ok(!page.key("q").prevented, "Q with no Quote row does nothing");
+  assert.equal(clicks("[data-quote]"), 0);
+  page.key("Escape");
+  select(page, "Written up as a design change.", 14);
+  focusPost(page, 14); page.key("ContextMenu");
+  assert.ok(page.key("q").prevented);
+  assert.equal(clicks("[data-quote]"), 1, "Q presses Quote");
+  // While the menu is open no other key reaches the page: j does not move through the list, Escape leaves the thread open.
+  page.key("Escape");
+  assert.equal(page.run("state.open && state.open.id"), "10");
+});
+
+test("Copy link copies the thread's address with /post/<id>; opening that address opens the thread at the post, marked for 2 seconds", async () => {
+  const { page, copied } = await menuAt("#w/identities/topic/10", [], true);
+  await page.click({ dataset: { copylink: "14" } }); await settle();
+  assert.deepEqual(copied, ["https://yard.example/#w/identities/topic/10/post/14"]);
+  assert.equal(page.run("JSON.stringify(parseRoute('#w/identities/topic/10/post/14'))"), JSON.stringify({ view: "w/identities", open: { kind: "topic", id: "10", post: 14 } }));
+  assert.equal(page.run("routeOf('w/identities', parseRoute('#w/identities/topic/10/post/14').open)"), "w/identities/topic/10", "the thread is the same thread");
+  const clock = fakeClock();
+  const opened = boot({ fixtures: false, fetch: live([]), hash: "#needs/topic/10/post/14", wide: true, globals: { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout } });
+  let went = null;
+  opened.el("#post-14").scrollIntoView = o => { went = o; };
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(went)), { block: "center" }, "the thread is scrolled to the post");
+  assert.equal(opened.run("state.marked && state.marked.id"), 14);
+  opened.run("renderOpen(false)");
+  assert.match(opened.el("#posts").innerHTML, /<article class="post marked" id="post-14"/, "the post is marked, and a redraw keeps the mark");
+  clock.advance(1999);
+  assert.equal(opened.run("state.marked && state.marked.id"), 14, "still marked before 2 seconds");
+  clock.advance(1);
+  assert.equal(opened.run("state.marked"), null, "unmarked at 2 seconds");
+  opened.run("renderOpen(false)");
+  assert.doesNotMatch(opened.el("#posts").innerHTML, /class="post marked"/);
+  // The address of another post while the thread is open goes to that post.
+  opened.go("needs/topic/10/post/12");
+  assert.equal(opened.run("state.marked && state.marked.id"), 12);
+});
+
+test("a post's address whose post the thread does not hold opens the thread at its top with no mark and says so; a thread not found shows what its own address does (D-389-1)", async () => {
+  const page = boot({ fixtures: false, fetch: live([]), hash: "#needs/topic/10/post/9999", wide: true });
+  await settle();
+  assert.equal(page.run("state.open && state.open.id"), "10", "the thread opens");
+  assert.equal(page.el("#toast").textContent, "That post is not in this thread.");
+  assert.equal(page.run("state.marked"), null, "no mark");
+  assert.equal(page.run("state.jump"), null);
+  const gone = boot({ fixtures: false, fetch: live([]), hash: "#needs/topic/424242/post/3", wide: true });
+  const plain = boot({ fixtures: false, fetch: live([]), hash: "#needs/topic/424242", wide: true });
+  await settle();
+  assert.match(plain.el("#thread").innerHTML, /Could not load: HTTP 404/);
+  assert.equal(gone.el("#thread").innerHTML, plain.el("#thread").innerHTML, "the same page as the thread's own address");
+  assert.notEqual(gone.el("#toast").textContent, "That post is not in this thread.");
 });
 
 /* ---------- review round 3 ---------- */
@@ -3970,6 +4112,270 @@ test("a finished (hidden) channel is in the # panel only once letters are typed,
   assert.equal(ta.value, "#old-thing ");
   typeIn(page, ta, "x");
   assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), ["old-thing"]);
+});
+
+/* ---------- a channel as a chat (console-api.md ticket 31) ---------- */
+/* The page's boxes, measured: an 800px window whose page scrolls, a header to 60px and the box from 700px. `entries` are
+   the chat's entries, each { top, bottom, unread }. */
+function measured(page, entries = []) {
+  page.ctx.window.getComputedStyle = () => ({ overflowY: "visible" });
+  page.ctx.window.innerHeight = 800;
+  const se = { scrollTop: 0, scrollHeight: 5000, clientHeight: 800 };
+  page.document.scrollingElement = se;
+  for (const sel of ["#thread > header"]) page.el(sel).getBoundingClientRect = () => ({ top: 0, bottom: 60 });
+  for (const sel of ["#thread .composer", "#thread .composer, #thread > .archbar"]) page.el(sel).getBoundingClientRect = () => ({ top: 700, bottom: 800 });
+  const rows = entries.map((e, i) => {
+    const t = { focused: 0, focus() { this.focused++; } };
+    return { ...e, id: "", dataset: { row: String(i) }, scrolled: 0, t, scrollIntoView() { this.scrolled++; },
+      getBoundingClientRect() { return { top: this.top, bottom: this.bottom, height: this.bottom - this.top }; },
+      querySelector(sel) { return sel === ".t.unread" ? (this.unread ? t : null) : sel === ".t" ? t : null; } };
+  });
+  for (const sel of ["#thread #chat-posts", "#thread #posts, #thread #chat-posts"]) {   // the stub page holds one element per selector
+    const posts = page.el(sel);
+    posts.getClientRects = () => [1];
+    posts.querySelectorAll = () => rows;
+    posts.querySelector = q => q === ".trow, .empty" ? rows[0] || null : null;
+  }
+  page.el("#thread #reply-text").getClientRects = () => [];   // the box is not measured here
+  return { se, rows };
+}
+/* The chat's entries as last drawn: a whole drawing writes the column, a redraw only the entries. */
+const chatNow = page => page.el("#chat-posts").innerHTML || page.el("#thread").innerHTML;
+const entryOf = (html, id) => (html.match(new RegExp(`<div class="trow entry[^"]*" data-row="${id}">[\\s\\S]*?</div>`)) || [""])[0];
+const listOf = (id, extra = {}) => ({ ...fixture("threads.json").topics.find(t => t.id === id), ...extra });
+
+test("fixtures in started order page 30 roots at a time below before, oldest first within the page", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const all = JSON.stringify({ topics: Array.from({ length: 45 }, (_, i) => ({ ...listOf(10), id: 100 + i, state: i % 3 ? "open" : "closed", work: "identities" })) });
+  const first = JSON.parse(page.run(`fixtureThreads("topics?work=identities&state=any&order=started", ${JSON.stringify(all)})`));
+  assert.equal(first.topics.length, 30);
+  assert.deepEqual(first.topics.map(t => t.id), Array.from({ length: 30 }, (_, i) => 115 + i), "the newest 30, oldest first");
+  assert.equal(first.next_before, 115);
+  const second = JSON.parse(page.run(`fixtureThreads("topics?work=identities&state=any&order=started&before=115", ${JSON.stringify(all)})`));
+  assert.deepEqual(second.topics.map(t => t.id), Array.from({ length: 15 }, (_, i) => 100 + i));
+  assert.equal(second.next_before, null);
+  assert.ok(first.topics.concat(second.topics).some(t => t.state === "closed"), "done threads are listed too");
+});
+
+test("a channel and a role's page show one entry per thread, open or done, in started order with day lines, and open at the newest", async () => {
+  const urls = [];
+  const page = boot({ fixtures: true, wide: true, hash: "#w/identities", fetch: async url => { urls.push(String(url)); return fromFixtures(url); } });
+  const { se } = measured(page);
+  await settle();
+  assert.equal(page.run("listSource()"), "topics?work=identities&state=any&order=started");
+  assert.equal(page.el("#app").dataset.view, "pane", "the chat takes the list and thread columns");
+  const html = page.el("#thread").innerHTML;
+  assert.deepEqual([...html.matchAll(/<div class="trow entry[^"]*" data-row="(\d+)"/g)].map(m => Number(m[1])), [10, 75, 80, 85], "every thread of the channel, by its root's id");
+  assert.match(entryOf(html, 80), /class="trow entry is-done"/);
+  assert.match(entryOf(html, 80), /<span class="etag done">Done<\/span>/);
+  const days = [...html.matchAll(/<p class="day" role="separator">([^<]+)<\/p>/g)].map(m => m[1]);
+  assert.equal(days.length, 1 + [10, 75, 80, 85].map(id => listOf(id).at).filter((at, i, a) => i && page.run(`dayKey(${at}) !== dayKey(${a[i - 1]})`)).length, "a line before the first entry and wherever the day changes");
+  assert.equal(days[0], page.run(`dayLabel(${listOf(10).at})`));
+  assert.ok(html.indexOf('<p class="day"') < html.indexOf('data-row="10"'));
+  assert.equal(se.scrollTop, se.scrollHeight, "it opens at the newest");
+  assert.match(html, /<form class="composer" data-composer="chan\.identities"/, "the box at the foot");
+  // A role's page is a channel of the same shape.
+  const dm = boot({ fixtures: true, wide: true, hash: "#dm/coordinator", fetch: fromFixtures });
+  const m = measured(dm);
+  await settle();
+  assert.match(entryOf(dm.el("#thread").innerHTML, 90), /<b>You<\/b> <time>[^<]+<\/time>/);
+  assert.equal(m.se.scrollTop, m.se.scrollHeight);
+  // General is one too.
+  const general = await at("#general");
+  assert.equal(general.run("listSource()"), "topics?general=1&state=any&order=started");
+  assert.match(general.el("#thread").innerHTML, /data-row="70"/);
+});
+
+test("from 900px a channel's entries stand in the list column beside its open thread, the open one marked", async () => {
+  const page = await at("#w/identities/topic/10");
+  assert.equal(page.el("#app").dataset.view, "threads");
+  const list = page.el("#list").innerHTML;
+  assert.match(list, /<h2 id="list-title">Identities<\/h2>/);
+  assert.match(list, /data-open="topic" data-id="10" aria-current="true"/);
+  assert.match(list, /data-row="80"/);
+  assert.match(page.el("#thread").innerHTML, /id="post-/, "the thread on the right");
+});
+
+test("an entry shows the root text, cut with Show more, and the reply line with count, marks and last time", async () => {
+  const page = await at("#w/identities");
+  const html = page.el("#thread").innerHTML, t10 = listOf(10), t85 = listOf(85);
+  const e10 = entryOf(html, 10);
+  assert.ok(e10.includes(`<b>${page.run(`nameOf(${JSON.stringify(t10.from)})`)}</b> <time>${page.run(`when(${t10.at})`)}</time>`), "who started it and when");
+  assert.ok(e10.includes(`data-role="${t10.from}"`), "with its mark");
+  assert.ok(e10.includes(`<span class="etext">${page.run(`esc(${JSON.stringify(t10.root_text)})`)}</span>`), "the root's text");
+  const line = e10.match(/<span class="rl[^"]*">[\s\S]*?<\/span><\/span>(?=<\/span>|<i|<span class="eact")/)[0];
+  assert.deepEqual([...line.matchAll(/data-role="([a-z]+)"/g)].map(m => m[1]), t10.repliers, "the marks of the roles that replied, latest first");
+  assert.match(line, /<span class="rn">8 replies<\/span> <span class="rt">last [^<]+<\/span>/);
+  assert.ok(line.includes(`last ${page.run(`when(${t10.last_at})`)}`), "the time of the last reply");
+  assert.match(entryOf(html, 75), /<span class="rn">2 replies<\/span>/);
+  assert.doesNotMatch(entryOf(html, 85), /class="rl/, "a thread with no reply has no reply line");
+  // Cut at 600 bytes, with Show more; Show more shows the whole root from the thread's read, and Show less cuts it again.
+  const e85 = entryOf(html, 85);
+  assert.ok(t85.root_more && Buffer.byteLength(t85.root_text) <= 600);
+  assert.match(e85, /…<\/span>/);
+  assert.match(e85, /<button type="button" class="showmore" data-whole="85" aria-expanded="false">Show more<\/button>/);
+  await page.click({ dataset: { whole: "85" } });
+  const whole = entryOf(chatNow(page), 85), full = fixture("threads/85.json").posts[0].text;
+  assert.ok(whole.includes(page.run(`esc(${JSON.stringify(full)})`)), "the whole root");
+  assert.match(whole, /aria-expanded="true">Show less</);
+  await page.click({ dataset: { whole: "85" } });
+  assert.match(entryOf(chatNow(page), 85), />Show more</);
+  assert.doesNotMatch(e10, /showmore/, "a root that was not cut has no Show more");
+  assert.match(e10, /<span class="rowacts"><button[^>]*data-mute="10"[^>]*>[\s\S]*?<\/button><\/span>/, "an open entry has Mute alone on hover and focus");
+  assert.doesNotMatch(e10, /data-done/, "and no Done");
+  assert.doesNotMatch(entryOf(html, 80), /data-done|rowacts/, "a done entry has no row actions");
+});
+
+test("the needs you tag and the bold reply line follow the reads; a done entry has neither", async () => {
+  const page = await at("#w/identities");
+  const html = () => chatNow(page), redraw = js => page.run(`${js}; renderPane()`);
+  assert.match(entryOf(html(), 10), /<span class="etag ask">needs you<\/span>/, "the owner owes in 10");
+  assert.doesNotMatch(entryOf(html(), 85), /needs you/, "design owes in 85");
+  assert.match(entryOf(html(), 10), /<span class="rl new">[\s\S]*<i class="udot" aria-hidden="true"><\/i><span class="sr">\. New replies<\/span>/, "10 is unread");
+  assert.match(entryOf(html(), 75), /<span class="rl">/, "75 is read");
+  const d = `data["topics?work=identities&state=any&order=started"].topics`;
+  redraw(`${d}.find(t => t.id === 10).owes = ["design"]; ${d}.find(t => t.id === 10).unread = false; ${d}.find(t => t.id === 75).unread = true`);
+  assert.doesNotMatch(entryOf(html(), 10), /needs you|rl new|udot/);
+  assert.match(entryOf(html(), 75), /<span class="rl new">/);
+  redraw(`Object.assign(${d}.find(t => t.id === 80), { owes: ["owner"], unread: true })`);
+  assert.doesNotMatch(entryOf(html(), 80), /needs you|rl new|udot/, "a done entry is never unread or tagged");
+  // A thread with no reply that holds an unread root shows the dot by the name.
+  redraw(`${d}.find(t => t.id === 85).unread = true`);
+  assert.match(entryOf(html(), 85), /<span class="eh">[\s\S]*<i class="udot" aria-hidden="true"><\/i><span class="sr">\. New<\/span><\/span>/);
+});
+
+test("the new-replies button counts unread entries off screen and steps to each in turn", async () => {
+  const page = boot({ fixtures: true, wide: true, hash: "#w/identities", fetch: fromFixtures });
+  const { rows } = measured(page, [
+    { top: -900, bottom: -800, unread: true }, { top: -500, bottom: -400, unread: true }, { top: -300, bottom: -200, unread: false },
+    { top: 200, bottom: 300, unread: true }, { top: 900, bottom: 1000, unread: true }]);
+  await settle();
+  const b = page.el("#thread [data-unread-step]");
+  page.run("syncNewReplies()");
+  assert.equal(b.hidden, false);
+  assert.equal(b.textContent, "3 threads with new replies", "two above the screen and one below; the one on screen does not count");
+  await page.click({ dataset: { unreadStep: "" } });
+  assert.deepEqual(rows.map(r => r.scrolled), [0, 1, 0, 0, 0], "the nearest above first");
+  assert.equal(rows[1].t.focused, 1);
+  Object.assign(rows[1], { top: 300, bottom: 400 });   // it is now on screen
+  await page.click({ dataset: { unreadStep: "" } });
+  assert.deepEqual(rows.map(r => r.scrolled), [1, 1, 0, 0, 0], "then the next above");
+  Object.assign(rows[0], { top: 100, bottom: 200 });
+  page.run("syncNewReplies()");
+  assert.equal(b.textContent, "1 thread with new replies");
+  await page.click({ dataset: { unreadStep: "" } });
+  assert.deepEqual(rows.map(r => r.scrolled), [1, 1, 0, 0, 1], "then the one below");
+  Object.assign(rows[4], { top: 500, bottom: 600 });
+  page.run("syncNewReplies()");
+  assert.equal(b.hidden, true, "none off screen: no button");
+});
+
+test("the new-replies button visits each unread entry once, below as well as above, before it wraps", async () => {
+  const page = boot({ fixtures: true, wide: true, hash: "#w/identities", fetch: fromFixtures });
+  const { rows } = measured(page, [-1400, -900, -400, 900].map(top => ({ top, bottom: top + 100, unread: true })));
+  await settle();
+  const visited = [];
+  // Going to an entry puts it mid-screen and the others where they stood from it; it stays unread.
+  rows.forEach((r, i) => { r.scrollIntoView = () => { visited.push(i); rows.forEach((o, j) => { o.top = 300 + (j - i) * 500; o.bottom = o.top + 100; }); }; });
+  for (let i = 0; i < 6; i++) await page.click({ dataset: { unreadStep: "" } });
+  assert.deepEqual(visited, [2, 1, 0, 3, 2, 1], "each once, the one below too, then round again from the nearest above");
+});
+
+test("the box at the foot starts a thread in that channel, in General, or with that role", async () => {
+  const posts = [], store = new Map();
+  const page = await liveAt("#w/identities", posts, undefined, { store });
+  assert.match(page.el("#thread").innerHTML, /aria-label="Start a thread in Identities"/);
+  box(page, "chan.identities", "hello");
+  await page.click({ dataset: { send: "chan.identities" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: "identities", to: null, tags: [], cc: [], continues: null }, false]);
+  // A role picked with @ is tagged in the channel's thread; `to` stays unset with `work`.
+  store.set("yard.picks.chan.identities", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
+  box(page, "chan.identities", "@design look at this");
+  await page.click({ dataset: { send: "chan.identities" }, disabled: false });
+  assert.deepEqual(posts.pop()[1], { text: "@design look at this", work: "identities", to: null, tags: ["design"], cc: [], continues: null });
+  const general = await liveAt("#general", posts, undefined, { store });
+  box(general, "general", "where does this go?");
+  await general.click({ dataset: { send: "general" }, disabled: false });
+  assert.deepEqual(posts.pop()[1], { text: "where does this go?", work: null, to: null, tags: [], cc: [], continues: null });
+  store.set("yard.picks.general", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
+  box(general, "general", "@design one thing");
+  await general.click({ dataset: { send: "general" }, disabled: false });
+  assert.deepEqual(posts.pop()[1], { text: "@design one thing", work: null, to: "design", tags: [], cc: [], continues: null }, "one tagged role in General: to that role");
+  const dm = await liveAt("#dm/design", posts, undefined, { store });
+  box(dm, "dm.design", "just you");
+  await dm.click({ dataset: { send: "dm.design" }, disabled: false });
+  assert.deepEqual(posts.pop()[1], { text: "just you", work: null, to: "design", tags: [], cc: [], continues: null });
+});
+
+test("General's box and the box of a channel whose slug is general keep their own drafts and picks", async () => {
+  const posts = [], store = new Map();
+  const general = await liveAt("#general", posts, undefined, { store });
+  assert.equal(general.run("composerCtx().id"), "general");
+  box(general, "general", "for General");
+  general.run(`draft.set("general", "for General")`);
+  const work = await liveAt("#w/general", posts, undefined, { store });
+  assert.equal(work.run("composerCtx().id"), "chan.general");
+  assert.equal(work.el("#reply-text").value || "", "", "General's draft is not in the work channel's box");
+  assert.equal(work.run(`draft.get("chan.general")`), "");
+});
+
+test("older entries load on scroll up, and a scroll far from the top loads nothing", async () => {
+  const base = live([]), asked = [];
+  const mk = (id, extra = {}) => ({ ...listOf(10), id, title: `thread ${id}`, root_text: `root ${id}`, unread: false, ...extra });
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const page = boot({ fixtures: false, wide: true, hash: "#w/identities", fetch: async (u, o) => {
+    const m = /api\/topics\?work=identities&state=any&order=started(?:&before=(\d+))?$/.exec(String(u));
+    if (!m) return base(u, o);
+    asked.push(m[1] || "first");
+    return m[1] === "200" ? reply({ topics: [mk(150), mk(160)], next_before: null }) : reply({ topics: [mk(200), mk(210)], next_before: 200 });
+  } });
+  const far = { top: -3000, bottom: -2900 };
+  const { rows } = measured(page, [far]);
+  await settle();
+  assert.match(page.el("#thread").innerHTML, /data-chat-older="200">Load older threads</);
+  page.fire("scroll", {});
+  await settle();
+  assert.ok(asked.every(a => a === "first"), "far from the top: nothing older is asked");
+  Object.assign(rows[0], { top: 0, bottom: 100 });   // the owner scrolled up to the first entry
+  page.fire("scroll", {});
+  await settle();
+  assert.ok(asked.includes("200"), "near the top: the page before");
+  const html = chatNow(page);
+  assert.deepEqual([...html.matchAll(/data-row="(\d+)"/g)].map(m => Number(m[1])), [150, 160, 200, 210], "older entries above, in started order");
+  assert.doesNotMatch(html, /data-chat-older/, "the oldest page reached");
+  const n = asked.filter(a => a !== "first").length;
+  page.fire("scroll", {});
+  await settle();
+  assert.equal(asked.filter(a => a !== "first").length, n, "at the oldest page a scroll asks for nothing older");
+});
+
+test("beside an open thread at 900px and over, scrolling the channel's list to the top loads older entries", async () => {
+  const asked = [], base = live([]);
+  const mk = (id, extra = {}) => ({ ...listOf(10), id, title: `thread ${id}`, root_text: `root ${id}`, unread: false, ...extra });
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const page = boot({ fixtures: false, wide: true, hash: "#w/identities/topic/10", fetch: async (u, o) => {
+    const m = /api\/topics\?work=identities&state=any&order=started(?:&before=(\d+))?$/.exec(String(u));
+    if (!m) return base(u, o);
+    asked.push(m[1] || "first");
+    return m[1] === "200" ? reply({ topics: [mk(150), mk(160)], next_before: null }) : reply({ topics: [mk(200), mk(210)], next_before: 200 });
+  } });
+  await settle();
+  assert.match(page.el("#list").innerHTML, /data-chat-older="200"/);
+  page.ctx.window.getComputedStyle = () => ({ overflowY: "auto" });
+  page.document.scrollingElement = { scrollTop: 0, scrollHeight: 5000, clientHeight: 800 };
+  const list = page.el("#list"), chat = page.el("#list .chat"), first = page.el(".trow, .empty"), stub = page.document.querySelector;
+  page.document.querySelector = sel => sel === "#thread #chat-posts" ? null : stub(sel);   // an open thread has no chat in the thread column
+  chat.getClientRects = () => [1];
+  Object.assign(list, { scrollTop: 3000, getBoundingClientRect: () => ({ top: 0, bottom: 800 }) });
+  Object.assign(first, { getBoundingClientRect: () => ({ top: -3000, bottom: -2900 }) });
+  page.fire("scroll", {});
+  await settle();
+  assert.ok(asked.every(a => a === "first"), "far from the top: nothing older is asked");
+  first.getBoundingClientRect = () => ({ top: 0, bottom: 100 });   // scrolled up to the first entry
+  page.fire("scroll", {});
+  await settle();
+  assert.ok(asked.includes("200"), "near the top: the page before");
+  assert.match(page.el("#list").innerHTML, /data-row="150"[\s\S]*data-row="160"[\s\S]*data-row="200"/, "older entries above, in started order");
 });
 
 /* ---------- files in the page (ticket 44) ---------- */
@@ -4249,4 +4655,56 @@ test("a reference to an answer whose post is folded away scrolls to its question
   page.document.querySelector = s => s === "#post-35" ? null : s === asked ? { scrollIntoView: o => { went = o; } } : real(s);
   await page.click({ dataset: { post: "35" }, getAttribute: () => "#post-35" });
   assert.deepEqual(JSON.parse(JSON.stringify(went)), { block: "center" });
+});
+
+/* ---------- Console 38: Done in place of Archive ---------- */
+test("a done thread's open question draws no answer buttons", async () => {
+  const open = await liveAt("#needs/topic/10", []);
+  assert.match(open.el("#thread").innerHTML, /data-pick=/, "the open thread asks");
+  const base = live([]);
+  const fetch = async (url, opt) => {
+    const r = await base(url, opt);
+    if (!/api\/topics\/10$/.test(String(url))) return r;
+    const t = JSON.parse(await r.text()); t.state = "closed";
+    return { ok: true, status: 200, text: async () => JSON.stringify(t) };
+  };
+  const page = boot({ fixtures: false, fetch, hash: "#needs/topic/10", wide: true });
+  await settle();
+  const html = page.el("#thread").innerHTML;
+  assert.doesNotMatch(html, /data-pick=/);
+  assert.doesNotMatch(html.match(/<header class="one">[\s\S]*?<\/header>/)[0], /Done/, "no Done in the header (Console 63 draws a done thread)");
+});
+
+test("an answer picked before the thread closes is not sent: the owner's reply to the done thread is a reply", async () => {
+  const posts = [];
+  let closed = false;
+  const base = live(posts);
+  const fetch = async (url, opt) => {
+    const r = await base(url, opt);
+    if (!closed || (opt && opt.method === "POST") || !/api\/topics\/10$/.test(String(url))) return r;
+    const t = JSON.parse(await r.text()); t.state = "closed";
+    return { ok: true, status: 200, text: async () => JSON.stringify(t) };
+  };
+  const page = boot({ fixtures: false, fetch, hash: "#needs/topic/10", wide: true });
+  await settle();
+  await page.click({ dataset: { pick: "A", q: "18" } });
+  assert.match(page.el("#posts").innerHTML, /data-pick="A" data-q="18" aria-pressed="true"/);
+  closed = true;
+  await page.run("refresh()"); await settle();
+  assert.doesNotMatch(page.el("#thread").innerHTML, /data-pick=/);
+  typeIn(page, boxNow(page, 10), "One more thing");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  assert.equal(posts[0][0], "api/topics/10/reply", "not api/questions/18/answer");
+});
+
+test("no Archive or Unarchive wording is left in the page, and no Archived list", async () => {
+  const src = ["app.js", "index.html"].map(f => fs.readFileSync(path.join(__dirname, f), "utf8")).join("\n");
+  assert.doesNotMatch(src.replace(/archbar/g, ""), /archiv/i);
+  const text = html => html.replace(/<[^>]+>/g, " ");
+  for (const [boot, hash] of [[liveAt, "#needs"], [liveAt, "#all"], [liveAt, "#w/identities"], [liveAt, "#w/identities/topic/80"],
+    [phoneAt, "#needs"], [phoneAt, "#all"], [phoneAt, "#w/identities/topic/80"]]) {
+    const page = await boot(hash, []);
+    for (const sel of ["#list", "#thread", ".ctop"]) assert.doesNotMatch(text(page.el(sel).innerHTML || ""), /archiv/i, `${hash} ${sel}`);
+    if (/topic\/80$/.test(hash)) { await page.click({ dataset: { more: "80" } }); assert.doesNotMatch(text(page.el("#sheet-body").innerHTML), /archiv/i); }
+  }
 });
