@@ -1255,9 +1255,9 @@ fn a_confined_runner_refuses_a_connection_from_its_own_user() {
         let serving = runner.clone();
         std::thread::spawn(move || serving.serve(listener));
         let mut stream = UnixStream::connect(&config.runner).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        // macOS refuses this with EINVAL once the peer has closed, as a
+        // refusing runner does at once; the read then ends without waiting.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         // The write may find the peer gone already.
         let _ = stream.write_all(Message::Jobs { id: 1 }.line().as_bytes());
         let answer = read(&mut BufReader::new(stream));
