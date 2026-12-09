@@ -2696,7 +2696,7 @@ Done when:
 ### 67. What a ticket carries, in the store
 
 Done when:
-- [ ] Tickets carry `goal` (one or none) and `labels` (free text, any number); `milestone` becomes `goal` in a migration, and `yard ticket new` and `edit` take `--goal` and `--label` (repeatable), with `--milestone` refused naming `--goal` (store and CLI tests).
+- [ ] Tickets carry `goal` (one or none) and `labels` (free text, any number); `milestone` becomes `goal` in a migration, and `yard ticket new` and `edit` take `--goal` and `--label` (repeatable), with `--milestone` refused naming `--goal`; `yard ticket goal <ticket> <name>` or `--clear` replaces `yard ticket milestone` (store and CLI tests).
 - [ ] The migration turns a title's series word ("Console 62:") into an `area:<word>` label, lowercased, and leaves the title as it is; a title with no series word gains no label (test over fixture titles).
 - [ ] `works.kind = design` goes, with its rows migrated to plain channels (test).
 - [ ] `yard goal rank <name> <n>` sets a goal's rank, a new goal ranks last, and the dispatcher orders work by goal rank (no goal last), then by priority within a goal; no code reads a label (tests of the order, and a grep test that no dispatcher path names `labels`).
