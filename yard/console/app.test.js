@@ -3229,8 +3229,10 @@ test("each row of Where a new thread goes sends its work, to, tags and cc", asyn
     ["no channel and no tag, a copy only", [["cc", "flywheel"]], { work: null, to: null, tags: [], cc: ["flywheel"] }],
     ["General, a copy of the triage role only", [["chan", ""], ["cc", "surveyor"]], { work: null, to: null, tags: [], cc: ["surveyor"] }],
     ["no channel, one tag, nothing copied", [["tag", "design"]], { work: null, to: "design", tags: [], cc: [] }],
-    ["General, one tag, nothing copied", [["chan", ""], ["tag", "design"]], { work: null, to: "design", tags: [], cc: [] }],
+    ["General, one tag, nothing copied", [["chan", ""], ["tag", "design"]], { work: null, to: null, tags: ["design"], cc: [] }],
+    ["General, one tag and copies", [["chan", ""], ["tag", "design"], ["cc", "flywheel"], ["cc", "switchyard"]], { work: null, to: null, tags: ["design"], cc: ["flywheel", "switchyard"] }],
     ["no channel, one tag and copies", [["tag", "design"], ["cc", "flywheel"], ["cc", "switchyard"]], { work: null, to: "design", tags: [], cc: ["flywheel", "switchyard"] }],
+    ["General, several tags", [["chan", ""], ["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [], cc: [] }],
     ["no channel, several tags", [["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [], cc: [] }],
   ];
   for (const [what, picks, want] of rows) {
@@ -3317,17 +3319,22 @@ test("the owner's closing post carries a grey tick; a role's closing post carrie
 test("the activity line: the indicator, then the names in the list's order, at the foot of the thread and on its row", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const foot = page.el("#thread").innerHTML.split('id="activity"')[1];
-  assert.match(foot, /^><span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span aria-hidden="true">flywheel, surveyor<\/span><span class="sr">flywheel, surveyor working<\/span>/);
-  assert.doesNotMatch(foot, /is working|has it|min/);
+  // One working and one holding: it moves, and its name says each state.
+  assert.match(foot, /^><span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span aria-hidden="true">flywheel, surveyor<\/span><span class="sr">Flywheel is working and Surveyor has it<\/span>/);
+  const shown = foot.replace(/<span class="sr">[^<]*<\/span>/g, "").split("</p>")[0];
+  assert.doesNotMatch(shown, /working|has it|min/, "the names alone are drawn, no words for the state");
   const row = page.el("#list").innerHTML.split('data-row="30"')[1].split("</div>")[0];
-  assert.match(row, /<span class="eact"><span class="activity moving">[^]*flywheel, surveyor working<\/span><\/span><\/span>/, "on its entry, after the reply line");
+  assert.match(row, /<span class="eact"><span class="activity moving">[^]*Flywheel is working and Surveyor has it<\/span><\/span><\/span>/, "on its entry, after the reply line");
+  // One holding: drawn still, with the indicator and the name.
   page.go("w/identities/topic/85"); await settle();
-  assert.match(page.el("#thread").innerHTML, /<span class="activity"><span class="ind"[^>]*><\/span><span aria-hidden="true">design<\/span><span class="sr">design has this<\/span>/);
-  assert.match(page.run(`activityHtml([{ role: "design", state: "has_it", since: 1 }, { role: "surveyor", state: "has_it", since: 2 }])`), /<span class="activity">[^]*design, surveyor have this/);
+  assert.match(page.el("#thread").innerHTML, /<span class="activity"><span class="ind"[^>]*><\/span><span aria-hidden="true">design<\/span><span class="sr">Design has it<\/span>/);
+  assert.match(page.run(`activityHtml([{ role: "design", state: "has_it", since: 1 }, { role: "surveyor", state: "has_it", since: 2 }])`), /^<span class="activity"><span class="ind"[^>]*><\/span><span aria-hidden="true">design, surveyor<\/span><span class="sr">Design and Surveyor have it<\/span>/, "two holding: still");
+  // Two working.
+  assert.match(page.run(`activityHtml([{ role: "design", state: "working", since: 1 }, { role: "flywheel", state: "working", since: 2 }])`), /^<span class="activity moving"><span class="ind"[^>]*><\/span><span aria-hidden="true">design, flywheel<\/span><span class="sr">Design and Flywheel are working<\/span>/);
   page.go("needs/topic/10"); await settle();
   assert.doesNotMatch(page.el("#thread").innerHTML, /class="activity/, "nothing drawn for an empty list");
   assert.equal(page.run("activityHtml(null)"), "");
-  assert.match(page.run(`activityHtml({ role: "flywheel", state: "working", since: 1 })`), /class="activity moving"[^]*flywheel working/, "one object is a list of one");
+  assert.match(page.run(`activityHtml({ role: "flywheel", state: "working", since: 1 })`), /class="activity moving"[^]*Flywheel is working/, "one object is a list of one");
 });
 
 test("the activity line goes when the role posts, and Direct draws it too", async () => {
@@ -3337,7 +3344,7 @@ test("the activity line goes when the role posts, and Direct draws it too", asyn
   assert.match(page.el("#posts").innerHTML, /Moved\./);
   assert.doesNotMatch(page.el("#posts").innerHTML, /id="activity"/);
   const dm = await liveAt("#dm/coordinator", []);
-  assert.match(dm.el("#chat-posts").innerHTML, /class="activity moving"[^]*coordinator working/);
+  assert.match(dm.el("#chat-posts").innerHTML, /class="activity moving"[^]*Coordinator is working/);
 });
 
 /* ---------- one layout for every post (console-api.md, Amendment 2026-12-05 (7), ticket 33) ---------- */

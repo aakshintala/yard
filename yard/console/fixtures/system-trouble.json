@@ -1,0 +1,207 @@
+{
+  "hosts": [
+    {
+      "name": "box",
+      "lanes": 4,
+      "lanes_busy": 4,
+      "lanes_held_parked": 1,
+      "builds": 2,
+      "builds_busy": 2,
+      "gauges": {
+        "disks": [
+          {
+            "path": "/srv/worktrees",
+            "free_gb": 9,
+            "min_free_gb": 20,
+            "lanes": true
+          }
+        ],
+        "memory": {
+          "total_mb": 64000,
+          "avail_mb": 3000
+        },
+        "mem_pressure": null,
+        "min_avail_mem_pct": 10,
+        "max_mem_pressure": null
+      },
+      "past": [
+        "disk",
+        "memory"
+      ]
+    },
+    {
+      "name": "mac",
+      "lanes": 2,
+      "lanes_busy": 0,
+      "lanes_held_parked": 0,
+      "builds": 1,
+      "builds_busy": 0,
+      "gauges": null,
+      "past": []
+    }
+  ],
+  "launching": {
+    "on": true,
+    "paused_by": null,
+    "reason": null,
+    "since": null
+  },
+  "merging": {
+    "now": 0,
+    "waiting": 0
+  },
+  "stuck": 1,
+  "waiting": [],
+  "mains": [
+    {
+      "repo": "fiber",
+      "state": "green",
+      "note": null
+    },
+    {
+      "repo": "yard",
+      "state": "red",
+      "note": "main is red, so merges are held"
+    }
+  ],
+  "conditions": [
+    {
+      "name": "main:example/yard",
+      "role": "flywheel",
+      "since": 1796218200000,
+      "tickets": [
+        "t-39"
+      ],
+      "alerted": true,
+      "detail": "Failed: test (run 7 on ubuntu-latest)."
+    },
+    {
+      "name": "host:mac",
+      "role": "switchyard",
+      "since": 1796217300000,
+      "tickets": [
+        "t-44"
+      ],
+      "alerted": true,
+      "detail": null
+    },
+    {
+      "name": "host:box:disk",
+      "role": "switchyard",
+      "since": 1796219100000,
+      "tickets": [],
+      "alerted": false,
+      "detail": null
+    }
+  ],
+  "quota": [
+    {
+      "name": "Claude",
+      "left": 58,
+      "reset": "resets Mon 09:00"
+    },
+    {
+      "name": "Codex",
+      "left": 44,
+      "reset": "resets Fri 00:00"
+    }
+  ],
+  "backup": {
+    "last_at": 1796076000000,
+    "target": "second disk",
+    "nightly_at": 1796094000000,
+    "nightly_ok": false
+  },
+  "passkeys": [
+    {
+      "label": "laptop",
+      "kind": "separate",
+      "created_at": 1796200000000,
+      "last_used_at": null
+    },
+    {
+      "label": "phone",
+      "kind": "built_in",
+      "created_at": 1795900000000,
+      "last_used_at": 1796219000000
+    }
+  ],
+  "recorded_answers": [
+    {
+      "decision": "D-118-2",
+      "text": "Yes, ship it without the flag.",
+      "role": "surveyor",
+      "said_at": 1796210000000,
+      "recorded_at": 1796210300000,
+      "topic": null,
+      "retracted": false,
+      "holds": true
+    },
+    {
+      "decision": "D-P412-1",
+      "text": "Use the second disk for backups.",
+      "role": "flywheel",
+      "said_at": 1795900000000,
+      "recorded_at": 1795900120000,
+      "topic": 412,
+      "retracted": true,
+      "holds": false
+    }
+  ],
+  "trouble": [
+    {
+      "kind": "unstarted",
+      "role": "design",
+      "count": 3,
+      "since": 1796205000000,
+      "topic": null
+    },
+    {
+      "kind": "untriaged",
+      "role": "surveyor",
+      "count": 1,
+      "since": 1796206000000,
+      "topic": 430
+    }
+  ],
+  "running": [
+    {
+      "ticket": "t-49",
+      "title": "Console 46: System: the page",
+      "group": "Console",
+      "step": "in review",
+      "host": "box",
+      "since": 1796214300000
+    },
+    {
+      "ticket": "t-41",
+      "title": "Console 45: System: what is running",
+      "group": "Console",
+      "step": "building",
+      "host": "box",
+      "since": 1796218500000
+    },
+    {
+      "ticket": "t-39",
+      "title": "Retry the flaky upload test",
+      "group": "Release notes",
+      "step": "waiting on CI",
+      "host": "box",
+      "since": 1796219280000
+    }
+  ],
+  "roles_running": [
+    {
+      "role": "design",
+      "topic": 430,
+      "title": "Where the pause button goes",
+      "since": 1796219640000
+    }
+  ],
+  "merged_today": {
+    "count": 0,
+    "latest": null
+  },
+  "quota_warn_pct": 20,
+  "version": "0.1.0"
+}

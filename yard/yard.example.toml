@@ -37,6 +37,9 @@ check_tests = "cargo test -- --exact"
 # of a failed check's log; unset, the libtest line `test <name> ... FAILED`.
 # A pattern that does not compile or has no group fails config load.
 # failed_test_pattern = '^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$'
+# The same for a test still running when the check is killed at its timeout;
+# unset, libtest's `test <name> has been running for over 60 seconds`.
+# running_test_pattern = '^\s*SLOW \[[^\]]*\] (?:\S+ )?(\S+)$'
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
 # it ends the ticket's `sighting` hold. Default none.
 # sighting_logins = ["tester"]
@@ -117,6 +120,11 @@ worker_token = "keys/lane-host.token"
 # worktrees) is guarded at 20 GB unless an entry names it.
 # min_avail_mem_pct = 10
 # max_mem_pressure = 40
+# clear_below_gb = 30
+# Optional, for a host that runs inside yardd: RUST_TEST_THREADS for each
+# model job it launches, as worker.toml's test_threads sets it for a worker
+# (docs/design/worker.md section 6c). 0 sets nothing. Default 4.
+# test_threads = 4
 # [[hosts.lane-host.disks]]
 # path = "/var"
 # min_free_gb = 10
@@ -336,6 +344,9 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# Under this percent left, System names the subscription that runs out
+# first. 1 to 100.
+# quota_warn_pct = 20
 # Files on a post: the largest file and the most files/ holds, in bytes,
 # and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
 # json, text; default all).
@@ -368,6 +379,13 @@ worker_token_days = 30
 # the roles: the names `yard status --role` takes and the console lists.
 # A name is lowercase letters, digits, - and _, and not owner, admin, all or yardd.
 # Absent, the roles are surveyor, flywheel and switchyard, with defaults.
+# Two settings sit in [roles] itself, beside the tables (docs/design/roles.md,
+# section 4): the role that chairs the stand-up, default flywheel, which
+# must have a [roles.<name>] table; and the minutes after the stand-up opens
+# that the chair starts though the others have not all ended, default 30.
+# [roles]
+# standup_chair = "flywheel"
+# standup_wait_minutes = 30
 # [roles.coordinator]
 # Open commitments the role may have at most. Default 30.
 # commitments_cap = 30

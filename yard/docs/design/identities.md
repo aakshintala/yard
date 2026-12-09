@@ -23,6 +23,19 @@ Admin is the owner reached through SSH. It is not a new trust: the `yard` uid ca
 
 Rejected: one token per host shared by its lanes (a lane could then post as any other lane on its host, and close-time revocation would hit them all). Rejected: identity from peer uid alone (three roles share one uid, and every lane shares one).
 
+### Keep-list names
+
+The keep list has these names and no others. `--keep-list` refuses any other name. Whether an owner answer approves an item is decided in one place, `approves(subject, item)`.
+
+- `credentials`: credentials, tokens, Keychain, sudo on the Mac, logins and hardware.
+- `spend`: spend beyond the subscriptions already paid for.
+- `deletion`: deleting data that cannot be recovered.
+- `permissions`: widening a permission: allow rules, guard or classifier changes, workflow `permissions:`.
+- `merge_override`: merging past red CI, an admin or break-glass merge, bypassing a fence or guard switch.
+- `user_visible`: a change to what a user sees that no doc, ADR or ruling settles.
+- `persistent`: installing anything that keeps running after the session ends.
+- `owner_rules`: the owner's own rules: the delegation section, questions and settings.
+
 ### Commands by identity
 
 `own` means the ticket the lane token was issued for. `held` means a ticket whose live claim is held by `run@<host>` for the worker's own host. Blank means refused. Every command below is refused over the network for role and admin identities, because their tokens are socket-only.
@@ -40,7 +53,7 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `ticket mark` | | yes | yes | yes | yes | | | |
 | `note` (parks.md) | | yes | yes | yes | yes | | | |
 | `park move` | yes, with passkey | yes | yes | yes | yes | | | |
-| `park bundle` (parks.md 3b) | | the owner's park | the park's taker | the park's taker | the park's taker | | | |
+| `park bundle` (parks.md 3b) | | any `workflow_edit` park whose taker's role shares `yardd`'s uid (section 5); otherwise the owner's park | the park's taker | the park's taker | the park's taker | | | |
 | `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | yes | yes | yes | | | |
 | `unpark --model` (models.md) | | yes | yes | yes | yes | | | |
 | `job cancel` | | yes | yes | yes | yes | | | |
@@ -291,25 +304,33 @@ What a record holds:
 | `--for <role>` | Repeatable. Each role that must act |
 | `--ticket <id>`, `--topic <post>` or `--title <text>` | The subject. `--title` opens a topic for a record about no ticket |
 
-`yard answer --owner-said`, an answer on a question, takes none of these: the question is what was asked, its ticket or topic bounds it, and its `keep_list` field is the item. Its record is `once`.
+`yard answer --owner-said`, an answer on a question, takes none of these: the question is what was asked, its ticket or topic bounds it, and its `keep_list` field is the item. Its record is `once`. `yardd` fills `asked` from the question (the job's question for a `question` park, the open question posts on the ticket for a `questions` park, the named post or its topic's root with `--topic`) and `covers` with "the answer to that question, for <ticket> only", so `yard read --decisions` shows both. An answer to a question with `keep_list` set is `pending`, whether the question is a topic's root or a post inside it.
 
 | Item | Rule |
 |---|---|
 | `once` | Covers one decision on one subject, which several actions may carry out (a ruling, an edit, a merge). Each role that acted runs `yard decision use <id> --did <text>` when it has finished; the record is `used` when every `--for` role has, or, with no `--for`, at the first. A `once` record on a ticket is `expired` when the ticket closes. One on a topic is `expired` when not used within `[owner] once_days` (7; a kept setting, settings.md), and the role asks again |
 | `until` | Holds to its time, then is `expired` |
 | `standing` | Holds until it is ended, replaced or retracted. Written only when the owner's words state a rule ("always", "from now on", "the rule is"); a role in doubt writes `once`. A standing rule in every role's charter |
-| Ending one | `yard decision end <id> --why <text>`, by any role: the `--ends-when` event happened, or the owner said so. Ending narrows what is approved, so any role may. It says the answer was right and is over |
-| A keep-list item waits for the owner | A record with `--keep-list`, and an answer in session to a question with `keep_list` set, is `pending` until the owner confirms it on the console, which shows the question, the words, what it covers, its life and who recorded it. Confirming is a write of the tier section 4 gives an answer to a keep-list question. A `pending` record approves nothing; one not confirmed within `once_days` is `expired`. So no keep-list action runs on a role's account of the owner alone, and the owner is asked once, in one place, whichever roles act |
+| Ending one | `yard decision end <id> --why <text>`, by any role: the `--ends-when` event happened, or the owner said so. Ending narrows what is approved, so any role may. It says the answer was right and is over. `use` needs a record that holds; `end` takes one that holds or is replaced. Both refuse a `pending` record and every other state, naming the state |
+| A keep-list item waits for the owner | A record with `--keep-list`, and an answer in session to a question with `keep_list` set, is `pending` until the owner confirms it on the console, which shows the question, the words, what it covers, its life and who recorded it. Confirming is a write of the tier section 4 gives an answer to a keep-list question. A `pending` record approves nothing; one not confirmed within `once_days` is `expired`, and so is one whose life ends first (an `until` time passes, its ticket closes): the life's end is read before the wait, so an expired record cannot be confirmed. So no keep-list action runs on a role's account of the owner alone, and the owner is asked once, in one place, whichever roles act |
 | Said back | The command prints the record. For a life other than `once` the role says the life to the owner in the same session when it records, so a wrong one is corrected there. A standing rule in every role's charter |
 | The role that acts | `yardd` posts each `--for` role an `alert` with the id, the question, the words, what it covers and the life: when the record is written, or, for a `pending` one, when it is confirmed. An alert is a post: it starts the role's activation, and a role running as a session gets it at its next `yard wait` |
 | No second ask | A role does not ask the owner to confirm an action that a record which holds plainly covers: it acts and names the record's id. A standing rule in every role's charter |
 | Plainly covers | The record names the action, its target and any bound, and the role's action is inside all three. An action reached by likeness ("they approved X, and Y is the same kind") is not covered. For a keep-list item the record names that item and is confirmed. The role still asks, with one question on the record's topic that says what is open, when: its action differs from what the record covers, even by doing less; the target has changed since the answer (a head moved, a host was replaced); two records that hold disagree; or the action cannot be undone and the record does not say so |
 | A relay | A statement another role relayed, with no record, is information only, as before |
 | What holds | Of the owner's answers on a subject that hold, the latest holds, by when the owner said it. A record that is `pending`, `used`, `expired`, `ended` or `retracted` does not hold: it is in no brief and approves nothing. When a `once` record stops holding, an earlier `standing` one on the subject holds again |
-| Expiry | Decided at each read, by the time or the ticket's state; there is no timer. A record that stops holding by use, expiry or ending parks nothing: only a retraction parks a ticket again |
+| Expiry | Decided at each read, by the time or the ticket's state; there is no timer. `once_days` counts from when the record was written, not from `--said-at`. A record that stops holding by use, expiry or ending parks nothing: only a retraction parks a ticket again |
 | Nothing is edited | A record is never changed. `decision.used` (with the role and `--did`), `decision.ended` and `decision.confirmed` are events appended to it, so each keep-list action is traced to the owner's words |
 | Reading | `yard read --decisions` prints, for each record, what was asked, the words, what it covers, the life and the state: `pending`, `holds`, `used`, `expired`, `ended`, `replaced` or `retracted` |
 | What the owner sees | Records that are `pending` show as needing the owner, with "Confirm" and "Not what I said". The console's list of recorded answers (console-api.md ticket 19) shows every record that holds, whatever its age, and the last 30 days of the others. A record that holds has "Not what I said" and "End". "End" is a session write |
+
+The standing rules this section puts in every role's charter, under `## Standing rules`, as one text:
+
+- Read before acting: just before acting on an owner answer, read `yard read --decisions --ticket <id>` or `--topic <post>`.
+- Record `--life standing` only when the owner's words state a rule ("always", "from now on", "the rule is"); in doubt, `once`.
+- When the life is not `once`, say it back to the owner in the same session when you record it.
+- Do not ask the owner again about an action that a record which holds plainly covers: act and name the record's id.
+- A record plainly covers an action when it names the action, its target and any bound, and the action is inside all three; for a keep-list item it names that item and is confirmed. Ask instead when the action differs from what it covers, the target has changed, two records that hold disagree, or the action cannot be undone and the record does not say so.
 
 Rejected: a life by default, short or long. The roles' own experience splits: most answers are for one decision, and the ones that matter most a week later were rules. A required flag makes the role choose. Rejected: `yardd` ending a `standing` record after a number of days. A rule the owner gave must not lapse silently; the console lists what holds, with its age. Rejected: a keep-list record that counts at once, with the retraction as the check. Two of three roles asked said they would not act on one, and they are right: the check comes after the action. Rejected: a pointer into the session's transcript as proof, for the acting role to read. Not every harness keeps one that another role can open, and the owner's press is stronger. Rejected: voiding a record when its target changes. `yardd` cannot see most targets; the role that acts checks.
 
@@ -351,6 +372,7 @@ The `workflows` permission: roles, not lanes.
   - Before unparking, it posts on the park the sha it pushed and that it pushed by hand. `github_calls` has no row for a push made outside `gh-token`, so this post is the record. Then it runs `yard unpark`. The unpark rule below does not care who pushed.
   - The `permissions:` rule below is unchanged for a push to the branch: no push before the owner's approving answer. A held close asks the owner nothing (parks.md section 3b).
   - This lasts until roles run as users of their own (the lane-user work). After that, `gh-token --workflows` is the only route.
+  - Getting the bundle on such a host (D-419-1): the grant holder's session reaches the socket as `admin`, so `admin` may run `yard park bundle` on any `workflow_edit` park, whatever its taker. `park.bundled` records `admin` as the actor and the park's taker beside it. There is no `--as` flag: a name typed by a session that shares the uid proves nothing. Bundling is read access only; the push is unchanged. This ends per role, with the hand route: once a role has a live token bound to a uid other than `yardd`'s (`yard token issue --bind-uid`), its socket sessions resolve to its role identity, and `yardd` refuses `admin` that role's parks again; `admin` still gets a park the owner takes (the owner over SSH). A role with no such token still shares the uid. There is no config switch for this. Rejected: a taker name asserted by the caller, which is the token-outranks-uid rule below in another form. Rejected: a file only the taker can read, which protects nothing while roles share one uid and needs a new protected directory.
   - Rejected: a valid role token outranking the uid rule on the socket. While every session on the host is the same user, any of them can present any role's token, so the token proves nothing. Also rejected: `workflows` for `admin` on such a host, which would give it to every session there.
 - Two cases have their own rules in parks.md section 3b: a ruling that sends the workflow change back to the lane when nothing was pushed, and closing a ticket whose saved work changes a workflow.
 - On unpark, `yardd` reads the remote branch's head with its own token. If it equals the head recorded on the park, `yardd` records `Pushed` and goes on. It takes no sha from the caller and adds no flag. If they differ the park stays, and the refusal names both shas; a remote head that is neither the held head nor the one `push.held` recorded at the park (`remote`) is refused naming all three. A `yard unpark --ruling` with the remote branch where it was at the park sends the change back to a fix job instead (parks.md section 3b).
@@ -375,6 +397,8 @@ Each step ships alone and leaves lanes running, except where step 5 says otherwi
 7. **Reviews out of lanes' reach.** `yard-review` and `yard-review-run`, the review worker and runner units. Admin runs `yard review trust-on`, then issues the `worker:review` token; from then `yardd` posts `yard/review` only from that worker's records. `trust-on` is refused while `enforce` is not `on`, while `yardd` runs jobs as its own children, or while the store holds any `worker:review` token or event: none can be genuine before this step, so one means the store was forged while jobs were admin. Before this step no review record counts.
 8. **Network API.** `POST /v1/command` behind `tailscale serve`; the Mac worker and Mac lanes use it, and get GitHub tokens from `gh-token` over it. Once they do, delete both keys from the Mac.
 9. **Passkey.** With the console (spec 7, stage 3). Sign-in is by passkey from the start. `[console] signed_writes` stays off through steps 1 to 5; once step 6 is done the owner chooses whether to turn it on.
+
+Answers recorded in session before lives (ticket 19) read as `once`, and their time counts from the write. They are shown with "(recorded before lives)". At the first start after the upgrade, `yardd` sends each recording role one alert listing its old records that still hold. A role whose old record states a rule records it again with `--life standing`.
 
 ## 7. Threats considered
 
