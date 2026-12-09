@@ -26,6 +26,10 @@ pub const PARK_BUNDLED: &str = "park.bundled";
 pub const WIP_SAVED: &str = "wip.saved";
 pub const WIP_FAILED: &str = "wip.failed";
 
+/// Appended by `yardd` when it deleted a worktree's build output
+/// (repos.md section 3): `{bytes, why}`.
+pub const BUILD_CLEARED: &str = "build.cleared";
+
 /// Whether `name` is a wip save's event.
 pub fn is_wip(name: &str) -> bool {
     name == WIP_SAVED || name == WIP_FAILED
@@ -65,8 +69,9 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// (`ticket.fixes_main`) says it fixes a red main, a host mark
 /// (`ticket.marked`) names where it runs, a placement move
 /// (`placement.moved`) moves it there, a harness mark
-/// (`ticket.not_harness`) names where it does not, and a wip save records
-/// where a job's work is kept; none is the ticket doing anything.
+/// (`ticket.not_harness`) names where it does not, a wip save records
+/// where a job's work is kept, and a clear (`build.cleared`) deleted its
+/// build output; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
     [
         PARK_MOVED,
@@ -80,6 +85,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_NOT_HARNESS,
         WIP_SAVED,
         WIP_FAILED,
+        BUILD_CLEARED,
     ]
     .contains(&name)
 }
@@ -136,6 +142,9 @@ pub struct ParkRouting {
     /// Each role's charter file, as `[roles.<name>] charter` resolves it: a
     /// decision whose body is a diff of one is a charter edit (section 2b).
     pub charters: BTreeMap<String, std::path::PathBuf>,
+    /// `[roles] standup_chair` and `standup_wait_minutes` (roles.md
+    /// section 4).
+    pub standup: crate::config::Standup,
 }
 
 impl Default for ParkRouting {
@@ -156,6 +165,7 @@ impl Default for ParkRouting {
             activating: BTreeMap::new(),
             attach_stale_secs: BTreeMap::new(),
             charters: BTreeMap::new(),
+            standup: crate::config::Standup::default(),
         }
     }
 }

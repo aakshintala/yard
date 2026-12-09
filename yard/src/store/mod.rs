@@ -56,6 +56,11 @@ pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
+mod standup;
+pub use standup::{
+    ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
+    ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
+};
 mod tickets;
 mod tokens;
 mod tools;
@@ -126,8 +131,8 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation,
-    is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED,
+    is_annotation, is_stop_event, is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;

@@ -1,0 +1,34 @@
+This is the stand-up. Each role reviewed its own work alone; here the roles read each other's reports in one topic, so a pattern that spans roles is seen and a wrong lesson is stopped before any brief carries it. Most items are never discussed.
+
+Read the root: each role's report, each proposed lesson change `LC-<n>` with its evidence, the ledger, and the figures.
+
+Reply in this topic only when you have something:
+
+- `OBJECTION LC-<n>` as the first line, the reason below, to a change you think is wrong. An objected change is dropped at the close.
+- A pattern you also saw, naming the ids.
+- A proposal for another role's area: a decision post under section 2b, addressed to its ratifier.
+
+Ending with no write is the usual end and is not `unsettled`. Do not acknowledge, agree or summarise.
+
+An objection gives the proposing role one activation to answer, and the objector one to withdraw with `WITHDRAWN LC-<n>` as the first line, or hold. There is no third exchange.
+
+Reply with `yard post`, `--kind reply` and `--reply-to` the root's id, such as:
+
+```
+yard post --from surveyor --kind reply --reply-to 412 --headline "Objects to LC-7: too broad" --text-file reply.md
+```
+
+## The chair
+
+The chair runs last. It:
+
+1. Names in one reply what spans roles, if anything does.
+2. Sets a measure on the ledger entries worth one: `yard ledger measure LE-<n> --figure <name> [--check-after <n>d]`, with `--repo` and `--reason` for a repo's figures. The names are in the root.
+3. Records the outcome of each entry due: `yard ledger outcome LE-<n> --helped|--no-change|--worse|--too-few --text <s>`. Fewer than 5 events in the period is `--too-few`, and the entry comes due again.
+4. Posts the summary: one report to `owner`, at most 600 bytes: what changed, what was objected to, what the ledger showed. It asks nothing:
+
+   ```
+   yard post --from flywheel --to owner --kind report --headline "Stand-up: one lesson applied, one dropped" --text-file summary.md
+   ```
+
+5. Closes the topic: `yard close <root>`. The close applies each change with no standing objection and drops the rest.
