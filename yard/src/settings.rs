@@ -143,6 +143,21 @@ impl Key {
     /// with a table and each repo.
     pub fn all(file: &Config) -> Vec<Key> {
         let steps = STEPS.iter().map(|step| format!("models.{step}"));
+        // A step whose tiers differ in the file is also set tier by tier,
+        // so each tier's value is listed.
+        let tiers: Vec<String> = STEPS
+            .iter()
+            .filter_map(|name| Some((name, step_of(file, name)?)))
+            .filter(|(_, step)| {
+                let names = |tier: Tier| -> Vec<String> {
+                    step.get(tier).iter().map(|m| m.model.clone()).collect()
+                };
+                Tier::ALL
+                    .iter()
+                    .any(|tier| names(*tier) != names(Tier::Small))
+            })
+            .flat_map(|(name, _)| Tier::ALL.map(|tier| format!("models.{name}.{tier}")))
+            .collect();
         let roles = file
             .roles
             .iter()
@@ -154,6 +169,7 @@ impl Key {
             .map(|repo| format!("repos.{repo}.ci_start_minutes"));
         let fixed = FIXED.iter().map(|(name, _)| name.to_string());
         steps
+            .chain(tiers)
             .chain(roles)
             .chain(fixed)
             .chain(repos)
@@ -361,25 +377,19 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
 /// The config in force: `file` with every stored value start did not
 /// ignore. A stored value that no longer applies (which a set's check and
 /// start keep from happening) is logged, and the file's config is used.
-pub fn in_force(file: &Config, store: &Store) -> Config {
-    let rows = match store.settings() {
-        Ok(rows) => rows,
-        Err(error) => {
-            eprintln!("yardd: reading the set values: {error}; the file's are in force");
-            return file.clone();
-        }
-    };
+pub fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
+    let rows = store.settings()?;
     let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
     if used.is_empty() {
-        return file.clone();
+        return Ok(file.clone());
     }
-    match merged(file, &used) {
+    Ok(match merged(file, &used) {
         Ok(config) => config,
         Err((_, why)) => {
             eprintln!("yardd: the set values do not apply: {why}; the file's are in force");
             file.clone()
         }
-    }
+    })
 }
 
 /// At start: check each stored value alone against the file, then those
@@ -490,7 +500,7 @@ pub fn set(
 /// and who set it, when and why, or why it is ignored.
 pub fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
     let rows = store.settings()?;
-    let config = in_force(file, store);
+    let config = in_force(file, store)?;
     let mut keys = Key::all(file);
     for row in &rows {
         if !keys.iter().any(|key| key.name == row.key)
@@ -499,7 +509,30 @@ pub fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
             keys.push(key);
         }
     }
-    Ok(keys
+    // A stored value whose key the file no longer has: listed with why it
+    // is not used.
+    let gone = rows.iter().filter(|row| {
+        !keys.iter().any(|key| key.name == row.key) && Key::of(file, &row.key).is_err()
+    });
+    let gone: Vec<Value> = gone
+        .map(|row| {
+            json!({
+                "key": row.key,
+                "value": "",
+                "file": "",
+                "set": {
+                    "value": row.value,
+                    "by": row.by,
+                    "at": row.at.0,
+                    "why": row.why,
+                    "ignored": row.ignored.clone().unwrap_or_else(|| {
+                        "the file no longer has this key".to_string()
+                    }),
+                },
+            })
+        })
+        .collect();
+    let mut listed: Vec<Value> = keys
         .iter()
         .map(|key| {
             let row = rows.iter().find(|row| row.key == key.name);
@@ -516,7 +549,9 @@ pub fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
                 })),
             })
         })
-        .collect())
+        .collect();
+    listed.extend(gone);
+    Ok(listed)
 }
 
 /// `key`'s value in `config`, as TOML text: a model list by its names.
@@ -687,7 +722,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(event.payload["to"], "[\"claude-x\", \"model-b\"]");
-        let config = in_force(&file, &store);
+        let config = in_force(&file, &store).unwrap();
         for tier in Tier::ALL {
             let list = config.models.review.get(tier);
             // From the pool, whole: the family, provider and effort are the
@@ -705,7 +740,7 @@ mod tests {
             "w",
         )
         .unwrap();
-        let config = in_force(&file, &store);
+        let config = in_force(&file, &store).unwrap();
         assert_eq!(
             config.models.fix.get(Tier::Small)[0],
             file.models.build.get(Tier::Deep)[0]
@@ -794,7 +829,7 @@ mod tests {
             "w",
         )
         .unwrap();
-        let config = in_force(&file, &store);
+        let config = in_force(&file, &store).unwrap();
         assert_eq!(names(&config, JobKind::Review, Tier::Deep), ["claude-x"]);
         assert_eq!(names(&config, JobKind::Review, Tier::Small), ["model-b"]);
     }
@@ -813,7 +848,7 @@ mod tests {
             "w",
         )
         .unwrap();
-        let config = in_force(&file, &store);
+        let config = in_force(&file, &store).unwrap();
         let model = config.role("flywheel").model.unwrap();
         assert_eq!(model.get(Tier::Normal)[0].model, "model-a-small");
         let why = refusal(set(
@@ -928,7 +963,7 @@ mod tests {
             "w",
         )
         .unwrap();
-        let config = in_force(&file, &store);
+        let config = in_force(&file, &store).unwrap();
         assert_eq!(config.waits.ci_minutes, 90);
         assert_eq!(config.store.wait_days, 30);
         assert_eq!(config.alerts.host, "flywheel");
@@ -951,7 +986,7 @@ mod tests {
         assert!(shown.contains("models.fix = "), "{shown}");
         set(&file, &store, "waits.ci_minutes", None, "flywheel", "green").unwrap();
         assert_eq!(
-            in_force(&file, &store).waits.ci_minutes,
+            in_force(&file, &store).unwrap().waits.ci_minutes,
             file.waits.ci_minutes
         );
         let why = refusal(set(
@@ -980,7 +1015,7 @@ mod tests {
     fn the_next_job_takes_a_set_model_list_and_a_running_job_keeps_its_own() {
         let (store, _) = store();
         let file = file(POOL);
-        let running = in_force(&file, &store);
+        let running = in_force(&file, &store).unwrap();
         assert_eq!(names(&running, JobKind::Fix, Tier::Normal), ["model-a"]);
         let event = set(
             &file,
@@ -996,7 +1031,7 @@ mod tests {
             json!({"key": "models.fix", "from": null, "to": "[\"model-a-large\", \"model-a\"]",
                    "by": "flywheel", "why": "claude weekly at 9%"})
         );
-        let next = in_force(&file, &store);
+        let next = in_force(&file, &store).unwrap();
         assert_eq!(
             names(&next, JobKind::Fix, Tier::Normal),
             ["model-a-large", "model-a"]
@@ -1006,9 +1041,160 @@ mod tests {
         assert_eq!(cleared.payload["from"], "[\"model-a-large\", \"model-a\"]");
         assert_eq!(cleared.payload["to"], Value::Null);
         assert_eq!(
-            names(&in_force(&file, &store), JobKind::Fix, Tier::Normal),
+            names(
+                &in_force(&file, &store).unwrap(),
+                JobKind::Fix,
+                Tier::Normal
+            ),
             ["model-a"]
         );
+    }
+
+    /// A runner that picks from the models of the config it was built
+    /// from and records the model each launch took.
+    struct Picking {
+        config: Config,
+        launched: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    fn fix_spec() -> crate::ports::job_runner::JobSpec {
+        crate::ports::job_runner::JobSpec {
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            builds: None,
+            token: None,
+            ticket: crate::types::TicketId(1),
+            ticket_kind: crate::store::TicketKind::Task,
+            kind: JobKind::Fix,
+            worktree: Path::new("w").to_path_buf(),
+            brief: String::new(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+        }
+    }
+
+    impl crate::ports::job_runner::JobRunner for Picking {
+        fn pick(
+            &self,
+            spec: &crate::ports::job_runner::JobSpec,
+        ) -> Option<crate::ports::job_runner::Pick> {
+            let models = crate::cli::models(&self.config.models);
+            let list = models.get(&(spec.kind, spec.tier))?;
+            Some(crate::ports::job_runner::live::pick_from(list, spec))
+        }
+        fn start(
+            &self,
+            key: &str,
+            spec: &crate::ports::job_runner::JobSpec,
+        ) -> Result<crate::ports::job_runner::JobHandle, crate::ports::PortError> {
+            let chosen = self.pick(spec).and_then(|pick| pick.chosen).unwrap();
+            self.launched.borrow_mut().push(chosen.model);
+            Ok(crate::ports::job_runner::JobHandle(key.to_string()))
+        }
+        fn find(
+            &self,
+            _: &str,
+        ) -> Result<Option<crate::ports::job_runner::JobHandle>, crate::ports::PortError> {
+            Ok(None)
+        }
+        fn stop(&self, _: &str) -> Result<(), crate::ports::PortError> {
+            Ok(())
+        }
+        fn wait(
+            &self,
+            _: &crate::ports::job_runner::JobHandle,
+        ) -> Result<crate::ports::job_runner::JobState, crate::ports::PortError> {
+            unreachable!()
+        }
+        fn result(
+            &self,
+            _: &crate::ports::job_runner::JobHandle,
+        ) -> Result<crate::ports::job_runner::JobResult, crate::ports::PortError> {
+            unreachable!()
+        }
+    }
+
+    /// The jobs of one pass: the one running keeps its model, and the next
+    /// launch in the same pass takes the list set meanwhile.
+    #[test]
+    fn a_launch_in_a_running_pass_takes_the_list_set_since_the_last() {
+        let (store, _) = store();
+        let file = file(POOL);
+        let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let held = Picking {
+            config: in_force(&file, &store).unwrap(),
+            launched: launched.clone(),
+        };
+        let fresh = |launch: &mut dyn FnMut(&dyn crate::ports::job_runner::JobRunner)| {
+            let Ok(config) = in_force(&file, &store) else {
+                return false;
+            };
+            launch(&Picking {
+                config,
+                launched: launched.clone(),
+            });
+            true
+        };
+        let jobs = crate::ports::job_runner::FreshJobs {
+            held: &held,
+            fresh: &fresh,
+        };
+        use crate::ports::job_runner::JobRunner;
+        jobs.start("fix-1", &fix_spec()).unwrap();
+        set(
+            &file,
+            &store,
+            "models.fix",
+            Some("[\"model-a-large\", \"model-a\"]"),
+            "flywheel",
+            "claude weekly at 9%",
+        )
+        .unwrap();
+        // The job started before the set ran on its own model.
+        assert_eq!(*launched.borrow(), ["model-a"]);
+        jobs.start("fix-2", &fix_spec()).unwrap();
+        assert_eq!(*launched.borrow(), ["model-a", "model-a-large"]);
+        assert_eq!(
+            jobs.pick(&fix_spec()).unwrap().chosen.unwrap().model,
+            "model-a-large"
+        );
+    }
+
+    #[test]
+    fn a_stored_value_whose_key_the_file_lost_is_listed_with_its_reason() {
+        let (store, _) = store();
+        let with = file("");
+        let repo = with.repos.keys().next().unwrap().clone();
+        let key = format!("repos.{repo}.ci_start_minutes");
+        set(&with, &store, &key, Some("7"), "flywheel", "slow ci").unwrap();
+        let mut without = with.clone();
+        without.repos.clear();
+        at_start(&without, &store).unwrap();
+        let rows = view(&without, &store).unwrap();
+        let row = rows.iter().find(|row| row["key"] == key.as_str()).unwrap();
+        assert_eq!(row["set"]["value"], "7");
+        assert!(
+            row["set"]["ignored"]
+                .as_str()
+                .is_some_and(|why| !why.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_tier_specific_model_key_is_listed_when_the_file_gives_tiers_alone() {
+        // The example file gives `fix` a different list for each tier.
+        let file = file("");
+        let keys: Vec<String> = Key::all(&file).into_iter().map(|key| key.name).collect();
+        assert!(keys.contains(&"models.fix.small".to_string()), "{keys:?}");
     }
 
     /// The store each request and pass opens routes alerts by the value
@@ -1037,6 +1223,21 @@ mod tests {
         .unwrap();
         let again = Store::open_configured(&file, clock).unwrap();
         assert_eq!(again.routing().alerts.host, "flywheel");
+        // A store kept open follows a later set once its routing is taken
+        // again, as the dispatcher does each tick.
+        let mut kept = again;
+        set(
+            &file,
+            &store,
+            "alerts.host",
+            Some("\"switchyard\""),
+            "flywheel",
+            "back",
+        )
+        .unwrap();
+        kept.set_routing(in_force(&file, &store).unwrap().park_routing())
+            .unwrap();
+        assert_eq!(kept.routing().alerts.host, "switchyard");
     }
 
     #[test]
@@ -1070,7 +1271,7 @@ mod tests {
             "w",
         ));
         set(&file, &store, "waits.ci_minutes", Some("30"), ADMIN, "w").unwrap();
-        assert_eq!(in_force(&file, &store).waits.ci_minutes, 30);
+        assert_eq!(in_force(&file, &store).unwrap().waits.ci_minutes, 30);
     }
 
     #[test]
@@ -1115,7 +1316,10 @@ mod tests {
                 .contains("\"claude-x\" is not in the file")
         );
         // Not used, and shown so.
-        assert_eq!(in_force(&after, &store).models.review, after.models.review);
+        assert_eq!(
+            in_force(&after, &store).unwrap().models.review,
+            after.models.review
+        );
         let rows = view(&after, &store).unwrap();
         let row = rows
             .iter()

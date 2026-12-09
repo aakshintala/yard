@@ -527,7 +527,7 @@ impl Store {
         // (`docs/design/settings.md`).
         let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
             false => config.park_routing(),
-            true => routed(config, &store),
+            true => routed(config, &store)?,
         };
         let store = store
             .try_with_routing(routing)?
@@ -759,8 +759,8 @@ impl Store {
 /// The park routing of the config in force. Apart, so the config it
 /// builds is on this frame's stack only when a value is set.
 #[inline(never)]
-fn routed(config: &crate::config::Config, store: &Store) -> ParkRouting {
-    crate::settings::in_force(config, store).park_routing()
+fn routed(config: &crate::config::Config, store: &Store) -> Result<ParkRouting, StoreError> {
+    Ok(crate::settings::in_force(config, store)?.park_routing())
 }
 
 /// The name of the last applied migration (`user_version_<n>` before

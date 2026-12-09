@@ -131,7 +131,7 @@ impl Dispatcher {
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
         Ok(Dispatcher {
-            config: crate::settings::in_force(&config, &store),
+            config: crate::settings::in_force(&config, &store)?,
             file: config,
             store,
             clock,
@@ -176,7 +176,19 @@ impl Dispatcher {
         self.passes.retain(|pass| !pass.is_finished());
         // A value `yard set` stored since the last tick is in force from
         // this one; a pass started before keeps its own.
-        self.config = crate::settings::in_force(&self.file, &self.store);
+        // A store that cannot be read leaves the values of the last tick in
+        // force, and the tick says so.
+        match crate::settings::in_force(&self.file, &self.store) {
+            Ok(config) => {
+                if let Err(error) = self.store.set_routing(config.park_routing()) {
+                    eprintln!("yardd: taking the set alert routing: {error}");
+                }
+                self.config = config;
+            }
+            Err(error) => {
+                eprintln!("yardd: reading the set values: {error}; the last tick's are in force")
+            }
+        }
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config

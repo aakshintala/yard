@@ -43,7 +43,7 @@ use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
-use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
+use crate::ports::job_runner::{FreshJobs, JobHandle, JobRunner, Usage};
 use crate::store::{EventRow, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
@@ -899,57 +899,36 @@ impl Lanes for LiveLanes {
         // say now which hosts take only marked tickets.
         let store = self.pass_store(shared)?;
         let repo = store.ticket(ticket)?.repo;
-        // The values in force now: this pass's jobs start on them, and a
-        // `yard set` meanwhile is the next pass's (`docs/design/settings.md`).
-        let config = &crate::settings::in_force(&self.config, &store);
-        let mut live = live_ports(config, &self.yard, Some(&repo), &self.tokens)?;
+        // The values in force now: this pass's first jobs start on them. A
+        // `yard set` meanwhile is the next job's: each launch reads them
+        // again, and a job already running keeps what it started with
+        // (`docs/design/settings.md`).
+        let config = &crate::settings::in_force(&self.config, &store)?;
+        let live = live_ports(config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, config);
         known(config, host)?;
-        live.jobs = live
-            .jobs
-            .with_send_mid_run(crate::config::Host::sends_mid_run(config, host))
-            .with_test_threads(crate::config::Host::test_threads_of(config, host));
-        // A ticket `yard host forget` took from its host runs here, on the
-        // box's own clone, where its worktree is not.
-        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
-        let remote = config.remote(host) && !forgotten;
         let github = live.github;
-        let (remote_jobs, remote_git);
-        let (jobs, git): (&dyn JobRunner, &dyn Git) = match remote {
-            true => {
-                remote_git = RemoteGit {
-                    workers: self.workers.clone(),
-                    host: host.clone(),
-                    main: live.git.main.clone(),
-                    lane_token: self.lane_token(),
+        let git = self.pass_git(&store, config, host, ticket, live.git)?;
+        self.routed_jobs(&store, shared, ticket, &repo, config, |held| {
+            let fresh = |launch: &mut dyn FnMut(&dyn JobRunner)| -> bool {
+                let Ok(now) = crate::settings::in_force(&self.config, &store) else {
+                    return false;
                 };
-                remote_jobs = RemoteJobRunner {
-                    workers: self.workers.clone(),
-                    host: host.clone(),
-                    lane_token: self.lane_token(),
-                    policy: live.jobs,
-                    review: None,
-                    send_mid_run: crate::config::Host::sends_mid_run(config, host),
-                };
-                (&remote_jobs, &remote_git)
-            }
-            false => (&live.jobs, &live.git),
-        };
-        // Routed by the store at each launch, so a `trust-on` during the
-        // pass takes effect without ending it.
-        let routed = ReviewRouter {
-            lanes: jobs,
-            review: self.review_jobs(&repo)?,
-            store: &store,
-        };
-        let jobs = &routed as &dyn JobRunner;
-        let ports = Ports {
-            store: &store,
-            github: &github,
-            jobs,
-            git,
-        };
-        run_pass(ports, config, shared, host, ticket)
+                self.routed_jobs(&store, shared, ticket, &repo, &now, |runner| launch(runner))
+                    .is_ok()
+            };
+            let jobs = FreshJobs {
+                held,
+                fresh: &fresh,
+            };
+            let ports = Ports {
+                store: &store,
+                github: &github,
+                jobs: &jobs,
+                git: &*git,
+            };
+            run_pass(ports, config, shared, host, ticket)
+        })?
     }
 
     fn stop_jobs(
@@ -1283,6 +1262,86 @@ fn live_ports(
         jobs: live.jobs.through_tool(),
         ..live
     })
+}
+
+impl LiveLanes {
+    /// The ticket's git: its host's worker's when the ticket runs there,
+    /// else `live`'s, in this process. A ticket `yard host forget` took from
+    /// its host runs here, on the box's own clone, where its worktree is not.
+    fn pass_git(
+        &self,
+        store: &Store,
+        config: &Config,
+        host: &str,
+        ticket: TicketId,
+        live: LiveGit,
+    ) -> Result<Box<dyn Git>, ConductorError> {
+        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        Ok(match config.remote(host) && !forgotten {
+            true => Box::new(RemoteGit {
+                workers: self.workers.clone(),
+                host: host.to_string(),
+                main: live.main.clone(),
+                lane_token: self.lane_token(),
+            }),
+            false => Box::new(live),
+        })
+    }
+
+    /// `f` with the jobs of `ticket`'s pass as `config` sets them: its
+    /// host's runner, or its worker's, behind the review router. Built
+    /// again for each launch, so the models and timeouts are the ones in
+    /// force then.
+    fn routed_jobs<R>(
+        &self,
+        store: &Store,
+        shared: &Shared,
+        ticket: TicketId,
+        repo: &str,
+        config: &Config,
+        f: impl FnOnce(&dyn JobRunner) -> R,
+    ) -> Result<R, ConductorError> {
+        let mut live = live_ports(config, &self.yard, Some(repo), &self.tokens)?;
+        let host = &shared.host_of(ticket, config);
+        known(config, host)?;
+        live.jobs = live
+            .jobs
+            .with_send_mid_run(crate::config::Host::sends_mid_run(config, host))
+            .with_test_threads(crate::config::Host::test_threads_of(config, host));
+        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        let remote = config.remote(host) && !forgotten;
+        let review = RemoteJobRunner {
+            workers: self.workers.clone(),
+            host: crate::store::REVIEW_WORKER.to_string(),
+            lane_token: crate::ports::job_runner::remote::no_lane_token(),
+            policy: live_ports(config, &self.yard, Some(repo), &self.tokens)?.jobs,
+            review: Some(repo.to_string()),
+            send_mid_run: true,
+        };
+        let remote_jobs;
+        let lanes: &dyn JobRunner = match remote {
+            true => {
+                remote_jobs = RemoteJobRunner {
+                    workers: self.workers.clone(),
+                    host: host.clone(),
+                    lane_token: self.lane_token(),
+                    policy: live.jobs,
+                    review: None,
+                    send_mid_run: crate::config::Host::sends_mid_run(config, host),
+                };
+                &remote_jobs
+            }
+            false => &live.jobs,
+        };
+        // Routed by the store at each launch, so a `trust-on` during the
+        // pass takes effect without ending it.
+        let routed = ReviewRouter {
+            lanes,
+            review,
+            store,
+        };
+        Ok(f(&routed))
+    }
 }
 
 impl LiveLanes {
