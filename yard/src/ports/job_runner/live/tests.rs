@@ -26,6 +26,7 @@ use std::thread;
 use super::*;
 use crate::ports::job_runner::MergeConflict;
 use crate::store::{Cause, Finding, FindingState, TicketKind};
+use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
@@ -568,13 +569,15 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     assert_eq!(token, "role-token-for-9");
 }
 
+/// `docs/design/pipeline.md`, P4: a review gives its findings through `yard
+/// job end`, so its text is not read for them, even one that holds a block
+/// in the old form.
 #[test]
-fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
+fn a_review_job_runs_through_delegate_and_its_text_gives_no_findings() {
     let setup = Setup::new("review");
     let runner = setup.runner();
     let text = "Looked at it.\n\n```yard-review\n{\"findings\": [\
-        {\"text\": \"a.rs:1: wrong\", \"cause\": \"implementation\"}, \
-        {\"text\": \"a.rs:2: untested\", \"cause\": \"test_gap\"}]}\n```\n";
+        {\"text\": \"a.rs:1: wrong\", \"cause\": \"implementation\"}]}\n```\n";
     let text = setup.record("DONE", text);
 
     let job = runner
@@ -591,11 +594,7 @@ fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     let watched = fs::read_to_string(setup.bin("watch.args")).unwrap();
     assert_eq!(watched, "watch job-1 --timeout 60\n");
     let result = runner.result(&job).unwrap();
-    let findings = vec![
-        ("a.rs:1: wrong".to_string(), Cause::Implementation),
-        ("a.rs:2: untested".to_string(), Cause::TestGap),
-    ];
-    assert_eq!(result.output, JobOutput::Review { findings });
+    assert_eq!(result.output, JobOutput::None);
     assert_eq!(result.tokens, Some(1200));
     assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
 
@@ -617,19 +616,10 @@ fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     assert!(!prompt.contains("{{"));
 }
 
-/// A verify that leaves a finding open carries the host's reading, which
-/// differs by host: the output with it cleared, after checking it was taken.
-fn without_reading(mut output: JobOutput) -> JobOutput {
-    if let JobOutput::Verify { open, reading, .. } = &mut output
-        && !open.is_empty()
-    {
-        assert!(reading.take().is_some(), "an open finding takes a reading");
-    }
-    output
-}
-
+/// `docs/design/pipeline.md`, P4: a verify's open ids are in its form, not
+/// its text; the runner gives the reading of the host that ran it.
 #[test]
-fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
+fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_its_host_reading() {
     let setup = Setup::new("verify");
     let runner = setup.runner();
     setup.record("DONE", "```yard-verify\n{\"open\": [7]}\n```");
@@ -638,19 +628,12 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
         .start("t-3-verify-1-1", &setup.spec(JobKind::Verify))
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let open = vec![FindingId(7)];
-    assert_eq!(
-        without_reading(runner.result(&job).unwrap().output),
-        JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open,
-            new: vec![],
-            surveyor: vec![],
-            preexisting: vec![],
-            causes: Vec::new(),
-            elsewhere: Vec::new(),
-        }
+    assert!(
+        matches!(
+            runner.result(&job).unwrap().output,
+            JobOutput::Reading { ref reading } if !reading.is_empty()
+        ),
+        "a verify that ended well carries the host's reading"
     );
     let prompt = fs::read_to_string(setup.root.join("state/t-3-verify-1-1/prompt.md")).unwrap();
     assert!(prompt.contains("- [7] (test_gap) The widget drops its fourth item.\n"));
@@ -692,39 +675,6 @@ fn a_job_delegate_does_not_call_done_fails_and_keeps_its_text() {
     assert_eq!(kept, text);
 }
 
-#[test]
-fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
-    for text in [
-        "No findings, looks good.",
-        "```yard-review\n{\"findings\": \"none\"}\n```",
-        "```yard-review\n{\"findings\": [], \"approve\": true}\n```",
-        // A bare string, a missing cause, or a cause a review may not give.
-        "```yard-review\n{\"findings\": [\"a.rs:1: wrong\"]}\n```",
-        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\"}]}\n```",
-        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1\", \"cause\": \"older\"}]}\n```",
-        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1\", \"cause\": \"environment\"}]}\n```",
-    ] {
-        let setup = Setup::new("unparseable");
-        let runner = setup.runner();
-        let text = setup.record("DONE", text);
-        let job = runner
-            .start("t-3-review-1-1", &setup.spec(JobKind::Review))
-            .unwrap();
-        assert_eq!(
-            runner.wait_for(&job, MINUTE).unwrap(),
-            Some(JobState::Failed)
-        );
-        // Done with no block that parses: the conductor's `no_block` retry.
-        let result = runner.result(&job).unwrap();
-        assert!(
-            matches!(result.output, JobOutput::NoBlock { .. }),
-            "{:?}",
-            result.output
-        );
-        assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
-    }
-}
-
 /// review-rounds.md section 2a: a diagnosis ends with one `yard-diagnosis`
 /// block. A confirmed cause needs a file, a line and a reproduction; a cause
 /// not found needs what it ruled out. Anything else is no output.
@@ -732,7 +682,7 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
 fn a_diagnosis_block_is_read_with_the_checks_of_its_verdict() {
     let diagnose = |block: &str| {
         let text = format!("Found it.\n```yard-diagnosis\n{block}\n```\nSTATUS: DONE\n");
-        parse(JobKind::Diagnose, &text, &[])
+        parse(JobKind::Diagnose, &text)
     };
     assert_eq!(
         diagnose(
@@ -774,11 +724,7 @@ fn a_diagnosis_block_is_read_with_the_checks_of_its_verdict() {
         // A verdict of another form.
         "{\"verdict\": \"confirmed\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\"}",
     ] {
-        assert!(
-            matches!(diagnose(block), Err(Unparsed::NoBlock(_))),
-            "{block}: {:?}",
-            diagnose(block)
-        );
+        assert!(diagnose(block).is_err(), "{block}: {:?}", diagnose(block));
     }
     // A worker sends the output to yardd as JSON: it reads back the same.
     let Ok(output) = diagnose("{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": [\"x\"]}") else {
@@ -787,7 +733,7 @@ fn a_diagnosis_block_is_read_with_the_checks_of_its_verdict() {
     let json = serde_json::to_string(&output).unwrap();
     assert_eq!(serde_json::from_str::<JobOutput>(&json).unwrap(), output);
     // A diagnosis with no block at all is no output either.
-    assert!(parse_output(JobKind::Diagnose, "The cause is in a.rs.", &[]).is_none());
+    assert!(parse_output(JobKind::Diagnose, "The cause is in a.rs.").is_none());
 }
 
 /// A diagnosis job that ends done with a confirmed block with no
@@ -1227,11 +1173,22 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
         let brief = fs::read_to_string(briefs.join(format!("{kind}.md"))).unwrap();
         assert!(brief.contains("{{brief}}"), "{kind}");
         assert!(brief.contains("Do not delegate further."), "{kind}");
-        let sent = [FindingId(12), FindingId(14)];
-        if kind == JobKind::Diagnose {
-            continue;
+        match kind {
+            JobKind::Diagnose => continue,
+            // A reviewer's example is its `yard job end` form, which the
+            // form's own checks take.
+            JobKind::Review | JobKind::Behaviour | JobKind::Verify => {
+                let example = brief.split("```json\n").nth(1).unwrap();
+                let example = example.split("\n```").next().unwrap();
+                let form: serde_json::Value = serde_json::from_str(example).unwrap();
+                let sent = [FindingId(12), FindingId(14)];
+                let node = crate::store::node_of(kind).unwrap();
+                let faults = crate::store::reviewer_forms::faults(node, "findings", &form, &sent);
+                assert!(faults.is_empty(), "{kind}: {faults:?}");
+                assert!(!brief.contains("STATUS:"), "{kind}");
+            }
+            _ => assert!(parse_output(kind, &brief).is_some(), "{kind}"),
         }
-        assert!(parse_output(kind, &brief, &sent).is_some(), "{kind}");
     }
     // The diagnosis brief shows both verdicts: each example parses alone.
     let brief = fs::read_to_string(briefs.join("diagnose.md")).unwrap();
@@ -1243,7 +1200,7 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
     assert_eq!(examples.len(), 2);
     for example in examples {
         let end = open.len() + example[open.len()..].find("```").unwrap() + 3;
-        let output = parse_output(JobKind::Diagnose, &example[..end], &[]);
+        let output = parse_output(JobKind::Diagnose, &example[..end]);
         assert!(matches!(output, Some(JobOutput::Diagnosis(_))), "{example}");
     }
 }
@@ -1410,45 +1367,14 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
 /// in a block reads that shape.
 #[test]
 fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
-    let sent = [FindingId(7)];
-    for (kind, block, output) in [
-        (
-            JobKind::Review,
-            "```yard-review\n{\"findings\": []}\n```",
-            JobOutput::Review { findings: vec![] },
-        ),
-        (
-            JobKind::Behaviour,
-            "```yard-review\n{\"findings\": []}\n```",
-            JobOutput::Review { findings: vec![] },
-        ),
-        (
-            JobKind::Questions,
-            "DESCRIPTION: ok\n```yard-questions\n{\"questions\": []}\n```",
-            JobOutput::Questions {
-                questions: vec![],
-                description: Description::Ok,
-                warning: None,
-            },
-        ),
-        (
-            JobKind::Verify,
-            "```yard-verify\n{\"open\": [7]}\n```",
-            JobOutput::Verify {
-                quotes: Vec::new(),
-                reading: None,
-                open: vec![FindingId(7)],
-                new: vec![],
-                surveyor: vec![],
-                preexisting: vec![],
-                causes: Vec::new(),
-                elsewhere: Vec::new(),
-            },
-        ),
-    ] {
-        let text = format!("Read it.\n\n{block}\nSTATUS: DONE");
-        assert_eq!(parse_output(kind, &text, &sent), Some(output), "{kind}");
-    }
+    let block = "DESCRIPTION: ok\n```yard-questions\n{\"questions\": []}\n```";
+    let text = format!("Read it.\n\n{block}\nSTATUS: DONE");
+    let output = JobOutput::Questions {
+        questions: vec![],
+        description: Description::Ok,
+        warning: None,
+    };
+    assert_eq!(parse_output(JobKind::Questions, &text), Some(output));
 }
 
 /// A question pass's `DESCRIPTION:` line, on the line before its block,
@@ -1460,7 +1386,7 @@ fn the_description_line_reads_four_tokens_and_anything_else_is_ok_with_a_warning
     let block = "```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE";
     let read = |line: &str| {
         let text = format!("Read the ticket.\n\n{line}{block}");
-        match parse_output(JobKind::Questions, &text, &[]) {
+        match parse_output(JobKind::Questions, &text) {
             Some(JobOutput::Questions {
                 description,
                 warning,
@@ -1517,38 +1443,6 @@ fn the_question_briefs_carry_the_description_check_word_for_word() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains("DESCRIPTION: ok\n```yard-questions\n"));
-}
-
-/// A verify job may only report the findings it was sent. An id it was not
-/// sent fails the job, and the raw text stays in its log.
-#[test]
-fn a_verify_naming_a_finding_it_was_not_sent_fails_and_keeps_the_text() {
-    for (text, expected) in [
-        ("```yard-verify\n{\"open\": [999]}\n```", JobState::Failed),
-        (
-            "```yard-verify\n{\"open\": [7, 999]}\n```",
-            JobState::Failed,
-        ),
-        ("```yard-verify\n{\"open\": []}\n```", JobState::Succeeded),
-    ] {
-        let setup = Setup::new("verify-unknown");
-        let text = setup.record("DONE", text);
-        let key = "t-3-verify-1-1";
-        let job = setup
-            .runner()
-            .start(key, &setup.spec(JobKind::Verify))
-            .unwrap();
-        // A new runner reads the findings sent from the job dir.
-        let runner = setup.runner();
-        assert_eq!(runner.find(key).unwrap(), Some(job.clone()));
-
-        assert_eq!(runner.wait_for(&job, MINUTE).unwrap(), Some(expected));
-        let result = runner.result(&job).unwrap();
-        assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
-        if expected == JobState::Failed {
-            assert_eq!(result.output, JobOutput::None);
-        }
-    }
 }
 
 /// The check gets an explicit environment: the built-in names, the names in
@@ -1965,22 +1859,8 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     assert_eq!(fs::read_to_string(dir.join("findings")).unwrap(), "[7]");
     assert_eq!(fs::read_to_string(dir.join("prompt.md")).unwrap(), prompt);
     assert_eq!(fs::read_to_string(dir.join("kind")).unwrap(), "verify");
-    // The job runs with the inputs first written: 7 may be reported open.
+    // The job runs with the inputs first written.
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let open = vec![FindingId(7)];
-    assert_eq!(
-        without_reading(runner.result(&job).unwrap().output),
-        JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open,
-            new: vec![],
-            surveyor: vec![],
-            preexisting: vec![],
-            causes: Vec::new(),
-            elsewhere: Vec::new(),
-        }
-    );
     // No temp dir is left beside the job dirs.
     let left: Vec<_> = fs::read_dir(setup.root.join("state")).unwrap().collect();
     assert_eq!(left.len(), 1);
@@ -2145,60 +2025,38 @@ fn the_documented_watch_exit_codes_and_status_line_are_the_ones_read() {
 /// text after the block is no output, so the job fails.
 #[test]
 fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
-    let sent = [FindingId(7)];
-    let review = |text: &str| parse_output(JobKind::Review, text, &sent);
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    let approve = Some(JobOutput::Review { findings: vec![] });
-    let closed = Some(JobOutput::Verify {
-        quotes: Vec::new(),
-        reading: None,
-        open: vec![],
-        new: vec![],
-        surveyor: vec![],
-        preexisting: vec![],
-        causes: Vec::new(),
-        elsewhere: Vec::new(),
-    });
-
-    assert_eq!(
-        review("Fine.\n```yard-review\n{\"findings\": []}\n```\n \n"),
-        approve
-    );
-    assert_eq!(verify("```yard-verify\n{\"open\": []}\n```"), closed);
+    // A diagnosis's block: the review and verify blocks are gone (P4).
+    let diagnosis = |text: &str| parse_output(JobKind::Diagnose, text);
+    let block =
+        "```yard-diagnosis\n{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": [\"a\"]}\n```";
+    let found = diagnosis(&format!("Read it.\n{block}\n \n"));
+    assert!(matches!(found, Some(JobOutput::Diagnosis(_))));
     // The block, blank lines, then the one status line `delegate` asks for.
     assert_eq!(
-        review("Fine.\n```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE\n"),
-        approve
+        diagnosis(&format!("Read it.\n{block}\n\nSTATUS: DONE\n")),
+        found
     );
     assert_eq!(
-        verify("```yard-verify\n{\"open\": []}\n```\nSTATUS: DONE_WITH_CONCERNS"),
-        closed
+        diagnosis(&format!("{block}\nSTATUS: DONE_WITH_CONCERNS")),
+        found
     );
     for text in [
-        // An empty example, then a different conclusion.
-        "The form is:\n```yard-review\n{\"findings\": []}\n```\nBut a.rs:1 is wrong.",
+        // An example, then a different conclusion.
+        format!("The form is:\n{block}\nBut it is in a.rs:1."),
         // An example, then the real block.
-        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": []}\n```",
-        "```yard-review\n{\"findings\": []}\n```\n```text\nmore\n```",
+        format!("{block}\n{block}"),
+        format!("{block}\n```text\nmore\n```"),
         // Two blocks, then the status line.
-        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE",
+        format!("{block}\n{block}\n\nSTATUS: DONE"),
         // Text after the status line.
-        "```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE\nBut a.rs:1 is wrong.",
+        format!("{block}\n\nSTATUS: DONE\nBut it is in a.rs:1."),
         // Two status lines, text before the status line, or a status line
         // that is not one word.
-        "```yard-review\n{\"findings\": []}\n```\nSTATUS: DONE\nSTATUS: DONE",
-        "```yard-review\n{\"findings\": []}\n```\nAlso a.rs:1.\nSTATUS: DONE",
-        "```yard-review\n{\"findings\": []}\n```\nSTATUS: done, mostly",
+        format!("{block}\nSTATUS: DONE\nSTATUS: DONE"),
+        format!("{block}\nAlso a.rs:1.\nSTATUS: DONE"),
+        format!("{block}\nSTATUS: done, mostly"),
     ] {
-        assert_eq!(review(text), None, "{text}");
-    }
-    for text in [
-        "```yard-verify\n{\"open\": []}\n```\nActually 7 is still open.",
-        "```yard-verify\n{\"open\": []}\n```\n```yard-verify\n{\"open\": [7]}\n```",
-        "```yard-verify\n{\"open\": []}\n```\n```yard-verify\n{\"open\": [7]}\n```\nSTATUS: DONE",
-        "```yard-verify\n{\"open\": []}\n```\nSTATUS: DONE\n7 is still open.",
-    ] {
-        assert_eq!(verify(text), None, "{text}");
+        assert_eq!(diagnosis(&text), None, "{text}");
     }
 }
 
@@ -2245,34 +2103,13 @@ fn a_failed_job_keeps_its_token_count() {
     assert_eq!(runner.result(&job).unwrap().tokens, Some(1200));
 }
 
-/// A verify may add findings and hold open ones for surveyor; a held finding
-/// must be one it leaves open. A question pass lists its questions.
+/// A question pass lists its questions. A behaviour review's text is not
+/// read: its findings are in its form (P4).
 #[test]
-fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
-    let sent = [FindingId(7), FindingId(8)];
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    let block =
-        "```yard-verify\n{\"open\": [7], \"new\": [\"a.rs:3: leaks\"], \"surveyor\": [7]}\n```";
-    assert_eq!(
-        verify(block),
-        Some(JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open: vec![FindingId(7)],
-            new: vec!["a.rs:3: leaks".to_string()],
-            surveyor: vec![FindingId(7)],
-            preexisting: vec![],
-            causes: Vec::new(),
-            elsewhere: Vec::new(),
-        })
-    );
-    assert_eq!(
-        verify("```yard-verify\n{\"open\": [7], \"surveyor\": [8]}\n```"),
-        None
-    );
+fn a_question_pass_lists_its_questions_and_a_review_text_gives_nothing() {
     let questions = "DESCRIPTION: problem\n```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```\nSTATUS: DONE";
     assert_eq!(
-        parse_output(JobKind::Questions, questions, &[]),
+        parse_output(JobKind::Questions, questions),
         Some(JobOutput::Questions {
             questions: vec!["Which flag?".to_string()],
             description: Description::Problem,
@@ -2281,8 +2118,8 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
     );
     let behaviour = "```yard-review\n{\"findings\": []}\n```";
     assert_eq!(
-        parse_output(JobKind::Behaviour, behaviour, &[]),
-        Some(JobOutput::Review { findings: vec![] })
+        parse_output(JobKind::Behaviour, behaviour),
+        Some(JobOutput::None)
     );
 }
 
@@ -2615,117 +2452,6 @@ fn a_retry_that_never_reached_a_model_stays_on_its_entry() {
     assert_eq!(pick.chosen.unwrap().model, "a-0");
 }
 
-/// A verify may close a finding as older than the change; it must be one it
-/// was sent, and not also left open.
-#[test]
-fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
-    let sent = [FindingId(7), FindingId(8)];
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    assert_eq!(
-        verify("```yard-verify\n{\"open\": [8], \"preexisting\": [7]}\n```"),
-        Some(JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open: vec![FindingId(8)],
-            new: vec![],
-            surveyor: vec![],
-            preexisting: vec![FindingId(7)],
-            causes: Vec::new(),
-            elsewhere: Vec::new(),
-        })
-    );
-    assert_eq!(
-        verify("```yard-verify\n{\"open\": [], \"preexisting\": [9]}\n```"),
-        None
-    );
-    assert_eq!(
-        verify("```yard-verify\n{\"open\": [7], \"preexisting\": [7]}\n```"),
-        None
-    );
-}
-
-/// A verify may change the cause of a finding it was sent and name defects
-/// seen elsewhere; both fields may be left out. A cause for a finding it was
-/// not sent, a cause a verify may not give, or a cause on a pre-existing
-/// finding fails the parse.
-#[test]
-fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere() {
-    let sent = [FindingId(7), FindingId(8)];
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    assert_eq!(
-        verify(
-            "```yard-verify\n{\"open\": [7, 8], \"causes\": {\"8\": \"test_gap\", \"7\": \
-             \"environment\"}, \"elsewhere\": [\"src/a.rs:3: leaks\"]}\n```"
-        ),
-        Some(JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open: vec![FindingId(7), FindingId(8)],
-            new: vec![],
-            surveyor: vec![],
-            preexisting: vec![],
-            causes: vec![
-                (FindingId(7), Cause::Environment),
-                (FindingId(8), Cause::TestGap)
-            ],
-            elsewhere: vec!["src/a.rs:3: leaks".to_string()],
-        })
-    );
-    let refused = [
-        "{\"open\": [], \"causes\": {\"9\": \"test_gap\"}}",
-        "{\"open\": [], \"causes\": {\"7\": \"regression\"}}",
-        "{\"open\": [], \"causes\": {\"7\": \"older\"}}",
-        "{\"open\": [], \"causes\": {\"7\": \"disputed\"}}",
-        "{\"open\": [], \"causes\": {\"7\": \"mixed\"}}",
-        "{\"open\": [8], \"preexisting\": [7], \"causes\": {\"7\": \"test_gap\"}}",
-    ];
-    for block in refused {
-        assert_eq!(
-            verify(&format!("```yard-verify\n{block}\n```")),
-            None,
-            "{block}"
-        );
-    }
-}
-
-/// A verify quotes, per finding it keeps open, the line that still shows it
-/// and why the fix's test does not cover it (D-203-1). A quote for a finding
-/// it was not sent, or one with no line, fails the parse.
-#[test]
-fn a_verify_quotes_the_line_that_still_shows_a_finding_it_keeps_open() {
-    let sent = [FindingId(7)];
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    let JobOutput::Verify { quotes, .. } = verify(
-        "```yard-verify\n{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"src/a.rs\", \
-         \"line\": \"  let n = s.split(',');\", \"why\": \"split_test passes one field\"}}}\n```",
-    )
-    .unwrap() else {
-        panic!("not a verify");
-    };
-    assert_eq!(
-        quotes,
-        [(
-            FindingId(7),
-            Quote {
-                file: "src/a.rs".to_string(),
-                line: "  let n = s.split(',');".to_string(),
-                why: "split_test passes one field".to_string(),
-            }
-        )]
-    );
-    let refused = [
-        "{\"open\": [], \"quotes\": {\"9\": {\"file\": \"a\", \"line\": \"b\"}}}",
-        "{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"a\"}}}",
-    ];
-    for block in refused {
-        assert_eq!(
-            verify(&format!("```yard-verify\n{block}\n```")),
-            None,
-            "{block}"
-        );
-    }
-}
-
 /// A review or verify job never runs on the family that writes the change.
 #[test]
 fn a_review_on_the_builder_family_does_not_start() {
@@ -2833,7 +2559,7 @@ fn a_review_that_ends_with_concerns_succeeded() {
     for status in ["BLOCKED", "NEEDS_CONTEXT", "ERROR"] {
         let record = serde_json::json!({ "status": status, "result": { "text": text } });
         assert_eq!(
-            record_state(JobKind::Review, Some(&record), &[]),
+            record_state(JobKind::Review, Some(&record)),
             JobState::Failed,
             "{status}"
         );
@@ -2879,7 +2605,7 @@ fn a_questions_job_that_ends_needing_context_with_its_questions_succeeded() {
         ("ERROR", one, JobState::Failed),
     ] {
         assert_eq!(
-            record_state(JobKind::Questions, Some(&record(status, text)), &[]),
+            record_state(JobKind::Questions, Some(&record(status, text))),
             state,
             "{status}: {text}"
         );
@@ -2887,17 +2613,13 @@ fn a_questions_job_that_ends_needing_context_with_its_questions_succeeded() {
     // A failed one gives no output and no `no_block` retry: it parks
     // `job_failed` at once.
     assert_eq!(
-        no_block(
-            JobKind::Questions,
-            Some(&record("NEEDS_CONTEXT", "none\n")),
-            &[]
-        ),
+        no_block(JobKind::Questions, Some(&record("NEEDS_CONTEXT", "none\n"))),
         None
     );
     // Every other kind is unchanged: a review that needs context fails.
     let review = "```yard-review\n{\"findings\": []}\n```\n";
     assert_eq!(
-        record_state(JobKind::Review, Some(&record("NEEDS_CONTEXT", review)), &[]),
+        record_state(JobKind::Review, Some(&record("NEEDS_CONTEXT", review))),
         JobState::Failed
     );
 }
@@ -3786,33 +3508,25 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
     assert!(prompt.contains("this is how a conflict with the base branch was resolved"));
     // The section as given: a placeholder quoted in its diff is left alone.
     assert!(prompt.contains(section), "{prompt}");
-    assert!(prompt.contains("```yard-review"));
+    assert!(prompt.contains("`yard job end <outcome> --form <file>`"));
 }
 
-/// The format the merge review brief shows must be one the parser takes: a
-/// reviewer who copies it records its finding instead of failing the job.
+/// The form the merge review brief shows must be one `yard job end` takes:
+/// a reviewer who copies it records its finding instead of being refused.
 #[test]
-fn the_merge_review_brief_example_parses_and_names_the_spec_gap_cause() {
-    let setup = Setup::new("review-merge-format");
+fn the_merge_review_brief_example_is_a_form_job_end_takes() {
     let brief = fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review-merge.md"),
     )
     .unwrap();
     assert!(brief.contains("`spec_gap`") && brief.contains("`UNDECIDED:`"));
     let example = brief
-        .split("```yard-review\n")
+        .split("```json\n")
         .nth(1)
         .and_then(|rest| rest.split("\n```").next())
         .unwrap();
-    let runner = setup.runner();
-    setup.record("DONE", &format!("```yard-review\n{example}\n```"));
-    let job = runner
-        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
-        .unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let JobOutput::Review { findings } = runner.result(&job).unwrap().output else {
-        panic!("not a review");
-    };
+    let form: serde_json::Value = serde_json::from_str(example).unwrap();
+    let findings = crate::store::reviewer_forms::review_findings(&form).unwrap();
     assert_eq!(findings.len(), 1);
 }
 
@@ -4087,12 +3801,8 @@ fn a_resume_runs_delegate_resume_on_the_first_jobs_session() {
         runner.wait_for(&second, MINUTE).unwrap(),
         Some(JobState::Succeeded)
     );
-    assert_eq!(
-        runner.result(&second).unwrap().output,
-        JobOutput::Review {
-            findings: Vec::new()
-        }
-    );
+    // A review's text gives no findings: they come through `yard job end`.
+    assert_eq!(runner.result(&second).unwrap().output, JobOutput::None);
 
     // A job that never started has no session: the resume fails and leaves no
     // job dir, so a start under the same key is a fresh `delegate run`.
@@ -4141,19 +3851,19 @@ fn a_build_that_ends_blocked_on_a_red_main_says_what_fails() {
 }
 
 /// H2: a job that ended done with no block, or one that does not parse,
-/// failed only in delivering it, and its result says so. A block that parses
-/// but names a finding not sent, or one twice, or a status other than done,
-/// is an ordinary failure.
+/// failed only in delivering it, and its result says so. A status other than
+/// done is an ordinary failure. A review or verify gives its findings through
+/// `yard job end`, so its text is never a missing block (P4).
 #[test]
 fn a_done_job_with_no_block_fails_with_the_parse_error() {
     let setup = Setup::new("no-block");
     let runner = setup.runner();
-    setup.record("DONE", "I read the diff and found nothing.\n");
+    setup.record("DONE", "I read the code and found nothing.\n");
 
     let job = runner
-        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .start("t-3-diagnose-1-1", &setup.spec(JobKind::Diagnose))
         .unwrap();
-    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
+    wait_for_file(&setup.root.join("state/t-3-diagnose-1-1/exit"));
     assert_eq!(
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Failed)
@@ -4161,30 +3871,32 @@ fn a_done_job_with_no_block_fails_with_the_parse_error() {
     let JobOutput::NoBlock { error } = runner.result(&job).unwrap().output else {
         panic!("expected no block");
     };
-    assert!(error.contains("yard-review"), "{error}");
+    assert!(error.contains("yard-diagnosis"), "{error}");
 
     let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": text } });
-    let sent = [FindingId(7)];
-    let malformed = record("DONE", "```yard-review\n{\"findings\": \"one\"}\n```\n");
-    let error = no_block(JobKind::Review, Some(&malformed), &sent).unwrap();
+    let malformed = record("DONE", "```yard-diagnosis\n{\"verdict\": 1}\n```\n");
+    let error = no_block(JobKind::Diagnose, Some(&malformed)).unwrap();
     assert!(error.contains("does not parse"), "{error}");
     let lost = serde_json::json!({ "status": "DONE" });
-    assert!(no_block(JobKind::Verify, Some(&lost), &sent).is_some());
+    assert!(no_block(JobKind::Questions, Some(&lost)).is_some());
 
     let blocked = record("BLOCKED", "no block");
-    assert_eq!(no_block(JobKind::Review, Some(&blocked), &sent), None);
+    assert_eq!(no_block(JobKind::Diagnose, Some(&blocked)), None);
     let concerns = record("DONE_WITH_CONCERNS", "no block");
-    assert_eq!(no_block(JobKind::Review, Some(&concerns), &sent), None);
-    let unsent = record("DONE", "```yard-verify\n{\"open\": [9]}\n```\n");
-    assert_eq!(no_block(JobKind::Verify, Some(&unsent), &sent), None);
-    let twice = record("DONE", "```yard-verify\n{\"open\": [7, 7]}\n```\n");
-    assert_eq!(no_block(JobKind::Verify, Some(&twice), &sent), None);
-    assert_eq!(
-        record_state(JobKind::Verify, Some(&twice), &sent),
-        JobState::Failed
-    );
-    let build = record("DONE", "no block");
-    assert_eq!(no_block(JobKind::Build, Some(&build), &sent), None);
+    assert_eq!(no_block(JobKind::Diagnose, Some(&concerns)), None);
+    for kind in [
+        JobKind::Review,
+        JobKind::Behaviour,
+        JobKind::Verify,
+        JobKind::Build,
+    ] {
+        assert_eq!(
+            no_block(kind, Some(&record("DONE", "no block"))),
+            None,
+            "{kind}"
+        );
+        assert_eq!(no_block(kind, Some(&lost)), None, "{kind}");
+    }
 }
 
 /// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with
@@ -4318,34 +4030,22 @@ fn an_environment_result_carries_the_reading_of_the_host_that_ran_it() {
     }
 }
 
-/// A verify that leaves a finding open carries the reading of the host that
-/// ran it, whether or not it names a cause: after an `environment` unpark the
-/// replacement verify omits the cause the finding keeps. One that leaves
-/// none open carries none.
+/// A verify that ended well carries the reading of the host that ran it:
+/// its findings are in its form, which the conductor reads, and the reading
+/// goes with them when the form keeps one open. A review carries none.
 #[test]
-fn a_verify_that_leaves_a_finding_open_carries_the_host_reading() {
-    for (block, reading) in [
-        (
-            "{\"open\": [7], \"causes\": {\"7\": \"environment\"}}",
-            true,
-        ),
-        ("{\"open\": [7], \"causes\": {}}", true),
-        ("{\"open\": [], \"causes\": {}}", false),
-    ] {
+fn a_verify_that_ended_well_carries_the_host_reading() {
+    for (kind, reading) in [(JobKind::Verify, true), (JobKind::Review, false)] {
         let setup = Setup::new("verify-reading");
         let runner = setup.runner();
-        let block = format!("```yard-verify\n{block}\n```");
-        setup.record("DONE", &block);
-        let job = runner
-            .start("t-3-verify-1-1", &setup.spec(JobKind::Verify))
-            .unwrap();
+        setup.record("DONE", "Judged them.\n");
+        let key = format!("t-3-{kind}-1-1");
+        let job = runner.start(&key, &setup.spec(kind)).unwrap();
         assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-        let JobOutput::Verify { reading: read, .. } = runner.result(&job).unwrap().output else {
-            panic!("expected a verify output");
-        };
-        match reading {
-            true => assert!(read.unwrap().contains("free disk")),
-            false => assert_eq!(read, None),
+        match (runner.result(&job).unwrap().output, reading) {
+            (JobOutput::Reading { reading }, true) => assert!(reading.contains("free disk")),
+            (JobOutput::None, false) => {}
+            (other, _) => panic!("{kind}: {other:?}"),
         }
     }
 }

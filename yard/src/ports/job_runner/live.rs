@@ -53,14 +53,14 @@ use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
     JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, QuotaView,
-    Quote, Usage,
+    Usage,
 };
 use crate::config::{Harness, Via};
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::{FailedTestPattern, failed_tests};
-use crate::store::{Cause, Finding, TicketKind};
-use crate::types::{FindingId, TicketId, Tier};
+use crate::store::{Finding, TicketKind};
+use crate::types::{TicketId, Tier};
 
 const STATUS: &str = "/status";
 const TEXT: &str = "/result/text";
@@ -214,14 +214,6 @@ pub const RECORD_FIELDS: [&str; 11] = [
     PROGRESS_TOKENS,
 ];
 
-/// The fenced block a review job ends with:
-/// `{"findings": [{"text": "...", "cause": "implementation"}, ...]}`.
-pub const REVIEW_BLOCK: &str = "yard-review";
-/// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`,
-/// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]`,
-/// `"preexisting": [<finding id>, ...]`, `"causes": {"<finding id>": "<cause>"}`
-/// and `"elsewhere": ["..."]`.
-pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
 pub const QUESTIONS_BLOCK: &str = "yard-questions";
 /// The fenced block a diagnosis ends with: `{"verdict": "CAUSE CONFIRMED",
@@ -1197,15 +1189,6 @@ impl LiveJobRunner {
         Ok(order.as_ref().is_some_and(is_builtin))
     }
 
-    /// The ids of the findings the job `key` was sent.
-    fn sent(&self, key: &str) -> Result<Vec<FindingId>, PortError> {
-        let path = self.dir(key).join("findings");
-        let text = fs::read_to_string(&path).map_err(io_failed(&path))?;
-        let ids: Vec<i64> = serde_json::from_str(&text)
-            .map_err(|error| failed(format!("{}: {error}", path.display())))?;
-        Ok(ids.into_iter().map(FindingId).collect())
-    }
-
     /// The model job's `delegate` id once `delegate run` has ended well,
     /// `Err(state)` when the job is already decided without one.
     fn model_id(
@@ -1307,14 +1290,6 @@ impl LiveJobRunner {
         state
             .map(str::to_string)
             .ok_or_else(|| failed(format!("delegate status {id}: no state in {text:?}")))
-    }
-
-    /// The findings a verify job was sent; nothing is needed for other kinds.
-    fn sent_for(&self, kind: JobKind, key: &str) -> Result<Vec<FindingId>, PortError> {
-        match kind {
-            JobKind::Verify => self.sent(key),
-            _ => Ok(Vec::new()),
-        }
     }
 
     /// The lane worktree a check ran in, as its inputs recorded it.
@@ -2270,39 +2245,6 @@ fn status_line(line: &str) -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReviewBlock {
-    findings: Vec<ReviewItem>,
-}
-
-/// One finding of a review: a bare string, a missing cause or a cause a
-/// review may not give fails the parse.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewItem {
-    text: String,
-    cause: Cause,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VerifyBlock {
-    open: Vec<i64>,
-    #[serde(default)]
-    new: Vec<String>,
-    #[serde(default)]
-    surveyor: Vec<i64>,
-    #[serde(default)]
-    preexisting: Vec<i64>,
-    #[serde(default)]
-    causes: std::collections::BTreeMap<i64, Cause>,
-    #[serde(default)]
-    elsewhere: Vec<String>,
-    #[serde(default)]
-    quotes: std::collections::BTreeMap<i64, Quote>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct QuestionsBlock {
     questions: Vec<String>,
 }
@@ -2393,118 +2335,28 @@ impl DiagnosisBlock {
     }
 }
 
-/// Why a job's text gave no output.
-#[derive(Debug, PartialEq, Eq)]
-enum Unparsed {
-    /// No block, or a block that does not parse: what was wrong.
-    NoBlock(String),
-    /// A block that parses but cannot be used: a finding the job was not
-    /// sent, or one named twice.
-    Invalid,
-}
-
 /// The output a kind of job ends with, or `None` when its text does not hold
-/// one that parses. A verify job may only name findings it was `sent`.
-fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutput> {
-    parse(kind, text, sent).ok()
+/// one that parses.
+fn parse_output(kind: JobKind, text: &str) -> Option<JobOutput> {
+    parse(kind, text).ok()
 }
 
 /// The JSON of the block tagged `tag` in `text`, decoded, or why not.
-fn decode<T: serde::de::DeserializeOwned>(text: &str, tag: &str) -> Result<T, Unparsed> {
-    let body = block(text, tag).ok_or_else(|| {
-        Unparsed::NoBlock(format!(
-            "the last message does not end with one `{tag}` block"
-        ))
-    })?;
-    serde_json::from_str(body)
-        .map_err(|error| Unparsed::NoBlock(format!("the `{tag}` block does not parse: {error}")))
-}
-
-/// Whether `ids` names no finding twice.
-fn distinct(ids: &[FindingId]) -> bool {
-    let set: std::collections::HashSet<_> = ids.iter().collect();
-    set.len() == ids.len()
+fn decode<T: serde::de::DeserializeOwned>(text: &str, tag: &str) -> Result<T, String> {
+    let body = block(text, tag)
+        .ok_or_else(|| format!("the last message does not end with one `{tag}` block"))?;
+    serde_json::from_str(body).map_err(|error| format!("the `{tag}` block does not parse: {error}"))
 }
 
 /// [`parse_output`], saying why there is no output.
-fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unparsed> {
+fn parse(kind: JobKind, text: &str) -> Result<JobOutput, String> {
     match kind {
-        JobKind::Review | JobKind::Behaviour => {
-            let parsed: ReviewBlock = decode(text, REVIEW_BLOCK)?;
-            let findings: Vec<(String, Cause)> = parsed
-                .findings
-                .into_iter()
-                .map(|item| (item.text, item.cause))
-                .collect();
-            let given = findings
-                .iter()
-                .find(|(_, cause)| !Cause::REVIEW.contains(cause));
-            match given {
-                None => Ok(JobOutput::Review { findings }),
-                Some((_, cause)) => Err(Unparsed::NoBlock(format!(
-                    "the `{REVIEW_BLOCK}` block gives a cause a review may not give: {cause}"
-                ))),
-            }
-        }
-        JobKind::Verify => {
-            let parsed: VerifyBlock = decode(text, VERIFY_BLOCK)?;
-            let open: Vec<FindingId> = parsed.open.into_iter().map(FindingId).collect();
-            let surveyor: Vec<FindingId> = parsed.surveyor.into_iter().map(FindingId).collect();
-            let preexisting: Vec<FindingId> =
-                parsed.preexisting.into_iter().map(FindingId).collect();
-            let causes: Vec<(FindingId, Cause)> = parsed
-                .causes
-                .into_iter()
-                .map(|(id, cause)| (FindingId(id), cause))
-                .collect();
-            if let Some((_, cause)) = causes
-                .iter()
-                .find(|(_, cause)| !Cause::VERIFY.contains(cause))
-            {
-                return Err(Unparsed::NoBlock(format!(
-                    "the `{VERIFY_BLOCK}` block gives a cause a verify may not give: {cause}"
-                )));
-            }
-            let quotes: Vec<(FindingId, Quote)> = parsed
-                .quotes
-                .into_iter()
-                .map(|(id, quote)| (FindingId(id), quote))
-                .collect();
-            let known = open
-                .iter()
-                .chain(&preexisting)
-                .chain(causes.iter().map(|(id, _)| id))
-                .chain(quotes.iter().map(|(id, _)| id))
-                .all(|id| sent.contains(id));
-            let once = distinct(&open) && distinct(&surveyor) && distinct(&preexisting);
-            // A finding held for surveyor stays open until surveyor settles it.
-            let held = surveyor.iter().all(|id| open.contains(id));
-            // A pre-existing finding closes here, so it cannot stay open too,
-            // and its cause is `older`, so it takes no other.
-            let apart = !preexisting
-                .iter()
-                .any(|id| open.contains(id) || causes.iter().any(|(named, _)| named == id));
-            match known && once && held && apart {
-                true => Ok(JobOutput::Verify {
-                    reading: None,
-                    open,
-                    new: parsed.new,
-                    surveyor,
-                    preexisting,
-                    causes,
-                    elsewhere: parsed.elsewhere,
-                    quotes,
-                }),
-                false => Err(Unparsed::Invalid),
-            }
-        }
         JobKind::Diagnose => {
             let parsed: DiagnosisBlock = decode(text, DIAGNOSIS_BLOCK)?;
-            parsed.verdict().map(JobOutput::Diagnosis).map_err(|error| {
-                Unparsed::NoBlock(format!(
-                    "the `{DIAGNOSIS_BLOCK}` block does not stand: {error}"
-                ))
-            })
+            parsed
+                .verdict()
+                .map(JobOutput::Diagnosis)
+                .map_err(|error| format!("the `{DIAGNOSIS_BLOCK}` block does not stand: {error}"))
         }
         JobKind::Questions => {
             let parsed: QuestionsBlock = decode(text, QUESTIONS_BLOCK)?;
@@ -2524,21 +2376,14 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
 
 /// Whether a job of `kind` answers with a block.
 fn answers_with_block(kind: JobKind) -> bool {
-    matches!(
-        kind,
-        JobKind::Review
-            | JobKind::Behaviour
-            | JobKind::Verify
-            | JobKind::Questions
-            | JobKind::Diagnose
-    )
+    matches!(kind, JobKind::Questions | JobKind::Diagnose)
 }
 
 /// Why a job of `kind` that ended with `record` failed only in delivering
 /// its block: it says `DONE` (not `DONE_WITH_CONCERNS`, which parks at once)
 /// and its token count is well formed, but its final text is missing, holds no block, or holds one
 /// that does not parse. `None` for anything else.
-fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option<String> {
+fn no_block(kind: JobKind, record: Option<&Value>) -> Option<String> {
     let record = record?;
     let done_clean = record.pointer(STATUS).and_then(Value::as_str) == Some("DONE");
     if !answers_with_block(kind) || !done_clean || tokens(record).is_err() {
@@ -2546,10 +2391,7 @@ fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option
     }
     match text(record) {
         None => Some("the job has no last message".to_string()),
-        Some(text) => match parse(kind, text, sent) {
-            Err(Unparsed::NoBlock(error)) => Some(error),
-            _ => None,
-        },
+        Some(text) => parse(kind, text).err(),
     }
 }
 
@@ -2642,11 +2484,11 @@ fn usage(record: &Value) -> Usage {
 /// guess. One exception: a questions job that ends `NEEDS_CONTEXT` with one
 /// valid `yard-questions` block holding at least one question has done its
 /// job, since asking is what it is for (t-100).
-fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> JobState {
+fn record_state(kind: JobKind, record: Option<&Value>) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
-    let output = text(record).and_then(|text| parse_output(kind, text, sent));
+    let output = text(record).and_then(|text| parse_output(kind, text));
     let asked = kind == JobKind::Questions
         && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT")
         && matches!(&output, Some(JobOutput::Questions { questions, .. }) if !questions.is_empty());
@@ -2966,8 +2808,7 @@ impl JobRunner for LiveJobRunner {
         if self.dir(key).join(TIMED_OUT).exists() {
             return self.time_out(key).map(Some);
         }
-        let sent = self.sent_for(kind, key)?;
-        Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))
+        Ok(Some(record_state(kind, watched.record.as_ref())))
     }
 
     /// A builtin job's supervisor is reached on its `ctl`; a job through
@@ -3084,23 +2925,19 @@ impl JobRunner for LiveJobRunner {
         fs::write(&temp, &kept).map_err(io_failed(&temp))?;
         let log = dir.join("text");
         fs::rename(&temp, &log).map_err(io_failed(&log))?;
-        let sent = self.sent_for(kind, key)?;
-        let output = match record_state(kind, record, &sent) {
+        let output = match record_state(kind, record) {
             JobState::Succeeded if timed_out.is_none() => record
                 .and_then(text)
-                .and_then(|t| parse_output(kind, t, &sent))
-                .map(|mut output| {
+                .and_then(|t| parse_output(kind, t))
+                .map(|output| match kind {
                     // Read here, on the host that ran the verify, as for a
-                    // blocked job: the `environment` park it leads to shows it.
-                    // A finding the verify leaves open may keep a cause an
-                    // earlier verify gave it (the verify omits it from
-                    // `causes`), so any open finding takes the reading.
-                    if let JobOutput::Verify { open, reading, .. } = &mut output
-                        && !open.is_empty()
-                    {
-                        *reading = Some(host_reading(&self.config.worktrees));
-                    }
-                    output
+                    // blocked job: the `environment` park it leads to shows
+                    // it. Its findings are in its form, which yardd holds,
+                    // so any verify that ended well takes the reading.
+                    JobKind::Verify => JobOutput::Reading {
+                        reading: host_reading(&self.config.worktrees),
+                    },
+                    _ => output,
                 }),
             JobState::Failed if timed_out.is_none() => record
                 .and_then(text)
@@ -3117,9 +2954,7 @@ impl JobRunner for LiveJobRunner {
                     JobKind::Build | JobKind::Fix => record.and_then(text).and_then(main_red),
                     _ => None,
                 })
-                .or_else(|| {
-                    no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
-                }),
+                .or_else(|| no_block(kind, record).map(|error| JobOutput::NoBlock { error })),
             _ => None,
         };
         Ok(JobResult {

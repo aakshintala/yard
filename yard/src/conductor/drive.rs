@@ -30,6 +30,7 @@ use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
     JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
+use crate::store::reviewer_forms;
 use crate::store::{
     Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReceiptKey,
     ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
@@ -2086,6 +2087,7 @@ impl Conductor<'_> {
             Step::Review => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();
+                let brief = format!("{brief}\n\n{}", self.author_claims(ticket)?);
                 // The code review, then the behaviour review: one per pass
                 // of the loop, each recorded with its findings.
                 // Then the review of a merge of main's resolution, when one
@@ -2265,8 +2267,9 @@ impl Conductor<'_> {
                     None => "(none recorded)".to_string(),
                 };
                 let findings = self.store.open_findings(ticket.id)?;
+                let claims = self.author_claims(ticket)?;
                 let brief = format!(
-                    "{brief}\n\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's own \
+                    "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's own \
                      account, for each finding fixed, refuted or proposed:\n\n{report}{}{}",
                     unmatched_notes(&findings, facts),
                     unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
@@ -4175,6 +4178,21 @@ impl Conductor<'_> {
         Ok(started)
     }
 
+    /// The author's claims a review or verify of `ticket` is sent: the
+    /// newest author handoff's four fields, and a bug's diagnosis
+    /// (`docs/design/pipeline.md`, section 3).
+    fn author_claims(&self, ticket: &Ticket) -> Result<String, StoreError> {
+        let author = self.store.newest_author_handoff(ticket.id)?;
+        let diagnosis = match ticket.kind {
+            TicketKind::Bug => self.store.newest_handoff_of(ticket.id, "diagnose")?,
+            _ => None,
+        };
+        Ok(crate::store::reviewer_claims(
+            author.as_ref(),
+            diagnosis.as_ref(),
+        ))
+    }
+
     /// Record the tools version `job` runs with, unless it is recorded or
     /// the job is unpinned. A job found again after `yardd` stopped between
     /// its start and this record has its version read from its host.
@@ -4189,14 +4207,12 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// Whether `spec`'s brief (`briefs/build.md`) ends through `yard job
-    /// end`: a build, not a check repair or a merge, on a runner whose jobs
-    /// can run the tool.
+    /// Whether `spec`'s brief ends through `yard job end`: a build
+    /// (`briefs/build.md`), not a check repair or a merge, or a review or
+    /// verify, on a runner whose jobs can run the tool.
     fn ends_through_tool(&self, spec: &JobSpec) -> bool {
-        spec.kind == JobKind::Build
-            && spec.repair.is_none()
-            && spec.conflict.is_none()
-            && self.jobs.ends_through_tool()
+        let build = spec.kind == JobKind::Build && spec.repair.is_none() && spec.conflict.is_none();
+        (build || is_reviewer(spec.kind)) && self.jobs.ends_through_tool()
     }
 
     fn run_job(
@@ -4222,7 +4238,16 @@ impl Conductor<'_> {
         filled.head = on.cloned();
         // The turn after one that recorded no result: a fresh job given
         // the brief, what the first left uncommitted, and the way to end.
-        if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
+        if is_reviewer(kind)
+            && self.ends_through_tool(spec)
+            && self.last_retried_for(spec, NO_RESULT)?
+        {
+            filled.brief.push_str(
+                "\n\n## The last turn recorded no result\n\nThe last job sent this review \
+                 ended its turn without `yard job end`. Do the review, and end with `yard job \
+                 end approved` or `yard job end findings` and its form.\n",
+            );
+        } else if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
             let worktree = Facts::fold(&self.events(spec.ticket)?).worktree;
             let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
             let left = match left {
@@ -4553,6 +4578,50 @@ impl Conductor<'_> {
         mut result: JobResult,
     ) -> Result<(JobState, JobResult, Option<ParkReport>), Halt> {
         let kind = spec.kind;
+        // A review's or a verify's findings are in its form, never in its
+        // text: a form the job sent is its output (`docs/design/pipeline.md`,
+        // section 2). The reading the host that ran a verify took is kept.
+        if is_reviewer(kind) {
+            let Some(handoff) = self.store.handoff(job)? else {
+                return Ok((state, result, None));
+            };
+            let reading = match &result.output {
+                JobOutput::Reading { reading } => Some(reading.clone()),
+                _ => None,
+            };
+            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            let output = match kind {
+                JobKind::Verify => reviewer_forms::verify_verdict(&handoff.form, &sent),
+                _ => reviewer_forms::review_findings(&handoff.form)
+                    .map(|findings| JobOutput::Review { findings }),
+            };
+            result.output = match output {
+                Ok(JobOutput::Verify {
+                    open,
+                    new,
+                    surveyor,
+                    preexisting,
+                    causes,
+                    elsewhere,
+                    quotes,
+                    ..
+                }) => JobOutput::Verify {
+                    reading: reading.filter(|_| !open.is_empty()),
+                    open,
+                    new,
+                    surveyor,
+                    preexisting,
+                    causes,
+                    elsewhere,
+                    quotes,
+                },
+                Ok(output) => output,
+                // Checked when the job ended: a form that no longer reads,
+                // such as one sent findings closed since, is no output.
+                Err(_) => JobOutput::None,
+            };
+            return Ok((state, result, None));
+        }
         if !matches!(kind, JobKind::Build | JobKind::Fix) {
             return Ok((state, result, None));
         }
@@ -5291,6 +5360,12 @@ fn recorded_by(
         fields.insert("by".to_string(), serde_json::json!(by));
     }
     (name, payload)
+}
+
+/// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
+/// verify, which ends with its findings in its form.
+fn is_reviewer(kind: JobKind) -> bool {
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last

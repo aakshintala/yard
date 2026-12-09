@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use yard::conductor::{Conductor, Config, Outcome, ParkReason, Report};
+use yard::conductor::{Conductor, Config, Outcome, ParkReason, Report, Wait};
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::{NewTicket, Store, TicketKind};
@@ -122,6 +123,13 @@ impl World {
         });
     }
 
+    /// The code and behaviour reviews approve, each through `yard job end`.
+    fn reviews_approve(&self, ticket: TicketId) {
+        let none = json!({"findings": []}).to_string();
+        self.ends_with(JobKind::Review, ticket, "approved", none.clone());
+        self.ends_with(JobKind::Behaviour, ticket, "approved", none);
+    }
+
     fn started(&self, kind: JobKind) -> usize {
         self.jobs
             .started()
@@ -135,6 +143,7 @@ impl World {
 fn a_build_that_records_done_passes_to_the_check_with_no_status_line() {
     let world = World::new("done");
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     // No `STATUS:` line in the text, as the brief no longer asks for one.
     let text = "I made the widget refuse a fourth item.\n";
     world
@@ -203,6 +212,7 @@ fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {
 fn a_build_that_ends_with_no_result_then_records_done_goes_on() {
     let world = World::new("secondturn");
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     for _ in 0..2 {
         let (ended, none) = (JobState::Succeeded, JobOutput::None);
         world
@@ -255,6 +265,7 @@ fn a_build_that_asks_a_question_parks_with_it() {
 fn the_description_holds_the_check_repairs_four_fields() {
     let world = World::new("repair");
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     world.jobs.script_text(
         JobKind::Build,
         JobState::Succeeded,
@@ -379,4 +390,173 @@ fn a_build_whose_harness_failed_follows_the_failure_rules_not_the_extra_turn() {
     assert_eq!(park.reason, ParkReason::JobFailed);
     assert!(!park.seen.contains("no result recorded"), "{}", park.seen);
     assert_eq!(world.started(JobKind::Build), 1);
+}
+
+/// The author's account of its own reasoning, each a value no other part of
+/// a brief holds: a reviewer's brief must hold none of them.
+const REASONING: [(&str, &str); 4] = [
+    (
+        "approach",
+        "APPROACH-a1f3: the widget counts before it adds",
+    ),
+    (
+        "rejected",
+        "REJECTED-b2e4: a bounded queue, dropped as too slow",
+    ),
+    ("traps", "TRAPS-c3d5: the old test asserted the wrong order"),
+    ("state", "STATE-d4c6: nothing left half done"),
+];
+
+/// `docs/design/pipeline.md`, P4: a review and a verify end through `yard
+/// job end` with their findings in the form, and each is sent the author's
+/// four PR fields as claims to check, never its reasoning.
+#[test]
+fn reviewers_end_through_the_tool_and_are_sent_the_claims_and_never_the_reasoning() {
+    let world = World::new("reviewers");
+    let ticket = world.ticket();
+    let mut form = json!({
+        "changed": "- CHANGED-9e1: a full widget refuses a fourth item.",
+        "check": "- CHECK-9e2: `cargo test widget_full` passes 1 test",
+        "left_out": "LEFT-9e3: the five-item case",
+        "weakened": "WEAKENED-9e4: none",
+    });
+    for (field, value) in REASONING {
+        form[field] = json!(value);
+    }
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Built.\n",
+    );
+    world.ends_with(JobKind::Build, ticket, "done", form.to_string());
+    // The code review finds one defect; the behaviour review approves; the
+    // verify after the fix closes it.
+    let finding = json!({"findings": [
+        {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", finding.to_string());
+    let open = world.opener();
+    world.jobs.on_start(JobKind::Verify, move |key| {
+        let store = open();
+        let closed: serde_json::Map<String, serde_json::Value> = store
+            .open_findings(ticket)
+            .unwrap()
+            .into_iter()
+            .map(|finding| (finding.id.to_string(), json!("closed")))
+            .collect();
+        let form = json!({ "findings": closed }).to_string();
+        store
+            .end_job_with_form(ticket, Some(key), key, "approved", &form)
+            .unwrap();
+    });
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+
+    for _ in 0..12 {
+        // CI passes on each head the fix pushes.
+        if let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = world.run(ticket).outcome
+        {
+            let snapshot = FakeGitHub::snapshot(&pushed, CheckState::Passed);
+            world.github.set_pr(PR, snapshot).unwrap();
+        }
+        if world.started(JobKind::Verify) > 0 {
+            break;
+        }
+    }
+
+    // The finding came from the review's form, and the verify's form closed it.
+    let findings = world.store.findings(ticket).unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        findings[0]
+            .body
+            .contains("the fourth item is still dropped")
+    );
+    assert!(world.store.open_findings(ticket).unwrap().is_empty());
+    let reviewers: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| {
+            matches!(
+                spec.kind,
+                JobKind::Review | JobKind::Behaviour | JobKind::Verify
+            )
+        })
+        .collect();
+    let kinds: Vec<JobKind> = reviewers.iter().map(|spec| spec.kind).collect();
+    assert_eq!(
+        kinds,
+        [JobKind::Review, JobKind::Behaviour, JobKind::Verify],
+        "{kinds:?}"
+    );
+    for spec in &reviewers {
+        let brief = &spec.brief;
+        assert!(brief.contains("## The author's claims"), "{}", spec.kind);
+        assert!(brief.contains("claims to run and check"), "{}", spec.kind);
+        for claim in ["CHANGED-9e1", "CHECK-9e2", "LEFT-9e3", "WEAKENED-9e4"] {
+            assert!(brief.contains(claim), "{}: {claim}", spec.kind);
+        }
+        for (field, value) in REASONING {
+            // Not a byte of it: neither the whole value nor its marker.
+            let marker = value.split(':').next().unwrap();
+            assert!(!brief.contains(marker), "{}: {field}", spec.kind);
+        }
+    }
+}
+
+/// A review that ends its turn with no `yard job end` gets one more turn,
+/// told how to end, and then parks `job_failed`.
+#[test]
+fn a_review_that_records_no_result_gets_one_more_turn_then_fails() {
+    let world = World::new("review-noresult");
+    let ticket = world.ticket();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Built.\n",
+    );
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
+    for _ in 0..2 {
+        world.jobs.script_text(
+            JobKind::Review,
+            JobState::Succeeded,
+            JobOutput::None,
+            "Looks fine.\n",
+        );
+    }
+
+    let mut parked = None;
+    for _ in 0..12 {
+        if let Outcome::Park(park) = world.run(ticket).outcome {
+            parked = Some(park);
+            break;
+        }
+    }
+
+    let park = parked.expect("a park");
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert!(park.seen.contains("no result recorded"), "{}", park.seen);
+    let reviews: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Review)
+        .collect();
+    assert_eq!(reviews.len(), 2);
+    assert!(
+        reviews[1].brief.contains("yard job end approved"),
+        "{}",
+        reviews[1].brief
+    );
+    assert!(world.store.findings(ticket).unwrap().is_empty());
 }
