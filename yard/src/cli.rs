@@ -2370,10 +2370,70 @@ pub struct Env<'a> {
     pub git: &'a dyn Git,
 }
 
+/// A helper job runs with `YARD_DELEGATED` set (roles.md section 3, R11):
+/// it reads, and the activation makes every write. Refuse any command that
+/// is not a known read before a token is looked for, so the role user's own
+/// token file is never the fallback.
+fn delegated_refuses_writes(
+    command: &Command,
+    delegated: Option<&std::ffi::OsStr>,
+) -> Result<(), CliError> {
+    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) {
+        return Ok(());
+    }
+    Err(CliError::Usage(
+        "YARD_DELEGATED is set: a delegated job reads and computes, and the activation that \
+         started it makes every write to the store itself"
+            .to_string(),
+    ))
+}
+
+/// Whether `command` only reads. A command not listed is a write.
+fn reads_only(command: &Command) -> bool {
+    match command {
+        Command::Read { .. }
+        | Command::Events { .. }
+        | Command::Wait { .. }
+        | Command::Waits { .. }
+        | Command::Query { .. }
+        | Command::Search { .. }
+        | Command::Pipeline { .. } => true,
+        Command::Status { role, .. } => role.is_none(),
+        Command::Ticket { command } => matches!(
+            command,
+            TicketCommand::Show { .. } | TicketCommand::List { .. }
+        ),
+        Command::Activation { command } => !matches!(
+            command,
+            ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
+        ),
+        Command::Job { command } => {
+            matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
+        }
+        Command::Work { command } => matches!(command, WorkCommand::List),
+        Command::Commitment { command } => matches!(command, CommitmentCommand::List { .. }),
+        Command::Session { command } => matches!(
+            command,
+            SessionCommand::List { .. }
+                | SessionCommand::Show { .. }
+                | SessionCommand::Search { .. }
+        ),
+        Command::Journal { command } => matches!(
+            command,
+            JournalCommand::List { .. } | JournalCommand::Show { .. }
+        ),
+        Command::Ledger { command } => matches!(command, LedgerCommand::List { .. }),
+        Command::Owner { command } => matches!(command, OwnerCommand::List),
+        Command::Token { command } => matches!(command, TokenCommand::List),
+        _ => false,
+    }
+}
+
 /// Run the command: by asking the yardd the config names, or with
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
+    delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action, socket } = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
@@ -5991,6 +6051,29 @@ pub(crate) fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error>
 
 #[cfg(test)]
 mod tests {
+    /// A helper's `YARD_DELEGATED` makes the CLI refuse writes and allow reads.
+    #[test]
+    fn a_delegated_job_may_read_and_is_refused_every_write() {
+        let flag = std::ffi::OsStr::new("1");
+        let parse = |args: &[&str]| {
+            let mut full = vec!["yard"];
+            full.extend(args);
+            Cli::try_parse_from(full).unwrap().command
+        };
+        let write = parse(&["note", "t-1", "--text", "hi"]);
+        let start = parse(&["activation", "stop", "3"]);
+        let read = parse(&["read", "--for", "surveyor"]);
+        let wait = parse(&["job", "wait", "7"]);
+        for command in [&write, &start] {
+            let error = delegated_refuses_writes(command, Some(flag)).unwrap_err();
+            assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
+            assert!(delegated_refuses_writes(command, None).is_ok());
+        }
+        for command in [&read, &wait] {
+            assert!(delegated_refuses_writes(command, Some(flag)).is_ok());
+        }
+    }
+
     use std::cell::Cell;
     use std::path::Path;
 

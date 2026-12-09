@@ -592,7 +592,10 @@ fn record_helper(
     let reason = match (state, cancelled) {
         (_, Some(why)) => Some(format!("{CANCELLED}{why}")),
         (JobState::Succeeded, None) => None,
-        (JobState::Failed, None) => Some(format!("failed: {}", failure(&result.log))),
+        (JobState::Failed, None) => Some(format!(
+            "failed: {}",
+            failure(&result.log, result.errors.as_deref())
+        )),
     };
     store
         .finish_helper(
@@ -605,19 +608,23 @@ fn record_helper(
         .map_err(|error| error.to_string())
 }
 
-/// Why a job whose text is at `log` failed: the text's last line that is
-/// not its `STATUS:` line, cut to 300 bytes.
-fn failure(log: &str) -> String {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
-    let line = text
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("STATUS:"));
-    match line {
-        Some(line) => crate::brief::cut(line, 300),
-        None => "the job ended with no text saying why".to_string(),
-    }
+/// Why a job whose text is at `log` failed: the last line of the harness's
+/// own error output at `errors` (a limit or provider message lives there
+/// alone), else the text's last line that is not its `STATUS:` line, cut to
+/// 300 bytes.
+fn failure(log: &str, errors: Option<&str>) -> String {
+    let last = |path: &str| {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        text.lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("STATUS:"))
+            .map(|line| crate::brief::cut(line, 300))
+    };
+    errors
+        .and_then(last)
+        .or_else(|| last(log))
+        .unwrap_or_else(|| "the job ended with no text saying why".to_string())
 }
 
 /// Stop each helper job of `activation` that is still running, as its
@@ -4325,6 +4332,26 @@ mod tests {
                     1,
                     vec!["failed: cargo: the build ran out of disk".to_string()]
                 )
+            );
+        }
+
+        #[test]
+        fn a_failure_reason_in_the_harness_errors_is_the_recorded_reason() {
+            let (h, _) = running();
+            h.jobs.script_text(
+                JobKind::Helper,
+                JobState::Failed,
+                JobOutput::None,
+                "some model text\n",
+            );
+            h.jobs
+                .script_errors(JobKind::Helper, "starting\nrate limit: try at 5pm\n");
+            let failed = run(&h, "model-a").unwrap();
+            h.jobs.hold(false);
+            let out = helper_output(&wait(&h, &failed)).unwrap();
+            assert_eq!(
+                (out.code, out.notes),
+                (1, vec!["failed: rate limit: try at 5pm".to_string()])
             );
         }
 

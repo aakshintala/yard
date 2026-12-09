@@ -56,11 +56,28 @@ jobs:
         run: cargo fmt --check
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+      # The viewer's browser test runs in full Chrome, which the runner image
+      # has, and in chrome-headless-shell, fetched here from Chrome for
+      # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) platform=linux64 ;;
+            macOS-ARM64) platform=mac-arm64 ;;
+            macOS-X64) platform=mac-x64 ;;
+            *) echo "no chrome-headless-shell for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
+            | jq -r --arg p "$platform" '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform == $p) | .url')
+          curl -fsSL -o "$RUNNER_TEMP/shell.zip" "$url"
+          unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
+          echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
       # A lane's local check always sets these; a test that reads them must pass with them set.
       - if: steps.scope.outputs.docs_only != 'true'
         env:
           YARD_TOKEN: dummy
           YARD_URL: http://127.0.0.1:9
+          YARD_REQUIRE_BROWSERS: "1"
         run: cargo test
       # Containers and cloud builders run the tests as root, which a file mode
       # does not stop. The tests that lean on a file mode live in two modules,
@@ -143,5 +160,23 @@ jobs:
           workspaces: yard
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+      # The viewer's browser test runs in full Chrome, which the runner image
+      # has, and in chrome-headless-shell, fetched here from Chrome for
+      # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
       - if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) platform=linux64 ;;
+            macOS-ARM64) platform=mac-arm64 ;;
+            macOS-X64) platform=mac-x64 ;;
+            *) echo "no chrome-headless-shell for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
+            | jq -r --arg p "$platform" '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform == $p) | .url')
+          curl -fsSL -o "$RUNNER_TEMP/shell.zip" "$url"
+          unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
+          echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
+      - if: steps.scope.outputs.docs_only != 'true'
+        env:
+          YARD_REQUIRE_BROWSERS: "1"
         run: cargo test
