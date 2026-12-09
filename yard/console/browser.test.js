@@ -40,6 +40,8 @@ const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/Ma
   .find(p => p && fs.existsSync(p));
 if (!chrome) { console.log("browser.test.js: no Chrome found, skipping"); process.exit(0); }
 
+const { readyFile, devtoolsPort, parseDevtoolsActivePort } = require("./ready_file.js");
+
 /* The one wait these tests share, in the shape of yard's Rust tests' (src/test_wait.rs): wait for a named condition under
    one generous bound, and fail naming it. YARD_TEST_WAIT_SECS raises the bound on a slow host. */
 const WAIT_MS = 1000 * (Number(process.env.YARD_TEST_WAIT_SECS) || 120);
@@ -60,6 +62,34 @@ const wait = (label, ok, then, end = Date.now() + 15000) => { let v = false; try
     return typeof done === "function" ? done(msg) : (document.getElementById("result").textContent = JSON.stringify({ error: msg })); }
   setTimeout(() => wait(label, ok, then, end), 50); };`;
 
+/* The one step every harness takes before it measures layout (t-429), written into each harness page and, over the
+   DevTools protocol, into the page itself. First the page's faces load: they load with font-display: swap, so until
+   they arrive text is drawn in a fallback face and the swap reflows every row after a measure (t-407). Then the page's
+   positions hold still: read() gives the same value on every frame for 200 ms, as the page's own corrections and the
+   browser's scroll anchoring can land in different frames (t-381, t-426). The span is time, not a count of frames: a
+   count of frames is 25 ms at 120 Hz, less than the gap between two moves of a page that is still changing. By default read() is every element's layout
+   box (offset*, which a transform such as the activity pulse leaves alone) and every scroll position; a harness that
+   changes something on purpose may narrow it. A frame is W's next animation frame, or 100 ms when none comes, as under
+   virtual time headless Chrome may run no rendering step. Calls then(), or fail(why). */
+function settled(W, then, fail, read) {
+  const D = W.document;
+  const page = () => { const s = [];
+    for (const e of D.querySelectorAll("*")) {
+      if (e.scrollTop || e.scrollLeft) s.push(e.scrollTop, e.scrollLeft);
+      if (e instanceof W.HTMLElement) s.push(e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight);
+    }
+    return s; };
+  const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W.requestAnimationFrame(go); setTimeout(go, 100); };
+  const hold = (last, since, start) => frame(() => { let v; try { v = JSON.stringify((read || page)()); } catch (e) { v = "!" + e; }
+    const t = Date.now(); if (v !== last) since = t;
+    if (v === last && t - since >= 200) return then(); if (t - start > 6000) return fail("never settled: " + v.slice(0, 300)); hold(v, since, start); });
+  const F = D.fonts;
+  Promise.all([...F].map(x => x.load())).then(() => F.ready).then(() => {
+    const not = [...F].filter(x => x.status !== "loaded").map(x => x.family + " " + x.weight);
+    return not.length ? fail("a face did not load: " + not.join(", ")) : hold(null, 0, Date.now());
+  }, e => fail("a face did not load: " + e));
+}
+
 const serve = handler => new Promise(r => { const s = http.createServer(handler); s.listen(0, "127.0.0.1", () => r(s)); });
 const wide = "| " + Array.from({ length: 8 }, (_, i) => `column${i}_with_a_long_unbreakable_name`).join(" | ") + " |\n|" + "---|".repeat(8) + "\n| " + Array.from({ length: 8 }, (_, i) => `value${i}_that_does_not_wrap_at_all_here`).join(" | ") + " |";
 const longCode = "```\n" + "yard decision record --owner-said D-118-2 --text ".repeat(6) + "\n```";
@@ -68,9 +98,13 @@ const harness = `<!doctype html><meta charset="utf-8"><body><iframe id="f" style
 <pre id="result"></pre><script>
 const f = document.getElementById("f");
 ${pageWait}
+${settled}
 const look = () => {
-  const d = f.contentDocument, thread = d && d.getElementById("thread");
-  const post = d && d.getElementById("post-99"), card = d && d.getElementById("post-98");
+  settled(f.contentWindow, measure, e => { document.getElementById("result").textContent = JSON.stringify({ error: e }); });
+};
+const measure = () => {
+  const d = f.contentDocument, thread = d.getElementById("thread");
+  const post = d.getElementById("post-99"), card = d.getElementById("post-98");
   const det = card.querySelector("details"), pre = det && det.querySelector("pre.detail");
   const closed = { open: det && det.open, summary: det && det.querySelector("summary").innerText.trim(), shown: pre && pre.checkVisibility(),
     body: card.querySelector(".body") && card.querySelector(".body").getBoundingClientRect().height };
@@ -92,9 +126,13 @@ const showMoreHarness = `<!doctype html><meta charset="utf-8"><body style="margi
 <iframe id="f" style="width:390px;height:900px;border:0" src="index.html?fixtures=1#w/identities"></iframe>
 <pre id="result"></pre><script>
 ${pageWait}
+${settled}
 const b85 = () => document.getElementById("f").contentDocument.querySelector('.showmore[data-whole="85"]');
 const look = () => {
-  const d = document.getElementById("f").contentDocument, b = b85();
+  const f = document.getElementById("f"), d = f.contentDocument, b = b85();
+  settled(f.contentWindow, () => measure(d, b), e => { document.getElementById("result").textContent = JSON.stringify({ error: e }); });
+};
+const measure = (d, b) => {
   b.scrollIntoView({ block: "center" });
   const r = b.getBoundingClientRect(), hit = d.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
   document.getElementById("result").textContent = JSON.stringify({ hit: hit && (hit.closest(".showmore") ? "showmore" : hit.className || hit.tagName), swipe: !!d.querySelector('[data-row="85"] .swipe') });
@@ -127,7 +165,7 @@ wait("both activity indicators", () => ab().every(Boolean), () => {
    scrolled to the top, another arrives, and it is pressed again. What the reader sees is measured from the page's boxes,
    not the app's own state: the posts show between the sticky header (or the posts box's top) and the composer. Each step
    waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time; a post drawn, it
-   also waits until the scroll and the first post's place are the same on consecutive frames, as the page's own
+   also waits until the scroll and the first post's place are the same on every frame for 200 ms, as the page's own
    correction and the browser's scroll anchoring can land in different frames. */
 const followHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
@@ -152,12 +190,9 @@ window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.r
 ${pageWait}
 const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
 const grow = (label, then) => { const n = items().length; fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait(label, () => items().length > n, then); }); };
-/* Waits until read() gives the same value on consecutive animation frames (the page's own correction and the browser's
-   scroll anchoring can land in different frames), then calls then(). A frame is the iframe's next animation frame,
-   or 100 ms when no frame comes. */
-const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
-const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
-  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
+${settled}
+/* The shared step, on the whole page or on what read() gives. */
+const settle = (read, then) => settled(W(), then, done, read);
 const scrollTo = (label, top, then) => { box().scrollTop = top; wait(label, () => Math.abs(box().scrollTop - Math.max(0, top)) <= 1, then); };
 /* A post arrives while the owner is scrolled up: record whether anything moved and the button, press it, wait until the
    newest post shows and the button is gone. */
@@ -178,28 +213,32 @@ const behind = (key, then) => settle(where, () => {
 const older = () => { const n = items().length; fetch("/follow-older?f=${f}").then(() => scrollTo("the top before Show older", 0, () => {
   const b = D().querySelector("[data-chat-older]");
   if (b) b.click();   // else scrolling to the top has already asked for the page before
-  wait("the older threads", () => items().length > n, () => {
+  wait("the older threads", () => items().length > n, () => settle(null, () => {
     out.older = { button: button() };
     f.src = "about:blank"; done();
-  });
+  }));
 })); };
 wait("the thread at its newest post", () => items().length > 10 && atNewest(), () => {
+  settle(null, opened);
+});
+function opened() {
   out.open = { atNewest: atNewest(), scrolled: pos() > 0, button: button() };
-  grow("the post that follows", () => {
+  grow("the post that follows", () => settle(null, () => {
     out.follow = { atNewest: atNewest(), button: button() };
     const r = newest().getBoundingClientRect(), up = Math.round(shown().bottom - r.bottom + r.height / 2);   // its end half its height below the foot
-    scrollTo("the newest post's end out of view", box().scrollTop - up, () => {
+    scrollTo("the newest post's end out of view", box().scrollTop - up, () => settle(null, () => {
       const t = newest().getBoundingClientRect().top, v = shown();
       out.partial0 = { topShows: t >= v.top - 1 && t < v.bottom - 1, endShows: atNewest() };
       behind("partial", () => scrollTo("the top", 0, () => behind("up", () => ${JSON.stringify(f)}.includes("/direct/") ? older() : done())));
-    });
-  });
-});
+    }));
+  }));
+}
 </script>`;
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
-   changes through /anchor-step, and the page polls). The page's faces are loaded first. After each, once the first row on
-   screen and the scroll are the same on consecutive frames, the first row on screen is the same row at the same place. */
+   changes through /anchor-step, and the page polls). The page settles first (its faces loaded, its positions still). After
+   each, once the first row on screen and the scroll are the same on every frame for 200 ms, the first row on screen is the
+   same row at the same place. */
 const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -216,12 +255,9 @@ const edge = () => { const p = posts().getBoundingClientRect(), head = D().query
 const first = () => { const t = edge(), all = items(), i = all.findIndex(e => e.getBoundingClientRect().bottom > t + 1);
   return { key: all[i].id || all[i].dataset.row, index: i, at: Math.round(all[i].getBoundingClientRect().top) }; };
 const height = i => items()[i].getBoundingClientRect().height;
-/* Waits until read() gives the same value on consecutive animation frames (the page's own correction and the browser's
-   scroll anchoring can land in different frames), then calls then(). A frame is the iframe's next animation frame,
-   or 100 ms when no frame comes. */
-const frame = cb => { let d = false; const go = () => { if (!d) { d = true; cb(); } }; W().requestAnimationFrame(go); setTimeout(go, 100); };
-const settle = (read, then, last, same = 0, n = 0) => frame(() => { let v; try { v = JSON.stringify(read()); } catch (e) { v = "!" + e; }
-  if (v === last && same >= 2) return then(); if (n > 100) return done("never settled: " + v); settle(read, then, v, v === last ? same + 1 : 0, n + 1); });
+${settled}
+/* The shared step, on the whole page or on what read() gives. */
+const settle = (read, then) => settled(W(), then, done, read);
 const steps = [["top", n => items().length === n + 1], ["bottom", n => items().length === n - 1], ["grow", (n, h) => height(1) > h + 50]];
 const step = i => {
   if (i === steps.length) return done();
@@ -231,13 +267,7 @@ const step = i => {
     fetch("/anchor-step?f=${f}&s=" + name).then(() => { W().refresh(); wait(name, () => ok(n, h), () => settle(where, () => { out[name] = { before, after: first() }; step(i + 1); })); });
   });
 };
-/* The page's faces load with font-display: swap, so until they arrive its text is drawn in a fallback face; the swap
-   reflows every row and the sticky header after the harness measured (t-407: 45 to 47 px). Load both and wait for them
-   before the first measure, so only the rows' changes are on trial. */
-const faces = then => { const F = D().fonts;
-  Promise.all(['400 16px "Atkinson Hyperlegible Next"', '700 16px "Atkinson Hyperlegible Next"'].map(q => F.load(q))).then(() => F.ready)
-    .then(() => wait("the faces loaded", () => F.size > 0 && [...F].every(x => x.status === "loaded"), then), e => done("a face did not load: " + e)); };
-wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => faces(() => {
+wait("the posts drawn", () => items().length > 10 && box().scrollTop > 0, () => settle(null, () => {
   const b = box(); b.scrollTop = Math.round(b.scrollHeight / 2 - b.clientHeight / 2);
   wait("the middle", () => Math.abs(b.scrollTop - Math.round(b.scrollHeight / 2 - b.clientHeight / 2)) <= 1, () => step(0));
 }));
@@ -251,10 +281,11 @@ const boxHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body styl
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
 window.onerror = m => done("the harness threw: " + m);
 ${pageWait}
 const R = e => e.getBoundingClientRect();
-wait("the box and the roles", () => D().querySelector("#thread .composer textarea") && D().querySelector("#nav [data-go^='dm/']"), () => {
+wait("the box and the roles", () => D().querySelector("#thread .composer textarea") && D().querySelector("#nav [data-go^='dm/']"), () => settled(W(), () => {
   const form = D().querySelector("#thread .composer"), ta = form.querySelector("textarea");
   out.controls = [...form.querySelectorAll("button, input, select, [role=button]")].filter(e => e.checkVisibility() && R(e).width > 0).map(e => e.textContent.trim());
   out.chips = form.querySelectorAll(".chip, .chips, .pick, [data-menu], [aria-haspopup]").length;
@@ -269,7 +300,7 @@ wait("the box and the roles", () => D().querySelector("#thread .composer textare
     out.after = { text: ta.value, panel: !!form.querySelector(".picker") };
     done();
   });
-});
+}, done));
 </script>`;
 
 /* Files at one width (ticket 44), in the reply box (a thread's) or the new-thread box: a file, a photo and a pasted image
@@ -280,6 +311,7 @@ const filesHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body st
 <pre id="result"></pre><script>
 const out = {}, reply = ${JSON.stringify(/topic/.test(hash))}, key = reply ? "yard.files.10" : "yard.files.new";
 const done = msg => { if (msg) out.error = msg; localStorage.removeItem(key); document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
 window.onerror = m => done("the harness threw: " + m);
 localStorage.removeItem(key);
 const f = document.createElement("iframe");
@@ -299,7 +331,7 @@ const paste = name => { const clip = new (W().DataTransfer)(); clip.items.add(fi
   const e = new (W().ClipboardEvent)("paste", { clipboardData: clip, bubbles: true, cancelable: true });
   D().getElementById("reply-text").dispatchEvent(e); return e.defaultPrevented; };
 const LONG = "a-screenshot-with-a-name-far-too-long-for-one-line-of-the-box-at-any-width.txt";
-wait("the page", () => D().getElementById("attach-input") && (!reply || D().querySelectorAll("#post-12 .files .img").length === 2), () => {
+wait("the page", () => D().getElementById("attach-input") && (!reply || D().querySelectorAll("#post-12 .files .img").length === 2), () => settled(W(), () => {
   if (reply) {
     const post = D().querySelector("#post-12"), text = R(post.querySelector(".text"));
     // A box whose image never loads keeps the space its width and height reserve.
@@ -342,7 +374,7 @@ wait("the page", () => D().getElementById("attach-input") && (!reply || D().quer
       });
     });
   });
-});
+}, done));
 </script>`;
 
 /* The thread's column at one width (Amendment 2026-12-07 (18)): the edges of the header's title and controls, a post, a
@@ -353,10 +385,11 @@ const columnHarness = w => `<!doctype html><meta charset="utf-8"><body style="ma
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
 window.onerror = m => done("the harness threw: " + m);
 ${pageWait}
 const edges = e => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right }; };
-wait("the thread", () => D().querySelector("#posts .question.owed") && D().querySelector("#posts > .event") && D().querySelector("#thread .composer .row"), () => {
+wait("the thread", () => D().querySelector("#posts .question.owed") && D().querySelector("#posts > .event") && D().querySelector("#thread .composer .row"), () => settled(f.contentWindow, () => {
   const d = D(), q = s => d.querySelector(s), post = q("#posts > .post:not(:has(.question))");
   // A 15px classic scrollbar, as on Linux, whatever the platform draws; the pane is re-measured as the page does on a resize.
   const st = d.createElement("style"); st.textContent = "::-webkit-scrollbar { width: 15px; height: 15px }"; d.head.appendChild(st);
@@ -377,7 +410,7 @@ wait("the thread", () => D().querySelector("#posts .question.owed") && D().query
   out.scrolls = q("#posts").scrollHeight > q("#posts").clientHeight;
   out.grown = { post: edges(post), day: edges(q("#posts > .day")), event: edges(q("#posts > .event")), question: edges(q("#posts .question.owed")), header: out.header, box: edges(q("#thread .composer .row")) };
   done();
-});
+}, done));
 </script>`;
 
 /* A question's card (console-api.md Amendment 2026-12-07 (20)) at width w on thread `hash`. A folded card is measured as
@@ -390,6 +423,7 @@ const questionHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
 window.onerror = m => done("the harness threw: " + m);
 ${pageWait}
 const open = () => {
@@ -408,18 +442,18 @@ const open = () => {
   out.pageScroll = d.documentElement.scrollWidth <= d.documentElement.clientWidth && d.querySelector("#posts").scrollWidth <= d.querySelector("#posts").clientWidth;
   done();
 };
-wait("the card", () => D().querySelector("#posts .question"), () => {
+wait("the card", () => D().querySelector("#posts .question"), () => settled(f.contentWindow, () => {
   const d = D(), folded = d.querySelector("#posts .question.folded");
   if (!folded) return open();
   const row = folded.querySelector(".qrow"), line = parseFloat(getComputedStyle(folded.querySelector(".head")).lineHeight);
   out.folded = { height: row.getBoundingClientRect().height, line, chip: (folded.querySelector(".qchip") || {}).textContent || null,
     show: folded.querySelector(".qshow").textContent, opts: folded.querySelectorAll(".opt").length };
   folded.querySelector(".qshow").click();
-  wait("the unfolded card", () => D().querySelector("#posts .question:not(.folded) .opt"), () => {
+  wait("the unfolded card", () => D().querySelector("#posts .question:not(.folded) .opt"), () => settled(f.contentWindow, () => {
     out.hide = D().querySelector("#posts .question .qshow").textContent;
     open();
-  });
-});
+  }, done));
+}, done));
 </script>`;
 
 /* The reply box while the owner types (Amendment 2026-12-05 (2)), in a thread or Direct at width w, with the fixture `f`
@@ -433,12 +467,13 @@ const typingHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><bod
 const f = document.getElementById("f"), out = { heights: {} };
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
 window.onerror = m => done("the harness threw: " + m);
 window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
 ${pageWait}
 const items = () => [...D().querySelectorAll('#thread #posts [id^="post-"], #thread #chat-posts .trow')];
 const put = (ta, text) => { ta.value = text; ta.setSelectionRange(text.length, text.length); ta.dispatchEvent(new (W().InputEvent)("input", { inputType: "insertText", bubbles: true })); };
-wait("the box and the posts", () => D().querySelector("#thread #reply-text") && items().length > 10, () => {
+wait("the box and the posts", () => D().querySelector("#thread #reply-text") && items().length > 10, () => settled(W(), () => {
   const ta = D().querySelector("#thread #reply-text"), cs = W().getComputedStyle(ta);
   const extra = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"].reduce((a, k) => a + parseFloat(cs[k]), 0), line = parseFloat(cs.lineHeight);
   put(ta, "");   // a draft another harness left in the shared profile, and the line under the box it brings, go first
@@ -467,7 +502,7 @@ wait("the box and the posts", () => D().querySelector("#thread #reply-text") && 
       });
     });
   }); });
-});
+}, done));
 </script>`;
 
 const menuHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
@@ -476,13 +511,14 @@ const menuHarness = w => `<!doctype html><meta charset="utf-8"><body style="marg
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
 window.onerror = m => done("the harness threw: " + m);
 ${pageWait}
 const R = e => e.getBoundingClientRect();
 const seen = e => e && e.checkVisibility() && R(e).width > 0;
 const key = (k, mods) => D().activeElement.dispatchEvent(new (W().KeyboardEvent)("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));
 const sheet = () => { const s = D().getElementById("sheet"); return { open: s.open, acts: [...s.querySelectorAll("button")].map(b => b.textContent.trim()) }; };
-wait("the thread", () => D().getElementById("post-14") && D().querySelector("#thread > header.one .people"), () => {
+wait("the thread", () => D().getElementById("post-14") && D().querySelector("#thread > header.one .people"), () => settled(W(), () => {
   const head = D().querySelector("#thread > header"), ttl = D().getElementById("thread-title"), h = R(head), t = R(ttl), cs = e => W().getComputedStyle(e);
   const parts = [...head.querySelectorAll(":scope > div a, :scope > div button, :scope > button")].filter(seen).map(b => ({ text: b.innerText.trim(), left: R(b).left, top: R(b).top, bottom: R(b).bottom, border: ["Top", "Right", "Bottom", "Left"].map(k => cs(b)["border" + k + "Width"]).join(" ") }));
   out.header = { height: h.height, title: ttl.textContent, tip: ttl.title, titleHeight: t.height, line: parseFloat(cs(ttl).lineHeight) || parseFloat(cs(ttl).fontSize) * 1.3,
@@ -538,7 +574,7 @@ wait("the thread", () => D().getElementById("post-14") && D().querySelector("#th
       });
     });
   });
-});
+}, done));
 function after() {
   {
     const p = D().getElementById("post-14"), bar = p.querySelector(".pbar");
@@ -572,6 +608,7 @@ const quoteHarness = w => `<!doctype html><meta charset="utf-8"><body style="mar
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
 window.onerror = m => done("the harness threw: " + m);
 ${pageWait}
 const R = e => e.getBoundingClientRect();
@@ -580,7 +617,7 @@ const pick = (a, b) => { const r = D().createRange(); r.setStart(a, 0); r.setEnd
 const btn = () => D().getElementById("quote");
 const shown = () => !btn().hidden && R(btn()).height > 0;
 const key = k => D().activeElement.dispatchEvent(new (W().KeyboardEvent)("keydown", { key: k, bubbles: true, cancelable: true }));
-wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) && D().getElementById("reply-text"), () => {
+wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) && D().getElementById("reply-text"), () => settled(W(), () => {
   const box = D().getElementById("reply-text");   // one browser profile runs every width: start from an empty draft
   box.value = ""; box.dispatchEvent(new (W().Event)("input", { bubbles: true }));
   D().getElementById("post-14").scrollIntoView({ block: "center" });
@@ -612,7 +649,7 @@ wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) &
       });
     });
   });
-});
+}, done));
 </script>`;
 /* Text cut short, at width w (D-362-1): in thread 75, post 76 is a long post whose rest is three lines, post 78 a
    question whose code excerpt shows 3 of 12 lines, and post 79, the newest, a long post whose rest is taller than the
@@ -628,6 +665,7 @@ const foldHarness = w => `<!doctype html><meta charset="utf-8"><body style="marg
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
 window.onerror = m => done("the harness threw: " + m);
 ${pageWait}
 const R = e => e.getBoundingClientRect();
@@ -667,7 +705,7 @@ const one = (id, then) => {
   o.after = { moreShown: seen(more), restShown: seen(rest), moreInView: fully(more), focus: D().activeElement === more, moved: seenAt !== null && pos() !== seenAt, needed: wasClear === false };
   then();
 };
-wait("the thread", () => [76, 78, 79].every(id => D().querySelector("#post-" + id + " .fold")) && posts(), () => one(79, () => one(76, () => one(78, () => done()))));
+wait("the thread", () => [76, 78, 79].every(id => D().querySelector("#post-" + id + " .fold")) && posts(), () => settled(W(), () => one(79, () => one(76, () => one(78, () => done()))), done));
 </script>`;
 /* "All threads" over 45 threads (the fixture padded): 20 rows, then 40 and 45 after two presses of "Show older", which
    is then gone (t-379). */
@@ -683,6 +721,21 @@ f.addEventListener("load", () => wait("the first page", () => rows() > 0 && more
   out.counts.push(rows()); out.label = more().textContent.trim();
   press(40, () => press(45, () => wait("Show older to go", () => !more(), () => { out.counts.push(rows()); out.gone = true; done(); })));
 }));
+</script>`;
+/* The shared settle step's own check (t-429): the page settles, its faces loaded, and a box that moves every 50 ms
+   never does. */
+const settleHarness = `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="still" style="width:390px;height:400px;border:0" src="index.html?fixtures=1#needs/topic/10"></iframe>
+<iframe id="moving" style="width:390px;height:400px;border:0" srcdoc="<div id=m style=height:10px></div>"></iframe>
+<pre id="result"></pre><script>
+${settled}
+const out = {}, done = () => { document.getElementById("result").textContent = JSON.stringify(out); };
+const W = id => document.getElementById(id).contentWindow;
+onload = () => {
+  setInterval(() => { const m = W("moving").document.getElementById("m"); m.style.height = (m.offsetHeight % 40 + 11) + "px"; }, 50);
+  settled(W("still"), () => { out.still = { settled: true, faces: [...W("still").document.fonts].map(x => x.status) };
+    settled(W("moving"), () => { out.moving = "settled"; done(); }, e => { out.moving = e; done(); }); }, e => { out.still = e; done(); });
+};
 </script>`;
 /* The thread fixture padded to 45 threads for the paging harness: 33 more, each with its own newest post. */
 function paddedThreads(d) {
@@ -753,6 +806,7 @@ function olderPage(d) {
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/showmore.html") return res.writeHead(200, { "content-type": "text/html" }).end(showMoreHarness);
     if (url.pathname === "/fold.html") return res.writeHead(200, { "content-type": "text/html" }).end(foldHarness(Number(url.searchParams.get("w"))));
+    if (url.pathname === "/settle.html") return res.writeHead(200, { "content-type": "text/html" }).end(settleHarness);
     if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
     const file = path.join(__dirname, path.normalize(url.pathname).replace(/^(\.\.[\\/])+/, ""));
     if (!file.startsWith(__dirname) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return res.writeHead(404).end();
@@ -804,11 +858,42 @@ function olderPage(d) {
     assert.ok(farLog.includes("/control.png"), "the control image reached the far server: the harness can see a request");
     farLog.length = 0; nearLog.length = 0;
 
+    // The shared settle step waits for the faces and holds out against a page that keeps moving (t-429).
+    {
+      const o = await dump(`${base}/settle.html`, "--virtual-time-budget=30000"), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], "the settle harness wrote a result");
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+      assert.ok(v.still && v.still.settled && v.still.faces.length > 0 && v.still.faces.every(x => x === "loaded"), "a still page settles with its faces loaded: " + m[1]);
+      assert.match(String(v.moving), /^never settled/, "a page that keeps moving never settles: " + m[1]);
+      farLog.length = 0; nearLog.length = 0;
+    }
+    // A ready file is read only once it is whole: DevToolsActivePort's port line alone, or part of it, is not enough.
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yard-ready-")), file = path.join(dir, "DevToolsActivePort");
+      try {
+        // Each state is written only after the reader has parsed the one before it, so no assertion rests on a sleep.
+        const seen = [], waiting = [];
+        const spy = text => { seen.push(text); for (const w of waiting.splice(0)) w(); return parseDevtoolsActivePort(text); };
+        const parsed = text => new Promise(r => { const check = () => seen.includes(text) ? r() : waiting.push(check); check(); }).then(() => new Promise(r => setImmediate(r)));
+        let got = null; const read = readyFile(file, spy).then(p => { got = p; });
+        fs.writeFileSync(file, "4");
+        await parsed("4");
+        assert.equal(got, null, "a part of the port line is not read");
+        fs.writeFileSync(file, "45678\n");
+        await parsed("45678\n");
+        assert.equal(got, null, "a port line with no socket line after it is not read");
+        fs.writeFileSync(file, "45678\n/devtools/browser/abc");
+        await read;
+        assert.equal(got, 45678, "the whole file gives the port");
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }
+    console.log("ok   headless Chrome: the shared settle step waits for the faces and fails on a page that keeps moving; a ready file is read only once it is whole");
+
     const out = await dump(`${base}/harness.html`, "--virtual-time-budget=20000");
     const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(out);
     assert.ok(m, "the harness wrote a result: " + out.slice(0, 300));
     const r = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
-    assert.ok(!r.error, r.error);
+    assert.ok(!r.error, "the harness: " + r.error);
     assert.ok(r.found, "the wide post is on the page");
 
     // No request leaves the origin, and the origin is asked only for the page's own files.
@@ -1140,9 +1225,7 @@ function olderPage(d) {
       const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-keys-"));
       const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
       try {
-        const portFile = path.join(prof, "DevToolsActivePort");
-        await waitFor("Chrome to offer a DevTools port", () => fs.existsSync(portFile));
-        const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
+        const port = await devtoolsPort(prof);
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
@@ -1182,9 +1265,7 @@ function olderPage(d) {
       const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-acts-"));
       const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
       try {
-        const portFile = path.join(prof, "DevToolsActivePort");
-        await waitFor("Chrome to offer a DevTools port", () => fs.existsSync(portFile));
-        const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
+        const port = await devtoolsPort(prof);
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
@@ -1193,7 +1274,7 @@ function olderPage(d) {
         const send = (method, params = {}) => new Promise(res => { const id = ++n; waiting.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
         const ev = async expr => { const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }); if (r.result.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails)); return r.result.result.value; };
         const until = (expr, what) => waitFor(what, () => ev(expr));
-        const settle = () => ev(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+        const settle = async () => { const r = await ev(`new Promise(r => (${settled})(window, () => r(true), r))`); assert.equal(r, true, "the page settled"); };
         const MODS = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
         const press = async (key, code, { text, mods = [], vk } = {}) => {
           const modifiers = mods.reduce((a, m) => a | MODS[m], 0);
@@ -1217,6 +1298,7 @@ function olderPage(d) {
           // The clipboard is the page's to write; the test reads what was written. Every dialog opened is counted.
           await ev(`window.copied = []; Object.defineProperty(navigator.clipboard, "writeText", { value: t => { copied.push(t); return Promise.resolve(); } });
             window.dialogs = 0; const sm = HTMLDialogElement.prototype.showModal; HTMLDialogElement.prototype.showModal = function () { dialogs++; return sm.call(this); }; true`);
+          await settle();
         };
         await send("Page.enable");
 
@@ -1324,7 +1406,9 @@ function olderPage(d) {
         m = await menu();
         assert.ok(!m.open && m.active === "reply-text", "R replies to the post and puts the cursor in the box " + JSON.stringify(m));
         // At each corner of the window the menu stays inside it.
+        // A scroll closes the menu: the box's change from R settles first, and each Escape's refocus after.
         for (const [x, y] of [[2, 2], [1278, 2], [2, 798], [1278, 798]]) {
+          await settle();
           await ev(`document.getElementById("post-14").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: ${x}, clientY: ${y}, button: 2 })); true`);
           m = await menu();
           assert.ok(m.open && m.left >= 8 && m.top >= 8 && m.right <= 1272 && m.bottom <= 792, `a right click at ${x},${y}: the menu is inside the window ` + JSON.stringify(m));
@@ -1346,6 +1430,7 @@ function olderPage(d) {
         await until(`location.href === "about:blank"`, "a blank page");
         await send("Page.navigate", { url: link });
         await until(`!!document.querySelector("#post-12.marked")`, "the post marked");
+        await settle();
         const at12 = await ev(`(() => { const p = document.getElementById("post-12").getBoundingClientRect(), b = document.getElementById("posts").getBoundingClientRect(); return p.top >= b.top && p.top < b.top + 100 && document.getElementById("posts").scrollTop < document.getElementById("posts").scrollHeight - b.height - 1; })()`);
         assert.ok(at12, "opening the address scrolls the thread to the post, a post taller than the thread at its top, and not to the newest");
         assert.equal(await ev(`document.querySelectorAll("#posts .marked").length`), 1, "only that post is marked");
