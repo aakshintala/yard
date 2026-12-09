@@ -1066,13 +1066,31 @@ impl Gated<'_> {
     /// A new lane token for the job `key` of `ticket`, stored under the
     /// holder's live claim on it and naming the job. The store keeps only its
     /// hash; the job gets the token.
-    fn lane_token(&self, ticket: TicketId, key: &str) -> Result<LaneToken, PortError> {
-        let token = actor::generate(actor::Kind::Lane)
+    ///
+    /// A review, behaviour review or verify job gets a reviewer job's token
+    /// instead (`docs/design/pipeline.md`, section 2): good for `yard job
+    /// end` on that job and nothing else.
+    fn lane_token(
+        &self,
+        ticket: TicketId,
+        key: &str,
+        kind: JobKind,
+    ) -> Result<LaneToken, PortError> {
+        let reviewer = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
+        let token_kind = match reviewer {
+            true => actor::Kind::Reviewer,
+            false => actor::Kind::Lane,
+        };
+        let token = actor::generate(token_kind)
             .map_err(|_| failed("no random bytes for a lane token".to_string()))?;
-        match self
-            .store
-            .issue_job_token(ticket, self.holder, &actor::hash(&token), key)
-        {
+        let hash = actor::hash(&token);
+        let issued = match reviewer {
+            true => self
+                .store
+                .issue_reviewer_token(ticket, self.holder, &hash, key),
+            false => self.store.issue_job_token(ticket, self.holder, &hash, key),
+        };
+        match issued {
             Ok(_) => Ok(LaneToken(token)),
             Err(StoreError::ClaimLost { .. }) => Err(self.lost(ticket)),
             Err(error) => Err(failed(format!("minting a lane token: {error}"))),
@@ -1424,7 +1442,7 @@ impl Gated<'_> {
             ready.and_then(|()| {
                 // Minted only now, past the brake, the slot and the fence: a
                 // start refused or queued above leaves no token or audit row.
-                let token = self.lane_token(spec.ticket, key)?;
+                let token = self.lane_token(spec.ticket, key, spec.kind)?;
                 go(
                     &JobSpec {
                         token: Some(token),
