@@ -4712,7 +4712,17 @@ mod tests {
                 "{write} not in the detail"
             );
         }
-        assert!(alert.body.contains("the first"), "{}", alert.body);
+        assert!(
+            alert.body.len() <= crate::store::cards::BODY_MAX_BYTES,
+            "{}",
+            alert.body.len()
+        );
+        let shown = alert.body.matches("post P-").count();
+        assert!(
+            alert.body.ends_with(&format!(", and {} more", 3500 - shown)),
+            "{}",
+            alert.body
+        );
     }
 
     #[test]

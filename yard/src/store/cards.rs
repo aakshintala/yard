@@ -851,10 +851,9 @@ pub fn writes_evidence(id: i64, writes: &[String]) -> String {
                 shown += 1;
             }
             format!(
-                "A-{id} wrote {} things, the first {shown} of them: {}; the rest, all listed \
-                 under the detail",
-                writes.len(),
-                writes[..shown].join(", ")
+                "A-{id} wrote (every write is listed under the detail): {}, and {} more",
+                writes[..shown].join(", "),
+                writes.len() - shown
             )
         }
     }
