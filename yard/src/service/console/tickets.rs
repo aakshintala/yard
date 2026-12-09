@@ -46,7 +46,7 @@ fn local_offset_ms(now: Timestamp) -> i64 {
         if libc::localtime_r(&raw const secs, &raw mut tm).is_null() {
             return 0;
         }
-        i64::from(tm.tm_gmtoff) * 1000
+        tm.tm_gmtoff * 1000
     }
 }
 
