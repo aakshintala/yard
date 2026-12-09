@@ -233,6 +233,116 @@ fn admin_bundles_a_park_whose_taker_is_a_role() {
     assert_eq!(last.payload["taker"], "switchyard");
 }
 
+/// A role token bound to `uid`, as `yard token issue --bind-uid` makes one.
+fn role_token(store: &Store, role: &str, token: &str, uid: u32) {
+    let new = crate::store::NewToken {
+        identity: format!("role:{role}"),
+        hash: actor::hash(token),
+        scope: serde_json::json!({}),
+        bind_uid: Some(uid),
+        ticket: None,
+        claim_gen: None,
+        expires_at: None,
+    };
+    store.issue_token(&new, "admin").unwrap();
+}
+
+/// A request for `ticket`'s bundle over the socket, from `peer`, carrying `token`.
+fn socket_bundle(
+    lane: &Lane,
+    ticket: TicketId,
+    token: &str,
+    peer: u32,
+) -> crate::service::server::Response {
+    let lanes = LiveLanes {
+        config: lane.config.clone(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let server = crate::service::server::Server {
+        config: lane.config.clone(),
+        clock: Arc::new(SystemClock),
+        lanes: Arc::new(lanes),
+        shared: lane.shared.clone(),
+        request_timeout: Duration::from_secs(30),
+        response_timeout: Duration::from_secs(30),
+    };
+    let out = lane.dir.join("socket.bundle");
+    let argv = [
+        "yard",
+        "park",
+        "bundle",
+        &ticket.to_string(),
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(argv).unwrap();
+    let mut request = crate::cli::request(&cli.command).unwrap();
+    request.token = Some(token.to_string());
+    server.answer_from(&request, peer)
+}
+
+/// A role's token, presented over the socket from the role's own uid, makes
+/// the caller that role, not `admin` (D-419-1): another role's park is
+/// refused and nothing is bundled; its own is bundled.
+#[test]
+fn a_role_token_that_is_not_the_takers_is_refused_over_the_socket() {
+    use crate::service::server::Response;
+    let (lane, _, store, commit) = parked("bundle-socket-role", "push");
+    let ticket = lane.ticket;
+    let (flywheel, taker) = (
+        "yard_role_flywheelsocketbundletoken",
+        "yard_role_takersocket",
+    );
+    let uid = actor::own_uid() + 1;
+    role_token(&store, "flywheel", flywheel, uid);
+    role_token(&store, "switchyard", taker, uid + 1);
+    let refused = socket_bundle(&lane, ticket, flywheel, uid);
+    let Response::Error(error) = refused else {
+        panic!("a role that is not the taker was given the bundle");
+    };
+    assert!(
+        error.contains("the park's taker is switchyard, not flywheel"),
+        "{error}"
+    );
+    assert!(
+        store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .all(|event| event.name != crate::store::PARK_BUNDLED)
+    );
+    let Response::Ok(output) = socket_bundle(&lane, ticket, taker, uid + 1) else {
+        panic!("the taker was refused its bundle");
+    };
+    assert_eq!(output.value["commit"], commit.0);
+}
+
+/// Once the taker's role has a token bound to a uid of its own, `admin` is
+/// refused its park again: the exemption lasts only while roles share
+/// `yardd`'s uid (D-419-1).
+#[test]
+fn admin_is_refused_a_role_park_once_the_role_has_its_own_uid() {
+    use crate::service::server::Response;
+    let (lane, _, store, _) = parked("bundle-admin-ends", "push");
+    let ticket = lane.ticket;
+    role_token(
+        &store,
+        "switchyard",
+        "yard_role_ownuidtoken",
+        actor::own_uid() + 1,
+    );
+    let Response::Error(error) = socket_bundle(&lane, ticket, "", actor::own_uid()) else {
+        panic!("admin was given a park whose taker has its own uid");
+    };
+    assert!(
+        error.contains("the park's taker is switchyard, not admin"),
+        "{error}"
+    );
+}
+
 /// The network API: an activation of the taker asks for the bundle by URL,
 /// and the bundle the worker's runner wrote on its host comes back in the
 /// answer.

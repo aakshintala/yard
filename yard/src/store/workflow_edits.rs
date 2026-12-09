@@ -383,8 +383,9 @@ impl Store {
     /// `workflow_edit`, or `caller` is not the park's taker. `admin` gets
     /// the commit of any `workflow_edit` park while roles run as `yardd`'s
     /// own user (identities.md section 5, D-419-1): their sessions reach the
-    /// socket as `admin`. That ends when roles run as users of their own;
-    /// then `admin` is the owner over SSH and gets only the owner's park.
+    /// socket as `admin`. That ends per role, when the role has a live token
+    /// bound to its own uid; then `admin` is the owner over SSH and gets
+    /// only the owner's park.
     pub fn park_commit(
         &self,
         ticket: TicketId,
@@ -408,7 +409,12 @@ impl Store {
             )));
         }
         let taker = root.addressee;
-        if caller != taker && !admin {
+        // Admin stands in for a role only while that role shares yardd's uid:
+        // a live token of the role bound to another uid ends it (D-419-1).
+        let admin_stands_in = admin
+            && (taker == "owner"
+                || !self.role_has_own_uid(&taker, crate::service::actor::own_uid())?);
+        if caller != taker && !admin_stands_in {
             return Err(refuse(format!(
                 "the park's taker is {taker}, not {caller}; only the taker gets its commit"
             )));
