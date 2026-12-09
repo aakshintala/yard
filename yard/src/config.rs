@@ -1320,6 +1320,13 @@ pub struct Repo {
     /// `test <name> ... FAILED`. Checked to compile, with a group, at load.
     #[serde(default)]
     pub failed_test_pattern: Option<String>,
+    /// Optional: a shell command run at the merge step, before the merge
+    /// call, on the pushed head merged with the base branch as fetched then,
+    /// as a check is: under a build slot, with `check_env` and the check
+    /// timeout. A failure is a failed check on the merge with main
+    /// (contracts.md). Unset, the merge step runs none.
+    #[serde(default)]
+    pub merge_check: Option<String>,
     /// A regex with one group, the test's name, matched against each line
     /// of a check's log once it is killed at its timeout: the tests still
     /// running then. Unset: libtest's
@@ -3775,6 +3782,16 @@ mod tests {
         let repo = &config.repos["example/widgets"];
         assert_eq!(config.repo_base_timeout(repo), Duration::from_secs(600));
 
+        // `merge_check` is unset unless a repo names one.
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].merge_check, None);
+        let set = with("merge_check = \"sh yard/scripts/merge-check.sh\"");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].merge_check.as_deref(),
+            Some("sh yard/scripts/merge-check.sh")
+        );
+
         for bad in [
             "failed_test_pattern = '('",
             "failed_test_pattern = 'FAIL .*'",
@@ -3797,6 +3814,7 @@ mod tests {
     #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
+            merge_check: None,
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,

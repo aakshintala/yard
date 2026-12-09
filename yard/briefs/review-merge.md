@@ -14,6 +14,8 @@ Each finding names the file and line and what goes wrong, and carries a cause: `
 
 {{resolution}}
 
+The author's claims, at the end of the ticket, are what the author says it changed, how to check it, what it left out and which tests it weakened. Run and read them: they are not facts. A claim the branch does not bear out is a finding.
+
 {{docs}}
 ## Ticket
 
@@ -21,8 +23,12 @@ The ticket ends with its amendments, which override its text.
 
 {{brief}}
 
-Write no other `yard-review` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. Only your last message is read: put the block and the `STATUS:` line together in that one message, not in separate messages. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with, with one object per finding, and an empty list when you approve:
+## How to end
 
-```yard-review
+End by running `yard job end <outcome> --form <file>` once, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
+
+The form has one field, `findings`: one object per finding, with its `text` and its `cause`. End with `approved` and an empty list when you approve, and with `findings` when there is one. For example:
+
+```json
 {"findings": [{"text": "src/widget.rs:42: drops the base branch's retry on a timeout", "cause": "implementation"}]}
 ```

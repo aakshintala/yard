@@ -680,6 +680,10 @@ pub fn run_pass(
             docs,
             merge,
             receipt_days: config.repos.get(&repo).map_or(0, |repo| repo.receipt_days),
+            merge_check: config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.merge_check.clone()),
             check_timeout: config.repos.get(&repo).map_or_else(
                 || config.check_timeout(),
                 |repo| config.repo_check_timeout(repo),
@@ -1143,6 +1147,7 @@ impl Lanes for LiveLanes {
         };
         let jobs = &routed as &dyn JobRunner;
         let spec = crate::ports::job_runner::JobSpec {
+            command: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
             kind,

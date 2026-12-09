@@ -77,6 +77,7 @@ pub struct Written {
     pub picture: Option<String>,
 }
 
+/// A write and its answer, read as every console write answers: `ok` and `text`, or `error`.
 pub(crate) fn write(
     fetch: &dyn Fetch,
     method: Method,

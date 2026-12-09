@@ -2938,6 +2938,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let build = world.store.new_job(here, a, JobKind::Check).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -3398,6 +3399,7 @@ impl World {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
         let build = self.store.new_job(run, ticket, kind).unwrap();
         let spec = JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -10763,6 +10765,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
     jobs.start(
         &job.key,
         &JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -10837,4 +10840,107 @@ fn a_stop_outside_a_pass_frees_the_review_workers_job_slot() {
     let jobs = world.lanes.jobs.lock().unwrap();
     yard::service::stop_jobs(&world.store, "lane-host", &world.shared, &*jobs, a, None).unwrap();
     assert_eq!(slots.jobs_in_use(), 0);
+}
+
+/// `docs/design/pipeline.md`, P4: a reviewer job's token, minted at its
+/// launch, runs `yard job end` on that one job and nothing else, under every
+/// `enforce` value; it is refused another job's end, and dies once its job
+/// has ended.
+#[test]
+fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
+    use yard::ports::job_runner::{JobKind, JobState};
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("reviewer-token-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let holder = "run@lane-host";
+        world
+            .store
+            .claim(a, holder, Duration::from_secs(3600))
+            .unwrap();
+        let run = world.store.start_run(a, "lane-host").unwrap();
+        let review = world.store.new_job(run, a, JobKind::Review).unwrap();
+        let other = world.store.new_job(run, a, JobKind::Behaviour).unwrap();
+        let mint = |token: &str, key: &str| {
+            let hash = yard::service::actor::hash(token);
+            let row = world
+                .store
+                .issue_reviewer_token(a, holder, &hash, key)
+                .unwrap();
+            assert_eq!(row.identity, format!("reviewer:{a}"));
+            token.to_string()
+        };
+        let token = mint("yard_reviewer_own", &review.key);
+        mint("yard_reviewer_other", &other.key);
+        let ask = |args: &[&str], stdin: &str| {
+            let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+            let request = Request {
+                command: cli.command,
+                stdin: stdin.to_string(),
+                token: Some(token.clone()),
+            };
+            world.server().answer_from(&request, own() + 3)
+        };
+        let id = a.to_string();
+        let others: [&[&str]; 9] = [
+            &["ticket", "show", &id],
+            &["ticket", "list"],
+            &["status"],
+            &[
+                "post",
+                "--from",
+                "x",
+                "--to",
+                "owner",
+                "--kind",
+                "note",
+                "--text-file",
+                "-",
+            ],
+            &["unpark", &id, "--by", "x"],
+            &["gh-token", "--repo", "example/widgets", "--read-only"],
+            &["job", "stop", &id, "--by", "x", "--why", "x"],
+            &["run", &id],
+            &["lane", "stop", &id, "--why", "x"],
+        ];
+        for args in others {
+            let error = refusal(ask(args, "text"));
+            assert!(
+                error.contains("anything but `yard job end`"),
+                "{enforce} {args:?}: {error}"
+            );
+        }
+        let none = r#"{"findings": []}"#;
+        fn end(job: &str) -> [&str; 7] {
+            ["job", "end", "approved", "--form", "-", "--job", job]
+        }
+        // Another job's end: refused, nothing recorded.
+        let error = refusal(ask(&end(&other.key), none));
+        assert!(
+            error.contains("a job ends only itself"),
+            "{enforce}: {error}"
+        );
+        assert_eq!(world.store.handoff(other.id).unwrap(), None);
+        // Its own: recorded, with the findings in the form.
+        let recorded = ask(&end(&review.key), none);
+        assert!(
+            matches!(recorded, Response::Ok(_)),
+            "{enforce}: {recorded:?}"
+        );
+        assert!(world.store.handoff(review.id).unwrap().is_some());
+        // Once the job has ended, the token is dead.
+        world
+            .store
+            .finish_job(review.id, JobState::Succeeded, "log", None)
+            .unwrap();
+        let error = refusal(ask(&["status"], ""));
+        assert!(
+            error == "unauthorized" || error.contains("anything but `yard job end`"),
+            "{enforce}: {error}"
+        );
+        let error = refusal(ask(&end(&review.key), none));
+        assert!(
+            error == "unauthorized" || error.contains("already recorded"),
+            "{enforce}: {error}"
+        );
+    }
 }

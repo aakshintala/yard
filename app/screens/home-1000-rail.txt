@@ -1,0 +1,53 @@
+home "" 0 0 300 800 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
+home-list "" 0 67 300 660 bg=#e0e0e0 ink=#202020
+needs-you "" 0 67 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 75 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 79 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 103 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 144 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 148 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 182 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 220 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 258 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 296 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 325 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 365 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 369 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 401 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 401 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 405 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 437 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 437 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 441 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 473 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 473 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 509 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 509 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 545 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 545 236 20 bg=#e0e0e0 ink=#202020
+side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 0 700 800 bg=#e0e0e0 ink=#202020
+needs "" 300 0 700 800 bg=#e0e0e0 ink=#202020
+rail "" 300 0 700 800 bg=#e0e0e0 ink=#202020
+thread "" 300 0 700 800 bg=#e0e0e0 ink=#202020
+thread-bar "" 300 0 700 48 bg=#e0e0e0 ink=#202020
+back "" 316 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 328 14 31 20 bg=#e0e0e0 ink=#202020
+thread-title "Create the 22 eval repos now?" 379 14 605 21 bg=#e0e0e0 ink=#202020
+thread-posts "" 300 48 700 680 bg=#e0e0e0 ink=#202020
+thread-top "" 316 48 668 53 bg=#e0e0e0 ink=#202020
+thread-whole-title "Create the 22 eval repos now?" 316 60 668 21 bg=#e0e0e0 ink=#202020
+thread-members "Coordinator, You" 316 85 668 12 bg=#e0e0e0 ink=#606060
+- "Wed 2 Dec 2026" 606 113 88 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 354 141 74 20 bg=#e0e0e0 ink=#202020
+- "12:10" 434 145 26 12 bg=#e0e0e0 ink=#808080
+- "Create the 22 eval repos now?" 354 163 630 22 bg=#e0e0e0 ink=#202020
+reply "" 316 741 604 51 bg=#e0e0e0 ink=#808080
+send "" 928 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
+- "Send" 940 743 32 20 bg=#e0e0e0 ink=#808080
