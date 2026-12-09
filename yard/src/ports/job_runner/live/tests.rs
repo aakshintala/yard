@@ -1434,8 +1434,8 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
 
 /// t-382's review (job 3734) put its `STATUS:` line on the closing fence's
 /// own line. Every kind that ends in a block reads a status line there or on
-/// the next line as if the block ended the message; any other text after the
-/// block is still no output.
+/// the next line as if the block ended the message, whether or not the fence
+/// is indented; any other text after the block is still no output.
 #[test]
 fn every_block_kind_reads_a_status_line_on_or_after_the_closing_fence() {
     let sent = [FindingId(7)];
@@ -1474,6 +1474,8 @@ fn every_block_kind_reads_a_status_line_on_or_after_the_closing_fence() {
             "```  STATUS: DONE_WITH_CONCERNS",
             "``` STATUS: DONE\n",
             "```\nSTATUS: DONE_WITH_CONCERNS\n",
+            "  ```  STATUS: DONE",
+            "  ```\nSTATUS: DONE_WITH_CONCERNS\n",
         ] {
             let text = format!("Read it.\n\n{open}{end}");
             assert_eq!(

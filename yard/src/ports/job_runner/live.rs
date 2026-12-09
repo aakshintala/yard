@@ -2001,13 +2001,17 @@ fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let text = text.trim_end();
     let text = match text.rsplit_once('\n') {
         Some((before, last)) if status_line(last) => before.trim_end(),
-        Some((before, last)) => match last.strip_prefix("```") {
-            // The fence and the status line on one line: keep the fence.
-            Some(rest) if rest.starts_with([' ', '\t']) && status_line(rest.trim_start()) => {
-                &text[..before.len() + 1 + "```".len()]
+        Some((before, last)) => {
+            // The fence and the status line on one line: keep the fence,
+            // indented or not, as a fence alone on its line is kept.
+            let indent = last.len() - last.trim_start().len();
+            match last[indent..].strip_prefix("```") {
+                Some(rest) if rest.starts_with([' ', '\t']) && status_line(rest.trim_start()) => {
+                    &text[..before.len() + 1 + indent + "```".len()]
+                }
+                _ => text,
             }
-            _ => text,
-        },
+        }
         None => text,
     };
     let open = format!("```{tag}\n");
