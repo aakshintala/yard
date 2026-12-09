@@ -771,10 +771,10 @@ fn a_pending_record_counts_in_what_needs_the_owner() {
     assert_eq!(needs(), before);
 }
 
-/// More than 200 recent answers: the response holds the newest 200 by when
-/// they were recorded, so the limit is applied after the sort.
+/// More than 200 recent answers: the response holds every one, newest
+/// first, so a pending record is never left without its buttons.
 #[test]
-fn api_system_lists_at_most_the_newest_200_recorded_answers() {
+fn api_system_lists_every_recorded_answer_however_many() {
     let world = world("system-answers-max", Duration::from_secs(5));
     let day = 86_400_000;
     let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
@@ -803,7 +803,7 @@ fn api_system_lists_at_most_the_newest_200_recorded_answers() {
         .iter()
         .map(|row| row["text"].as_str().unwrap().to_string())
         .collect();
-    let newest: Vec<String> = (5..205).rev().map(|n| n.to_string()).collect();
+    let newest: Vec<String> = (0..205).rev().map(|n| n.to_string()).collect();
     assert_eq!(texts, newest);
 }
 

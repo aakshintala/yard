@@ -816,15 +816,9 @@ impl Store {
     /// The console's "Answers recorded for you": every owner answer
     /// recorded in session that is `pending` or holds, whatever its age,
     /// and those recorded at or after `since` in any other state, retracted
-    /// ones included; newest recorded first, at most `limit`. A record that
-    /// is `pending` or holds is never cut for an older one in another
-    /// state: the others fill what the limit leaves.
-    pub fn recorded_answers(
-        &self,
-        since: Timestamp,
-        limit: i64,
-    ) -> Result<Vec<SessionAnswer>, StoreError> {
-        let limit = usize::try_from(limit).unwrap_or(0);
+    /// ones included; newest recorded first, with no cap: a record the
+    /// owner can still act on is never left off the list.
+    pub fn recorded_answers(&self, since: Timestamp) -> Result<Vec<SessionAnswer>, StoreError> {
         let all = self.select_decisions(
             "WHERE kind = 'owner_session' AND (at >= ?1 OR retracted_at IS NULL)
              ORDER BY at DESC, id DESC",
@@ -844,8 +838,6 @@ impl Store {
                 others.push(answer);
             }
         }
-        live.truncate(limit);
-        others.truncate(limit - live.len());
         let mut listed: Vec<SessionAnswer> = live.into_iter().chain(others).collect();
         listed.sort_by_key(|answer| std::cmp::Reverse((answer.decision.at.0, answer.record.row)));
         Ok(listed)

@@ -57,9 +57,8 @@ const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
 const APP_CSS: &str = include_str!("../../console/app.css");
 /// How far back `recorded_answers` on `GET /api/system` reaches, by when
-/// each answer was recorded, and how many it lists at most.
+/// each answer was recorded.
 const RECORDED_ANSWERS_DAYS: i64 = 30;
-const RECORDED_ANSWERS_MAX: i64 = 200;
 
 /// A running job that started longer ago than this counts as `stuck` on
 /// `GET /api/system`.
@@ -1003,7 +1002,7 @@ impl Console {
             .collect();
         let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
         let recorded_answers: Vec<Value> = store
-            .recorded_answers(since, RECORDED_ANSWERS_MAX)?
+            .recorded_answers(since)?
             .into_iter()
             .map(|answer| {
                 let (decision, record) = (&answer.decision, &answer.record);
