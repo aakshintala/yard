@@ -1052,6 +1052,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         session_log: Default::default(),
     };
     let live = LiveJobRunner::new(LiveConfig {
+        builds: None,
         lease: None,
         credential_config: None,
         url: None,
