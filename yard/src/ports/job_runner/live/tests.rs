@@ -4146,6 +4146,27 @@ fn the_build_brief_ends_through_the_tool() {
     assert!(!brief.contains("STATUS:"));
 }
 
+/// `docs/design/pipeline.md` section 5: the build and fix briefs ask for only
+/// the tests of the changed code and leave the whole suite to the local check
+/// and CI.
+#[test]
+fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
+    for name in ["build", "fix"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
+        let brief = fs::read_to_string(path).unwrap();
+        assert!(
+            brief.contains("Run only the tests for the code you changed"),
+            "{name}"
+        );
+        assert!(
+            brief.contains(
+                "The repo's local check and CI run after you finish, so do not run the whole suite."
+            ),
+            "{name}"
+        );
+    }
+}
+
 /// A failed job whose last line is a `STATUS: BLOCKED denied:` form gives a
 /// `blocked` output; a plain `STATUS: BLOCKED` gives none, as before.
 #[test]
