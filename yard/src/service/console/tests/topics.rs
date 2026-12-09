@@ -165,6 +165,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(checked(&commit));
@@ -547,6 +548,7 @@ fn a_round_alert_follows_the_round_that_is_starting() {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         }],
     );

@@ -98,7 +98,7 @@ pub use commitments::{
 };
 pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
 pub use decisions::{
-    Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
+    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
 pub use experiment::{
@@ -111,7 +111,9 @@ pub use files::{
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
-pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
+pub use handoffs::{
+    AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, validate,
+};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 #[cfg(test)]

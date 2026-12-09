@@ -82,6 +82,9 @@ pub struct Capacity {
     pub refuse_harness: Vec<String>,
     /// The host's `worker.toml` `check_env`, as configured.
     pub check_env: Vec<String>,
+    /// The `RUST_TEST_THREADS` each model job gets (worker.md section 6c),
+    /// 0 for none; `None` from an older worker.
+    pub test_threads: Option<u32>,
 }
 
 impl Connection {
@@ -250,6 +253,7 @@ impl Connection {
                 only_marked,
                 refuse_harness,
                 check_env,
+                test_threads,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
@@ -259,6 +263,7 @@ impl Connection {
                     only_marked: *only_marked,
                     refuse_harness: refuse_harness.clone(),
                     check_env: check_env.clone(),
+                    test_threads: *test_threads,
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;
@@ -635,8 +640,8 @@ impl JobRunner for ReviewRouter<'_> {
     /// Whether a model job ends through `yard job end` is the lane runner's
     /// to say: the conductor's no-result retry for a build depends on it,
     /// and the trait's default would turn it off for every pass.
-    fn ends_through_tool(&self) -> bool {
-        self.lanes.ends_through_tool()
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.lanes.ends_through_tool(kind)
     }
 
     /// A check runs on the ticket's host, so its receipt key is the lane
@@ -890,8 +895,8 @@ impl JobRunner for RemoteJobRunner {
     /// A model job's session lives on its worker, which says at launch
     /// whether it can be resumed: a resume it cannot start is an error, and
     /// the caller starts the job fresh.
-    fn ends_through_tool(&self) -> bool {
-        self.policy.ends_through_tool()
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.policy.ends_through_tool(kind)
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {

@@ -21,7 +21,8 @@
 //!
 //! Added here: [`attempt`], which runs one turn through the hub under the
 //! idle, tool idle and deadline windows and a stop, and gives the result as
-//! an [`Outcome`]; the reading of `compaction_completed` and
+//! an [`Outcome`]; the host's `RUST_TEST_THREADS` as a line of the prompt
+//! ([`with_test_threads`]); the reading of `compaction_completed` and
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
 //! a lost hub leaves; and `cost: null` read as an unknown cost.
 
@@ -139,6 +140,28 @@ pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
     hub::hub_socket_path(&home)
 }
 
+/// The prompt, with the host's `RUST_TEST_THREADS` when the job's
+/// environment sets one. The hub builds every session's environment itself
+/// and has no way to take a job's, so the limit reaches the agent as an
+/// instruction it follows on its own command line.
+fn with_test_threads(spec: &Spec) -> String {
+    let given = spec
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "RUST_TEST_THREADS")
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty());
+    match given {
+        Some(n) => format!(
+            "{}\n\nThis host limits one test run to {n} threads: run every `cargo test` as \
+             `RUST_TEST_THREADS={n} cargo test ...`.",
+            spec.prompt.trim_end()
+        ),
+        None => spec.prompt.clone(),
+    }
+}
+
 /// The steers of one attempt: each id with its text until the hub applies
 /// it, and each applied id whose text is not known yet.
 #[derive(Default)]
@@ -196,7 +219,7 @@ pub(crate) fn attempt(
     let request = hub::HubRequest {
         cwd: spec.cwd.display().to_string(),
         model: spec.model.clone(),
-        prompt: spec.prompt.clone(),
+        prompt: with_test_threads(spec),
         bounds: hub::Bounds::default(),
         overrides: thinking_override(spec.effort.as_deref()),
         thinking: spec.effort.clone().filter(|e| !e.is_empty()),
