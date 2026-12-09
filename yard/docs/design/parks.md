@@ -56,6 +56,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | Reason | Taker | Why that role |
 |---|---|---|
 | `questions` | The role that filed the ticket; surveyor when no role did | The filer knows what was meant |
+| `question` (pipeline.md, P3) | By the question's `kind`: `design` surveyor, `process` flywheel, `tools` switchyard | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
 | `spec_gap` (review-rounds.md) | The role that filed the ticket; surveyor when no role did | The same |
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |
@@ -98,6 +99,8 @@ Overriding a `denied` park. `yardd` checks only what it can check exactly, and r
 | `--ran` | `yardd` reads the park's recorded command and refuses it unless it is one simple command: no `&&`, `\|\|`, `;`, `\|`, `&`, backticks, `$(`, redirects or `cd`. Then by its argv: `git push` only to the ticket's branch or `refs/yard/wip/<branch>`, on the ticket's repo's remote, with exactly one refspec and no `-f`, `--force`, `--force-with-lease`, `--mirror`, `--delete`, `--all`, `--tags` or `+` refspec, and refused when the commits to be pushed (those of the refspec's source that main lacks, each read on its own, so an edit a later commit reverts is seen) touch `.github/workflows/` or when `yardd` cannot read those commits to check; `gh pr create`, `ready` or `comment` only for the ticket's own branch or pull request, in the ticket's repo, with a `-R` or `--repo` naming the ticket's repo required (gh otherwise takes the repository of the role's own directory, which `yardd` cannot see) and one naming another repo refused. Every other command is refused. This is narrower than the rule the roles work under, on purpose: `yardd` allows what it can verify, and a role files a card for the rest. `--ran` records which role ran it, and is never recorded or shown as an owner answer |
 
 How a job says it. The briefs that end with a `STATUS:` line (`build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md`) gain, word for word:
+
+Amended by pipeline.md, P3: an author job now ends through `yard job end`, and these become the `blocked` field of its form, of kind `environment` or `denied` with `details`, and for `denied` `command`, `cwd` and `refused`, each required. The text below is the form it replaced.
 
 > If the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program), end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.
 > If a permission guard refused a command you need, do not try another way to run it. End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.

@@ -108,6 +108,13 @@ pub struct Facts {
     pub fix_unclaimed: Vec<FindingId>,
     /// The notes on the last fix's `EVIDENCE` blocks.
     pub fix_evidence_notes: Vec<EvidenceNote>,
+    /// The last fix's claims from its form: each finding it named, with
+    /// its claim and line. Empty for a fix recorded before forms.
+    pub fix_claims: Vec<(FindingId, String)>,
+    /// The earlier job node a role's answer to a `question` park sent the
+    /// ticket back to (`yard answer --then`): it runs again before the walk
+    /// goes on, until a job of it ends done.
+    pub sent_back: Option<String>,
     /// Each finding's latest evidence, with the fix job that gave it, in
     /// the order the findings first got one.
     pub evidence: Vec<(FindingId, JobId, String)>,
@@ -357,6 +364,12 @@ impl Facts {
         self.raised.map_or(set, |raised| raised.max(set))
     }
 
+    /// Whether an answer sent the ticket back to the job node `node`, which
+    /// has not ended done since (`yard answer --then`).
+    pub fn rerunning(&self, node: &str) -> bool {
+        self.sent_back.as_deref() == Some(node)
+    }
+
     /// What the last diagnosis ruled out, when it found no cause and no
     /// role has ruled on it or run it again since: the ticket parks with
     /// `cause_not_found` (review-rounds.md, section 2b).
@@ -462,6 +475,7 @@ impl Facts {
                 Event::Other { .. }
                 | Event::Unknown
                 | Event::QuestionsAnswered { .. }
+                | Event::QuestionAnswered { .. }
                 | Event::FindingsSettled { .. }
                 | Event::CloseRequested { .. }
                 | Event::RoundsAcknowledged { .. }
@@ -492,6 +506,18 @@ impl Facts {
                     _ => repeated = Some((event, 1)),
                 },
             }
+            // The node an answer sent the ticket back to is done again once
+            // a job of it ends done.
+            let done_node = match event {
+                Event::QuestionsAsked { .. } => Some("questions"),
+                Event::Diagnosed { .. } => Some("diagnose"),
+                Event::Built { .. } => Some("build"),
+                Event::Fixed { .. } => Some("fix"),
+                _ => None,
+            };
+            if done_node.is_some() && facts.sent_back.as_deref() == done_node {
+                facts.sent_back = None;
+            }
             match event {
                 Event::Claimed { worktree, .. } | Event::WorktreeRerooted { worktree, .. } => {
                     facts.worktree = Some(worktree.clone())
@@ -501,6 +527,18 @@ impl Facts {
                     facts.questions = questions.clone();
                 }
                 Event::QuestionsAnswered { .. } => facts.questions_answered = true,
+                // A default answer runs the node that asked again: the step
+                // of the question's park names it, so a head an earlier
+                // send-back left standing cannot read the node as done.
+                Event::QuestionAnswered { then, .. } => {
+                    facts.sent_back = then.clone().or_else(|| match park_step {
+                        Some(Step::Questions) => Some("questions".to_string()),
+                        Some(Step::Diagnose) => Some("diagnose".to_string()),
+                        Some(Step::Build) => Some("build".to_string()),
+                        Some(Step::Fix) => Some("fix".to_string()),
+                        _ => None,
+                    })
+                }
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
                 Event::Diagnosed {
                     report, verdict, ..
@@ -857,6 +895,7 @@ impl Facts {
                     findings,
                     unclaimed,
                     evidence_notes,
+                    claims,
                     ..
                 } => {
                     // A CI fix sent no findings: on a fix still waiting on its
@@ -868,6 +907,7 @@ impl Facts {
                         facts.fix_findings = findings.clone();
                         facts.fix_unclaimed = unclaimed.clone();
                         facts.fix_evidence_notes = evidence_notes.clone();
+                        facts.fix_claims = claims.clone();
                         facts.fix_base = before;
                         facts.fix_report = report.clone();
                     }
@@ -1363,7 +1403,8 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 },
                 Err(wait) => wait,
             },
-            Step::Questions if facts.questions_asked => park(
+            // An answer that sent the ticket back to a node runs it again.
+            Step::Questions if facts.questions_asked && !facts.rerunning("questions") => park(
                 Step::Questions,
                 ParkReason::Questions,
                 format!(
@@ -1373,15 +1414,20 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             ),
             // A bug builds only on a confirmed cause: a role gives one, runs
             // the diagnosis again, or closes the ticket.
-            Step::Diagnose if let Some(ruled_out) = facts.cause_not_found() => park(
-                Step::Diagnose,
-                ParkReason::CauseNotFound,
-                format!("no cause found; ruled out: {}", ruled_out.join(" | ")),
-            ),
+            Step::Diagnose
+                if !facts.rerunning("diagnose")
+                    && let Some(ruled_out) = facts.cause_not_found() =>
+            {
+                park(
+                    Step::Diagnose,
+                    ParkReason::CauseNotFound,
+                    format!("no cause found; ruled out: {}", ruled_out.join(" | ")),
+                )
+            }
             // A bug that shows only where the local check does not run
             // builds once a CI job can prove its fix there, or a role
             // waives the proof.
-            Step::Diagnose if facts.no_ci_job() => park(
+            Step::Diagnose if facts.no_ci_job() && !facts.rerunning("diagnose") => park(
                 Step::Diagnose,
                 ParkReason::NoCiJob,
                 "reproduces only where the local check does not run; no CI job runs there"
@@ -1760,6 +1806,31 @@ mod tests {
         }
     }
 
+    /// A default answer (no `--then`) sends the ticket back to the node
+    /// that asked, even when an earlier build left a head standing.
+    #[test]
+    fn a_default_answer_runs_the_asking_node_again() {
+        let events = vec![
+            claimed(),
+            built("c1"),
+            Event::Parked(ParkReport {
+                step: Step::Build,
+                reason: ParkReason::Question,
+                seen: "the build job asks".to_string(),
+                logs: Vec::new(),
+            }),
+            Event::QuestionAnswered {
+                by: "surveyor".to_string(),
+                then: None,
+            },
+        ];
+        let facts = Facts::fold(&events);
+        assert!(facts.rerunning("build"), "{:?}", facts.sent_back);
+        let mut done = events;
+        done.push(built("c2"));
+        assert_eq!(Facts::fold(&done).sent_back, None);
+    }
+
     #[test]
     fn a_check_result_that_is_not_a_loss_ends_the_streak_of_lost_checks() {
         let main_red = Event::CheckMainRed {
@@ -1856,6 +1927,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         }];
         events.extend(shipped(&commit));
@@ -2383,6 +2455,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
@@ -2413,6 +2486,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
@@ -3034,6 +3108,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
@@ -3087,6 +3162,7 @@ mod tests {
             report: Some("fix-1.log".to_string()),
             findings: vec![FindingId(1)],
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("f1"));
@@ -3102,6 +3178,7 @@ mod tests {
             report: Some("fix-2.log".to_string()),
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
@@ -3123,6 +3200,7 @@ mod tests {
             round: 5,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         let derived = position(TicketKind::Task.into(), &events, None);
@@ -3959,6 +4037,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
@@ -4000,6 +4079,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
@@ -4079,6 +4159,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
@@ -4185,6 +4266,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.push(Event::WorktreeMoved { commit: sha("x9") });

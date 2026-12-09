@@ -27,6 +27,18 @@ pub enum Brief {
 }
 
 impl Brief {
+    /// The step that runs a job of this brief on demand, as `yard answer
+    /// --then` asks. A repair runs only on a failed check: none.
+    pub fn step(self) -> Option<Step> {
+        match self {
+            Brief::Questions => Some(Step::Questions),
+            Brief::Diagnose => Some(Step::Diagnose),
+            Brief::Build => Some(Step::Build),
+            Brief::Fix => Some(Step::Fix),
+            Brief::Repair => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Brief::Questions => "questions",
@@ -202,6 +214,44 @@ impl Pipeline {
         self.nodes.iter().find(|node| node.name == name)
     }
 
+    /// Why `then` cannot be the node a `question` asked at `asked` is sent
+    /// back to by `yard answer --then`, or `None` when it can: it must be
+    /// a `job` node of this pipeline that can run on demand, and come no
+    /// later than the node that asked. `asked` is the asking job's node; a
+    /// merge repair (`merge`) or one this pipeline does not name asked at
+    /// its end.
+    pub fn refuse_then(&self, then: &str, asked: &str) -> Option<String> {
+        let name = &self.name;
+        let Some(at) = self.nodes.iter().position(|node| node.name == then) else {
+            return Some(format!(
+                "`--then {then}`: pipeline {name} has no node {then}"
+            ));
+        };
+        let NodeType::Job(brief) = self.nodes[at].kind else {
+            return Some(format!(
+                "`--then {then}`: {then} is a {} node, not a job node",
+                self.nodes[at].kind.name()
+            ));
+        };
+        if brief.step().is_none() {
+            return Some(format!(
+                "`--then {then}`: {then} runs only on a failed check, not on an answer"
+            ));
+        }
+        let asking = self
+            .nodes
+            .iter()
+            .position(|node| node.name == asked)
+            .unwrap_or(self.nodes.len());
+        if at > asking {
+            return Some(format!(
+                "`--then {then}`: {then} comes after {asked}, the node that asked: an answer \
+                 sends a ticket back, never ahead"
+            ));
+        }
+        None
+    }
+
     /// The limit `rounds_before` counts toward: the round rule.
     pub fn rounds_limit(&self) -> Limit {
         self.rounds_node
@@ -220,6 +270,14 @@ impl Pipeline {
         // The claim comes before the first node; it is not one.
         if facts.worktree.is_none() {
             return Step::Claim;
+        }
+        // An answer named a node: it runs next, whether or not the walk's
+        // edges would come to it.
+        if let Some(node) = facts.sent_back.as_deref().and_then(|name| self.node(name))
+            && let NodeType::Job(brief) = node.kind
+            && let Some(step) = brief.step()
+        {
+            return step;
         }
         let mut visits: Vec<(&str, u32)> = Vec::new();
         let Some(mut at) = self.nodes.first() else {
@@ -256,6 +314,12 @@ impl Pipeline {
     fn state(&self, node: &Node, shape: Shape, facts: &Facts, again: bool) -> State {
         let head = facts.head.as_ref();
         match node.kind {
+            // An answer sent the ticket back here: it runs again, whatever
+            // its rule says (its `when` too), until a job of it ends done.
+            NodeType::Job(brief) if facts.rerunning(&node.name) => match brief.step() {
+                Some(step) => State::Run(step),
+                None => State::Done("done"),
+            },
             NodeType::Job(_) if node.when == Some(When::Diagnoses) && !shape.diagnoses() => {
                 State::Done("done")
             }
@@ -612,5 +676,53 @@ mod tests {
         assert_eq!(pipeline.guard(&facts), Step::Review);
         facts.reviewed_nodes.push("second_code_review".to_string());
         assert_eq!(pipeline.guard(&facts), Step::Merge);
+    }
+
+    /// An answer's `--then` runs that node whatever its `when` says and
+    /// whether or not the walk's edges would come to it.
+    #[test]
+    fn an_answer_s_node_runs_even_when_its_condition_or_the_edges_skip_it() {
+        let pipeline = Pipeline::default_pipeline();
+        let task = Shape::from(crate::store::TicketKind::Task);
+        let mut facts = facts_with_a_behaviour_finding();
+        facts.worktree = Some(crate::ports::git::Worktree {
+            path: "w".into(),
+            branch: "b".to_string(),
+        });
+        facts.open_findings.clear();
+        facts.raised_under.clear();
+        facts.sent_back = Some("diagnose".to_string());
+        assert_eq!(pipeline.walk(task, &facts), Step::Diagnose);
+        // Every review approved: the edges go straight to merge, never fix.
+        facts.sent_back = Some("fix".to_string());
+        assert_eq!(pipeline.walk(task, &facts), Step::Fix);
+        facts.sent_back = None;
+        assert_ne!(pipeline.walk(task, &facts), Step::Fix);
+    }
+
+    /// `yard answer --then`: an earlier job node, or the one that asked, is
+    /// taken; a later node, a node of no type that runs on an answer, and a
+    /// node this pipeline does not have (another pipeline's) are refused.
+    #[test]
+    fn then_names_an_earlier_job_node_of_this_pipeline() {
+        let pipeline = Pipeline::default_pipeline();
+        assert_eq!(pipeline.refuse_then("diagnose", "build"), None);
+        assert_eq!(pipeline.refuse_then("build", "fix"), None);
+        assert_eq!(pipeline.refuse_then("build", "build"), None);
+        assert_eq!(pipeline.refuse_then("questions", "merge"), None);
+        let refused = |then, asked| pipeline.refuse_then(then, asked).unwrap();
+        assert!(
+            refused("fix", "build").contains("comes after build"),
+            "{}",
+            refused("fix", "build")
+        );
+        assert!(refused("build", "diagnose").contains("never ahead"));
+        assert!(
+            refused("format", "build").contains("pipeline default has no node format"),
+            "{}",
+            refused("format", "build")
+        );
+        assert!(refused("check", "fix").contains("not a job node"));
+        assert!(refused("repair", "fix").contains("only on a failed check"));
     }
 }

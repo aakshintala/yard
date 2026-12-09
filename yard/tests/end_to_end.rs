@@ -2951,6 +2951,7 @@ fn running_build(world: &World) -> (TicketId, String) {
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -5069,6 +5070,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
         activation: None,
         docs: String::new(),
         head: None,
+        builds: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -6119,6 +6121,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -6512,6 +6515,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -6617,196 +6621,6 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     assert!(!world.record(ticket).contains(&"parked".to_string()));
     let bodies = world.github.bodies();
     assert!(bodies.iter().all(|(_, body)| !body.contains("## Evidence")));
-}
-
-/// A fix job that only measured: no file changed, and an `EVIDENCE` block
-/// for its finding. The block is recorded on the finding, the round goes on
-/// to a verify that is shown it beside the finding, and the PR body lists
-/// it under "Evidence" (#144).
-#[test]
-fn a_fix_with_no_commit_and_evidence_reaches_the_verify_and_the_pr_body() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    let review = JobOutput::Review {
-        findings: vec![(
-            "src/widget.rs:9: say how often the test passes".to_string(),
-            Cause::Implementation,
-        )],
-    };
-    world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
-    let report = "F-1: NOT FIXED nothing to change: measured\n\
-                  EVIDENCE F-1:\n`cargo test widget` run 200 times\n200 of 200 runs passed\n\n\
-                  STATUS: DONE";
-    world
-        .jobs
-        .script_text(JobKind::Fix, JobState::Succeeded, JobOutput::None, report);
-    let started = |kind| {
-        if kind == JobKind::Fix {
-            world.git.leave_unchanged();
-        }
-        Ok(())
-    };
-    let jobs = Hooked {
-        inner: &world.jobs,
-        started: &started,
-        wait: &|| Ok(()),
-    };
-    let conductor = Conductor {
-        jobs: &jobs,
-        ..world.conductor("lane-a")
-    };
-
-    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
-
-    let events = world.store.events(ticket).unwrap();
-    let evidence: Vec<_> = events
-        .iter()
-        .filter(|event| event.name == "finding.evidence")
-        .collect();
-    assert_eq!(evidence.len(), 1);
-    assert_eq!(evidence[0].payload["finding"], 1);
-    assert_eq!(
-        evidence[0].payload["text"],
-        "`cargo test widget` run 200 times\n200 of 200 runs passed"
-    );
-    let fixed = events.iter().find(|e| e.name == "fix.done").unwrap();
-    assert_eq!(fixed.payload["commit"], "c1");
-    assert_eq!(evidence[0].payload["job"], fixed.payload["job"]);
-    assert!(
-        fixed.payload.get("evidence_notes").is_none(),
-        "{}",
-        fixed.payload
-    );
-    assert!(!world.record(ticket).contains(&"parked".to_string()));
-
-    let started = world.jobs.started();
-    let verify = started.iter().find(|s| s.kind == JobKind::Verify).unwrap();
-    let body = &verify.findings[0].body;
-    assert!(body.contains("Evidence from fix job"), "{body}");
-    assert!(body.contains("    > 200 of 200 runs passed"), "{body}");
-
-    let bodies = world.github.bodies();
-    let (_, last) = bodies.last().expect("the PR body is set after the fix");
-    assert!(last.contains("## Evidence"), "{last}");
-    assert!(last.contains("- F-1, from fix job"), "{last}");
-    assert!(last.contains("  > 200 of 200 runs passed"), "{last}");
-}
-
-/// A block for a finding the fix was not sent is ignored, a second block
-/// for one finding replaces the first, and both are noted on `fix.done`;
-/// the verify is shown the note beside the finding.
-#[test]
-fn evidence_blocks_not_kept_as_given_are_noted_for_the_verify() {
-    let report = "F-1: FIXED a.rs:1 one_is_kept\nF-2: NOT FIXED measured\n\
-                  EVIDENCE F-2:\nfirst try\n\nEVIDENCE F-2:\n10 of 10 passed\n\n\
-                  EVIDENCE F-9:\nnot sent\n\nSTATUS: DONE";
-    let (fixed, verify) = fix_with_report(report);
-    assert_eq!(
-        fixed["evidence_notes"],
-        serde_json::json!([
-            {"finding": 2, "case": "repeated"},
-            {"finding": 9, "case": "not_sent"},
-        ])
-    );
-    let two = verify.findings.iter().find(|f| f.id.0 == 2).unwrap();
-    assert!(two.body.contains("    > 10 of 10 passed"), "{}", two.body);
-    assert!(!two.body.contains("first try"), "{}", two.body);
-    assert!(
-        two.body
-            .contains("Evidence note: the fix gave more than one EVIDENCE block"),
-        "{}",
-        two.body
-    );
-    // The note for the id that is not a finding reaches the brief, and the id
-    // is not added to the findings the verify judges.
-    assert!(verify.findings.iter().all(|f| f.id.0 != 9));
-    assert!(
-        verify.brief.contains("## Evidence notes"),
-        "{}",
-        verify.brief
-    );
-    assert!(
-        verify
-            .brief
-            .contains("- id 9: the fix gave an EVIDENCE block for it though it was not sent it"),
-        "{}",
-        verify.brief
-    );
-}
-
-/// Review three findings, fix them with `report` as the fix job's final
-/// text, and drive to the end: the `fix.done` payload and the verify's spec.
-fn fix_with_report(report: &str) -> (serde_json::Value, JobSpec) {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    let review = JobOutput::Review {
-        findings: ["a.rs:1: one", "b.rs:2: two", "c.rs:3: three"]
-            .map(|text| (text.to_string(), Cause::Implementation))
-            .to_vec(),
-    };
-    world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
-    world
-        .jobs
-        .script_text(JobKind::Fix, JobState::Succeeded, JobOutput::None, report);
-    assert_eq!(drive(&world, ticket), Outcome::Done);
-    let events = world.store.events(ticket).unwrap();
-    let fixed = events.into_iter().find(|e| e.name == "fix.done").unwrap();
-    let started = world.jobs.started();
-    let verify = started
-        .into_iter()
-        .find(|s| s.kind == JobKind::Verify)
-        .unwrap();
-    (fixed.payload, verify)
-}
-
-/// A fix report with a `FIXED` line for every finding records none
-/// unclaimed, and the verify sees each claim beside its finding, in order.
-#[test]
-fn a_fix_that_claims_every_finding_records_none_unclaimed() {
-    let report = "F-1: FIXED a.rs:1 one_is_kept\nF-2: FIXED b.rs:2 two_is_kept\n\
-                  F-3: FIXED docs/c.md:3 no test: a doc line\nSTATUS: DONE";
-    let (fixed, verify) = fix_with_report(report);
-    assert_eq!(fixed["findings"], serde_json::json!([1, 2, 3]));
-    assert!(fixed.get("unclaimed").is_none(), "{fixed}");
-    let ids: Vec<u64> = verify.findings.iter().map(|f| f.id.0 as u64).collect();
-    assert_eq!(ids, [1, 2, 3]);
-    assert!(
-        verify.findings[1]
-            .body
-            .ends_with("The fix's claim: F-2: FIXED b.rs:2 two_is_kept"),
-        "{}",
-        verify.findings[1].body
-    );
-}
-
-/// A finding the report has no line for, and one it marks `NOT FIXED`, are
-/// recorded unclaimed; the verify sees them first, with their claims, and
-/// the ticket still ends: the verify decides.
-#[test]
-fn a_fix_report_missing_a_line_or_not_fixed_records_it_unclaimed() {
-    let report = "F-1: FIXED a.rs:1 one_is_kept\nF-3: NOT FIXED c.rs:3 is right as it is\n\
-                  STATUS: DONE";
-    let (fixed, verify) = fix_with_report(report);
-    assert_eq!(fixed["unclaimed"], serde_json::json!([2, 3]));
-    let ids: Vec<u64> = verify.findings.iter().map(|f| f.id.0 as u64).collect();
-    assert_eq!(ids, [2, 3, 1]);
-    let bodies: Vec<&str> = verify.findings.iter().map(|f| f.body.as_str()).collect();
-    assert!(bodies[0].starts_with("b.rs:2: two\n"), "{}", bodies[0]);
-    assert!(
-        bodies[0].ends_with("The fix's claim: unclaimed: the fix wrote no line for it"),
-        "{}",
-        bodies[0]
-    );
-    assert!(
-        bodies[1].ends_with("The fix's claim: unclaimed: F-3: NOT FIXED c.rs:3 is right as it is"),
-        "{}",
-        bodies[1]
-    );
-    assert!(bodies[2].ends_with("The fix's claim: F-1: FIXED a.rs:1 one_is_kept"));
 }
 
 /// A pass that dies after the fix job's commit and before `fix.done` leaves
@@ -9006,6 +8820,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -9087,6 +8902,7 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             findings: Vec::new(),
             unclaimed: Vec::new(),
             evidence_notes: Vec::new(),
+            claims: Vec::new(),
         },
         Event::Checked {
             job: JobId(5),
@@ -9503,7 +9319,7 @@ fn a_review_whose_record_was_lost_is_not_run_a_second_time() {
 fn a_failed_build_whose_park_was_lost_parks_after_its_one_more_turn() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.jobs.through_tool();
+    world.jobs.through_tool_for(&[JobKind::Build]);
     for _ in 0..2 {
         world
             .jobs
@@ -9919,6 +9735,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -14212,6 +14029,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
     let spec = JobSpec {
         quota: Default::default(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,

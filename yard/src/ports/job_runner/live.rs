@@ -51,9 +51,8 @@ use super::builtin;
 use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
-    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, QuotaView,
-    Quote, Usage,
+    CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
+    JobState, LaneToken, Pick, QuotaView, Quote, Usage,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
@@ -207,17 +206,6 @@ pub const REVIEW_BLOCK: &str = "yard-review";
 /// `"preexisting": [<finding id>, ...]`, `"causes": {"<finding id>": "<cause>"}`
 /// and `"elsewhere": ["..."]`.
 pub const VERIFY_BLOCK: &str = "yard-verify";
-/// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
-pub const QUESTIONS_BLOCK: &str = "yard-questions";
-/// The fenced block a diagnosis ends with: `{"verdict": "CAUSE CONFIRMED",
-/// "file": "...", "line": 42, "test": "...", "command": null, "local": true,
-/// "ci_job": null}` or `{"verdict": "CAUSE NOT FOUND", "ruled_out": ["..."]}`.
-pub const DIAGNOSIS_BLOCK: &str = "yard-diagnosis";
-
-/// The line a question pass gives before its block: which of the ticket's
-/// opening parts are missing.
-pub const DESCRIPTION_LINE: &str = "DESCRIPTION:";
-
 /// The model a kind of job runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -290,6 +278,9 @@ pub struct LiveConfig {
     /// test still running when a check was killed at its timeout. `None`:
     /// libtest's `has been running for over 60 seconds` line.
     pub running_test_pattern: Option<String>,
+    /// The host's build cap a check's order recorded, which sets its
+    /// threads ([`CheckOrder::builds`]). `None` for a config's own checks.
+    pub builds: Option<u32>,
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
@@ -509,6 +500,11 @@ pub struct CheckOrder {
     /// The repo's `running_test_pattern`. Absent: libtest's line.
     #[serde(default)]
     pub running_test_pattern: Option<String>,
+    /// The host's build cap in effect as the check started: the check gets
+    /// `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of the host's cores over
+    /// it unless its `check_env` names them. Absent: neither is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builds: Option<u32>,
 }
 
 impl LiveConfig {
@@ -523,6 +519,7 @@ impl LiveConfig {
             Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
         self.failed_test_pattern = check.failed_test_pattern.clone();
         self.running_test_pattern = check.running_test_pattern.clone();
+        self.builds = check.builds;
         self
     }
 }
@@ -596,6 +593,28 @@ fn check_env_values<'a>(
         }
     }
     values
+}
+
+/// The threads a check may use when its host is divided into `builds`
+/// slots: `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of `cores / builds`,
+/// rounded down and at least 1, each unless a `check_env` entry names it,
+/// a bare inherit entry included (repos.md section 5). No cap, none.
+fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> {
+    let Some(builds) = check.builds.filter(|builds| *builds > 0) else {
+        return Vec::new();
+    };
+    let share = (cores / builds as usize).max(1).to_string();
+    let named = |name: &str| {
+        check
+            .check_env
+            .iter()
+            .any(|entry| entry.split_once('=').map_or(entry.as_str(), |(n, _)| n) == name)
+    };
+    ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
+        .into_iter()
+        .filter(|name| !named(name))
+        .map(|name| (name, share.clone()))
+        .collect()
 }
 
 impl LiveJobRunner {
@@ -878,8 +897,12 @@ impl LiveJobRunner {
         dir: &Path,
         cwd: &Path,
         shell: &[String],
+        builds: Option<u32>,
     ) -> Result<Command, PortError> {
-        let mut order = self.check_order();
+        let mut order = CheckOrder {
+            builds,
+            ..self.check_order()
+        };
         order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
         self.check_command_for(key, dir, cwd, shell, &order)
     }
@@ -910,6 +933,10 @@ impl LiveJobRunner {
         for (name, value) in check_env_values(names, self.config.path.as_ref()) {
             command.env(name, &value);
             env.insert(name, value);
+        }
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        for (name, value) in build_share(check, cores) {
+            command.env(name, value);
         }
         command.env("TMPDIR", &tmp);
         self.git_env(&mut command)?;
@@ -1252,7 +1279,14 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let mut command = self.base_command(base, &dir, &checkout, &shell)?;
+            // The cap is the check's, recorded in its order: this runner's
+            // own config carries none on an in-process host.
+            let recorded = read(&self.dir(key).join(ORDER))?
+                .and_then(|text| serde_json::from_str::<Order>(&text).ok());
+            let builds = recorded
+                .and_then(|order| order.check)
+                .map_or(self.config.builds, |check| check.builds);
+            let mut command = self.base_command(base, &dir, &checkout, &shell, builds)?;
             // The base run uses its check's tools.
             self.tools_env(&mut command, &self.dir(key), &[]);
             let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
@@ -1286,6 +1320,7 @@ impl LiveJobRunner {
             ),
             failed_test_pattern: config.failed_test_pattern.clone(),
             running_test_pattern: config.running_test_pattern.clone(),
+            builds: config.builds,
         }
     }
 
@@ -1329,7 +1364,10 @@ impl LiveJobRunner {
             harness: None,
         };
         if spec.kind == JobKind::Check {
-            order.check = Some(self.check_order());
+            order.check = Some(CheckOrder {
+                builds: spec.builds,
+                ..self.check_order()
+            });
             return Ok(order);
         }
         // An activation's model is its role's, and its prompt the brief
@@ -2127,14 +2165,26 @@ fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
 
 /// The JSON in the fenced block tagged `tag`, when the text holds exactly one
 /// such block and nothing follows it but blank lines and at most one
-/// `STATUS: <WORD>` line, which the harness layer tells every model to end with. An
-/// example block before a different conclusion, two blocks, or anything else
-/// after the block, is no output.
+/// `STATUS: <WORD>` line, which the harness layer tells every model to end with.
+/// The status line may sit on the closing fence's own line, after spaces, as
+/// some models write it. An example block before a different conclusion, two
+/// blocks, or anything else after the block, is no output.
 fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let text = text.trim_end();
     let text = match text.rsplit_once('\n') {
         Some((before, last)) if status_line(last) => before.trim_end(),
-        _ => text,
+        Some((before, last)) => {
+            // The fence and the status line on one line: keep the fence,
+            // indented or not, as a fence alone on its line is kept.
+            let indent = last.len() - last.trim_start().len();
+            match last[indent..].strip_prefix("```") {
+                Some(rest) if rest.starts_with([' ', '\t']) && status_line(rest.trim_start()) => {
+                    &text[..before.len() + 1 + indent + "```".len()]
+                }
+                _ => text,
+            }
+        }
+        None => text,
     };
     let open = format!("```{tag}\n");
     if text.matches(&open).count() != 1 {
@@ -2143,32 +2193,6 @@ fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let start = text.find(&open)? + open.len();
     let body = text[start..].strip_suffix("```")?;
     (!body.contains("```")).then_some(body)
-}
-
-/// The `DESCRIPTION:` line a question pass gives on the line before its
-/// `yard-questions` block, or why it gives none that reads: the line is
-/// absent, or holds a token other than `ok`, `problem`, `after` or
-/// `problem,after`.
-fn description_line(text: &str) -> Result<Description, String> {
-    let open = format!("```{QUESTIONS_BLOCK}\n");
-    let before = text.find(&open).map_or("", |at| &text[..at]);
-    // Just before: a blank line between the two leaves the line empty.
-    let line = before
-        .strip_suffix('\n')
-        .and_then(|before| before.rsplit('\n').next())
-        .unwrap_or("");
-    let Some(token) = line.trim().strip_prefix(DESCRIPTION_LINE) else {
-        return Err(format!(
-            "no `{DESCRIPTION_LINE}` line before the `{QUESTIONS_BLOCK}` block: read as ok"
-        ));
-    };
-    Description::parse(token.trim()).ok_or_else(|| {
-        format!(
-            "the `{DESCRIPTION_LINE}` line holds {:?}, not ok, problem, after or \
-             problem,after: read as ok",
-            token.trim()
-        )
-    })
 }
 
 /// Whether `line` is a `STATUS: <WORD>` line: one word of capitals and
@@ -2209,98 +2233,6 @@ struct VerifyBlock {
     elsewhere: Vec<String>,
     #[serde(default)]
     quotes: std::collections::BTreeMap<i64, Quote>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct QuestionsBlock {
-    questions: Vec<String>,
-}
-
-/// A diagnosis's block, before the checks of review-rounds.md section 2a.
-#[derive(Deserialize)]
-#[serde(tag = "verdict", deny_unknown_fields)]
-enum DiagnosisBlock {
-    #[serde(rename = "CAUSE CONFIRMED")]
-    Confirmed {
-        file: Option<String>,
-        line: Option<u64>,
-        #[serde(default)]
-        test: Option<String>,
-        #[serde(default)]
-        command: Option<String>,
-        /// Absent or null fails the block: the verdict does not assert a
-        /// location the diagnosis did not establish.
-        #[serde(default)]
-        local: Option<bool>,
-        #[serde(default)]
-        ci_job: Option<String>,
-    },
-    #[serde(rename = "CAUSE NOT FOUND")]
-    NotFound {
-        #[serde(default)]
-        ruled_out: Vec<String>,
-    },
-}
-
-impl DiagnosisBlock {
-    /// The verdict, or why the block cannot stand: a confirmed cause with
-    /// no file, no line, no reproduction or no `local`, or a cause not found that rules
-    /// nothing out. A blank string counts as none.
-    fn verdict(self) -> Result<Diagnosis, String> {
-        let given = |field: Option<String>| field.filter(|text| !text.trim().is_empty());
-        match self {
-            DiagnosisBlock::Confirmed {
-                file,
-                line,
-                test,
-                command,
-                local,
-                ci_job,
-            } => {
-                let (test, command) = (given(test), given(command));
-                let Some(file) = given(file) else {
-                    return Err("a confirmed cause names no `file`".to_string());
-                };
-                let Some(line) = line else {
-                    return Err("a confirmed cause names no `line`".to_string());
-                };
-                let Some(local) = local else {
-                    return Err(
-                        "a confirmed cause does not say whether it fails where the local check \
-                         runs: `local` is absent or null"
-                            .to_string(),
-                    );
-                };
-                if test.is_none() && command.is_none() {
-                    return Err(
-                        "a confirmed cause gives no reproduction: `test` and `command` are both null"
-                            .to_string(),
-                    );
-                }
-                Ok(Diagnosis::Confirmed {
-                    file,
-                    line,
-                    test,
-                    command,
-                    local,
-                    ci_job: given(ci_job),
-                })
-            }
-            DiagnosisBlock::NotFound { ruled_out } => {
-                let ruled_out: Vec<String> = ruled_out
-                    .into_iter()
-                    .filter(|entry| !entry.trim().is_empty())
-                    .collect();
-                match ruled_out.is_empty() {
-                    true => {
-                        Err("a cause not found rules nothing out: `ruled_out` is empty".to_string())
-                    }
-                    false => Ok(Diagnosis::NotFound { ruled_out }),
-                }
-            }
-        }
-    }
 }
 
 /// Why a job's text gave no output.
@@ -2408,40 +2340,16 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                 false => Err(Unparsed::Invalid),
             }
         }
-        JobKind::Diagnose => {
-            let parsed: DiagnosisBlock = decode(text, DIAGNOSIS_BLOCK)?;
-            parsed.verdict().map(JobOutput::Diagnosis).map_err(|error| {
-                Unparsed::NoBlock(format!(
-                    "the `{DIAGNOSIS_BLOCK}` block does not stand: {error}"
-                ))
-            })
-        }
-        JobKind::Questions => {
-            let parsed: QuestionsBlock = decode(text, QUESTIONS_BLOCK)?;
-            let (description, warning) = match description_line(text) {
-                Ok(description) => (description, None),
-                Err(warning) => (Description::Ok, Some(warning)),
-            };
-            Ok(JobOutput::Questions {
-                questions: parsed.questions,
-                description,
-                warning,
-            })
-        }
+        // An author's job gives its result through `yard job end`, which
+        // the conductor reads: nothing is parsed from its text.
         _ => Ok(JobOutput::None),
     }
 }
 
-/// Whether a job of `kind` answers with a block.
+/// Whether a job of `kind` answers with a block: a review or a verify. An
+/// author's job ends through `yard job end`.
 fn answers_with_block(kind: JobKind) -> bool {
-    matches!(
-        kind,
-        JobKind::Review
-            | JobKind::Behaviour
-            | JobKind::Verify
-            | JobKind::Questions
-            | JobKind::Diagnose
-    )
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
 /// Why a job of `kind` that ended with `record` failed only in delivering
@@ -2461,17 +2369,6 @@ fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option
             _ => None,
         },
     }
-}
-
-/// A build or fix that ends `STATUS: BLOCKED main_red: <what>` as its last
-/// line: what fails on main and stops its check repair
-/// (`docs/design/order.md`, section 4).
-fn main_red(text: &str) -> Option<JobOutput> {
-    let last = text.lines().rev().find(|line| !line.trim().is_empty())?;
-    let what = last.trim().strip_prefix("STATUS: BLOCKED main_red:")?;
-    Some(JobOutput::MainRed {
-        what: what.trim().to_string(),
-    })
 }
 
 /// Whether the record says `DONE` or `DONE_WITH_CONCERNS`.
@@ -2544,17 +2441,17 @@ fn usage(record: &Value) -> Usage {
 /// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
 /// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
 /// token count, if it has one, is well formed. Anything else failed: never a
-/// guess. One exception: a questions job that ends `NEEDS_CONTEXT` with one
-/// valid `yard-questions` block holding at least one question has done its
-/// job, since asking is what it is for (t-100).
+/// guess. An author's job ends through `yard job end`: for it the record
+/// says only whether its turn ended well, and what it recorded decides the
+/// rest. A questions job or a diagnosis that ends `NEEDS_CONTEXT` ended its
+/// turn well, as one that asked a question through the tool does.
 fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
     let output = text(record).and_then(|text| parse_output(kind, text, sent));
-    let asked = kind == JobKind::Questions
-        && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT")
-        && matches!(&output, Some(JobOutput::Questions { questions, .. }) if !questions.is_empty());
+    let asked = matches!(kind, JobKind::Questions | JobKind::Diagnose)
+        && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT");
     match (done(record) || asked) && output.is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,
@@ -2775,7 +2672,7 @@ impl JobRunner for LiveJobRunner {
 
     /// A job exists once its supervisor, or a stop, has taken the job dir's
     /// lock.
-    fn ends_through_tool(&self) -> bool {
+    fn ends_through_tool(&self, _kind: JobKind) -> bool {
         self.through_tool
     }
 
@@ -2998,24 +2895,9 @@ impl JobRunner for LiveJobRunner {
                     }
                     output
                 }),
-            JobState::Failed if timed_out.is_none() => record
-                .and_then(text)
-                .and_then(Blocked::parse)
-                .map(|mut blocked| {
-                    // Read here, on the host that ran the job: a worker's
-                    // result is read by the worker, not by yardd.
-                    if blocked.kind == BlockedKind::Environment {
-                        blocked.reading = Some(host_reading(&self.config.worktrees));
-                    }
-                    JobOutput::Blocked(blocked)
-                })
-                .or_else(|| match kind {
-                    JobKind::Build | JobKind::Fix => record.and_then(text).and_then(main_red),
-                    _ => None,
-                })
-                .or_else(|| {
-                    no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
-                }),
+            JobState::Failed if timed_out.is_none() => {
+                no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
+            }
             _ => None,
         };
         Ok(JobResult {
