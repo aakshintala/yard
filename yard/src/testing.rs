@@ -120,6 +120,28 @@ mod tests {
         assert_ne!(places(&first), places(&second));
     }
 
+    /// The build gets the SQLite flags and incremental setting this crate
+    /// was compiled with: with either changed, cargo rebuilds what it covers,
+    /// and the next cargo run, with the old value, rebuilds it back.
+    #[test]
+    fn the_build_keeps_the_settings_cargo_rebuilds_for() {
+        let cargo = std::ffi::OsStr::new(env!("CARGO"));
+        let command = build_command(cargo, Path::new("/t/target/debug/yard"));
+        let get = |name: &str| {
+            command
+                .get_envs()
+                .find(|(n, _)| *n == name)
+                .and_then(|(_, v)| v)
+        };
+        let compiled = [
+            ("LIBSQLITE3_FLAGS", option_env!("LIBSQLITE3_FLAGS")),
+            ("CARGO_INCREMENTAL", option_env!("CARGO_INCREMENTAL")),
+        ];
+        for (name, value) in compiled {
+            assert_eq!(get(name), value.map(std::ffi::OsStr::new), "{name}");
+        }
+    }
+
     /// The guard's dir is gone once the guard drops, and also when the test
     /// holding it panics.
     #[test]

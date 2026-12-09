@@ -674,6 +674,95 @@ impl LiveGit {
         }
     }
 
+    /// [`Git::worktree`], and with `restore` false [`Git::fresh_worktree`]:
+    /// the ticket's [`wip_ref`] is then never read, so work a move gave up
+    /// does not come back.
+    fn make_worktree(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        restore: bool,
+    ) -> Result<Worktree, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let Worktree { path, branch } = self.located(&relative, ticket);
+
+        if path.exists() {
+            let current = self.git(&path, &["symbolic-ref", "--short", "HEAD"])?;
+            if current != branch {
+                return Err(failed(format!(
+                    "{} is on `{current}`, not `{branch}`",
+                    path.display()
+                )));
+            }
+            self.set_credentials(&relative, &clone, &path)?;
+            return Ok(Worktree { path, branch });
+        }
+
+        let _clone = self.lock_clone(&relative)?;
+        // A worktree removed by hand or by a crash leaves an entry that blocks `add`.
+        self.git(&clone, &["worktree", "prune"])?;
+        let staging = restoring(&path);
+        self.clear_staging(&clone, &staging)?;
+        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        let local = format!("refs/heads/{branch}");
+        let had_local = self.exists(&clone, &local)?;
+        // The remote branch this one pushes to: an imported ticket's branch
+        // is not named for the ticket.
+        let target = self.upstream(&clone, &branch)?;
+        let pushed = format!("refs/remotes/{REMOTE}/{target}");
+        let pushed = self.exists(&clone, &pushed)?.then_some(pushed);
+        // Work a job left, on this host or another: its commit, and a saved
+        // commit of uncommitted files to lay over it. It is read whether or
+        // not the local branch exists: a branch that survived a crash, or
+        // one `worktree_on` made from the remote branch, has not the saved
+        // head.
+        let mut floors: Vec<String> = pushed.iter().cloned().collect();
+        if had_local {
+            floors.push(local.clone());
+        }
+        let saved = match restore {
+            true => self.saved_start(&clone, &branch, &floors)?,
+            false => None,
+        };
+        let over = saved.as_ref().and_then(|(_, files)| files.clone());
+        // Files go over a worktree that is moved into place only once they
+        // are, so a crash never leaves the real path half restored.
+        let dir = if over.is_some() { &staging } else { &path };
+        let mut add: Vec<&OsStr> = vec!["worktree".as_ref(), "add".as_ref()];
+        let start;
+        if had_local {
+            // The branch survived a crash, or was made from the remote one:
+            // check it out as it is, keeping its commits, and move it on to
+            // the saved head when that is ahead.
+            if let Some((commit, _)) = &saved {
+                self.git(&clone, &["branch", "--force", &branch, commit])?;
+            }
+            add.extend([dir.as_os_str(), branch.as_ref()]);
+        } else {
+            start = match (saved, pushed) {
+                (Some((commit, _)), _) => commit,
+                (None, Some(pushed)) => pushed,
+                (None, None) => format!("refs/remotes/{REMOTE}/{}", self.main),
+            };
+            add.extend([
+                "--no-track".as_ref(),
+                "-b".as_ref(),
+                branch.as_ref(),
+                dir.as_os_str(),
+                start.as_ref(),
+            ]);
+        }
+        self.git(&clone, &add)?;
+        if let Some(files) = over {
+            self.lay_over(&clone, dir, &path, &files)?;
+        }
+        // The lock is held: set the clone's extension here, the rest in the worktree.
+        self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
+        self.set_worktree_credentials(&path)?;
+        Ok(Worktree { path, branch })
+    }
+
     /// Where a fresh worktree of `branch` starts when the remote holds work
     /// saved after a job ([`wip_ref`]), fetched by name since a clone does
     /// not bring it: the commit to check out, and the saved commit whose
@@ -1561,81 +1650,11 @@ impl Git for LiveGit {
     }
 
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
-        let relative = repo_path(repo)?;
-        let clone = self.clones.join(&relative);
-        let Worktree { path, branch } = self.located(&relative, ticket);
+        self.make_worktree(repo, ticket, true)
+    }
 
-        if path.exists() {
-            let current = self.git(&path, &["symbolic-ref", "--short", "HEAD"])?;
-            if current != branch {
-                return Err(failed(format!(
-                    "{} is on `{current}`, not `{branch}`",
-                    path.display()
-                )));
-            }
-            self.set_credentials(&relative, &clone, &path)?;
-            return Ok(Worktree { path, branch });
-        }
-
-        let _clone = self.lock_clone(&relative)?;
-        // A worktree removed by hand or by a crash leaves an entry that blocks `add`.
-        self.git(&clone, &["worktree", "prune"])?;
-        let staging = restoring(&path);
-        self.clear_staging(&clone, &staging)?;
-        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
-        let local = format!("refs/heads/{branch}");
-        let had_local = self.exists(&clone, &local)?;
-        // The remote branch this one pushes to: an imported ticket's branch
-        // is not named for the ticket.
-        let target = self.upstream(&clone, &branch)?;
-        let pushed = format!("refs/remotes/{REMOTE}/{target}");
-        let pushed = self.exists(&clone, &pushed)?.then_some(pushed);
-        // Work a job left, on this host or another: its commit, and a saved
-        // commit of uncommitted files to lay over it. It is read whether or
-        // not the local branch exists: a branch that survived a crash, or
-        // one `worktree_on` made from the remote branch, has not the saved
-        // head.
-        let mut floors: Vec<String> = pushed.iter().cloned().collect();
-        if had_local {
-            floors.push(local.clone());
-        }
-        let saved = self.saved_start(&clone, &branch, &floors)?;
-        let over = saved.as_ref().and_then(|(_, files)| files.clone());
-        // Files go over a worktree that is moved into place only once they
-        // are, so a crash never leaves the real path half restored.
-        let dir = if over.is_some() { &staging } else { &path };
-        let mut add: Vec<&OsStr> = vec!["worktree".as_ref(), "add".as_ref()];
-        let start;
-        if had_local {
-            // The branch survived a crash, or was made from the remote one:
-            // check it out as it is, keeping its commits, and move it on to
-            // the saved head when that is ahead.
-            if let Some((commit, _)) = &saved {
-                self.git(&clone, &["branch", "--force", &branch, commit])?;
-            }
-            add.extend([dir.as_os_str(), branch.as_ref()]);
-        } else {
-            start = match (saved, pushed) {
-                (Some((commit, _)), _) => commit,
-                (None, Some(pushed)) => pushed,
-                (None, None) => format!("refs/remotes/{REMOTE}/{}", self.main),
-            };
-            add.extend([
-                "--no-track".as_ref(),
-                "-b".as_ref(),
-                branch.as_ref(),
-                dir.as_os_str(),
-                start.as_ref(),
-            ]);
-        }
-        self.git(&clone, &add)?;
-        if let Some(files) = over {
-            self.lay_over(&clone, dir, &path, &files)?;
-        }
-        // The lock is held: set the clone's extension here, the rest in the worktree.
-        self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
-        self.set_worktree_credentials(&path)?;
-        Ok(Worktree { path, branch })
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        self.make_worktree(repo, ticket, false)
     }
 
     fn worktree_on(
@@ -3787,6 +3806,32 @@ mod tests {
         // The caller's fresh worktree starts from the base.
         let fresh = sandbox.git.worktree(REPO, TICKET).unwrap();
         assert!(!fresh.path.join("lost").exists());
+    }
+
+    #[test]
+    fn a_fresh_worktree_after_a_move_that_gave_everything_up_ignores_the_wip_ref() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let base = sandbox.git.current_head(&worktree).unwrap();
+        sandbox.write(&worktree.path, "given_up", "saved, but no wip.saved\n");
+        sandbox.git.commit(&worktree, "t-7: given up").unwrap();
+        // A save that moved the wip ref but was never recorded.
+        let wip = "HEAD:refs/yard/wip/yard/t-7";
+        sandbox.run(&worktree.path, &["push", "--quiet", "origin", wip]);
+        sandbox.write(&worktree.path, "loose", "uncommitted\n");
+        sandbox.git.save_wip(&worktree).unwrap();
+        sandbox.git.remove_worktree(REPO, TICKET).unwrap();
+
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Base)
+            .unwrap();
+        assert_eq!(located, Located::Missing);
+        let fresh = sandbox.git.fresh_worktree(REPO, TICKET).unwrap();
+        assert_eq!(sandbox.git.current_head(&fresh).unwrap(), base);
+        assert!(!fresh.path.join("given_up").exists());
+        assert!(!fresh.path.join("loose").exists());
+        assert!(!sandbox.git.changed(&fresh).unwrap());
     }
 
     #[test]

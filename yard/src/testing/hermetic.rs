@@ -377,7 +377,12 @@ pub(crate) fn build_args(yard: &Path) -> Vec<OsString> {
 /// and the first test to call `yard_binary()` runs the build at whatever
 /// moment that is. A name cargo did not have then is left out, not read from
 /// the host now.
-pub(crate) fn pinned() -> [(&'static str, Option<&'static str>); 7] {
+///
+/// That includes the variables cargo keeps in a build's fingerprint: a build
+/// that differs in one rebuilds what it covers, and so does the next cargo run
+/// with the outer value. `LIBSQLITE3_FLAGS` (CI sets it) rebuilds SQLite and
+/// all above it; `CARGO_INCREMENTAL` (CI's cache sets it) rebuilds this crate.
+pub(crate) fn pinned() -> [(&'static str, Option<&'static str>); 9] {
     [
         ("PATH", option_env!("PATH")),
         ("HOME", option_env!("HOME")),
@@ -386,6 +391,8 @@ pub(crate) fn pinned() -> [(&'static str, Option<&'static str>); 7] {
         ("RUSTUP_TOOLCHAIN", option_env!("RUSTUP_TOOLCHAIN")),
         ("RUSTC", option_env!("RUSTC")),
         ("RUSTC_WRAPPER", option_env!("RUSTC_WRAPPER")),
+        ("LIBSQLITE3_FLAGS", option_env!("LIBSQLITE3_FLAGS")),
+        ("CARGO_INCREMENTAL", option_env!("CARGO_INCREMENTAL")),
     ]
 }
 

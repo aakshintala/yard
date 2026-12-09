@@ -1144,6 +1144,7 @@ pub enum TokenCommand {
 #[serde(rename_all = "snake_case")]
 pub enum TicketCommand {
     /// Create a ticket.
+    #[command(visible_alias = "file")]
     New(NewArgs),
     /// Print one ticket and the open tickets that block it.
     Show {
@@ -1264,7 +1265,7 @@ pub enum TicketCommand {
     /// Change an open ticket's title or body. Any role or admin may, whoever
     /// filed it; the event keeps the text it replaced. Blockers, holds and
     /// marks keep their own commands.
-    #[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file"])))]
+    #[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work"])))]
     Edit {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -1283,6 +1284,11 @@ pub enum TicketCommand {
         /// started with; the next job reads the new text.
         #[arg(long)]
         running: bool,
+        /// Put the ticket in this piece of work, by slug (console-api.md,
+        /// Amendment 13). Alone, it changes no text and needs no --at.
+        #[arg(long)]
+        #[serde(default)]
+        work: Option<String>,
         /// The role editing it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
@@ -1415,6 +1421,11 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub diagnose_first: bool,
+    /// The piece of work the ticket belongs to, by slug (console-api.md,
+    /// Amendment 13). An unknown slug is refused and nothing is filed.
+    #[arg(long)]
+    #[serde(default)]
+    pub work: Option<String>,
     /// Who files it, recorded as the ticket's filer. Checked against the
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
@@ -1681,7 +1692,8 @@ pub enum ParkCommand {
     /// (parks.md section 3b): the held head, or what a close saves. The
     /// runner on the ticket's host writes a git bundle holding one ref at
     /// that commit; it lands at `--out`. Prints the commit and the ref to
-    /// push it to, and records `park.bundled`. Only the park's taker may.
+    /// push it to, and records `park.bundled`. Only the park's taker may,
+    /// and `admin` while roles share `yardd`'s user (identities.md section 5).
     Bundle {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -2782,6 +2794,7 @@ pub fn live_ports(
         base_timeout_secs: None,
         check_env: None,
         failed_test_pattern: None,
+        running_test_pattern: None,
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
@@ -2829,6 +2842,7 @@ pub fn live_ports(
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
         failed_test_pattern: repo.failed_test_pattern.clone(),
+        running_test_pattern: repo.running_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
         harness: live_jobs::Harnesses {
@@ -4493,8 +4507,34 @@ fn role_picture(
 /// Who a `yard job stop` reports to: the role a `stopped` park is for.
 const STOP_REPORT_TO: &str = "flywheel";
 
+/// The headline of the report a stop sends flywheel (console-api.md,
+/// Headlines): "<ticket> was stopped by <by>: <reason>", the reason being
+/// the first non-empty line of `why`, trimmed. One over 140 bytes has the
+/// reason cut at a character boundary and ended with "…", so the whole is at
+/// most 140 bytes; the template's words and the id are never cut.
+pub fn stop_headline(ticket: TicketId, by: &str, why: &str) -> String {
+    let reason = why
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let head = format!("{ticket} was stopped by {by}: ");
+    let whole = format!("{head}{reason}");
+    if whole.len() <= crate::store::HEADLINE_MAX {
+        return whole;
+    }
+    let room = crate::store::HEADLINE_MAX.saturating_sub(head.len() + "…".len());
+    let mut end = room.min(reason.len());
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{head}{}…", reason[..end].trim_end())
+}
+
 /// Tell flywheel, who takes the `stopped` park, that `by` stopped `jobs` of
 /// `ticket` and why; nothing when no job was stopped or flywheel stopped it.
+/// The post's headline is [`stop_headline`] (the owner's posts carry none);
+/// its body holds the whole of `why`.
 pub fn report_stop(
     store: &Store,
     ticket: TicketId,
@@ -4506,18 +4546,43 @@ pub fn report_stop(
         return Ok(());
     }
     let jobs: Vec<String> = jobs.iter().map(ToString::to_string).collect();
-    store.new_post(&NewPost {
-        sender: by.to_string(),
-        addressee: Some(STOP_REPORT_TO.to_string()),
-        kind: PostKind::Report,
-        ticket: Some(ticket),
-        reply_to: None,
-        body: format!(
-            "{by} stopped {ticket}'s job {}: {why}. It parks `stopped` for you.",
-            jobs.join(", ")
-        ),
-    })?;
+    let headline = (by != OWNER).then(|| stop_headline(ticket, by, why));
+    store.new_post_headed(
+        &NewPost {
+            sender: by.to_string(),
+            addressee: Some(STOP_REPORT_TO.to_string()),
+            kind: PostKind::Report,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: format!(
+                "{by} stopped {ticket}'s job {}: {why}. It parks `stopped` for you.",
+                jobs.join(", ")
+            ),
+        },
+        &[],
+        &[],
+        headline.as_deref(),
+    )?;
     Ok(())
+}
+
+/// [`report_stop`], once the stop is recorded: a failure to post is a
+/// warning to print beside the stop's success, never an error, since a retry
+/// would record the stop again.
+fn report_recorded_stop(
+    store: &Store,
+    ticket: TicketId,
+    by: &str,
+    why: &str,
+    jobs: &[JobId],
+) -> Option<String> {
+    report_stop(store, ticket, by, why, jobs)
+        .err()
+        .map(|error| {
+            format!(
+                "warning: the stop is recorded, but its report to flywheel was not posted: {error}"
+            )
+        })
 }
 
 /// The reason a stop gives, trimmed; blank is a usage error.
@@ -4534,14 +4599,15 @@ pub fn stop_why(why: &str) -> Result<&str, CliError> {
 /// `why` and what the worktree held (read before anything stops), and report
 /// it to flywheel. For a stop that parks the ticket itself (`yard lane stop`
 /// and the console's Stop): the jobs are stopped by the caller afterwards.
-/// Returns the jobs recorded.
+/// Returns the jobs recorded, and a warning when the report to flywheel
+/// could not be posted: the stop stands, so it is no error.
 pub fn record_lane_stop(
     store: &Store,
     ticket: TicketId,
     by: &str,
     why: &str,
     state: Option<&WorktreeState>,
-) -> Result<Vec<JobId>, StoreError> {
+) -> Result<(Vec<JobId>, Option<String>), StoreError> {
     let mut recorded = Vec::new();
     for job in store.unfinished_jobs(ticket)? {
         let began = store.now();
@@ -4561,8 +4627,8 @@ pub fn record_lane_stop(
             recorded.push(job.id);
         }
     }
-    report_stop(store, ticket, by, why, &recorded)?;
-    Ok(recorded)
+    let warning = report_recorded_stop(store, ticket, by, why, &recorded);
+    Ok((recorded, warning))
 }
 
 /// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
@@ -4641,18 +4707,22 @@ pub fn stop_jobs(
         }
     }
     let stopped_ids: Vec<JobId> = stopped.iter().map(|job| job.id).collect();
-    report_stop(store, ticket, by, why, &stopped_ids)?;
+    let warning = report_recorded_stop(store, ticket, by, why, &stopped_ids);
     if let Some(error) = failed {
         if lines.is_empty() {
             return Err(error.into());
         }
+        lines.extend(warning);
         lines.push(error.to_string());
         return Err(CliError::Service(lines.join("\n")));
     }
     if ended {
+        lines.extend(warning);
         return Err(CliError::Service(lines.join("\n")));
     }
-    Output::new(stopped, lines.join("\n"))
+    let mut output = Output::new(stopped, lines.join("\n"))?;
+    output.notes.extend(warning);
+    Ok(output)
 }
 
 /// Set the `by` a command's record carries to `name`: where the caller gave
@@ -5062,6 +5132,9 @@ fn ticket_command(
                 if new.fixes_main {
                     store.set_fixes_main(ticket.id, true, by, new.why.as_deref())?;
                 }
+                if let Some(slug) = &new.work {
+                    store.set_ticket_work(ticket.id, slug)?;
+                }
                 store.ticket(ticket.id)
             })?;
             let text = ticket_line(&ticket);
@@ -5166,9 +5239,21 @@ fn ticket_command(
             title,
             body_file,
             running,
+            work,
             by,
         } => {
             let body = read_body(body_file.as_deref(), stdin)?;
+            if title.is_none() && body.is_none() {
+                // Only the piece of work: no text changes, so no revision.
+                let slug = work.as_deref().unwrap_or_default();
+                let placed = store.set_ticket_work(*ticket, slug)?;
+                let text = format!("{ticket} is in {} now", placed.slug);
+                return Output::new(placed, text);
+            }
+            // An unknown slug is refused before the text is changed.
+            if let Some(slug) = work {
+                store.work_for_ticket(slug)?;
+            }
             let (edited, row) = store.edit_ticket(
                 *ticket,
                 &TicketEdit {
@@ -5179,6 +5264,9 @@ fn ticket_command(
                     running: *running,
                 },
             )?;
+            if let Some(slug) = work {
+                store.set_ticket_work(*ticket, slug)?;
+            }
             let text = format!(
                 "{ticket} edited by {}: now at revision {}",
                 named(by)?,
@@ -5323,6 +5411,10 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .map_or(0, |repo| repo.receipt_days),
+            check_timeout: env.config.repos.get(&repo).map_or_else(
+                || env.config.check_timeout(),
+                |repo| env.config.repo_check_timeout(repo),
+            ),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -10202,7 +10294,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let text = testing::text(dir.join("yard.db").to_str().unwrap()).replacen(
             "check = \"cargo test\"\n",
             "check = \"cargo test\"\ncheck_timeout_secs = 5400\ncheck_env = [\"CI\"]\n\
-             failed_test_pattern = '^FAIL (\\S+)$'\n",
+             failed_test_pattern = '^FAIL (\\S+)$'\nrunning_test_pattern = '^SLOW (\\S+)$'\n",
             1,
         );
         let config = Config::parse(&text, &dir).unwrap();
@@ -10245,6 +10337,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(check.base_timeout_ms, Some(5_400_000));
         assert_eq!(check.check_env, ["CI"]);
         assert_eq!(check.failed_test_pattern.as_deref(), Some("^FAIL (\\S+)$"));
+        assert_eq!(check.running_test_pattern.as_deref(), Some("^SLOW (\\S+)$"));
 
         let global =
             Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
@@ -10252,6 +10345,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(check.check_timeout_ms, 1_800_000);
         assert_eq!(check.base_timeout_ms, Some(1_800_000));
         assert_eq!(check.failed_test_pattern, None);
+        assert_eq!(check.running_test_pattern, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

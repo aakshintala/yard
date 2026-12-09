@@ -4810,6 +4810,171 @@ fn a_job_stop_whose_worktree_cannot_be_read_stops_nothing() {
     assert_eq!(world.last_event(a), "job.stopped");
 }
 
+/// t-431: `yard job stop` and `yard lane stop`, by admin and by a role,
+/// succeed once with a reason too long to be a headline and of more than one
+/// line: the report to flywheel carries the headline yard builds, "<ticket>
+/// was stopped by <actor>: <reason>" cut to 140 bytes, and the whole reason
+/// in its body.
+#[test]
+fn a_stop_by_admin_or_a_role_reports_to_flywheel_with_a_built_headline() {
+    use yard::store::{PostFilter, PostKind};
+
+    let world = enforcing_with("on-stop-headline", "\n[roles.coordinator]\n");
+    let token = role_token(&world, "coordinator");
+    let first = "the widget holds four items, which the spec forbids, and this branch \
+                 makes it worse with each round it runs; the plan is on the other ticket";
+    let why = format!("\n  {first}  \nand a second line for the body");
+    let cases = [
+        ("job", "admin", None),
+        ("job", "coordinator", Some(token.as_str())),
+        ("lane", "admin", None),
+        ("lane", "coordinator", Some(token.as_str())),
+    ];
+    for (n, (command, actor, token)) in cases.into_iter().enumerate() {
+        let ticket = world.ticket(&format!("t{n}"), TicketKind::Task);
+        world
+            .store
+            .claim(ticket, "run@lane-host", Duration::from_secs(3600))
+            .unwrap();
+        let run = world.store.start_run(ticket, "lane-host").unwrap();
+        world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        let id = ticket.to_string();
+        let args = [command, "stop", id.as_str(), "--why", why.as_str()];
+        let peer = if token.is_some() { role_uid() } else { own() };
+
+        let output = match ask_as(&world, &args, peer, token) {
+            Response::Ok(output) => output,
+            Response::Error(error) => panic!("{args:?}: {error}"),
+        };
+
+        let said = match command {
+            "job" => output.text.starts_with("stopped build job"),
+            _ => output.text == format!("Stopped {id}; it is parked"),
+        };
+        assert!(said, "{command}: {}", output.text);
+        assert!(output.notes.is_empty(), "{:?}", output.notes);
+        let stops: Vec<_> = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "job.stopped")
+            .collect();
+        assert_eq!(stops.len(), 1, "{command} by {actor}");
+        assert_eq!(stops[0].payload["by"], actor);
+        let reports: Vec<_> = world
+            .store
+            .read_posts(&PostFilter {
+                addressee: "flywheel",
+                after: 0,
+                kind: Some(PostKind::Report),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.ticket == Some(ticket))
+            .collect();
+        assert_eq!(reports.len(), 1, "{command} by {actor}: {reports:?}");
+        assert_eq!(reports[0].sender, actor);
+        let headline = reports[0].headline.as_deref().unwrap();
+        let reason = headline
+            .strip_prefix(&format!("{id} was stopped by {actor}: "))
+            .and_then(|rest| rest.strip_suffix('…'))
+            .unwrap_or_else(|| panic!("{headline}"));
+        assert!(reason.len() > 40 && first.starts_with(reason), "{headline}");
+        assert!(headline.len() <= 140, "{headline}");
+        assert!(reports[0].body.contains(first), "{}", reports[0].body);
+        assert!(reports[0].body.contains("and a second line for the body"));
+    }
+
+    // A reason that fits is the headline's whole tail.
+    assert_eq!(
+        yard::cli::stop_headline(
+            yard::types::TicketId(312),
+            "admin",
+            "duplicate of t-318\nmore"
+        ),
+        "t-312 was stopped by admin: duplicate of t-318"
+    );
+}
+
+/// t-431 (D-431-1): a flywheel report that cannot be posted once the stop is
+/// recorded is a warning beside the stop's confirmation, exit 0, never an
+/// error that invites a retry: `job.stopped` stands once.
+#[test]
+fn a_stop_whose_report_cannot_be_posted_warns_and_still_succeeds() {
+    use yard::store::{PostFilter, PostKind};
+
+    let world = enforcing_with("on-stop-report-fails", "\n[roles.coordinator]\n");
+    let token = role_token(&world, "coordinator");
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_flywheel_post BEFORE INSERT ON posts
+         WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'report'
+         BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
+    )
+    .unwrap();
+    let cases = [
+        ("job", "admin", None),
+        ("job", "coordinator", Some(token.as_str())),
+        ("lane", "admin", None),
+        ("lane", "coordinator", Some(token.as_str())),
+    ];
+    for (n, (command, actor, token)) in cases.into_iter().enumerate() {
+        let ticket = world.ticket(&format!("f{n}"), TicketKind::Task);
+        world
+            .store
+            .claim(ticket, "run@lane-host", Duration::from_secs(3600))
+            .unwrap();
+        let run = world.store.start_run(ticket, "lane-host").unwrap();
+        world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        let id = ticket.to_string();
+        let args = [command, "stop", id.as_str(), "--why", "duplicate of t-318"];
+        let peer = if token.is_some() { role_uid() } else { own() };
+
+        let output = match ask_as(&world, &args, peer, token) {
+            Response::Ok(output) => output,
+            Response::Error(error) => panic!("{command} by {actor}: {error}"),
+        };
+
+        assert_eq!(output.code, 0, "{command} by {actor}");
+        let said = match command {
+            "job" => output.text.starts_with("stopped build job"),
+            _ => output.text == format!("Stopped {id}; it is parked"),
+        };
+        assert!(said, "{command}: {}", output.text);
+        assert_eq!(
+            output.notes.len(),
+            1,
+            "{command} by {actor}: {:?}",
+            output.notes
+        );
+        assert!(
+            output.notes[0].contains("report to flywheel was not posted"),
+            "{:?}",
+            output.notes
+        );
+        let stops = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "job.stopped")
+            .count();
+        assert_eq!(stops, 1, "{command} by {actor}");
+    }
+    let reports = world
+        .store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Report),
+            open_questions: false,
+        })
+        .unwrap();
+    assert!(reports.is_empty(), "{reports:?}");
+}
+
 /// A role stops a lane and restarts the workers from the CLI, as the console's
 /// buttons do; a lane may not.
 #[test]

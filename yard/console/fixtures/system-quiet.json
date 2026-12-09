@@ -1,0 +1,149 @@
+{
+  "hosts": [
+    {
+      "name": "box",
+      "lanes": 4,
+      "lanes_busy": 2,
+      "lanes_held_parked": 0,
+      "builds": 2,
+      "builds_busy": 1,
+      "gauges": {
+        "disks": [
+          {
+            "path": "/srv/worktrees",
+            "free_gb": 180,
+            "min_free_gb": 20,
+            "lanes": true
+          }
+        ],
+        "memory": {
+          "total_mb": 64000,
+          "avail_mb": 40000
+        },
+        "mem_pressure": null,
+        "min_avail_mem_pct": 10,
+        "max_mem_pressure": null
+      },
+      "past": []
+    },
+    {
+      "name": "mac",
+      "lanes": 0,
+      "lanes_busy": 0,
+      "lanes_held_parked": 0,
+      "builds": 0,
+      "builds_busy": 0,
+      "gauges": null,
+      "past": []
+    }
+  ],
+  "launching": {
+    "on": true,
+    "paused_by": null,
+    "reason": null,
+    "since": null
+  },
+  "merging": {
+    "now": 0,
+    "waiting": 0
+  },
+  "stuck": 0,
+  "waiting": [],
+  "mains": [
+    {
+      "repo": "fiber",
+      "state": "green",
+      "note": null
+    },
+    {
+      "repo": "yard",
+      "state": "green",
+      "note": null
+    }
+  ],
+  "conditions": [],
+  "quota": [
+    {
+      "name": "Claude",
+      "left": 58,
+      "reset": "resets Mon 09:00"
+    },
+    {
+      "name": "Codex",
+      "left": 44,
+      "reset": "resets Fri 00:00"
+    }
+  ],
+  "backup": {
+    "last_at": 1796216400000,
+    "target": "second disk",
+    "nightly_at": 1796180400000,
+    "nightly_ok": true
+  },
+  "passkeys": [
+    {
+      "label": "laptop",
+      "kind": "separate",
+      "created_at": 1796200000000,
+      "last_used_at": null
+    },
+    {
+      "label": "phone",
+      "kind": "built_in",
+      "created_at": 1795900000000,
+      "last_used_at": 1796219000000
+    }
+  ],
+  "recorded_answers": [
+    {
+      "decision": "D-118-2",
+      "text": "Yes, ship it without the flag.",
+      "role": "surveyor",
+      "said_at": 1796210000000,
+      "recorded_at": 1796210300000,
+      "topic": null,
+      "retracted": false,
+      "holds": true
+    },
+    {
+      "decision": "D-P412-1",
+      "text": "Use the second disk for backups.",
+      "role": "flywheel",
+      "said_at": 1795900000000,
+      "recorded_at": 1795900120000,
+      "topic": 412,
+      "retracted": true,
+      "holds": false
+    }
+  ],
+  "trouble": [],
+  "running": [
+    {
+      "ticket": "t-41",
+      "title": "Console 45: System: what is running",
+      "group": "Console",
+      "step": "building",
+      "host": "box",
+      "since": 1796218500000
+    },
+    {
+      "ticket": "t-49",
+      "title": "Console 46: System: the page",
+      "group": "Console",
+      "step": "in review",
+      "host": "box",
+      "since": 1796217000000
+    }
+  ],
+  "roles_running": [],
+  "merged_today": {
+    "count": 1,
+    "latest": {
+      "ticket": "t-38",
+      "title": "Console 44: files in the page",
+      "at": 1796217600000
+    }
+  },
+  "quota_warn_pct": 20,
+  "version": "0.1.0"
+}

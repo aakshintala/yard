@@ -501,12 +501,16 @@ const GLYPH = {
 };
 const muteButton = t => `<button type="button" class="ico${t.muted ? " un" : ""}" data-mute="${esc(t.id)}" data-muted="${t.muted}" aria-label="${t.muted ? "Unmute" : "Mute"}" title="${t.muted ? "Unmute" : "Mute: show nothing from this thread unless it asks you something"}">${GLYPH.mute}<span class="mt" aria-hidden="true">Muted</span></button>`;
 /* Whether anything is being done (Amendment 13, How activity is drawn): one indicator, then the roles' names in the list's order.
-   It moves while any role is working and is still when every one only holds the post. A single object is read as a list of one. */
+   It moves while any role is working and is still when every one only holds the post. A single object is read as a list of one.
+   Its accessible name says each role's state: "Design and Flywheel are working", "Flywheel is working and Surveyor has it". */
 function activityHtml(a) {
   const list = a == null ? [] : Array.isArray(a) ? a : [a];
   if (!list.length) return "";
   const names = list.map(x => x.role).join(", "), moving = list.some(x => x.state === "working");
-  const said = moving ? `${names} working` : `${names} ${list.length > 1 ? "have" : "has"} this`;
+  const working = list.filter(x => x.state === "working").map(x => nameOf(x.role));
+  const holding = list.filter(x => x.state !== "working").map(x => nameOf(x.role));
+  const said = [working.length ? `${andList(working)} ${working.length > 1 ? "are" : "is"} working` : "",
+    holding.length ? `${andList(holding)} ${holding.length > 1 ? "have" : "has"} it` : ""].filter(Boolean).join(" and ");
   return `<span class="activity${moving ? " moving" : ""}"><span class="ind" aria-hidden="true"></span><span aria-hidden="true">${esc(names)}</span>${SR(esc(said))}</span>`;
 }
 const activityFoot = a => { const h = activityHtml(a); return h ? `<p class="act" id="activity">${h}</p>` : ""; };

@@ -131,6 +131,7 @@ impl Setup {
             check_timeout: Duration::from_secs(30),
             base_timeout: Duration::from_secs(30),
             failed_test_pattern: None,
+            running_test_pattern: None,
             job_timeout: None,
             lease: None,
             harness: self.harnesses(&[]),
@@ -1229,7 +1230,35 @@ fn a_check_reads_its_failed_tests_with_the_repos_pattern() {
         "        PASS [   0.003s] widgets store::a\n        FAIL [   0.004s] widgets store::b\n",
     )
     .unwrap();
-    assert_eq!(runner.check_failed("t-3-check-1-1").unwrap(), ["store::b"]);
+    let (failed, running) = runner.check_named("t-3-check-1-1").unwrap();
+    assert_eq!(failed, ["store::b"]);
+    assert!(running.is_empty());
+}
+
+/// A check killed at its timeout names the tests still running then, read
+/// with the repo's `running_test_pattern`; one that ended on its own names
+/// none, whatever its log says.
+#[test]
+fn a_timed_out_check_reads_its_running_tests_with_the_repos_pattern() {
+    let setup = Setup::new("running-pattern");
+    let runner = LiveJobRunner::new(LiveConfig {
+        running_test_pattern: Some(r"^SLOW (\S+)$".to_string()),
+        ..setup.config()
+    });
+    let dir = setup.root.join("state").join("t-3-check-1-1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("stdout"),
+        "test store::a ... FAILED\nSLOW store::b\ntest store::c has been running for over 60 seconds\n",
+    )
+    .unwrap();
+    fs::write(dir.join("exit"), "exit 101").unwrap();
+    let (_, running) = runner.check_named("t-3-check-1-1").unwrap();
+    assert!(running.is_empty());
+    fs::write(dir.join("exit"), "timeout").unwrap();
+    let (failed, running) = runner.check_named("t-3-check-1-1").unwrap();
+    assert_eq!(failed, ["store::a"]);
+    assert_eq!(running, ["store::b"]);
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
@@ -2736,6 +2765,8 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
             failed: vec!["widgets::a".to_string(), "widgets::b".to_string()],
             failed_on_base: vec!["widgets::b".to_string()],
             exit: "exit 101".to_string(),
+            running: Vec::new(),
+            base_timed_out: false,
         }
     );
 
@@ -2789,6 +2820,8 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            running: Vec::new(),
+            base_timed_out: false,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -2822,6 +2855,8 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
             failed: Vec::new(),
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            running: Vec::new(),
+            base_timed_out: false,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -2861,6 +2896,8 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            running: Vec::new(),
+            base_timed_out: true,
         }
     );
     assert!(!base.join("checkout").exists());
@@ -2898,6 +2935,8 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
             exit: "exit 101".to_string(),
+            running: Vec::new(),
+            base_timed_out: false,
         }
     );
 }
@@ -2963,6 +3002,8 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            running: Vec::new(),
+            base_timed_out: true,
         }
     );
 }
@@ -2979,6 +3020,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
         check_env: Vec::new(),
         base_timeout_ms: Some(600_000),
         failed_test_pattern: None,
+        running_test_pattern: None,
     };
     let runner = LiveJobRunner::new(setup.config().with_check(&order));
     assert_eq!(runner.check_order(), order);
@@ -3071,6 +3113,8 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
             exit: "exit 101".to_string(),
+            running: Vec::new(),
+            base_timed_out: false,
         }
     );
     // The base run gets the names after check_tests' own arguments, on the tip.
@@ -3106,6 +3150,8 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            running: Vec::new(),
+            base_timed_out: false,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3156,16 +3202,24 @@ fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
     assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
 }
 
+/// A check killed at its timeout runs its failed tests and the ones still
+/// running at the kill on the base (contracts.md): a pass there leaves both
+/// the branch's.
 #[test]
-fn a_check_that_times_out_after_naming_failing_tests_skips_the_base_and_says_it_timed_out() {
+fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
     let setup = Setup::new("check-timeout-base");
     let lane = setup.repo();
     let mut config = setup.config();
+    let names = setup.root.join("base-names");
     config.check = setup.script(
         "check.sh",
-        "echo 'test widgets::a ... FAILED'\n\
-         if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then exit 101; fi\n\
-         sleep 30 & wait\n",
+        &format!(
+            "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then echo \"$@\" > {}; exit 0; fi\n\
+             echo 'test widgets::a ... FAILED'\n\
+             echo 'test widgets::b has been running for over 60 seconds'\n\
+             sleep 30 & wait\n",
+            names.display()
+        ),
     );
     config.check_timeout = Duration::from_secs(1);
     config.check_tests = Some(config.check.clone());
@@ -3184,16 +3238,124 @@ fn a_check_that_times_out_after_naming_failing_tests_skips_the_base_and_says_it_
     );
     let exit = setup.root.join(format!("state/{key}/exit"));
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
-    // The conductor parks a timeout, so a base run would only delay it.
-    assert!(!setup.root.join(format!("state/{key}-base")).exists());
+    assert_eq!(
+        fs::read_to_string(&names).unwrap().trim(),
+        "widgets::a widgets::b"
+    );
     assert_eq!(
         runner.result(&job).unwrap().output,
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "timeout".to_string(),
+            running: vec!["widgets::b".to_string()],
+            base_timed_out: false,
         }
     );
+}
+
+/// The state a finished check and its base run left under `key`: each log
+/// and exit, as the supervisors wrote them. `result` reads these alone, so
+/// the classification needs no clock.
+fn ended_check(setup: &Setup, key: &str, check: (&str, &str), base: (&str, &str)) {
+    for (dir, (log, exit)) in [(key.to_string(), check), (format!("{key}-base"), base)] {
+        let dir = setup.root.join("state").join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("kind"), "check").unwrap();
+        fs::write(dir.join("stdout"), log).unwrap();
+        fs::write(dir.join("exit"), exit).unwrap();
+    }
+}
+
+fn result_of_ended_check(setup: &Setup, key: &str) -> JobOutput {
+    let mut config = setup.config();
+    config.check_tests = Some("true".to_string());
+    LiveJobRunner::new(config)
+        .result(&JobHandle(key.to_string()))
+        .unwrap()
+        .output
+}
+
+/// A base run killed at its own timeout fails the tests it names as still
+/// running there: they are the tests failing on main.
+#[test]
+fn a_base_run_killed_at_its_timeout_fails_the_tests_still_running_there() {
+    let setup = Setup::new("check-timeout-base-hangs");
+    let key = "t-3-check-1-1";
+    ended_check(
+        &setup,
+        key,
+        ("", "timeout"),
+        (
+            "test widgets::b has been running for over 60 seconds\n",
+            "timeout",
+        ),
+    );
+    assert_eq!(
+        result_of_ended_check(&setup, key),
+        JobOutput::Check {
+            failed: Vec::new(),
+            failed_on_base: vec!["widgets::b".to_string()],
+            exit: "timeout".to_string(),
+            running: Vec::new(),
+            base_timed_out: true,
+        }
+    );
+}
+
+/// The tests a base run killed at its timeout names are the base's whether
+/// or not the branch's log named them: one the branch's log lacks is kept.
+#[test]
+fn a_base_run_killed_at_its_timeout_keeps_the_tests_it_names_the_branch_did_not() {
+    let setup = Setup::new("check-timeout-base-other");
+    let key = "t-3-check-1-1";
+    ended_check(
+        &setup,
+        key,
+        (
+            "test widgets::a ... FAILED\n\
+             test widgets::b has been running for over 60 seconds\n",
+            "timeout",
+        ),
+        (
+            "test widgets::a ... FAILED\n\
+             test widgets::c has been running for over 60 seconds\n",
+            "timeout",
+        ),
+    );
+    assert_eq!(
+        result_of_ended_check(&setup, key),
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: vec!["widgets::a".to_string(), "widgets::c".to_string()],
+            exit: "timeout".to_string(),
+            running: vec!["widgets::b".to_string()],
+            base_timed_out: true,
+        }
+    );
+}
+
+/// A test that warned it had run over 60 seconds and then finished is not
+/// still running at the kill.
+#[test]
+fn a_test_that_warned_and_then_finished_is_not_listed_as_running() {
+    let setup = Setup::new("check-timeout-finished");
+    let key = "t-3-check-1-1";
+    ended_check(
+        &setup,
+        key,
+        (
+            "test widgets::a has been running for over 60 seconds\n\
+             test widgets::b has been running for over 60 seconds\n\
+             test widgets::a ... ok\n",
+            "timeout",
+        ),
+        ("", "exit 0"),
+    );
+    let JobOutput::Check { running, .. } = result_of_ended_check(&setup, key) else {
+        panic!("expected a check");
+    };
+    assert_eq!(running, ["widgets::b"]);
 }
 
 /// The base run's start waits on the clone lock, which the test holds. The
@@ -3260,6 +3422,8 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
             exit: "exit 101".to_string(),
+            running: Vec::new(),
+            base_timed_out: false,
         }
     );
 }
@@ -3422,6 +3586,7 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
         repair: Some(CheckFailure {
             tests: vec!["widgets::holds_three".to_string()],
             log: log.display().to_string(),
+            running: None,
         }),
         ..setup.spec(JobKind::Build)
     };
@@ -3437,6 +3602,58 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     // The section follows the ticket, inside the build brief.
     assert!(prompt.find("## The local check failed") > prompt.find("## Ticket"));
     assert!(!prompt.contains("{{"));
+}
+
+/// The brief of a check killed at its timeout names the failed tests and
+/// the ones still running at the kill; one that names neither says it was
+/// killed, with the log's tail.
+#[test]
+fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_tests() {
+    let setup = Setup::new("repair-timeout");
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(
+        &log,
+        "test worker::b has been running for over 60 seconds\n",
+    )
+    .unwrap();
+    let prompt = |key: &str, tests: &[&str], running: &[&str]| {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let spec = JobSpec {
+            head: None,
+            token: None,
+            repair: Some(CheckFailure {
+                tests: names(tests),
+                log: log.display().to_string(),
+                running: Some(names(running)),
+            }),
+            ..setup.spec(JobKind::Build)
+        };
+        setup.runner().start(key, &spec).unwrap();
+        fs::read_to_string(setup.root.join(format!("state/{key}/prompt.md"))).unwrap()
+    };
+    let named = prompt("t-3-build-1-1", &["worker::a"], &["worker::b"]);
+    assert!(named.contains("- `worker::a`\n"), "{named}");
+    assert!(
+        named.contains(
+            "- `worker::b`: still running when the check was killed at check_timeout_secs\n"
+        ),
+        "{named}"
+    );
+    let failed_only = prompt("t-3-build-1-3", &["worker::a"], &[]);
+    assert!(failed_only.contains("- `worker::a`\n"), "{failed_only}");
+    assert!(
+        failed_only.contains(
+            "- the check was killed at check_timeout_secs, and its log names no test as still running\n"
+        ),
+        "{failed_only}"
+    );
+    let none = prompt("t-3-build-1-2", &[], &[]);
+    assert!(
+        none.contains("the check was killed at check_timeout_secs"),
+        "{none}"
+    );
+    assert!(none.contains("has been running for over 60 seconds"));
 }
 
 #[test]
@@ -3541,6 +3758,7 @@ fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
             repair: Some(CheckFailure {
                 tests: vec!["widgets::holds_three".to_string()],
                 log: log.display().to_string(),
+                running: None,
             }),
             ..setup.spec(JobKind::Build)
         };
@@ -4778,6 +4996,7 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         check_env: check_env.iter().map(|entry| entry.to_string()).collect(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        running_test_pattern: None,
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
     let both = |n: &str| {
