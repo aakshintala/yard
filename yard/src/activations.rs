@@ -317,6 +317,7 @@ fn start(
         )
         .map_err(|error| error.to_string())?;
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,

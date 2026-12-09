@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 use super::protocol::{CallError, GitCall, Message};
 use super::*;
 use crate::config::{Config, testing};
+use crate::ports::PortError;
 use crate::ports::clock::SystemClock;
 use crate::ports::job_runner::live::{CheckOrder, LiveJobRunner, Order};
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers, no_lane_token};
 use crate::ports::job_runner::supervise::{STOPPED, lease_past};
-use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, JobSpec};
+use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
 use crate::service::Shared;
 use crate::service::workers::Listener;
 use crate::store::{NewTicket, Store, TicketKind};
@@ -855,6 +856,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     // The job: started through the real runner, with the token the store
     // issued for this claim.
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -989,6 +991,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let error = worktree.unwrap_err().to_string();
     assert!(error.contains("no token for t-1"), "{error}");
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -1495,16 +1498,17 @@ impl Drop for Serving {
 
 /// A stand-in `claude` harness. It answers by the prompt, the first line
 /// on its standard input: a verify prompt is copied to `verify-prompt.md`
-/// beside the worktree it runs in and gets a verify block, a review a
-/// finding, a question pass no questions, a fix its replies, and anything
+/// beside the worktree it runs in and gets a `FORM` line that
+/// [`EndsItself`] records as the job's `yard job end`, a review a finding
+/// the same way, a question pass no questions, a fix its replies, and anything
 /// else is a build, which writes `widget.txt` into the worktree, then runs
 /// [`BUILD_GATE`], and is done.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 prompt=$(head -n 1)
 case "$prompt" in
-*yard-verify*) printf '%s' "$prompt" > ../verify-prompt.md
-  text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
-*yard-review*) text='```yard-review\n{\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\n```\nSTATUS: DONE' ;;
+*'# Verify fixes'*) printf '%s' "$prompt" > ../verify-prompt.md
+  text='FORM approved close-all\nSTATUS: DONE' ;;
+*'# Review'*) text='FORM findings {\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\nSTATUS: DONE' ;;
 *'# Questions on'*) text='No questions.' ;;
 *'Fix review findings'*) text='the fix report says plain is the spec' ;;
 *) echo built > widget.txt
@@ -1709,10 +1713,15 @@ impl Lane {
 
     fn pass(&self) {
         use crate::service::{Ports, run_pass};
+        let jobs = EndsItself {
+            jobs: &self.jobs,
+            store: &self.store,
+            ticket: self.ticket,
+        };
         let ports = Ports {
             store: &self.store,
             github: &self.github,
-            jobs: &self.jobs,
+            jobs: &jobs,
             git: &self.git,
         };
         let _ = run_pass(ports, &self.config, &self.shared, "lane-host", self.ticket);
@@ -1730,6 +1739,102 @@ impl Lane {
     fn payload(&self, name: &str) -> serde_json::Value {
         let event = self.events().into_iter().find(|event| event.name == name);
         event.unwrap_or_else(|| panic!("no {name}")).payload
+    }
+}
+
+/// The lane's runner, with each review and verify recording the form its
+/// text gives on a `FORM <outcome> <json>` line as the job's own `yard job
+/// end` would, before the conductor reads its result: the fake `delegate`
+/// has no `yardd` to call. `close-all` in place of the JSON names every open
+/// finding closed.
+struct EndsItself<'a> {
+    jobs: &'a RemoteJobRunner,
+    store: &'a Store,
+    ticket: TicketId,
+}
+
+impl EndsItself<'_> {
+    fn end(&self, key: &str, log: &str) {
+        let reviewer = ["-review-", "-behaviour-", "-verify-"]
+            .iter()
+            .any(|kind| key.contains(kind));
+        let text = fs::read_to_string(log).unwrap_or_default();
+        let Some(line) = text.lines().find_map(|line| line.strip_prefix("FORM ")) else {
+            return;
+        };
+        if !reviewer {
+            return;
+        }
+        let (outcome, form) = line.split_once(' ').unwrap();
+        let form = match form {
+            "close-all" => {
+                let open: serde_json::Map<String, serde_json::Value> = self
+                    .store
+                    .open_findings(self.ticket)
+                    .unwrap()
+                    .into_iter()
+                    .map(|finding| (finding.id.to_string(), "closed".into()))
+                    .collect();
+                serde_json::json!({ "findings": open }).to_string()
+            }
+            form => form.to_string(),
+        };
+        let _ = self
+            .store
+            .end_job_with_form(self.ticket, Some(key), key, outcome, &form);
+    }
+}
+
+impl JobRunner for EndsItself<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<crate::ports::job_runner::Pick> {
+        self.jobs.pick(spec)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.jobs.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.jobs.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.jobs.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.jobs.wait(job)
+    }
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.jobs.wait_for(job, timeout)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        let result = self.jobs.result(job)?;
+        self.end(&job.0, &result.log);
+        Ok(result)
+    }
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.jobs.reported_tokens(job)
+    }
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.jobs.tools(job)
+    }
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.jobs.check_command()
+    }
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.jobs.ends_through_tool(kind)
+    }
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.jobs.can_resume(job)
+    }
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.jobs.recorded_by(kind)
+    }
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.jobs.resume(key, from, spec, prompt)
     }
 }
 
@@ -3201,6 +3306,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -3566,6 +3672,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             retry: Duration::from_secs(60),
         };
         let spec = crate::ports::job_runner::JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -4793,7 +4900,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
 /// up. So a claim lives exactly as long as the slices renew it, however
 /// slow the host is.
 struct Slices<'a> {
-    jobs: &'a RemoteJobRunner,
+    jobs: &'a dyn JobRunner,
     clock: &'a crate::ports::clock::fake::FakeClock,
     empty: &'a std::sync::atomic::AtomicU64,
 }
@@ -4875,8 +4982,13 @@ fn a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim() {
         in_thread(move || {
             use crate::service::{Ports, run_pass};
             let store = Store::open(&lane.config.database, clock.clone()).unwrap();
-            let jobs = Slices {
+            let ends = EndsItself {
                 jobs: &lane.jobs,
+                store: &store,
+                ticket: lane.ticket,
+            };
+            let jobs = Slices {
+                jobs: &ends,
                 clock: &clock,
                 empty: &empty,
             };
@@ -7055,6 +7167,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         send_mid_run: true,
     };
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         head: None,
         builds: None,
@@ -7354,6 +7467,106 @@ fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
     assert!(refused.contains("no review order"), "{refused}");
 }
 
+/// `docs/design/pipeline.md`, P4: a review job the review worker's runner
+/// launches has in its environment the reviewer job's token `yardd` minted
+/// for it, and never the review worker's own token.
+#[test]
+fn a_review_job_holds_its_reviewer_token_and_never_the_review_workers() {
+    use crate::ports::job_runner::LaneToken;
+    use crate::ports::job_runner::live::ReviewOrder;
+    use crate::types::CommitSha;
+    const WORKER: &str = "yard_worker_review_secret";
+    const REVIEWER: &str = "yard_reviewer_for_this_job";
+    let dir = temp_dir("review-env");
+    let dir = &dir.0;
+    let origin = dir.join("remote/o/r");
+    fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "--quiet", "-b", "main"]);
+    git(
+        &origin,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    git(
+        &origin,
+        &[
+            "-c",
+            "user.name=yard test",
+            "-c",
+            "user.email=yard-test@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "one",
+        ],
+    );
+    let sha = head_of(&origin);
+    let env = dir.join("job-env.txt");
+    let claude = dir.join("bin/claude");
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\nenv > {env:?}\nprintf '%s\\n' '{{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-1\",\"result\":\"done\"}}'\n"
+        ),
+    )
+    .unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&claude, mode).unwrap();
+    let mut config = worker_config(dir, "127.0.0.1:1", WORKER);
+    config.review = true;
+    config.remote = Some(dir.join("remote").display().to_string());
+    config.url = Some("http://127.0.0.1:1".to_string());
+    grant_lease(&config, 3_600);
+    let runner = Arc::new(runner::Runner::new(config.clone()));
+    let order = Order {
+        kind: JobKind::Review,
+        check: None,
+        model: Some("m".to_string()),
+        prompt: Some("Review it.".to_string()),
+        harness: Some(crate::ports::job_runner::live::HarnessOrder {
+            name: "claude".to_string(),
+            program: claude.display().to_string(),
+            model: "m".to_string(),
+            effort: None,
+            idle_secs: 60,
+            tool_idle_secs: 60,
+            session_log: Default::default(),
+        }),
+        review: Some(ReviewOrder {
+            repo: "o/r".to_string(),
+            commit: CommitSha(sha),
+            base_branch: "main".to_string(),
+            fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
+        }),
+        ..check_order(Path::new(""))
+    };
+    let key = "t-1-review-1000-1";
+    runner
+        .launch_if(
+            key,
+            &order,
+            Some(REVIEWER.to_string()),
+            Instant::now(),
+            || true,
+        )
+        .unwrap();
+    // Another test's variable may hold bytes that are not UTF-8.
+    let read_env = || String::from_utf8_lossy(&fs::read(&env).unwrap_or_default()).into_owned();
+    wait_until("the review job to run", || read_env().contains("YARD_JOB="));
+    let text = read_env();
+    assert!(
+        text.lines()
+            .any(|line| line == format!("YARD_TOKEN={REVIEWER}")),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|line| line == format!("YARD_JOB={key}")),
+        "{text}"
+    );
+    assert!(!text.contains(WORKER), "{text}");
+}
+
 /// Identities 6, section 1: a review worker with no network API asks yardd's
 /// socket for its fetch token, with its own token; with neither it says so.
 #[test]
@@ -7497,6 +7710,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         store: &store,
     };
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
         builds: None,
@@ -7616,6 +7830,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         store: &store,
     };
     let spec = |kind: JobKind| JobSpec {
+        command: None,
         quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
         builds: None,
@@ -7826,6 +8041,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         send_mid_run: true,
     };
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
