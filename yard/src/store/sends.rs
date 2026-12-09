@@ -423,6 +423,13 @@ impl Store {
     /// poll is still sent: it was in force while the job ran. For the
     /// caller's transaction.
     fn send_decision_post(&self, post: &Post) -> Result<(), StoreError> {
+        // A major decision is sent when ratified, not as posted.
+        if post.kind == PostKind::Decision
+            && self.decision_standing(post)? != super::DecisionStanding::Stands
+        {
+            return Ok(());
+        }
+        let in_force_at = self.decision_in_force_at(post)?;
         let ticket_wide = post
             .decision
             .as_ref()
@@ -436,7 +443,7 @@ impl Store {
         let item = format!("P-{}", post.id);
         let line = format!("- {item} by {}: {}", post.sender, post.body.trim());
         for job in self.running_ticket_jobs()? {
-            if job.ticket == ticket && post.at >= job.briefed_at {
+            if job.ticket == ticket && in_force_at >= job.briefed_at {
                 let text = frame("decision", &item, &post.sender, &line);
                 self.queue_send(&job.key, Some(ticket), None, &item, "decision", &text)?;
             }
@@ -514,6 +521,15 @@ impl Store {
             }
         }
         self.send_decision_post(post)?;
+        // A ratification brings the decision it ratifies into force.
+        if let (PostKind::Reply, Some(root)) = (post.kind, post.topic)
+            && matches!(
+                super::major::verdict_line(&post.body),
+                Some(Ok((super::major::DecisionVerdict::Ratified, id))) if id == root
+            )
+        {
+            self.send_decision_post(&self.post(root)?)?;
+        }
         self.activate_on_post(post)?;
         for (send, activation, was) in sent {
             if was || !self.activation(activation)?.again {

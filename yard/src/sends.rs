@@ -564,4 +564,51 @@ mod tests {
         assert_eq!(deliver(&store, &build, harness::Sent::Sent).len(), 1);
         assert_eq!(store.sends_for(&build.key).unwrap()[0].state, "sent");
     }
+
+    /// A major ticket decision posted while a job runs is not sent as
+    /// posted; it is sent once, when ratified, whether or not the job's brief
+    /// was built before the post or the ratification. An objected one never.
+    #[test]
+    fn a_major_decision_post_is_sent_when_ratified_not_as_posted() {
+        let (store, clock) = store();
+        let t = ticket(&store, "one", &[]).id;
+        let fix = running(&store, t, JobKind::Fix);
+        clock.advance(Duration::from_secs(1));
+        let major = NewReach {
+            major: true,
+            ..NewReach::default()
+        };
+        let post = store
+            .new_post_with(
+                &decision(t, "Read at: none.\nUse the new crate."),
+                &[],
+                &[],
+                Some("Decide it."),
+                (None, None),
+                Some(&major),
+            )
+            .unwrap();
+        queue_ticket_sends(&store).unwrap();
+        assert!(deliver(&store, &fix, harness::Sent::Sent).is_empty());
+        // A job whose brief was built after the post, before the ratification.
+        clock.advance(Duration::from_secs(1));
+        let later = running(&store, t, JobKind::Build);
+        clock.advance(Duration::from_secs(1));
+        store
+            .new_post(&NewPost {
+                sender: "flywheel".to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(post.id),
+                body: format!("RATIFIED {}", post.id),
+            })
+            .unwrap();
+        queue_ticket_sends(&store).unwrap();
+        for job in [&fix, &later] {
+            let sent = deliver(&store, job, harness::Sent::Sent);
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].contains(&format!("P-{}", post.id)), "{sent:?}");
+        }
+    }
 }

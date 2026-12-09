@@ -5818,7 +5818,7 @@ pub(crate) fn amendment_items(
         items.push(Amendment {
             item: format!("P-{}", post.id),
             by: post.sender.clone(),
-            in_force_at: post.at,
+            in_force_at: store.decision_in_force_at(post)?,
             line: format!("- P-{} by {}: {}", post.id, post.sender, post.body.trim()),
         });
     }
