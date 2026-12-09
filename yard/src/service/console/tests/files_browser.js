@@ -77,11 +77,14 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
     };
     listeners.push(listener);
   });
-  // The browser's own refusals of a frame's navigation, per phase, and any navigation it starts toward far.example.
+  // The browser's own refusals of a frame's navigation, per phase, and any frame that lands on far.example. A started
+  // navigation is not a reach: chrome-headless-shell reports one before the viewer's frame-src refuses it, and the frame
+  // then lands on an error page. Full Chrome runs the sandboxed frame in a process of its own, so this page's session
+  // sees none of its events; there the far.example server's record alone shows whether the frame got out.
   const framesBlocked = [];
   listeners.push(m => {
     if (m.method === "Log.entryAdded" && /violates the following Content Security Policy/.test(m.params.entry.text)) framesBlocked.push(phase);
-    if (m.method === "Page.frameStartedNavigating" && m.params.url.includes("far.example")) far.push(phase + " navigating " + m.params.url);
+    if (m.method === "Page.frameNavigated" && m.params.frame.url.includes("far.example")) far.push(phase + " landed " + m.params.frame.url);
   });
   // Wait for `done()` to be true, as the browser makes it so; a run that never gets there fails.
   const until = async (what, done) => {
