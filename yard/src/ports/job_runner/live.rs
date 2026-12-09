@@ -1041,7 +1041,8 @@ impl LiveJobRunner {
                 thread::sleep(POLL / 4);
             }
         }
-        if read(&exit)?.is_none() {
+        // An empty lock names no supervisor: there is no session to stop.
+        if read(&exit)?.is_none() && !lock.trim().is_empty() {
             stop_session(lock)?;
         }
         // A model job's harness ran in the supervisor's session: nothing
@@ -1666,6 +1667,95 @@ pub(crate) fn alive(lock: &str) -> bool {
     let gone = unsafe { kill(pid as i32, 0) } != 0
         && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
     !gone && !start.is_empty() && process_start(pid).as_deref() == Some(start)
+}
+
+/// What the host says of a process's start time.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Start {
+    /// The process runs, and started then.
+    At(String),
+    /// There is no such process, or it only waits to be reaped.
+    Gone,
+    /// The host could not say: `ps` did not run or its answer was not read.
+    Unreadable,
+}
+
+/// The start time of `pid` as the host gives it, telling a process that is
+/// gone from a start time that could not be read.
+fn read_start(pid: u32) -> Start {
+    let Ok(out) = Command::new("ps")
+        .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Start::Unreadable;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let text = text.trim();
+    if text.is_empty() {
+        return match out.status.success() {
+            true => Start::Unreadable,
+            false => Start::Gone,
+        };
+    }
+    match text.split_once(' ') {
+        Some((state, _)) if state.starts_with('Z') => Start::Gone,
+        Some((_, start)) if out.status.success() && !start.trim().is_empty() => {
+            Start::At(start.trim().to_string())
+        }
+        _ => Start::Unreadable,
+    }
+}
+
+/// Whether the supervisor a `lock` file names, `<pid> <start time>`, still
+/// holds its job, as a listing of the job dirs reads it: [`alive`], except
+/// that where the start time cannot be had, from the lock (the host gave none
+/// to its supervisor) or from the host now, the pid alone decides.
+pub(crate) fn lock_held(lock: &str) -> bool {
+    lock_held_with(lock, read_start)
+}
+
+fn lock_held_with(lock: &str, start_of: impl Fn(u32) -> Start) -> bool {
+    let (pid, start) = lock.split_once(' ').unwrap_or((lock, ""));
+    let Ok(pid) = pid.trim().parse::<u32>() else {
+        return false;
+    };
+    // SAFETY: kill takes plain integers and touches no memory; signal 0
+    // only asks whether the pid exists.
+    let gone = unsafe { kill(pid as i32, 0) } != 0
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    if gone {
+        return false;
+    }
+    let start = start.trim();
+    if start.is_empty() {
+        return true;
+    }
+    match start_of(pid) {
+        Start::At(now) => now == start,
+        Start::Gone => false,
+        Start::Unreadable => true,
+    }
+}
+
+#[cfg(test)]
+mod lock_held_tests {
+    use super::*;
+
+    /// A recorded start time the host cannot now read falls back to the pid.
+    #[test]
+    fn a_start_time_the_host_cannot_read_falls_back_to_the_pid_test() {
+        let me = std::process::id();
+        let lock = format!("{me} Thu Jan  1 00:00:00 1970");
+        assert!(lock_held_with(&lock, |_| Start::Unreadable));
+        assert!(!lock_held_with(&lock, |_| Start::At("other".to_string())));
+        assert!(!lock_held_with(&lock, |_| Start::Gone));
+        assert!(lock_held_with(&lock, |_| Start::At(
+            "Thu Jan  1 00:00:00 1970".to_string()
+        )));
+    }
 }
 
 /// Block until the process `pid` ends, at most `timeout`: `true` once it has

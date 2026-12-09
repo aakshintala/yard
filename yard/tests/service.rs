@@ -9927,6 +9927,58 @@ fn after_a_restart_a_pending_job_holds_its_job_slot_until_stopped() {
     assert!(!fresh.job_tickets().contains(&c), "the stop frees it");
 }
 
+/// worker.md section 5: a job its worker lists `lost` (its supervisor died
+/// with no `exit`) holds no slot after a restart, beside one listed running
+/// that does. It is not ended as not started: its wait ends it `lost`.
+#[test]
+fn after_a_restart_a_job_listed_lost_holds_no_slot() {
+    use yard::worker::protocol::{JobDirState, JobEntry};
+    let world = job_world("restart-lost", 2, Some(2));
+    let job = |name: &str| {
+        let ticket = world.ticket(name, TicketKind::Task);
+        let run = world.store.start_run(ticket, "lane-host").unwrap();
+        let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        (ticket, job.key)
+    };
+    let (running, running_key) = job("running");
+    let (lost, lost_key) = job("lost");
+    let shared = Shared::new(2);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    let listed = [
+        JobEntry {
+            key: running_key,
+            state: JobDirState::Running,
+            tools: None,
+        },
+        JobEntry {
+            key: lost_key.clone(),
+            state: JobDirState::Lost,
+            tools: None,
+        },
+    ];
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        Some(&listed),
+    )
+    .unwrap();
+    let slots = shared.slots("lane-host");
+    assert_eq!(slots.jobs_in_use(), 1);
+    assert_eq!(
+        slots.job_tickets(),
+        std::collections::BTreeSet::from([running])
+    );
+    assert!(!slots.job_tickets().contains(&lost));
+    let unfinished = world.store.unfinished_jobs_on("lane-host").unwrap();
+    assert!(
+        unfinished.iter().any(|job| job.key == lost_key),
+        "the lost job is left for its wait to end"
+    );
+}
+
 /// One lane, and milestones so a ticket filed later can sort ahead of an
 /// older one in order.md's order.
 fn one_lane(name: &str) -> World {
