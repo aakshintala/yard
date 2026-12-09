@@ -135,7 +135,17 @@
       "recorded_at": 1796210300000,
       "topic": null,
       "retracted": false,
-      "holds": true
+      "holds": true,
+      "asked": "Ship t-118 with the flag, or without it?",
+      "covers": "merging t-118 without the feature flag, for t-118 only",
+      "life": "once",
+      "until": null,
+      "ends_when": null,
+      "keep_list": null,
+      "state": "holds",
+      "for": [
+        "coordinator"
+      ]
     },
     {
       "decision": "D-P412-1",
@@ -145,7 +155,15 @@
       "recorded_at": 1795900120000,
       "topic": 412,
       "retracted": true,
-      "holds": false
+      "holds": false,
+      "asked": "Which disk should nightly backups go to?",
+      "covers": "pointing nightly backups at the second disk",
+      "life": "once",
+      "until": null,
+      "ends_when": null,
+      "keep_list": null,
+      "state": "retracted",
+      "for": []
     }
   ],
   "trouble": [

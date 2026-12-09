@@ -1005,22 +1005,28 @@ impl Console {
         let recorded_answers: Vec<Value> = store
             .recorded_answers(since, RECORDED_ANSWERS_MAX)?
             .into_iter()
-            .map(|(decision, recorded_at)| {
-                // A retracted answer counts for nothing, so it holds nowhere.
-                let holds =
-                    decision.retracted_at.is_none() && store.owner_answer_holds(&decision)?;
-                Ok(json!({
+            .map(|answer| {
+                let (decision, record) = (&answer.decision, &answer.record);
+                json!({
                     "decision": decision.name(),
                     "text": decision.text,
                     "role": decision.recorded_by,
                     "said_at": decision.said_at.map(|at| at.0),
-                    "recorded_at": recorded_at.0,
+                    "recorded_at": decision.at.0,
                     "topic": decision.topic,
                     "retracted": decision.retracted_at.is_some(),
-                    "holds": holds,
-                }))
+                    "holds": answer.state == crate::store::LifeState::Holds,
+                    "asked": record.asked,
+                    "covers": record.covers,
+                    "life": record.life.word(),
+                    "until": record.until.map(|at| at.0),
+                    "ends_when": record.ends_when,
+                    "keep_list": record.keep_list.map(|item| item.word()),
+                    "state": answer.state.word(),
+                    "for": record.for_roles,
+                })
             })
-            .collect::<Result<_, crate::store::StoreError>>()?;
+            .collect();
         let conditions: Vec<Value> = store
             .open_conditions()?
             .into_iter()

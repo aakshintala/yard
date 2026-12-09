@@ -500,8 +500,9 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 
 /// `recorded_answers` lists the owner answers recorded in session in the
 /// last 30 days by when they were recorded, newest first, retracted ones
-/// marked; one recorded 31 days ago is gone, though it still replaces an
-/// answer the owner said before it, and each says whether it holds.
+/// marked, and each says whether it holds; one recorded 31 days ago that
+/// still holds, and so replaces an answer the owner said before it, is
+/// listed too.
 #[test]
 fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
     let world = world("system-answers", Duration::from_secs(5));
@@ -520,7 +521,7 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
             })
             .unwrap()
     };
-    record(100, "Too old.", 100);
+    let old = record(100, "Too old.", 100);
     let live = record(102, "Ship it.", 60);
     let gone = record(130, "Not that.", 130);
     world.store.retract_decision(&gone.name(), "owner").unwrap();
@@ -541,6 +542,14 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 "topic": null,
                 "retracted": true,
                 "holds": false,
+                "asked": null,
+                "covers": null,
+                "life": "once",
+                "until": null,
+                "ends_when": null,
+                "keep_list": null,
+                "state": "retracted",
+                "for": [],
             },
             {
                 "decision": live.name(),
@@ -553,9 +562,213 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 // "Too old." was recorded before the window but said later,
                 // on the same ticket, so it holds over this one.
                 "holds": false,
+                "asked": null,
+                "covers": null,
+                "life": "once",
+                "until": null,
+                "ends_when": null,
+                "keep_list": null,
+                "state": "replaced",
+                "for": [],
+            },
+            {
+                "decision": old.name(),
+                "text": "Too old.",
+                "role": "surveyor",
+                "said_at": 100 * day,
+                "recorded_at": 100 * day,
+                "topic": null,
+                "retracted": false,
+                "holds": true,
+                "asked": null,
+                "covers": null,
+                "life": "once",
+                "until": null,
+                "ends_when": null,
+                "keep_list": null,
+                "state": "holds",
+                "for": [],
             },
         ])
     );
+}
+
+/// A record that holds or is `pending` is listed whatever its age; one in
+/// any other state only for 30 days. A `standing` record 90 days old is
+/// listed with its life and terms, and a `used` one 31 days old is not.
+#[test]
+fn api_system_lists_what_holds_whatever_its_age_and_the_rest_for_30_days() {
+    use crate::store::{KeepItem, Life, Terms};
+    let world = world("system-answers-life", Duration::from_secs(5));
+    let day = 86_400_000;
+    let rule = crate::store::testing::ticket(&world.store, "rule", &[]).id;
+    let once = crate::store::testing::ticket(&world.store, "once", &[]).id;
+    let wait = crate::store::testing::ticket(&world.store, "wait", &[]).id;
+    let record = |at: i64, ticket, text: &str, terms: &Terms<'_>| {
+        world.clock.step(Timestamp(at * day));
+        world
+            .store
+            .record_owner_said_with(
+                &crate::store::OwnerSaid {
+                    ticket: Some(ticket),
+                    topic: None,
+                    text,
+                    recorded_by: "surveyor",
+                    said_at: Timestamp(at * day),
+                },
+                terms,
+            )
+            .unwrap()
+    };
+    let standing = record(
+        10,
+        rule,
+        "From now on, merge docs on green.",
+        &Terms {
+            asked: Some("May docs merge on green?"),
+            covers: Some("merging docs-only tickets on green"),
+            life: Life::Standing,
+            ends_when: Some("the docs move to their own repo"),
+            for_roles: vec!["coordinator".into()],
+            ..Terms::default()
+        },
+    );
+    let used = record(
+        69,
+        once,
+        "Yes, rerun it.",
+        &Terms {
+            asked: Some("May I rerun the check?"),
+            covers: Some("one rerun of the check"),
+            ..Terms::default()
+        },
+    );
+    world
+        .store
+        .use_decision(&used.name(), "surveyor", "reran it")
+        .unwrap();
+    world.clock.step(Timestamp(99 * day));
+    let pending = record(
+        99,
+        wait,
+        "Yes, rotate the key.",
+        &Terms {
+            asked: Some("May I rotate the deploy key?"),
+            covers: Some("rotating the deploy key"),
+            keep_list: Some(KeepItem::Credentials),
+            ..Terms::default()
+        },
+    );
+    world.clock.step(Timestamp(100 * day));
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(
+        value["recorded_answers"],
+        json!([
+            {
+                "decision": pending.name(),
+                "text": "Yes, rotate the key.",
+                "role": "surveyor",
+                "said_at": 99 * day,
+                "recorded_at": 99 * day,
+                "topic": null,
+                "retracted": false,
+                "holds": false,
+                "asked": "May I rotate the deploy key?",
+                "covers": "rotating the deploy key",
+                "life": "once",
+                "until": null,
+                "ends_when": null,
+                "keep_list": "credentials",
+                "state": "pending",
+                "for": [],
+            },
+            {
+                "decision": standing.name(),
+                "text": "From now on, merge docs on green.",
+                "role": "surveyor",
+                "said_at": 10 * day,
+                "recorded_at": 10 * day,
+                "topic": null,
+                "retracted": false,
+                "holds": true,
+                "asked": "May docs merge on green?",
+                "covers": "merging docs-only tickets on green",
+                "life": "standing",
+                "until": null,
+                "ends_when": "the docs move to their own repo",
+                "keep_list": null,
+                "state": "holds",
+                "for": ["coordinator"],
+            },
+        ])
+    );
+
+    // One day younger, the used record is listed, with its state.
+    world.clock.step(Timestamp(98 * day));
+    let answer = get(world.addr, "/api/system");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    let states: Vec<(&str, &str)> = value["recorded_answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["text"].as_str().unwrap(),
+                row["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("Yes, rotate the key.", "pending"),
+            ("Yes, rerun it.", "used"),
+            ("From now on, merge docs on green.", "holds"),
+        ]
+    );
+}
+
+/// A `pending` record counts in what needs the owner: `GET /api/nav`'s
+/// `needs_you` and `pending_answers` hold it until it is confirmed.
+#[test]
+fn a_pending_record_counts_in_what_needs_the_owner() {
+    use crate::store::{KeepItem, Terms};
+    let world = world("nav-pending-answer", Duration::from_secs(5));
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let needs = || {
+        let answer = get(world.addr, "/api/nav");
+        let value: Value = serde_json::from_str(body(&answer)).unwrap();
+        (value["needs_you"].clone(), value["pending_answers"].clone())
+    };
+    let before = needs();
+    assert_eq!(before.1, 0);
+    let decision = world
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Yes, rotate it.",
+                recorded_by: "surveyor",
+                said_at: world.clock.now(),
+            },
+            &Terms {
+                asked: Some("May I rotate the key?"),
+                covers: Some("rotating the deploy key"),
+                keep_list: Some(KeepItem::Credentials),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(needs(), (json!(before.0.as_u64().unwrap() + 1), json!(1)));
+    world
+        .store
+        .confirm_decision(&decision.name(), "owner")
+        .unwrap();
+    assert_eq!(needs(), before);
 }
 
 /// More than 200 recent answers: the response holds the newest 200 by when
@@ -639,6 +852,14 @@ fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
             "topic": topic,
             "retracted": false,
             "holds": true,
+            "asked": null,
+            "covers": null,
+            "life": "once",
+            "until": null,
+            "ends_when": null,
+            "keep_list": null,
+            "state": "holds",
+            "for": [],
         }])
     );
 }

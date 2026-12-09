@@ -794,23 +794,61 @@ impl Store {
         })
     }
 
-    /// The owner answers recorded in session at or after `since`, retracted
-    /// ones included, newest recorded first, at most `limit`, each with when
-    /// it was recorded: the console's "Answers recorded for you".
+    /// The owner answers recorded in session that are `pending`: each
+    /// waits for the owner to confirm it, so each counts in what needs the
+    /// owner.
+    pub fn pending_answers(&self) -> Result<Vec<SessionAnswer>, StoreError> {
+        let waiting = self.select_decisions(
+            "WHERE kind = 'owner_session' AND needs_confirm AND retracted_at IS NULL
+             ORDER BY at, id",
+            [],
+        )?;
+        let mut pending = Vec::new();
+        for decision in waiting {
+            let answer = self.session_answer(decision)?;
+            if answer.state == super::LifeState::Pending {
+                pending.push(answer);
+            }
+        }
+        Ok(pending)
+    }
+
+    /// The console's "Answers recorded for you": every owner answer
+    /// recorded in session that is `pending` or holds, whatever its age,
+    /// and those recorded at or after `since` in any other state, retracted
+    /// ones included; newest recorded first, at most `limit`. A record that
+    /// is `pending` or holds is never cut for an older one in another
+    /// state: the others fill what the limit leaves.
     pub fn recorded_answers(
         &self,
         since: Timestamp,
         limit: i64,
-    ) -> Result<Vec<(Decision, Timestamp)>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS}, at FROM decisions
-             WHERE kind = 'owner_session' AND at >= ?1
-             ORDER BY at DESC, id DESC LIMIT ?2"
-        ))?;
-        let rows = statement.query_map(params![since.0, limit], |row| {
-            Ok((row_decision(row)?, Timestamp(row.get(12)?)))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+    ) -> Result<Vec<SessionAnswer>, StoreError> {
+        let limit = usize::try_from(limit).unwrap_or(0);
+        let all = self.select_decisions(
+            "WHERE kind = 'owner_session' AND (at >= ?1 OR retracted_at IS NULL)
+             ORDER BY at DESC, id DESC",
+            [since.0],
+        )?;
+        let mut live = Vec::new();
+        let mut others = Vec::new();
+        for decision in all {
+            let recent = decision.at.0 >= since.0;
+            let answer = self.session_answer(decision)?;
+            if matches!(
+                answer.state,
+                super::LifeState::Pending | super::LifeState::Holds
+            ) {
+                live.push(answer);
+            } else if recent {
+                others.push(answer);
+            }
+        }
+        live.truncate(limit);
+        others.truncate(limit - live.len());
+        let mut listed: Vec<SessionAnswer> = live.into_iter().chain(others).collect();
+        listed.sort_by_key(|answer| std::cmp::Reverse((answer.decision.at.0, answer.record.row)));
+        Ok(listed)
     }
 
     /// Retract the `owner_session` decision `name` for `by` (the owner),
