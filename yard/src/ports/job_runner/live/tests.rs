@@ -2576,7 +2576,40 @@ fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
         panic!("expected a check");
     };
     assert_eq!(flaky, ["widgets::a"]);
-    assert_eq!(failed, ["widgets::b"]);
+    assert_eq!(failed, ["widgets::b", "widgets::c"]);
+}
+
+/// A rerun that fails a test the first run did not name leaves it failed
+/// beside the first run's own: the base run and the repair deal with both.
+#[test]
+fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_both() {
+    let setup = Setup::new("check-rerun-new");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test widgets::a ... FAILED'; exit 101; fi\n\
+         echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert!(flaky.is_empty(), "{flaky:?}");
+    assert_eq!(failed, ["widgets::a", "widgets::b"]);
 }
 
 /// A rerun that stops at an earlier failing command, whose log only names
@@ -4175,6 +4208,14 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
                 let error = waited.unwrap_err().to_string();
                 assert!(error.contains("lost in a restart"), "{error}");
                 assert!(!base.join("lock").exists());
+                // The rerun is stopped before it starts, not an error that
+                // hides the check's own failure.
+                let rerun = setup.root.join("state").join(rerun_key(key));
+                assert!(!rerun.join("stdout").exists());
+                assert_eq!(
+                    fs::read_to_string(rerun.join("exit")).unwrap().trim(),
+                    "stopped"
+                );
             }
             false => {
                 assert_eq!(waited.unwrap(), Some(JobState::Failed));

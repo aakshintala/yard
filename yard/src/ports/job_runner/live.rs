@@ -1200,8 +1200,9 @@ impl LiveJobRunner {
     /// an earlier command failed first, is not shown to pass, and stays
     /// failed. A rerun
     /// that ended some other way (lost, timed out, stopped) leaves them all
-    /// failed. When every test is flaky yet the rerun failed, what the rerun
-    /// itself names failed goes on.
+    /// failed. A test the rerun names failed that the first run did not goes
+    /// on beside the first run's unresolved ones. When every test is flaky
+    /// yet the rerun failed, what the rerun itself names failed goes on.
     pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let first = self.check_failed(key)?;
         let rerun = rerun_key(key);
@@ -1225,7 +1226,13 @@ impl LiveJobRunner {
         if still.is_empty() {
             return Ok((named, flaky));
         }
-        Ok((still, flaky))
+        // A test the rerun names that the first run did not is a failure
+        // too: it goes on beside the first run's unresolved ones.
+        let fresh: Vec<String> = named
+            .into_iter()
+            .filter(|test| !still.contains(test))
+            .collect();
+        Ok((still.into_iter().chain(fresh).collect(), flaky))
     }
 
     /// The tests a failed check's rerun runs by name, or `None` when it runs
@@ -1254,15 +1261,17 @@ impl LiveJobRunner {
     /// run. With nothing left it is stopped before it starts, and the
     /// failure stands.
     fn start_rerun(&self, key: &str, rerun: &str) -> Result<(), PortError> {
-        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
-            return Err(failed(format!(
-                "check {key} ran with a lane token this runner lost in a restart: its rerun cannot run as the lane"
-            )));
-        }
         self.write_base_inputs(rerun)?;
         let dir = self.dir(rerun);
         if dir.join("lock").exists() {
             return Ok(());
+        }
+        // The check ran with a token this runner lost in a restart (tokens
+        // are never on disk): a rerun with none would fail to authenticate.
+        // It is stopped before it starts and the failure stands, so the
+        // check's own failed-check path goes on as it would with no rerun.
+        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
+            return self.stop_run(rerun);
         }
         // The check's settings are the ones its order recorded, as for the
         // run it reruns.
