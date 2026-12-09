@@ -273,12 +273,11 @@ impl Pipeline {
         }
         // An answer named a node: it runs next, whether or not the walk's
         // edges would come to it.
-        if let Some(node) = facts.sent_back.as_deref().and_then(|name| self.node(name)) {
-            if let NodeType::Job(brief) = node.kind {
-                if let Some(step) = brief.step() {
-                    return step;
-                }
-            }
+        if let Some(node) = facts.sent_back.as_deref().and_then(|name| self.node(name))
+            && let NodeType::Job(brief) = node.kind
+            && let Some(step) = brief.step()
+        {
+            return step;
         }
         let mut visits: Vec<(&str, u32)> = Vec::new();
         let Some(mut at) = self.nodes.first() else {
