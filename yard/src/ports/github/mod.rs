@@ -853,29 +853,43 @@ impl TestPatterns {
     }
 }
 
-/// A repo's `failed_test_pattern`: regexes whose first group is a failed
-/// test's name, each matched against each line of a check's log.
+/// A repo's `failed_test_pattern` or `running_test_pattern`: regexes whose
+/// first group is a test's name, each matched against each line of a check's
+/// log.
 #[derive(Debug, Clone)]
 pub struct FailedTestPattern(Vec<regex::Regex>);
+
+/// The default `running_test_pattern`: libtest's line for a test still
+/// running after 60 seconds.
+pub const RUNNING_TEST_PATTERN: &str = r"test (\S+) has been running for over 60 seconds";
 
 impl FailedTestPattern {
     /// The pattern, refused when it does not compile or has no group.
     pub fn new(pattern: &str) -> Result<FailedTestPattern, String> {
-        FailedTestPattern::all(std::slice::from_ref(&pattern.to_string()))
+        FailedTestPattern::for_key("failed_test_pattern", pattern)
+    }
+
+    /// The pattern of config key `key`, refused as [`FailedTestPattern::new`]
+    /// refuses one, with `key` named in the error.
+    pub fn for_key(key: &str, pattern: &str) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::keyed(key, std::slice::from_ref(&pattern.to_string()))
     }
 
     /// Every pattern of `patterns`, each refused as [`FailedTestPattern::new`]
     /// refuses one; an empty list is refused too.
     pub fn all(patterns: &[String]) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::keyed("failed_test_pattern", patterns)
+    }
+
+    fn keyed(key: &str, patterns: &[String]) -> Result<FailedTestPattern, String> {
         if patterns.is_empty() {
-            return Err("failed_test_pattern is an empty list".to_string());
+            return Err(format!("{key} is an empty list"));
         }
         let mut compiled = Vec::new();
         for pattern in patterns {
-            let regex = regex::Regex::new(pattern)
-                .map_err(|error| format!("failed_test_pattern: {error}"))?;
+            let regex = regex::Regex::new(pattern).map_err(|error| format!("{key}: {error}"))?;
             if regex.captures_len() < 2 {
-                return Err(format!("failed_test_pattern {pattern:?} has no group"));
+                return Err(format!("{key} {pattern:?} has no group"));
             }
             compiled.push(regex);
         }
@@ -983,6 +997,18 @@ mod tests {
         assert!(empty.compile().is_err());
         let bad = TestPatterns::Many(vec!["^ok (.+)$".to_string(), "FAIL .*".to_string()]);
         assert!(bad.compile().unwrap_err().contains("no group"));
+    }
+
+    #[test]
+    fn the_default_running_pattern_names_libtests_slow_tests() {
+        let pattern =
+            FailedTestPattern::for_key("running_test_pattern", RUNNING_TEST_PATTERN).unwrap();
+        let log = "test worker::a has been running for over 60 seconds\n\
+                   test worker::b ... FAILED\n\
+                   test worker::c has been running for over 60 seconds\n";
+        assert_eq!(pattern.failed_tests(log), ["worker::a", "worker::c"]);
+        let error = FailedTestPattern::for_key("running_test_pattern", "x").unwrap_err();
+        assert!(error.starts_with("running_test_pattern"), "{error}");
     }
 
     #[test]

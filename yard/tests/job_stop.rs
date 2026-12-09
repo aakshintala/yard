@@ -150,6 +150,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                check_timeout: std::time::Duration::from_secs(1800),
             },
         };
         conductor.run(ticket).unwrap().outcome
@@ -207,6 +208,8 @@ fn a_stopped_check_parks_and_starts_no_repair() {
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
         flaky: Vec::new(),
+        running: Vec::new(),
+        base_timed_out: false,
     };
 
     let outcome = world.run_stopping(ticket, JobKind::Check, JobState::Failed, output);
@@ -323,7 +326,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     let claude = bin.join("claude");
     std::fs::write(&claude, FAKE_CLAUDE).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
+    let text = "Read it.\n\nSTATUS: DONE";
     let result = serde_json::json!({
         "type": "result", "is_error": false, "session_id": "s-1", "result": text,
         "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -359,6 +362,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         session_log: Default::default(),
     };
     let jobs = LiveJobRunner::new(LiveConfig {
+        builds: None,
         lease: None,
         credential_config: None,
         url: None,
@@ -366,6 +370,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         api_url: None,
         own_uid_sends: false,
         send_dir: None,
+        test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         path: None,
         state: root.join("state"),
@@ -381,6 +386,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        running_test_pattern: None,
         job_timeout: Some(Duration::from_secs(2)),
         harness,
     });
@@ -393,7 +399,8 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         worktree,
     };
     let ticket = world.ticket();
-
+    // This runner's jobs cannot reach `yard job end`: the question pass,
+    // job-1, reads as no questions.
     let outcome = world.run(ticket, &jobs);
 
     let build = world.store.jobs(ticket).unwrap();

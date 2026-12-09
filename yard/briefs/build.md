@@ -2,7 +2,7 @@
 
 You are building one ticket in this worktree. Do not delegate further.
 
-Read the repo's own docs first: its README, contributing or workflow docs, and any spec the ticket names. Make the change the ticket asks for and nothing else, with tests. Run the narrowest affected tests in the foreground until they pass. Leave your changes uncommitted: yard commits them.
+Read the repo's own docs first: its README, contributing or workflow docs, and any spec the ticket names. Make the change the ticket asks for and nothing else, with tests. Run only the tests for the code you changed, in the foreground until they pass, as evidence it works: for example `cargo test <module>`, `cargo test --test <file>`, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. The repo's local check and CI run after you finish, so do not run the whole suite. Leave your changes uncommitted: yard commits them.
 
 {{docs}}
 ## Ticket

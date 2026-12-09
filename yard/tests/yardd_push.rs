@@ -16,6 +16,25 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
 use yard::ports::github::live::TokenCache;
 
+/// What a ready file another process writes holds, read once it parses: a
+/// reader that goes as soon as the file exists can see part of it (t-421,
+/// t-429). Fails after 30 seconds.
+fn ready_file<T: std::str::FromStr>(path: &Path, what: &str) -> T {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = std::fs::read_to_string(path);
+        if let Some(value) = text.as_deref().ok().and_then(|t| t.trim().parse().ok()) {
+            return value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: never complete in {}: {text:?}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// The daemon, killed when the test ends.
 struct Daemon(Child);
 
@@ -77,7 +96,7 @@ fn answer(mut stream: TcpStream) {
 /// name: it asks for credentials, and writes what the retried request sends
 /// to `seen`.
 const PROXY: &str = r#"
-import socketserver, ssl, sys
+import os, socketserver, ssl, sys
 cert, key, seen, ready = sys.argv[1:5]
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(cert, key)
@@ -104,7 +123,10 @@ class Handler(socketserver.StreamRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 server = Server(("127.0.0.1", 0), Handler)
-open(ready, "w").write(str(server.server_address[1]))
+# Write the port whole; the test also reads `ready` only once it parses.
+with open(ready + ".tmp", "w") as f:
+    f.write(str(server.server_address[1]))
+os.replace(ready + ".tmp", ready)
 server.serve_forever()
 "#;
 
@@ -227,14 +249,7 @@ fn yardd_started_with_config_pushes_a_branch_with_the_apps_token() {
                 .spawn()
                 .unwrap(),
         );
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let port = loop {
-            if let Ok(port) = std::fs::read_to_string(&ready) {
-                break port;
-            }
-            assert!(Instant::now() < deadline, "the stand-in never started");
-            std::thread::sleep(Duration::from_millis(50));
-        };
+        let port: u16 = ready_file(&ready, "the stand-in's port");
 
         // A branch to push, in a repo whose origin is GitHub's.
         let work = dir.join("work");

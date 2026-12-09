@@ -8,8 +8,8 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Resolution, WorkflowFiles, Worktree,
-    WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Resolution, Start, WorkflowFiles,
+    Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -86,7 +86,7 @@ impl Git for RemoteGit {
         ticket: TicketId,
         recorded: &Worktree,
         branch: Option<&str>,
-        from_saved: bool,
+        start: &Start,
     ) -> Result<Located, PortError> {
         let repo = repo.to_string();
         let recorded = recorded.clone();
@@ -97,7 +97,8 @@ impl Git for RemoteGit {
                 repo,
                 recorded,
                 branch,
-                given_up: !from_saved,
+                given_up: *start != Start::Wip,
+                start: Some(start.clone()),
             },
         )
     }
@@ -306,6 +307,11 @@ impl Git for RemoteGit {
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::RemoveWorktree { repo })
+    }
+
+    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::ClearBuild { repo })
     }
 
     fn delete_branch(
