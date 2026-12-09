@@ -12,6 +12,34 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// The build runs cargo by an absolute path with a cleared environment
+    /// that only holds what was fixed at compile time, so a test that changes
+    /// `PATH` or `RUSTC` in the process cannot reach it.
+    #[test]
+    fn the_build_does_not_inherit_the_test_processs_environment() {
+        let cargo = std::ffi::OsStr::new(env!("CARGO"));
+        let command = build_command(cargo, Path::new("/t/target/debug/yard"));
+        assert!(Path::new(command.get_program()).is_absolute());
+        let allowed = [
+            "PATH",
+            "HOME",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "RUSTC",
+            "RUSTC_WRAPPER",
+        ];
+        for (name, value) in command.get_envs() {
+            let name = name.to_str().unwrap();
+            assert!(allowed.contains(&name), "{name} is set");
+            assert!(value.is_some(), "{name} is removed, not pinned");
+        }
+        if let Some(path) = option_env!("PATH") {
+            let set = command.get_envs().find(|(n, _)| *n == "PATH");
+            assert_eq!(set.and_then(|(_, v)| v), Some(std::ffi::OsStr::new(path)));
+        }
+    }
+
     /// The guard's dir is gone once the guard drops, and also when the test
     /// holding it panics.
     #[test]
@@ -427,5 +455,67 @@ mod tests {
             .windows(close.len())
             .position(|w| w == close.as_slice())?;
         Some(j + 1 + end + close.len())
+    }
+
+    /// Lay out a target root, optionally with a triple dir, and a fake cargo
+    /// that makes the `yard` the arguments ask for; the absent-binary branch
+    /// then yields a supervisor that runs, whatever the layout.
+    fn fallback_makes_a_runnable_yard(triple: Option<&str>) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::new("yard-bin", "fallback");
+        std::fs::write(root.join("CACHEDIR.TAG"), "").unwrap();
+        let mut profile = root.to_path_buf();
+        if let Some(t) = triple {
+            profile.push(t);
+        }
+        profile.push("debug");
+        std::fs::create_dir_all(profile.join("deps")).unwrap();
+        let yard = profile.join("yard");
+        assert!(!yard.exists());
+        // Places the stub where cargo would: <target-dir>[/<triple>]/debug/yard.
+        let cargo = root.join("cargo");
+        std::fs::write(
+            &cargo,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in\n\
+             --target-dir) d=$2; shift;; --target) t=/$2; shift;; esac; shift; done\n\
+             mkdir -p \"$d$t/debug\" && printf '#!/bin/sh\\nexit 0\\n' > \"$d$t/debug/yard\" \
+             && chmod +x \"$d$t/debug/yard\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        build_yard_with(cargo.as_os_str(), &yard);
+        assert!(command(&yard).status().unwrap().success());
+    }
+
+    /// A `yard` that exists but is stale is built again, not reused.
+    #[test]
+    fn an_existing_stale_yard_binary_is_rebuilt() {
+        let root = TempDir::new("yard-bin", "stale");
+        std::fs::write(root.join("CACHEDIR.TAG"), "").unwrap();
+        let profile = root.join("debug");
+        std::fs::create_dir_all(&profile).unwrap();
+        let yard = profile.join("yard");
+        std::fs::write(&yard, "stale").unwrap();
+        let cargo = root.join("cargo");
+        std::fs::write(
+            &cargo,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in --target-dir) d=$2; shift;; esac; shift; done\n\
+             printf fresh > \"$d/debug/yard\"\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        build_yard_with(cargo.as_os_str(), &yard);
+        assert_eq!(std::fs::read_to_string(&yard).unwrap(), "fresh");
+    }
+
+    #[test]
+    fn a_missing_yard_binary_is_built_where_it_is_wanted() {
+        fallback_makes_a_runnable_yard(None);
+    }
+
+    #[test]
+    fn a_missing_yard_binary_is_built_under_the_build_target_triple() {
+        fallback_makes_a_runnable_yard(Some("x86_64-unknown-linux-gnu"));
     }
 }

@@ -275,37 +275,97 @@ pub(crate) fn yard_binary() -> PathBuf {
                 return PathBuf::from(built);
             }
             let exe = std::env::current_exe().unwrap();
-            let profile_dir = exe.parent().unwrap().parent().unwrap();
-            let yard = profile_dir.join("yard");
-            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-            // The one child here that keeps the host's environment: cargo
-            // needs its own toolchain and caches.
-            let mut build = Command::new(cargo);
-            build
-                .args(["build", "--quiet", "--bin", "yard"])
-                .current_dir(env!("CARGO_MANIFEST_DIR"));
-            // `target/debug` is the dev profile; any other dir is named for
-            // its profile. A `--target` build sits one level deeper, in
-            // `<target dir>/<triple>/<profile>`, so the triple is passed on
-            // and the target dir is the one holding the CACHEDIR.TAG.
-            let profile = profile_dir.file_name().unwrap().to_str().unwrap();
-            if profile != "debug" {
-                build.args(["--profile", profile]);
-            }
-            let parent = profile_dir.parent().unwrap();
-            if parent.join("CACHEDIR.TAG").exists() {
-                build.arg("--target-dir").arg(parent);
-            } else if let Some(root) = parent.parent().filter(|r| r.join("CACHEDIR.TAG").exists()) {
-                build.arg("--target").arg(parent.file_name().unwrap());
-                build.arg("--target-dir").arg(root);
-            }
-            let status = build.status().expect("run cargo to build the yard binary");
-            assert!(
-                status.success(),
-                "building the yard binary failed: {status}"
-            );
-            assert!(yard.exists(), "{} is not built", yard.display());
+            let yard = exe.parent().unwrap().parent().unwrap().join("yard");
+            build_yard(&yard);
             yard
         })
         .clone()
+}
+
+/// Build the `yard` binary into the target dir that holds `yard`, as
+/// `target/debug/yard` lies in `target`. Cargo runs on every first call in a
+/// process (a no-op when the binary is current), so a stale one never stands
+/// in.
+fn build_yard(yard: &Path) {
+    build_yard_with(OsStr::new(env!("CARGO")), yard);
+}
+
+/// The cargo arguments that put `yard` at the path it is wanted at: the
+/// target dir, the profile, and the target triple when `yard` lies under one.
+/// With `build.target` set, cargo lays out `target/<triple>/debug`, and the
+/// triple dir is the one below the target root, which alone holds
+/// `CACHEDIR.TAG`; the build is then told the same triple, not left to apply
+/// `build.target` on top of a dir that already holds it.
+pub(crate) fn build_args(yard: &Path) -> Vec<OsString> {
+    let profile_dir = yard.parent().unwrap();
+    let mut target = profile_dir.parent().unwrap();
+    let mut triple = None;
+    if !target.join("CACHEDIR.TAG").exists()
+        && let Some(root) = target.parent().filter(|r| r.join("CACHEDIR.TAG").exists())
+    {
+        triple = target.file_name().map(|t| t.to_os_string());
+        target = root;
+    }
+    let mut args: Vec<OsString> = ["build", "--bin", "yard", "--manifest-path"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    args.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("Cargo.toml")
+            .into(),
+    );
+    args.push("--target-dir".into());
+    args.push(target.into());
+    if let Some(triple) = triple {
+        args.push("--target".into());
+        args.push(triple);
+    }
+    // `debug` is the dev profile's dir; any other is named for its profile.
+    match profile_dir.file_name().and_then(|name| name.to_str()) {
+        Some("debug") | None => {}
+        Some(profile) => {
+            args.push("--profile".into());
+            args.push(profile.into());
+        }
+    }
+    args
+}
+
+/// The build's command: cargo by the absolute path it had when this crate was
+/// compiled, and an environment set here, not inherited. Other tests in the
+/// process change `PATH` or put fake programs first, and the first test to
+/// call `yard_binary()` runs this at whatever moment that is; so nothing a
+/// test may have changed reaches the build. `PATH`, `RUSTC` and
+/// `RUSTC_WRAPPER` are as cargo had them at compile time. This is the one
+/// child here that does not start from [`command`]: cargo needs its own
+/// toolchain and caches.
+pub(crate) fn build_command(cargo: &OsStr, yard: &Path) -> Command {
+    let mut command = Command::new(cargo);
+    command.args(build_args(yard)).env_clear();
+    let pinned: [(&str, Option<&str>); 7] = [
+        ("PATH", option_env!("PATH")),
+        ("HOME", option_env!("HOME")),
+        ("CARGO_HOME", option_env!("CARGO_HOME")),
+        ("RUSTUP_HOME", option_env!("RUSTUP_HOME")),
+        ("RUSTUP_TOOLCHAIN", option_env!("RUSTUP_TOOLCHAIN")),
+        ("RUSTC", option_env!("RUSTC")),
+        ("RUSTC_WRAPPER", option_env!("RUSTC_WRAPPER")),
+    ];
+    for (name, value) in pinned {
+        if let Some(value) = value {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+pub(crate) fn build_yard_with(cargo: &OsStr, yard: &Path) {
+    let out = build_command(cargo, yard).output().expect("cargo runs");
+    assert!(
+        out.status.success() && yard.exists(),
+        "building {} failed: {}",
+        yard.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
