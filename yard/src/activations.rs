@@ -4318,6 +4318,28 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_that_cannot_read_the_boundary_counts_one_compaction_once() {
+        let h = harness("");
+        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        // The hook's input leads to no mark, and it runs twice for one
+        // compaction.
+        let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
+        for _ in 0..2 {
+            restored(&h.store, id, &json!({}), shown_seq, Some(&hash)).unwrap();
+        }
+        assert_eq!(h.store.compactions_recorded(id).unwrap(), 1);
+        h.jobs.use_compactions_confirmed(Some(1));
+        h.tick();
+        assert_eq!(h.row(id).state, ActivationState::Running);
+        // A second compaction with no restore behind it is still caught.
+        h.jobs.use_compactions_confirmed(Some(2));
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Compacted));
+    }
+
+    #[test]
     fn a_compaction_restore_recorded_does_not_stop_a_running_activation() {
         let h = harness("");
         h.post("surveyor", ROLE, PostKind::Note, None);

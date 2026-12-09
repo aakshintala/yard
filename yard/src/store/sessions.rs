@@ -386,8 +386,12 @@ impl Store {
     /// `sessions.compactions`, and the session's cursor moved to
     /// `shown_seq`, the sequence number the restore read the store at.
     /// `mark` is the harness's id for the compaction when known: a second
-    /// record of one marked compaction adds nothing. True when it added
-    /// the row.
+    /// record of one marked compaction adds nothing. A restore that could
+    /// not read one is keyed on the empty mark, never NULL (SQLite's
+    /// `UNIQUE` lets any number of NULLs in): the activation keeps one such
+    /// row however often the hook runs, so a repeat of one compaction is not
+    /// counted twice and a later unrestored one still shows as one more
+    /// than was recorded. True when it added the row.
     pub fn record_compaction(&self, compaction: &Compaction) -> Result<bool, StoreError> {
         let tx = self.join()?;
         let row = self.activation(compaction.activation)?;
@@ -401,7 +405,7 @@ impl Store {
                 self.now().0,
                 compaction.before.map(|n| n as i64),
                 compaction.after.map(|n| n as i64),
-                compaction.mark,
+                compaction.mark.as_deref().unwrap_or(""),
             ],
         )? == 1;
         if let Some(session) = row.session_id {
