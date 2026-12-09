@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use rune::{El, Key, KeyEvent, TextEdit, col, row, text};
+use rune::{ClipboardContent, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 use serde::{Deserialize, Serialize};
 
@@ -498,6 +498,7 @@ impl Draft {
                 to: None,
                 tags,
                 cc,
+                files: Vec::new(),
             },
             _ => {
                 let to = match tags.len() {
@@ -511,6 +512,7 @@ impl Draft {
                     to,
                     tags,
                     cc,
+                    files: Vec::new(),
                 }
             }
         }
@@ -616,7 +618,9 @@ pub fn panel<S: 'static>(
                     .variant(ButtonVariant::Ghost)
                     .on_press(move |st: &mut S| pick(st, copy.clone()))
                     .build(k)
-                    .key(format!("copy-{role}")),
+                    .key(format!("copy-{role}"))
+                    // A click leaves the caret in the box; Tab still reaches it.
+                    .keyboard_focus_only(),
             );
         }
         out = out.child(line);
@@ -624,24 +628,39 @@ pub fn panel<S: 'static>(
     Some(out)
 }
 
-/// The text box and Send.
-#[allow(clippy::too_many_arguments)]
+/// What the box does: each edit, key, send and paste, and the buttons that attach files.
+pub struct Hooks<S> {
+    pub edit: fn(&mut S) -> &mut TextEdit,
+    pub changed: fn(&mut S),
+    pub key: fn(&mut S, &KeyEvent) -> bool,
+    pub send: fn(&mut S),
+    /// A paste the box hands over first: it returns whether it took it.
+    pub paste: fn(&mut S, &ClipboardContent, &mut Tx) -> bool,
+}
+
+/// The buttons that attach, the text box and Send.
 pub fn view<S: 'static>(
     draft: &Draft,
     sending: bool,
     checking: bool,
-    edit: fn(&mut S) -> &mut TextEdit,
-    changed: fn(&mut S),
-    key: fn(&mut S, &KeyEvent) -> bool,
-    send: fn(&mut S),
+    attach: El,
+    hooks: Hooks<S>,
     k: &Kit,
 ) -> El {
+    let Hooks {
+        edit,
+        changed,
+        key,
+        send,
+        paste,
+    } = hooks;
     let empty = draft.blank();
     row()
         .key("compose")
         .w_full()
         .gap(8.0)
         .center_y()
+        .child(attach)
         .child(el_grow(
             TextArea::new(&draft.edit)
                 .placeholder(PLACEHOLDER)
@@ -653,6 +672,7 @@ pub fn view<S: 'static>(
                 .on_change(move |st: &mut S, _| changed(st))
                 .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
                 .on_submit(move |st: &mut S, _| send(st))
+                .on_input_paste(paste)
                 .build(k)
                 .key("compose-text"),
         ))

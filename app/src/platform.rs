@@ -51,6 +51,75 @@ pub fn pick_picture<S: 'static>(
     });
 }
 
+/// Where files to attach come from: the photo library or the Files picker on iPhone. On the Mac
+/// both are the open panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    Photos,
+    Files,
+}
+
+/// What the file pickers gave: each file's name and bytes, none when the owner cancelled, or why
+/// one could not be read.
+pub type PickedFiles = Result<Vec<(String, Vec<u8>)>, String>;
+
+/// Asks the owner for up to `most` files to attach: from the photo library or the Files picker
+/// on iPhone, from the open panel on the Mac and, in a test or a run with no window, from Rune's
+/// scripted dialog. `done` runs with the answer on a later frame.
+pub fn pick_files<S: 'static>(
+    tx: &mut Tx,
+    handle: Option<&AppHandle<S>>,
+    from: From,
+    most: usize,
+    done: impl FnOnce(&mut S, PickedFiles, &mut Tx) + Send + 'static,
+) {
+    #[cfg(all(target_os = "ios", not(test)))]
+    if let Some(handle) = handle {
+        return ios::pick_files(handle.clone(), from, most, done);
+    }
+    #[cfg(all(target_os = "macos", not(test)))]
+    if let Some(handle) = handle {
+        let picked = mac::pick_files("Attach files").and_then(|paths| read_all(&paths, most));
+        return handle.update(move |s, tx| done(s, picked, tx));
+    }
+    let _ = (handle, from);
+    let options = FileDialogOptions {
+        title: "Attach files".into(),
+        ..FileDialogOptions::new()
+    };
+    tx.open_files(options, move |s: &mut S, answer, tx: &mut Tx| {
+        let picked = match answer {
+            Ok(Some(paths)) => read_all(&paths, most),
+            Ok(None) => Ok(Vec::new()),
+            Err(e) => Err(e.0),
+        };
+        done(s, picked, tx);
+    });
+}
+
+/// The first `most` of `paths`, each read whole with its name.
+pub fn read_all(paths: &[std::path::PathBuf], most: usize) -> PickedFiles {
+    paths.iter().take(most).map(|p| read_file(p)).collect()
+}
+
+/// A file's name and bytes, unless it is over [`MOST`].
+pub fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
+    let name = path
+        .file_name()
+        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MOST) {
+        return Err(format!("Not attached: {name} is over 64 MB."));
+    }
+    std::fs::read(path)
+        .map(|bytes| (name.clone(), bytes))
+        .map_err(|e| format!("Could not read {name}: {e}"))
+}
+
+/// Opens `url` in the system's browser. A test reads the request instead.
+pub fn open_url(tx: &mut Tx, url: &str) {
+    let _ = tx.open_url(url);
+}
+
 fn read(path: &std::path::Path) -> Picked {
     let large = std::fs::metadata(path).is_ok_and(|m| m.len() > MOST);
     if large {

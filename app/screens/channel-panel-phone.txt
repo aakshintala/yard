@@ -39,7 +39,9 @@ compose-panel "" 12 749 366 44 bg=#e0e0e0 ink=#202020
 - "Surveyor" 24 761 277 20 bg=#e0e0e0 ink=#202020
 - "Copy" 321 761 33 20 bg=#e0e0e0 ink=#202020
 compose "" 12 799 366 34 bg=#e0e0e0 ink=#202020
-compose-text "" 12 799 302 34 bg=#e0e0e0 ink=#202020
-- "#identities @sur" 20 807 286 18 bg=#e0e0e0 ink=#202020 label="New thread"
+- "Photo" 24 805 36 20 bg=#e0e0e0 ink=#202020
+- "File" 88 805 22 20 bg=#e0e0e0 ink=#202020
+compose-text "" 130 799 184 34 bg=#e0e0e0 ink=#202020
+- "#identities @sur" 138 807 168 18 bg=#e0e0e0 ink=#202020 label="New thread"
 compose-send "" 322 803 56 24 bg=#e0e0e0 ink=#202020 label="Send"
 - "Send" 334 805 32 20 bg=#e0e0e0 ink=#202020

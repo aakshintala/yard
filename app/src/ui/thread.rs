@@ -14,7 +14,8 @@ use rune_kit::markdown::MissingImage;
 use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
-use super::{Device, Screen, State, home, mark};
+use super::attach::{self, Attached, Target};
+use super::{Device, Screen, State, home, image, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -44,6 +45,8 @@ pub struct Thread {
     /// The oldest post in the window: it runs from here to the newest. Kept across refreshes.
     first: Option<u64>,
     pub draft: TextEdit,
+    /// The files attached to the draft.
+    pub files: Vec<Attached>,
     pub sending: bool,
     /// Why the last reply was not sent.
     error: Option<String>,
@@ -86,6 +89,9 @@ struct Unsure {
     /// The draft as it stood, and what was sent of it.
     draft: String,
     words: String,
+    /// The ids of the files it carried (D-319-1).
+    #[serde(default)]
+    files: Vec<u64>,
     /// When the send started, on the device's clock.
     at: i64,
     #[serde(skip)]
@@ -168,6 +174,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
             .unwrap_or_default(),
     );
     let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
+    let files = attach::restored(st, &draft_key(&origin, id));
     st.opened += 1;
     let thread = Thread {
         origin,
@@ -178,6 +185,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         nav: home::nav(st).cloned(),
         first: None,
         draft,
+        files,
         sending: false,
         error: None,
         unsure,
@@ -242,7 +250,7 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
     }
     let origin = t.origin.clone();
     if sent && let Some(u) = t.unsure.take() {
-        taken(st, id, &u.draft, tx);
+        taken(st, id, &u.draft, &u.files, tx);
     }
     if find(st, id).is_some_and(|t| !t.checking()) {
         let _ = st.prefs.remove(&unsure_key(&origin, id));
@@ -253,7 +261,11 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
 impl Unsure {
     /// Whether `p` is the owner's post that the send made.
     fn sent(&self, p: &Post) -> bool {
-        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words
+        let mut files: Vec<u64> = p.files.iter().map(|f| f.id).collect();
+        let mut mine = self.files.clone();
+        files.sort_unstable();
+        mine.sort_unstable();
+        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && files == mine
     }
 }
 
@@ -384,36 +396,59 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
     tx.scroll_to_bottom("thread-posts");
 }
 
-/// Sends the draft as a reply. The draft stays until the console takes it.
+/// Sends the draft as a reply: uploads each file attached, then writes the reply with them once
+/// every upload has gone. The draft stays until the console takes it, and a failed upload
+/// leaves the reply unsent.
 pub fn send(st: &mut State, id: u64) {
     let now = (st.device.now)();
+    let wake = attach::waker(st.handle.clone());
+    let dir = st.attached.clone();
     let Some(t) = find(st, id) else {
         return;
     };
     let draft = t.draft.text.clone();
     let words = draft.trim().to_owned();
-    if words.is_empty() || t.sending || t.checking() {
+    if (words.is_empty() && t.files.is_empty()) || t.sending || t.checking() {
         return;
     }
     t.sending = true;
     t.error = None;
     t.unsure = None;
     let (uid, origin) = (t.uid, t.origin.clone());
+    let files = t.files.clone();
     let _ = st.prefs.remove(&unsure_key(&origin, id));
     let kept = origin.clone();
     let sent = words.clone();
-    let work = move |fetch: &dyn crate::client::Fetch| client::reply(fetch, &origin, id, &sent);
-    let started = super::run(st, work, move |st, answer, tx| {
+    let work = move |fetch: &dyn crate::client::Fetch| {
+        let up = attach::upload(fetch, &origin, dir.as_deref(), &files, &wake);
+        let wrote = match &up.failed {
+            None => Some(client::reply(fetch, &origin, id, &sent, &up.all())),
+            Some(_) => None,
+        };
+        (up, wrote)
+    };
+    let started = super::run(st, work, move |st, (up, wrote), tx| {
+        let to = Target::Reply(id);
+        let open = find_uid(st, id, uid).is_some();
         if let Some(t) = find_uid(st, id, uid) {
             t.sending = false;
         }
-        match answer {
-            Ok(()) => taken(st, id, &draft, tx),
+        if open {
+            attach::uploaded(st, to, &up);
+        } else {
+            attach::uploaded_closed(st, &draft_key(&kept, id), &up);
+        }
+        let ids = up.all();
+        match wrote {
+            // An upload failed: its chip says why and offers Retry.
+            None => {}
+            Some(Ok(())) => taken(st, id, &draft, &ids, tx),
             // Nothing answered: the console may have it. The next read says.
-            Err(WriteError::NoAnswer) => {
+            Some(Err(WriteError::NoAnswer)) => {
                 let unsure = Unsure {
                     draft,
                     words,
+                    files: ids,
                     at: now,
                     check: Check::Reading,
                     read: None,
@@ -425,7 +460,10 @@ pub fn send(st: &mut State, id: u64) {
                     refresh(st, id);
                 }
             }
-            Err(e) => {
+            Some(Err(e)) => {
+                if open {
+                    attach::forget_ids(st, to);
+                }
                 if let Some(t) = find_uid(st, id, uid) {
                     t.error = Some(e.line());
                 }
@@ -440,18 +478,30 @@ pub fn send(st: &mut State, id: u64) {
 
 /// The console has the reply that `sent` was the draft of: that draft is done with, unless the
 /// owner has written on since, whether or not the thread is still open.
-fn taken(st: &mut State, id: u64, sent: &str, tx: &mut Tx) {
+fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut Tx) {
     if let Some(t) = find(st, id) {
         let origin = t.origin.clone();
         if t.draft.text == sent {
             t.draft = TextEdit::default();
         }
+        attach::sent(st, Target::Reply(id), files);
         newest(st, id, tx);
         refresh(st, id);
         forget(st, &origin, id, sent);
     } else if let Some(origin) = st.kept() {
+        attach::sent_closed(st, &draft_key(&origin, id), files);
         forget(st, &origin, id, sent);
     }
+}
+
+/// The files of thread `id`'s draft, and where they are kept.
+pub(super) fn files(st: &mut State, id: u64) -> Option<(String, &mut Vec<Attached>)> {
+    find(st, id).map(|t| (attach::key(&draft_key(&t.origin, id)), &mut t.files))
+}
+
+/// Whether thread `id`'s reply is sending.
+pub(super) fn busy(st: &mut State, id: u64) -> bool {
+    find(st, id).is_some_and(|t| t.sending)
 }
 
 /// Drops the kept copy of a draft when it is the one `sent`.
@@ -676,7 +726,11 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
         }
         main = main.child(head);
     }
-    let mut text_row = row().w_full().gap(6.0).child(body(t, p, k).grow(1.0));
+    let mut said = body(t, p, k);
+    if let Some(files) = image::on_post(&t.origin, &p.files, k) {
+        said = said.child(files);
+    }
+    let mut text_row = row().w_full().gap(6.0).child(said.grow(1.0));
     if grouped && owner {
         text_row = text_row.child(tick_mark(p, k));
     }
@@ -770,8 +824,9 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
 
 /// The reply box: two lines growing to eight, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
-fn reply(t: &Thread, k: &Kit) -> El {
+fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
     let id = t.id;
+    let to = Target::Reply(id);
     let field = TextArea::new(&t.draft)
         .auto_grow(2, 8)
         .width(None)
@@ -781,13 +836,18 @@ fn reply(t: &Thread, k: &Kit) -> El {
         .on_edit(edits(id))
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
         .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
+        .on_input_paste(move |st: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
+            attach::paste(st, to, c, tx)
+        })
         .build(k)
         .key("reply");
     let mut out = col()
+        .key("reply-box")
         .w_full()
         .px(16.0)
         .py(8.0)
         .gap(4.0)
+        .on_drop_files(move |st: &mut State, paths, tx| attach::dropped(st, Some(to), paths, tx))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden());
     if let Some(line) = t.said() {
         out = out.child(
@@ -798,14 +858,19 @@ fn reply(t: &Thread, k: &Kit) -> El {
                 .key("send-error"),
         );
     }
+    if let Some(chips) = attach::chips(&t.files, to, t.sending, k) {
+        out = out.child(chips);
+    }
+    let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
     out.child(
         row()
             .w_full()
             .gap(8.0)
+            .child(attach::buttons(to, phone, t.sending, k))
             .child(el().grow(1.0).min_w(0.0).child(field))
             .child(
                 Button::new("Send")
-                    .disabled(t.sending || t.checking() || t.draft.text.trim().is_empty())
+                    .disabled(t.sending || t.checking() || empty)
                     .on_press(move |st: &mut State| send(st, id))
                     .build(k)
                     .key("send"),
@@ -813,7 +878,7 @@ fn reply(t: &Thread, k: &Kit) -> El {
     )
 }
 
-pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
+pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
         Read::Ready(thread) => Some(thread),
@@ -882,7 +947,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
         .h_full()
         .child(bar(t, back, k))
         .child(middle)
-        .child(reply(t, k))
+        .child(reply(t, k, device.phone))
 }
 
 #[cfg(test)]
@@ -1503,4 +1568,326 @@ mod tests {
         let body = format!("{}\n{}", "a".repeat(1990), "b".repeat(100));
         assert_eq!(cut(&body), Some("a".repeat(1990).as_str()));
     }
+
+    // Files on a reply (ticket 21; Amendment D-320-1).
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        crate::pictures::tests::picture(w, h, false, ::image::ImageFormat::Png)
+    }
+
+    /// The text of the element keyed `key`.
+    fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .and_then(|e| e.text)
+    }
+
+    /// Pastes an image into the reply box.
+    fn paste_image(rt: &mut Runtime<State>) {
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        let image = rune::ClipboardImage::from_png(png(4, 4)).unwrap();
+        rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// A file of `n` bytes in a folder of its own, named `name`.
+    fn on_disk(tag: &str, name: &str, n: usize) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yard-attach-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, vec![7_u8; n]).unwrap();
+        path
+    }
+
+    fn files_sent(fake: &Fake) -> Vec<serde_json::Value> {
+        writes(fake, 10, "reply").into_iter().map(|w| w["files"].clone()).collect()
+    }
+
+    fn sent_back(st: &State) -> bool {
+        shown(st).is_some_and(|t| t.idle() && !t.sending)
+    }
+
+    #[test]
+    fn pasted_images_are_named_in_turn_and_upload_only_on_send_before_the_reply() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        paste_image(&mut rt);
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
+        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-2.png"));
+        assert!(fake.uploads().is_empty(), "nothing goes until Send");
+        assert!(writes(&fake, 10, "reply").is_empty());
+        type_reply(&mut rt, "See");
+        rt.click("send");
+        until(&mut rt, sent_back);
+        let names: Vec<_> = fake.uploads().into_iter().map(|(url, name, _)| (url, name)).collect();
+        let url = format!("{KEPT}/api/files");
+        assert_eq!(names, [(url.clone(), "pasted-1.png".to_owned()), (url, "pasted-2.png".to_owned())]);
+        assert_eq!(writes(&fake, 10, "reply")[0]["text"], "See");
+        assert_eq!(files_sent(&fake), [serde_json::json!([101, 102])], "one post, once");
+        assert!(!has(&rt, "chip-0"), "the files leave the draft once sent");
+        assert_eq!(read(&mut rt, |st| st.prefs.get::<serde_json::Value>(&attach::key(&draft_key(KEPT, 10)))), None);
+    }
+
+    #[test]
+    fn a_reply_of_files_alone_sends_with_blank_text() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        rt.click("send");
+        until(&mut rt, sent_back);
+        assert_eq!(writes(&fake, 10, "reply")[0]["text"], "");
+        assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
+    }
+
+    #[test]
+    fn a_picked_file_shows_its_upload_s_progress_on_its_chip() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.click("attach-file");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.file_dialog().is_some(), "the picker is up");
+        let path = on_disk("progress", "plan.pdf", 1000);
+        rt.resolve_file_dialog_files(Some(vec![path.clone()])).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("plan.pdf"));
+        assert_eq!(text_of(&rt, "chip-status-0").as_deref(), Some("1.0 KB"));
+        fake.hold_uploads();
+        rt.click("send");
+        until(&mut rt, |_| true);
+        let start = std::time::Instant::now();
+        while text_of(&rt, "chip-status-0").as_deref() != Some("Uploading 50%") {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", text_of(&rt, "chip-status-0"));
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(writes(&fake, 10, "reply").is_empty(), "the post waits for its files");
+        fake.release_uploads();
+        until(&mut rt, sent_back);
+        assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_failed_upload_keeps_the_post_unsent_and_its_chip_offers_retry() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        type_reply(&mut rt, "See");
+        fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
+        rt.click("send");
+        until(&mut rt, sent_back);
+        assert_eq!(
+            text_of(&rt, "chip-status-0").as_deref(),
+            Some("Not sent: this file is too large for Yard")
+        );
+        assert!(has(&rt, "chip-retry-0"));
+        assert!(writes(&fake, 10, "reply").is_empty(), "no post without its files");
+        assert_eq!(draft_text(&mut rt), "See");
+        fake.answer_uploads(None);
+        rt.click("chip-retry-0");
+        until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.draft.text.is_empty()));
+        assert_eq!(fake.uploads().len(), 2, "the failed upload and its retry");
+        assert_eq!(files_sent(&fake), [serde_json::json!([102])]);
+    }
+
+    #[test]
+    fn a_draft_s_files_are_kept_on_the_device_and_sent_after_a_relaunch_a_day_later() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-thread-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        paste_image(&mut rt);
+        type_reply(&mut rt, "Later");
+        drop(rt);
+        let copies: Vec<_> = std::fs::read_dir(dir.join("attached")).unwrap().collect();
+        assert_eq!(copies.len(), 1, "a copy is kept beside the settings");
+        let mut rt = crate::ui_tests::runtime_on(&fake, rune::prefs::Prefs::at(&file), PHONE, || {
+            crate::ui_tests::NOW + crate::ui_tests::DAY
+        });
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        assert_eq!(draft_text(&mut rt), "Later");
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
+        rt.click("send");
+        until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
+        assert_eq!(fake.uploads()[0].2, png(4, 4), "the copy on the device is what goes");
+        assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
+        assert_eq!(std::fs::read_dir(dir.join("attached")).unwrap().count(), 0, "and it is gone once sent");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Thread 10 with the owner's post `words` carrying file `file`, or none.
+    fn with_owner_files(words: &str, file: Option<u64>) -> String {
+        let mut body: serde_json::Value =
+            serde_json::from_str(&with_owner_post(words, crate::ui_tests::NOW + 1000)).unwrap();
+        let files: Vec<_> = file
+            .into_iter()
+            .map(|id| serde_json::json!({"id": id, "name": "pasted-1.png", "kind": "png", "size": 70,
+                "width": 4, "height": 4, "removed": false, "missing": false}))
+            .collect();
+        body["posts"].as_array_mut().unwrap().last_mut().unwrap()["files"] = files.into();
+        body.to_string()
+    }
+
+    /// Sends "Yes" with a pasted image and no answer, the thread then reading `after`.
+    fn unanswered_with_a_file(after: String) -> (Arc<Fake>, Runtime<State>) {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        type_reply(&mut rt, "Yes");
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", after);
+        rt.click("send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_none_or(|u| u.check != Check::Reading))
+        });
+        (fake, rt)
+    }
+
+    #[test]
+    fn a_reply_with_files_and_no_answer_is_found_by_its_text_and_its_files() {
+        let (fake, mut rt) = unanswered_with_a_file(with_owner_files("Yes", Some(101)));
+        assert!(read(&mut rt, |st| shown(st).unwrap().unsure.is_none()));
+        assert_eq!(draft_text(&mut rt), "", "the post is there: the draft is done with");
+        assert!(!has(&rt, "chip-0"), "and so are its files");
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "nothing is sent again");
+    }
+
+    #[test]
+    fn a_post_with_the_same_words_and_not_the_same_files_is_not_the_reply() {
+        let (_, mut rt) = unanswered_with_a_file(with_owner_files("Yes", None));
+        assert!(read(&mut rt, |st| shown(st).unwrap().unsure.as_ref().is_some_and(|u| u.check == Check::Missing)));
+        assert_eq!(draft_text(&mut rt), "Yes");
+        assert!(has(&rt, "chip-0"));
+    }
+
+    /// Thread 500: one post with an image, a document, and a removed and a missing file.
+    fn with_files(fake: &Fake) {
+        fake.serve(
+            "/api/topics/500",
+            serde_json::json!({"id": 500, "title": "Files", "state": "open",
+                "members": ["design"], "posts": [{
+                    "id": 1, "at": 1_796_209_800_000_i64, "sender": "design", "kind": "reply",
+                    "text": "Here", "files": [
+                        {"id": 7, "name": "wide.png", "kind": "png", "size": 3000, "width": 1600, "height": 800,
+                         "removed": false, "missing": false},
+                        {"id": 11, "name": "a.png", "kind": "png", "size": 300, "width": 100, "height": 100,
+                         "removed": false, "missing": false},
+                        {"id": 12, "name": "b.png", "kind": "png", "size": 300, "width": 100, "height": 100,
+                         "removed": false, "missing": false},
+                        {"id": 8, "name": "plan.pdf", "kind": "pdf", "size": 182_044, "width": null, "height": null,
+                         "removed": false, "missing": false},
+                        {"id": 9, "name": "old.txt", "kind": "text", "size": 10, "width": null, "height": null,
+                         "removed": true, "missing": false},
+                        {"id": 10, "name": "lost.zip", "kind": "zip", "size": 10, "width": null, "height": null,
+                         "removed": false, "missing": true},
+                    ]}]})
+            .to_string(),
+        );
+        fake.file(7, &png(1600, 800));
+    }
+
+    #[test]
+    fn a_post_draws_its_image_in_reserved_space_and_other_files_as_rows() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        let [_, _, w, h] = rect(&rt, "file-7");
+        let post = rect(&rt, "body-1");
+        assert!(w <= post[2] + 0.5 && h <= image::TALL, "no wider than the post: {w}x{h}");
+        assert!((w / h - 2.0).abs() < 0.01, "its space is held from its size before it is read: {w}x{h}");
+        let (a, b) = (rect(&rt, "file-11"), rect(&rt, "file-12"));
+        assert_eq!((a[1], a[2], a[3]), (b[1], 100.0, 100.0), "small images share a row");
+        assert!(b[0] > a[0] + a[2]);
+        assert!(a[1] > rect(&rt, "file-7")[1], "the wide one fills its own");
+        until(&mut rt, |st| shown(st).is_some_and(|t| image::loaded(&t.origin, 7)));
+        let words = texts(&rt);
+        for w in ["PDF", "plan.pdf", "182.0 KB", "old.txt was removed", "lost.zip is missing"] {
+            assert!(words.contains(&w.to_owned()), "{w}: {words:?}");
+        }
+        rt.click("file-8");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/8")]);
+    }
+
+    /// Opens image 7 by a press and waits for its pixels.
+    fn image_open(rt: &mut Runtime<State>) {
+        rt.click("file-7");
+        until(rt, |st| matches!(st.top(), Screen::Image(i) if image::loaded(&i.origin, i.id)));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn zoomed(rt: &mut Runtime<State>) -> bool {
+        read(rt, |st| matches!(st.top(), Screen::Image(i) if i.zoom.zoomed()))
+    }
+
+    #[test]
+    fn an_image_opens_full_size_and_back_closes_it_on_the_phone_and_the_mac() {
+        for (size, name) in [(PHONE, "image-390"), (WIDE, "image-1200")] {
+            let fake = Arc::new(Fake::console());
+            with_files(&fake);
+            let mut rt = opened(&fake, size, 500);
+            image_open(&mut rt);
+            assert_eq!(text_of(&rt, "image-name").as_deref(), Some("wide.png"));
+            let full = rect(&rt, "image-full");
+            assert!(full[2] > size.0 * 0.8 && full[2] <= size.0, "fitted to the width: {full:?}");
+            assert!((full[2] / full[3] - 2.0).abs() < 0.01, "its shape kept: {full:?}");
+            compare(&mut rt, name);
+            rt.click("back");
+            until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(!has(&rt, "image"));
+            assert!(has(&rt, "file-7"));
+        }
+    }
+
+    #[test]
+    fn the_back_swipe_closes_an_image() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        image_open(&mut rt);
+        rt.touch(1, rune::TouchPhase::Started, 5.0, 320.0, 0.0);
+        rt.touch(1, rune::TouchPhase::Moved, 105.0, 320.0, 0.4);
+        rt.frame(0.4);
+        rt.touch(1, rune::TouchPhase::Moved, 205.0, 320.0, 0.8);
+        rt.frame(0.4);
+        rt.touch(1, rune::TouchPhase::Ended, 205.0, 320.0, 1.0);
+        rt.frame(0.2);
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+    }
+
+    #[test]
+    fn a_pinch_zooms_an_image_and_the_scroll_wheel_does_not() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, WIDE, 500);
+        image_open(&mut rt);
+        let [x, y, w, h] = rect(&rt, "image-stage");
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        rt.wheel(cx, cy, -120.0);
+        rt.frame(1.0 / 60.0);
+        assert!(!zoomed(&mut rt), "the wheel does not zoom");
+        rt.pointer_move(cx, cy);
+        rt.magnify_event(rune::MagnifyEvent::new(0.5).at(w / 2.0, h / 2.0));
+        rt.frame(1.0 / 60.0);
+        assert!(zoomed(&mut rt), "a pinch does");
+    }
+
 }

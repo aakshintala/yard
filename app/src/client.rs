@@ -4,6 +4,7 @@
 
 // The reads. A new read adds one line here.
 pub mod direct;
+pub mod files;
 pub mod nav;
 pub mod needs_you;
 pub mod picture;
@@ -62,6 +63,38 @@ pub trait Fetch: Send + Sync {
     /// writes never answers.
     fn send(&self, _method: Method, _url: &str, _body: &[u8]) -> Result<Answer, NoAnswer> {
         Err(NoAnswer)
+    }
+
+    /// `POST <url>` with `body` as bytes and `name`, already percent-encoded, in
+    /// `X-Yard-File-Name`, and reads the JSON answer. `sent` is told the bytes sent so far.
+    fn upload(
+        &self,
+        _url: &str,
+        _name: &str,
+        _body: &[u8],
+        _sent: &(dyn Fn(u64) + Sync),
+    ) -> Result<Answer, NoAnswer> {
+        Err(NoAnswer)
+    }
+}
+
+/// How long an upload may take: a file is at most 10 MB, where a write is a few bytes.
+pub const UPLOAD_LIMIT: Duration = Duration::from_secs(300);
+
+/// Reads `body` and tells `sent` how far it has got.
+struct Counted<'a> {
+    body: &'a [u8],
+    at: usize,
+    sent: &'a (dyn Fn(u64) + Sync),
+}
+
+impl std::io::Read for Counted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.body.len() - self.at).min(64 * 1024);
+        buf[..n].copy_from_slice(&self.body[self.at..self.at + n]);
+        self.at += n;
+        (self.sent)(self.at as u64);
+        Ok(n)
     }
 }
 
@@ -162,6 +195,30 @@ impl Fetch for Http {
         let body = res.body_mut().read_to_string().unwrap_or_default();
         Ok(Answer { status, body })
     }
+
+    fn upload(
+        &self,
+        url: &str,
+        name: &str,
+        body: &[u8],
+        sent: &(dyn Fn(u64) + Sync),
+    ) -> Result<Answer, NoAnswer> {
+        let mut reader = Counted { body, at: 0, sent };
+        let mut res = self
+            .session(self.0.post(url))
+            .config()
+            .timeout_global(Some(UPLOAD_LIMIT))
+            .build()
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/octet-stream")
+            .header("Content-Length", body.len().to_string())
+            .header("X-Yard-File-Name", name)
+            .send(ureq::SendBody::from_reader(&mut reader))
+            .map_err(|_| NoAnswer)?;
+        let status = res.status().as_u16();
+        let body = res.body_mut().read_to_string().unwrap_or_default();
+        Ok(Answer { status, body })
+    }
 }
 
 /// Why a read failed.
@@ -243,6 +300,24 @@ mod tests {
             "{head}"
         );
         assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
+    }
+
+    #[test]
+    fn an_upload_names_the_file_carries_the_token_and_counts_what_went() {
+        let (origin, heads) = serve_heads(json_200("{}"));
+        let http = Http::unsigned();
+        http.set_token(Some("tok123".into()));
+        let went = std::sync::atomic::AtomicU64::new(0);
+        let answer = http.upload(&format!("{origin}/api/files"), "a%20b.png", b"abc", &|n| {
+            went.store(n, std::sync::atomic::Ordering::Relaxed)
+        });
+        assert_eq!(answer.unwrap().status, 200);
+        let head = heads.recv().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("post /api/files "), "{head}");
+        assert!(head.contains("x-yard-file-name: a%20b.png\r\n"), "{head}");
+        assert!(head.contains("content-length: 3\r\n"), "{head}");
+        assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
+        assert_eq!(went.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 
     #[test]
