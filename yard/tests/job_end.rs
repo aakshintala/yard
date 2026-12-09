@@ -8,11 +8,14 @@ use std::time::Duration;
 
 use serde_json::json;
 use yard::conductor::{Conductor, Config, Outcome, ParkReason, Report};
+use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::job_runner::fake::FakeJobRunner;
-use yard::ports::job_runner::{JobKind, JobOutput, JobState};
+use yard::ports::job_runner::{
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
+};
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::{PrNumber, TicketId, Tier, Timestamp};
 
@@ -81,10 +84,18 @@ impl World {
     }
 
     fn run(&self, ticket: TicketId) -> Report {
+        self.run_with(ticket, &self.jobs)
+    }
+
+    fn run_with(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Report {
+        self.try_run(ticket, jobs).unwrap()
+    }
+
+    fn try_run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Result<Report, String> {
         let conductor = Conductor {
             store: &self.store,
             github: &self.github,
-            jobs: &self.jobs,
+            jobs,
             git: &self.git,
             config: Config {
                 quota: Default::default(),
@@ -103,7 +114,7 @@ impl World {
                 receipt_days: 0,
             },
         };
-        conductor.run(ticket).unwrap()
+        conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
     }
 
     /// A second connection to the store, as the job's `yard job end` has.
@@ -340,24 +351,40 @@ fn a_build_that_ends_with_status_done_and_no_result_gets_one_more_turn() {
     assert_eq!(world.started(JobKind::Check), 0);
 }
 
-#[test]
-fn a_build_that_records_done_and_then_times_out_fails() {
-    let world = World::new("timeout");
+/// A build that recorded `done` and was then killed, its log ending with
+/// `last`, goes on to the check as a build that ended well does.
+fn killed_after_done_goes_on(name: &str, last: &str) {
+    let world = World::new(name);
     let ticket = world.ticket();
-    let text = "Working.\nyard: the job ran past its timeout of 14400 s and was cancelled\n";
+    let text = format!("Writing my closing text.\n{last}");
     world
         .jobs
-        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, text);
+        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, &text);
     world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
 
     let report = world.run(ticket);
 
-    let Outcome::Park(park) = report.outcome else {
-        panic!("expected a park: {report:?}");
-    };
-    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
     assert_eq!(world.started(JobKind::Build), 1);
-    assert_eq!(world.started(JobKind::Check), 0);
+    assert_eq!(world.started(JobKind::Check), 1);
+    let body = world.github.body(PR).unwrap();
+    assert!(body.contains("## What changed\n\n- A change."), "{body}");
+}
+
+#[test]
+fn a_build_that_records_done_and_then_times_out_goes_on() {
+    killed_after_done_goes_on(
+        "timeout",
+        "yard: the job ran past its timeout of 14400 s and was cancelled\n",
+    );
+}
+
+#[test]
+fn a_build_that_records_done_and_is_then_killed_by_the_idle_watchdog_goes_on() {
+    killed_after_done_goes_on(
+        "idle",
+        "yard: the harness gave no output for 300 s and was stopped\n",
+    );
 }
 
 #[test]
@@ -379,4 +406,193 @@ fn a_build_whose_harness_failed_follows_the_failure_rules_not_the_extra_turn() {
     assert_eq!(park.reason, ParkReason::JobFailed);
     assert!(!park.seen.contains("no result recorded"), "{}", park.seen);
     assert_eq!(world.started(JobKind::Build), 1);
+}
+
+/// A stand-in `claude`: run 1, the question pass, is done with no questions;
+/// every later run writes its opening text and then nothing, until killed.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+bin=$(dirname "$0")
+n=$(( $(cat "$bin/count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$bin/count"
+head -n 1 > /dev/null
+if [ "$n" -eq 1 ]; then cat "$bin/questions.jsonl"; exit 0; fi
+cat "$bin/text.jsonl"
+while [ -d "$bin" ]; do sleep 0.05; done
+"#;
+
+/// The live runner, with every job started in `worktree`, and a build that
+/// runs `yard job end done` as soon as it starts.
+struct EndsBuild<'a> {
+    runner: &'a dyn JobRunner,
+    worktree: PathBuf,
+    ends: &'a dyn Fn(&str),
+}
+
+impl JobRunner for EndsBuild<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.runner.pick(spec)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        let spec = JobSpec {
+            worktree: self.worktree.clone(),
+            ..spec.clone()
+        };
+        let job = self.runner.start(key, &spec)?;
+        if spec.kind == JobKind::Build {
+            (self.ends)(key);
+        }
+        Ok(job)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.runner.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.runner.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.runner.wait(job)
+    }
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.runner.wait_for(job, timeout)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.runner.result(job)
+    }
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.runner.can_resume(job)
+    }
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.runner.resume(key, from, spec, prompt)
+    }
+}
+
+/// t-229's case, with the real idle watchdog: a build records `done`, goes
+/// quiet while it writes its closing text, and the live runner's watchdog
+/// kills the process. The ticket is not parked `job_failed`.
+#[test]
+fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_failed() {
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+    use yard::config::Harness;
+    use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner, Model};
+
+    let world = World::new("real-watchdog");
+    let root = world.dir.join("live");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, FAKE_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let line = |value: serde_json::Value| format!("{value}\n");
+    let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
+    std::fs::write(
+        bin.join("questions.jsonl"),
+        line(
+            json!({"type": "result", "is_error": false, "session_id": "s-1",
+            "result": text, "usage": {"input_tokens": 1, "output_tokens": 1}}),
+        ),
+    )
+    .unwrap();
+    let opening = line(json!({"type": "system", "subtype": "init",
+        "session_id": "s-2", "model": "m", "claude_code_version": "1"}))
+        + &line(json!({"type": "assistant", "message": {"id": "m1",
+            "content": [{"type": "text", "text": "Writing my closing text."}]}}));
+    std::fs::write(bin.join("text.jsonl"), opening).unwrap();
+    let model = Model {
+        harness: None,
+        model: "example/builder".to_string(),
+        effort: None,
+        family: "example".to_string(),
+        provider: "model:example/builder".to_string(),
+    };
+    let mut models = HashMap::new();
+    for tier in Tier::ALL {
+        for kind in [JobKind::Questions, JobKind::Diagnose, JobKind::Build] {
+            models.insert((kind, tier), vec![model.clone()]);
+        }
+    }
+    let harness = Harnesses {
+        table: [(
+            "claude".to_string(),
+            Harness {
+                program: claude.display().to_string(),
+                models: vec!["example/".to_string()],
+                carries_env: true,
+            },
+        )]
+        .into(),
+        idle_secs: 1,
+        tool_idle_secs: 3600,
+        refuse: Vec::new(),
+        session_log: Default::default(),
+    };
+    let live = LiveJobRunner::new(LiveConfig {
+        lease: None,
+        credential_config: None,
+        url: None,
+        token: None,
+        api_url: None,
+        own_uid_sends: false,
+        send_dir: None,
+        yard: env!("CARGO_BIN_EXE_yard").into(),
+        path: None,
+        state: root.join("state"),
+        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        models,
+        check: "true".to_string(),
+        check_tests: None,
+        base_branch: "main".to_string(),
+        clones: root.join("clones"),
+        worktrees: root.join("worktrees"),
+        check_tmp: root.join("tmp"),
+        check_env: Vec::new(),
+        check_timeout: Duration::from_secs(60),
+        base_timeout: Duration::from_secs(60),
+        failed_test_pattern: None,
+        job_timeout: Some(Duration::from_secs(600)),
+        harness,
+    });
+    let worktree = root.join("worktree");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let ticket = world.ticket();
+    let open = world.opener();
+    let form = done_form("- A change.");
+    let ends = move |key: &str| {
+        open()
+            .end_job_with_form(ticket, Some(key), key, "done", &form)
+            .unwrap();
+    };
+    let jobs = EndsBuild {
+        runner: &live,
+        worktree,
+        ends: &ends,
+    };
+
+    // The pass goes on past the build to the review, which this host has no
+    // model for: that stops the run, where a failed build would have parked.
+    let halted = world.try_run(ticket, &jobs);
+
+    let stored = world.store.jobs(ticket).unwrap();
+    let build = stored
+        .iter()
+        .find(|job| job.kind == JobKind::Build)
+        .unwrap();
+    let stderr = std::fs::read_to_string(root.join("state").join(&build.key).join("stderr"))
+        .unwrap_or_default();
+    assert!(
+        stderr.contains("the harness gave no output for 1 s and was stopped"),
+        "the watchdog did not kill the build: {stderr}"
+    );
+    let halted = halted.err().unwrap_or_default();
+    assert!(
+        halted.contains("no model configured for review jobs"),
+        "{halted}"
+    );
+    assert_eq!(build.state, Some(JobState::Succeeded), "{build:?}");
 }
