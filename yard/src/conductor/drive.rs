@@ -1439,7 +1439,10 @@ impl Conductor<'_> {
             _ => "",
         };
         let short = &commit.0[..commit.0.len().min(7)];
-        if !matches!(CheckEnd::of(exit), CheckEnd::Passed | CheckEnd::Failed) {
+        if !matches!(
+            CheckEnd::of(exit),
+            CheckEnd::Passed | CheckEnd::Failed | CheckEnd::TimedOut
+        ) {
             if base.is_some() {
                 self.git.reset(worktree, pushed)?;
             }
@@ -1476,11 +1479,13 @@ impl Conductor<'_> {
         // round's repair, when the head is a job's and that is not spent.
         let repairable = base.is_some() || (facts.head_job.is_some() && !facts.repaired);
         if repairable {
+            // A check killed at its timeout keeps the tests still running.
+            let (tests, running) = failure_of(&result.output);
             rows.push(row(&Event::CheckFailed {
                 job,
                 commit,
-                tests: Vec::new(),
-                running: None,
+                tests,
+                running,
                 log: result.log,
             })?);
             self.store.append_held_all(self.held(ticket.id), &rows)?;

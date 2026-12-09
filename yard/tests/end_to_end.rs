@@ -14647,3 +14647,35 @@ fn a_merge_check_on_a_merge_with_main_that_conflicts_starts_the_merge_repair() {
     );
     assert!(merge_checks(&world).is_empty());
 }
+
+#[test]
+fn a_merge_check_killed_at_its_timeout_takes_the_failed_check_on_the_merge_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        timed_out(&[], &["store::slow"], &[], false),
+        SHARED_VERSION,
+    );
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"merge_check.failed".to_string()), "{record:?}");
+    assert!(record.contains(&"check.repaired".to_string()), "{record:?}");
+    let events = world.store.events(ticket).unwrap();
+    let failed = events
+        .iter()
+        .find(|event| event.name == "check.failed")
+        .unwrap();
+    assert_eq!(failed.payload["running"][0], "store::slow");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
