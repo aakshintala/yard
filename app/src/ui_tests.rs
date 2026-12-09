@@ -15,6 +15,7 @@ use crate::fixtures::Fake;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
+use crate::ui::thread::Read as ThreadRead;
 use crate::ui::{self, Device, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
@@ -23,7 +24,7 @@ pub(crate) const KEPT: &str = "https://yard.example.ts.net";
 
 pub(crate) const DAY: i64 = 86_400_000;
 /// The tests' clock: 2026-12-02 12:00:00 UTC.
-const NOW: i64 = 1_796_212_800_000;
+pub(crate) const NOW: i64 = 1_796_212_800_000;
 
 /// The tests' time zone, whatever the host's is.
 fn utc(ms: i64) -> rune::LocalTime {
@@ -211,6 +212,20 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "picture-line",
         "picture-owner",
         "mark-owner",
+        "thread",
+        "thread-bar",
+        "thread-title",
+        "thread-top",
+        "thread-whole-title",
+        "thread-members",
+        "thread-posts",
+        "thread-loading",
+        "thread-error",
+        "thread-try-again",
+        "reply",
+        "send",
+        "send-error",
+        "new-messages",
         "channel",
         "channel-list",
         "compose",
@@ -234,10 +249,33 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .expect("the render has pixels");
     let scale = w as f32 / screen[2];
     let mut out = String::new();
-    for e in rt.elements().into_iter().filter(|e| !e.exiting) {
+    let all = rt.elements();
+    // Under 1100 points the rail covers the main column: what is drawn before it and inside it
+    // is hidden, and the pixels at its places are the thread's, which differ with the host's
+    // text measure. Its words are left out; its keyed elements stay.
+    let covered = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some("rail"))
+        .map(|rail| {
+            let [rx, ry, rw, rh] = rail.rect;
+            let at = all
+                .iter()
+                .position(|e| e.key.as_deref() == Some("rail"))
+                .unwrap();
+            (at, [rx, ry, rx + rw, ry + rh])
+        });
+    for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
+            continue;
+        }
+        if key.is_none()
+            && covered.is_some_and(|(at, [x0, y0, x1, y1])| {
+                let [x, y, w, h] = e.rect;
+                i < at && x >= x0 && y >= y0 && x + w <= x1 && y + h <= y1
+            })
+        {
             continue;
         }
         let [x, y, rw, rh] = e.rect.map(f32::round);
@@ -567,7 +605,7 @@ fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
 }
 
 /// Home, read from the fixtures, at the bottom of the stack.
-fn home_ready(size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn home_ready(size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
@@ -911,7 +949,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
     rt.click("owed-2");
     rt.frame(1.0 / 60.0);
     let thread = read(&mut rt, |st| match st.top() {
-        Screen::Stub(s) => s.thread,
+        Screen::Thread(t) => Some(t.id),
         _ => None,
     });
     assert_eq!(thread, Some(2));
@@ -948,7 +986,7 @@ fn nothing_owed_reads_nothing_needs_you() {
 }
 
 /// The rectangle of the element keyed `key`.
-fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+pub(crate) fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
@@ -959,8 +997,11 @@ fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 #[test]
 fn the_mac_keeps_the_list_beside_the_thread() {
     let mut rt = home_ready(WIDE);
-    rt.click("owed-2");
-    rt.frame(1.0 / 60.0);
+    rt.click("owed-1");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
+    );
     assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "needs"));
     assert_eq!(rect(&rt, "rail")[2], 440.0);
     compare(&mut rt, "home-1200-rail");
@@ -973,7 +1014,7 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     // Another thread takes the rail's place.
     rt.click("needs-you");
     rt.frame(1.0 / 60.0);
-    rt.click("owed-1");
+    rt.click("owed-2");
     rt.frame(1.0 / 60.0);
     let threads = read(&mut rt, |st| st.depth());
     assert_eq!(threads, 3, "Home, Needs you and one thread");
@@ -986,12 +1027,18 @@ fn the_mac_keeps_the_list_beside_the_thread() {
 #[test]
 fn under_1100_the_rail_covers_the_main_column() {
     let mut rt = home_ready((1000.0, 800.0));
-    rt.click("owed-2");
-    rt.frame(1.0 / 60.0);
+    rt.click("owed-1");
+    // The home column's rows are drawn once the open's two requests are over: the thread's read
+    // and the tell of the post it has seen.
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.idle() && matches!(t.read, ThreadRead::Ready(_))),
+    );
     let [x, _, w, _] = rect(&rt, "rail");
     let main = rect(&rt, "main");
     assert_eq!((x, w), (main[0], main[2]));
     assert!(has(&rt, "home"), "the left column stays");
+    compare(&mut rt, "home-1000-rail");
 }
 
 #[test]

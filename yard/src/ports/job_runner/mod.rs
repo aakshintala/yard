@@ -140,6 +140,10 @@ pub struct JobSpec {
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
     pub head: Option<crate::types::CommitSha>,
+    /// For a check run at the merge step: the repo's `merge_check`, run in
+    /// place of its check, with no base run. `None` for every other job,
+    /// the local check included.
+    pub command: Option<String>,
     /// The host's build cap in effect as the job starts, which the gate
     /// fills for a job that takes a build slot: a check's runner divides the
     /// host's cores by it for `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`

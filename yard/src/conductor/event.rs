@@ -378,6 +378,17 @@ pub enum Event {
         message: String,
         count: u32,
     },
+    /// The repo's `merge_check` failed at the merge step on `commit`, the
+    /// pushed head merged with the base branch's `base` (`None` when the
+    /// branch already held the base's head). `output` is the tail of its
+    /// log, as a failed check's repair is given. A failed check on the merge
+    /// with main: a `check.failed` or a park follows.
+    #[serde(rename = "merge_check.failed")]
+    MergeCheckFailed {
+        commit: CommitSha,
+        base: Option<CommitSha>,
+        output: String,
+    },
     /// Close the ticket with no merge: won't-do, duplicate, split, a cause
     /// that changed, an abandoned lane. Appended by whoever decides it; the
     /// conductor then runs the after-merge step with `reason` as the
