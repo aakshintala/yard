@@ -94,6 +94,9 @@ enum Who<'a> {
     /// A lane-host worker, and its host.
     Worker(&'a str),
     ReviewWorker,
+    /// A reviewer job's token: `job end` on its own job and nothing else
+    /// (`docs/design/pipeline.md`, section 2).
+    Reviewer,
 }
 
 fn who(actor: &Actor) -> Option<Who<'_>> {
@@ -111,7 +114,10 @@ fn who(actor: &Actor) -> Option<Who<'_>> {
         _ => match (name.strip_prefix("lane:"), name.strip_prefix("worker:")) {
             (Some(ticket), _) => ticket.parse().ok().map(Who::Lane),
             (_, Some(host)) => Some(Who::Worker(host)),
-            _ => None,
+            _ => name
+                .strip_prefix("reviewer:")
+                .and_then(|ticket| ticket.parse::<TicketId>().ok())
+                .map(|_| Who::Reviewer),
         },
     }
 }
@@ -135,6 +141,11 @@ pub fn authorize(
         && config.grants(role).is_none()
     {
         return refuse("ask yardd for anything: no role of that name is configured");
+    }
+    if matches!(who, Who::Reviewer) && !ends_a_job(command) {
+        return refuse(
+            "run anything but `yard job end`: a reviewer job's token ends its own job only",
+        );
     }
     let check = |fact: Result<bool, StoreError>, why: &str| match fact {
         Ok(true) => Ok(()),
@@ -385,12 +396,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
         },
-        // Only a lane ends a job, and yardd refuses it any job but its own
-        // ticket's running one (`docs/design/pipeline.md`, section 2).
+        // Only a lane or a reviewer job ends a job, and yardd refuses it any
+        // job but the one its token names (`docs/design/pipeline.md`,
+        // section 2).
         Command::Job {
             command: JobCommand::End { .. },
         } => match who {
-            Lane(_) => Ok(()),
+            Lane(_) | Who::Reviewer => Ok(()),
             _ => refuse("end a job: only the lane running it does"),
         },
         Command::Job { .. } => match who {
@@ -728,6 +740,17 @@ pub fn claim_holder(actor: &Actor) -> Option<String> {
         Who::Worker(host) => Some(super::holder(host)),
         _ => None,
     }
+}
+
+/// Whether `command` is `yard job end`: the one command a reviewer job's
+/// token permits, under every `enforce` value.
+pub fn ends_a_job(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Job {
+            command: JobCommand::End { .. }
+        }
+    )
 }
 
 /// Whether `command` sets a ticket's priority: `ticket priority`, or
