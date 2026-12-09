@@ -36,12 +36,16 @@ pub struct OwnerSaid<'a> {
     pub said_at: Timestamp,
 }
 
-/// A live owner answer recorded in session, and whether it holds on its
-/// subject: `false` when the owner gave a later answer there.
+/// An owner answer recorded in session, its life, its state, and whether
+/// it holds on its subject: `false` when it does not hold now, or the owner
+/// gave a later answer there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionAnswer {
     #[serde(flatten)]
     pub decision: Decision,
+    #[serde(flatten)]
+    pub record: super::SessionRecord,
+    pub state: super::LifeState,
     pub holds: bool,
 }
 
@@ -260,8 +264,50 @@ impl Store {
     /// Record `said` with `yard decision record --owner-said`, and report it
     /// to the owner, in one transaction.
     pub fn record_owner_said(&self, said: &OwnerSaid<'_>) -> Result<Decision, StoreError> {
+        self.record_owner_said_with(said, &super::Terms::default())
+    }
+
+    /// [`Store::record_owner_said`] with the record's terms: what was asked,
+    /// what it covers, its life, and the keep-list item and roles it names.
+    /// With a title it opens a topic of its own, the record's subject. A
+    /// record that is not pending alerts each role it is for now; a
+    /// pending one does when the owner confirms it.
+    pub fn record_owner_said_with(
+        &self,
+        said: &OwnerSaid<'_>,
+        terms: &super::Terms<'_>,
+    ) -> Result<Decision, StoreError> {
         let tx = self.join()?;
-        let decision = self.insert_owner_said(said, false)?;
+        let titled;
+        let said = match terms.title {
+            Some(title) => {
+                if said.ticket.is_some() || said.topic.is_some() {
+                    return Err(StoreError::OwnerSaid(
+                        "--title opens a topic: name no --ticket or --topic with it".into(),
+                    ));
+                }
+                let root = self.new_post_headed(
+                    &NewPost {
+                        sender: said.recorded_by.to_string(),
+                        addressee: Some(said.recorded_by.to_string()),
+                        kind: PostKind::Note,
+                        ticket: None,
+                        reply_to: None,
+                        body: format!("The owner said: \"{}\"", said.text),
+                    },
+                    &[],
+                    &[],
+                    Some(title),
+                )?;
+                titled = OwnerSaid {
+                    topic: Some(root.id),
+                    ..said.clone()
+                };
+                &titled
+            }
+            None => said,
+        };
+        let decision = self.insert_owner_said_with(said, terms, false)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -283,7 +329,7 @@ impl Store {
         let tx = self.transaction()?;
         let before = before(&self.events(ticket)?)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
-        let decision = self.insert_owner_said(said, true)?;
+        let decision = self.insert_owner_said_with(said, &super::Terms::default(), true)?;
         for (name, payload) in before.into_iter().chain(events(&decision)) {
             self.append_event(ticket, &name, &payload)?;
         }
@@ -294,9 +340,10 @@ impl Store {
     /// Insert an `owner_session` decision and post the owner its report,
     /// inside the caller's transaction. A topic is stored as its root, and
     /// gives the ticket when none is named and its root names one.
-    fn insert_owner_said(
+    fn insert_owner_said_with(
         &self,
         said: &OwnerSaid<'_>,
+        terms: &super::Terms<'_>,
         unparked: bool,
     ) -> Result<Decision, StoreError> {
         // The words are kept exactly as given, spaces included.
@@ -326,11 +373,40 @@ impl Store {
         if let Some(ticket) = ticket {
             self.ticket(ticket)?;
         }
+        if terms.ends_when.is_some() && terms.life != super::Life::Standing {
+            return Err(StoreError::OwnerSaid(
+                "--ends-when goes with --life standing only".into(),
+            ));
+        }
+        let until = match (terms.life, terms.until) {
+            (super::Life::Until, Some(until)) if until.0 <= now.0 => {
+                return Err(StoreError::OwnerSaid(format!(
+                    "--life until:{} is in the past",
+                    super::format_at(until)
+                )));
+            }
+            (super::Life::Until, Some(until)) => Some(until.0),
+            (super::Life::Until, None) => {
+                return Err(StoreError::OwnerSaid("--life until names a time".into()));
+            }
+            _ => None,
+        };
+        // A record that names a keep-list item, or answers a keep-list
+        // question, approves nothing until the owner confirms it.
+        let keep_list_question = root.as_ref().is_some_and(|root| {
+            root.kind == PostKind::Question
+                && super::QuestionBody::parse(&root.body).is_ok_and(|q| q.keep_list)
+        });
+        let needs_confirm = terms.keep_list.is_some() || keep_list_question;
+        let for_roles = serde_json::to_string(&terms.for_roles)
+            .map_err(|error| StoreError::OwnerSaid(error.to_string()))?;
         let n: i64 = self.conn.query_row(
             "INSERT INTO decisions
-                 (ticket_id, topic, n, kind, text, at, after_seq, recorded_by, said_at, unparked)
+                 (ticket_id, topic, n, kind, text, at, after_seq, recorded_by, said_at, unparked,
+                  asked, covers, life, until_at, ends_when, keep_list, for_roles, needs_confirm)
              SELECT ?1, ?2, COALESCE(MAX(n), 0) + 1, 'owner_session', ?3, ?4,
-                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1), ?5, ?6, ?7
+                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1), ?5, ?6, ?7,
+                    ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
              FROM decisions
              WHERE (?1 IS NOT NULL AND ticket_id = ?1)
                 OR (?1 IS NULL AND ticket_id IS NULL AND topic = ?2)
@@ -342,7 +418,15 @@ impl Store {
                 now.0,
                 said.recorded_by,
                 said.said_at.0,
-                unparked
+                unparked,
+                terms.asked,
+                terms.covers,
+                terms.life.word(),
+                until,
+                terms.ends_when,
+                terms.keep_list.map(|item| item.word()),
+                for_roles,
+                needs_confirm,
             ],
             |row| row.get(0),
         )?;
@@ -371,6 +455,10 @@ impl Store {
             let body = format!("{} recorded your answer: \"{text}\"", said.recorded_by);
             self.topic_event(root, None, body)?;
         }
+        if !needs_confirm {
+            let record = self.session_record(&decision)?;
+            self.alert_for_roles(&decision, &record)?;
+        }
         Ok(decision)
     }
 
@@ -383,6 +471,10 @@ impl Store {
         let Some(said) = decision.said_at else {
             return Ok(true);
         };
+        // A record that is pending, used, expired or ended holds nothing.
+        if !self.answer_live(decision)? {
+            return Ok(false);
+        }
         let ticket = decision.ticket.map(|t| t.0);
         if !self.later_console_answers(decision)?.is_empty() {
             return Ok(false);
@@ -392,16 +484,18 @@ impl Store {
             params![ticket, decision.topic, decision.n],
             |row| row.get(0),
         )?;
-        let later_session: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM decisions
-             WHERE kind = 'owner_session' AND retracted_at IS NULL AND id != ?4
+        // Only a later record that is live replaces this one: when it stops
+        // holding, this one holds again.
+        let later = self.select_decisions(
+            "WHERE kind = 'owner_session' AND retracted_at IS NULL AND id != ?4
                AND (said_at > ?3 OR (said_at = ?3 AND id > ?4))
-               AND ((?1 IS NOT NULL AND ticket_id = ?1) OR (?2 IS NOT NULL AND topic = ?2)))",
+               AND ((?1 IS NOT NULL AND ticket_id = ?1) OR (?2 IS NOT NULL AND topic = ?2))",
             params![ticket, decision.topic, said.0, own_id],
-            |row| row.get(0),
         )?;
-        if later_session {
-            return Ok(false);
+        for later in later {
+            if self.answer_live(&later)? {
+                return Ok(false);
+            }
         }
         // The owner's note on a console unpark is an owner answer said when
         // it was recorded, on its ticket.
@@ -430,11 +524,6 @@ impl Store {
             "SELECT {columns} FROM posts a JOIN posts q ON q.id = a.topic
              WHERE a.sender = 'owner' AND a.kind = 'answer' AND a.at > ?3
                AND (a.topic = ?2 OR (?1 IS NOT NULL AND q.ticket = ?1))
-               AND NOT EXISTS (SELECT 1 FROM decisions d
-                   WHERE d.kind = 'owner_session' AND d.retracted_at IS NULL
-                     AND d.said_at > a.at
-                     AND ((?1 IS NOT NULL AND d.ticket_id = ?1)
-                          OR (?2 IS NOT NULL AND d.topic = ?2)))
              ORDER BY a.id"
         ))?;
         let posts = statement
@@ -445,7 +534,9 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut holding = Vec::new();
         for post in posts {
-            if self.console_answer_holds(&post)? {
+            let replaced =
+                self.live_said_after(decision.ticket.map(|t| t.0), decision.topic, post.at, false)?;
+            if !replaced && self.console_answer_holds(&post)? {
                 holding.push(post);
             }
         }
@@ -463,12 +554,11 @@ impl Store {
             .transpose()?
             .and_then(|topic| topic.root.ticket)
             .map(|t| t.0);
+        if self.live_said_after(ticket, post.topic, post.at, true)? {
+            return Ok(false);
+        }
         let replaced: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM decisions d
-                 WHERE d.kind = 'owner_session' AND d.retracted_at IS NULL AND d.said_at >= ?1
-                   AND ((?2 IS NOT NULL AND d.topic = ?2)
-                        OR (?3 IS NOT NULL AND d.ticket_id = ?3)))
-             OR EXISTS (SELECT 1 FROM decisions d
                  WHERE d.kind = 'owner' AND ?3 IS NOT NULL AND d.ticket_id = ?3 AND d.at > ?1)
              OR EXISTS (SELECT 1 FROM posts a JOIN posts q ON q.id = a.topic
                  WHERE a.sender = 'owner' AND a.kind = 'answer' AND a.id != ?4
@@ -542,10 +632,7 @@ impl Store {
             .filter(|decision| {
                 decision.kind == DecisionKind::OwnerSession && decision.retracted_at.is_none()
             })
-            .map(|decision| {
-                let holds = self.owner_answer_holds(&decision)?;
-                Ok(SessionAnswer { decision, holds })
-            })
+            .map(|decision| self.session_answer(decision))
             .collect::<Result<_, StoreError>>()?;
         Ok((console, session))
     }
@@ -581,8 +668,7 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut session = Vec::new();
         for (decision, at, id) in rows {
-            let holds = self.owner_answer_holds(&decision)?;
-            session.push((SessionAnswer { decision, holds }, (at, id)));
+            session.push((self.session_answer(decision)?, (at, id)));
         }
         Ok((console, session))
     }
@@ -606,11 +692,20 @@ impl Store {
         )?;
         decisions
             .into_iter()
-            .map(|decision| {
-                let holds = self.owner_answer_holds(&decision)?;
-                Ok(SessionAnswer { decision, holds })
-            })
+            .map(|decision| self.session_answer(decision))
             .collect()
+    }
+
+    /// `decision` with its life and its state now.
+    pub fn session_answer(&self, decision: Decision) -> Result<SessionAnswer, StoreError> {
+        let record = self.session_record(&decision)?;
+        let state = self.state_of(&decision, &record)?;
+        Ok(SessionAnswer {
+            decision,
+            record,
+            holds: state == super::LifeState::Holds,
+            state,
+        })
     }
 
     /// The owner answers recorded in session at or after `since`, retracted
