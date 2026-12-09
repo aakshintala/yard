@@ -4164,6 +4164,16 @@ fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
             ),
             "{name}"
         );
+        for part in [
+            "as evidence it works",
+            "`cargo test <module>`",
+            "`cargo test --test <file>`",
+            "one named test",
+            "browser test that covers the change in place of all of `console/check.sh`",
+        ] {
+            assert!(brief.contains(part), "{name}: {part}");
+        }
+        assert!(!brief.contains("runs the full suite"), "{name}");
     }
 }
 
