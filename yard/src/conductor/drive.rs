@@ -20,7 +20,7 @@ use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
-use crate::ports::git::{Git, Located, MergeMain, Resolution, Worktree};
+use crate::ports::git::{Git, Located, MergeMain, Resolution, Start, Worktree};
 use crate::ports::github::{
     BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState,
     PrWait, Rerun, Reruns, ReviewStatus,
@@ -2604,11 +2604,14 @@ impl Conductor<'_> {
     }
 
     /// [`Git::locate`] for the ticket: from its saved work unless its newest
-    /// move gave that up ([`crate::dispatcher::saved_given_up`]).
+    /// move gave work up ([`crate::dispatcher::saved_given_up`]).
     ///
     /// After a move, before the new host has made its worktree: one this
     /// host holds from an earlier stay is removed first, so it is not taken
-    /// for the ticket's current one. A ticket that moved with `saved: "none"`
+    /// for the ticket's current one. A move with `--from-branch` that named a
+    /// start of its own (`after_job` in `placement.moved`) starts there, and
+    /// the host's local branch is reset to it: the commits it holds are the
+    /// work given up (D-396-1). A ticket that moved with `saved: "none"`
     /// has no work to restore, and when nothing is pushed either it gets a
     /// fresh worktree from the branch's initial base, not a park.
     fn locate(&self, ticket: &Ticket, recorded: &Worktree) -> Result<Located, ConductorError> {
@@ -2617,11 +2620,17 @@ impl Conductor<'_> {
         if moved.is_some() {
             self.git.remove_worktree(&ticket.repo, ticket.id)?;
         }
-        let from_saved = !crate::dispatcher::saved_given_up(&events);
+        let gave_up = moved.filter(|event| event.payload["after_job"].is_i64());
+        let start = match gave_up.map(|event| event.payload["saved"].as_str()) {
+            Some(Some("none")) => Start::Base,
+            Some(Some(commit)) if commit != "branch" => Start::Commit(CommitSha(commit.into())),
+            _ if crate::dispatcher::saved_given_up(&events) => Start::Branch,
+            _ => Start::Wip,
+        };
         let branch = ticket.branch.as_deref();
         let located = self
             .git
-            .locate(&ticket.repo, ticket.id, recorded, branch, from_saved)?;
+            .locate(&ticket.repo, ticket.id, recorded, branch, &start)?;
         let nothing_saved = moved.is_some_and(|event| event.payload["saved"] == "none");
         if located == Located::Missing && nothing_saved && ticket.branch.is_none() {
             let worktree = self.git.worktree(&ticket.repo, ticket.id)?;

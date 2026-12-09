@@ -1331,7 +1331,8 @@ pub enum TicketCommand {
         #[arg(long)]
         clear: bool,
         /// On a placed ticket: move it even though its last job's work is not
-        /// saved, giving that work up and starting from the branch's head.
+        /// saved, giving that work up. The new host starts from the pushed
+        /// branch, else the newest save, else fresh from the base.
         #[arg(long, conflicts_with = "clear")]
         from_branch: bool,
         /// With --clear and a `not-harness:` mark: remove it from every
