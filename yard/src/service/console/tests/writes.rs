@@ -1628,6 +1628,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket: id,
         ticket_kind: TicketKind::Task,

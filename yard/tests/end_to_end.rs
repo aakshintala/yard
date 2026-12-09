@@ -2950,6 +2950,7 @@ fn running_build(world: &World) -> (TicketId, String) {
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -4928,6 +4929,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
         activation: None,
         docs: String::new(),
         head: None,
+        builds: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -5977,6 +5979,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -6369,6 +6372,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -8672,6 +8676,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -9586,6 +9591,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -13899,6 +13905,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
     let spec = JobSpec {
         quota: Default::default(),
         head: None,
+        builds: None,
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,

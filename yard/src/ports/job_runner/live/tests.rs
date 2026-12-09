@@ -26,8 +26,8 @@ use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 /// writes beside itself its argv (`claude-<n>.argv`), its
 /// `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN` (`claude-<n>.env`), its first
 /// stdin line (`claude-<n>.stdin`), its `YARD_ACTIVATION`, `YARD_TOKEN`,
-/// `YARD_URL` and `YARD_CONFIG` (`run-<n>.activation`, `.token`, `.url`,
-/// `.config`; `unset` when unset) and its directory (`run-<n>.cwd`). It
+/// `YARD_URL`, `YARD_CONFIG` and `RUST_TEST_THREADS` (`run-<n>.activation`,
+/// `.token`, `.url`, `.config`, `.threads`; `unset` when unset) and its directory (`run-<n>.cwd`). It
 /// runs `claude.pre` when there is one. While a `hold` file exists it writes
 /// its pid to `run-started` and waits for a `release` file. It prints
 /// `claude.stdout` when there is one, else a result line of session
@@ -44,6 +44,7 @@ echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
 printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
 printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
 printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
+printf '%s' "${RUST_TEST_THREADS-unset}" > "$dir/run-$n.threads"
 pwd > "$dir/run-$n.cwd"
 head -n 1 > "$dir/claude-$n.stdin"
 [ -f "$dir/claude.pre" ] && . "$dir/claude.pre"
@@ -116,6 +117,7 @@ impl Setup {
             std::iter::once(self.root.join("bin")).chain(std::env::split_paths(&real)),
         );
         LiveConfig {
+            builds: None,
             yard: yard_binary(),
             path: Some(path.unwrap()),
             check_env: Vec::new(),
@@ -140,6 +142,7 @@ impl Setup {
             api_url: None,
             own_uid_sends: false,
             send_dir: None,
+            test_threads: 4,
         }
     }
 
@@ -282,6 +285,7 @@ impl Setup {
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
+            builds: None,
             token: None,
             ticket: TicketId(3),
             ticket_kind: TicketKind::Task,
@@ -1350,6 +1354,62 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
     ] {
         let text = format!("Read it.\n\n{block}\nSTATUS: DONE");
         assert_eq!(parse_output(kind, &text, &sent), Some(output), "{kind}");
+    }
+}
+
+/// t-382's review (job 3734) put its `STATUS:` line on the closing fence's
+/// own line. Every kind that ends in a block reads a status line there or on
+/// the next line as if the block ended the message, whether or not the fence
+/// is indented; any other text after the block is still no output.
+#[test]
+fn every_block_kind_reads_a_status_line_on_or_after_the_closing_fence() {
+    let sent = [FindingId(7)];
+    let review = "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\", \"cause\": \"test_gap\"}]}\n";
+    let found = JobOutput::Review {
+        findings: vec![("a.rs:1: wrong".to_string(), Cause::TestGap)],
+    };
+    for (kind, open, output) in [
+        (JobKind::Review, review, found.clone()),
+        (JobKind::Behaviour, review, found),
+        (
+            JobKind::Verify,
+            "```yard-verify\n{\"open\": [7]}\n",
+            JobOutput::Verify {
+                quotes: Vec::new(),
+                reading: None,
+                open: vec![FindingId(7)],
+                new: vec![],
+                surveyor: vec![],
+                preexisting: vec![],
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
+            },
+        ),
+    ] {
+        for end in [
+            "```  STATUS: DONE_WITH_CONCERNS",
+            "``` STATUS: DONE\n",
+            "```\nSTATUS: DONE_WITH_CONCERNS\n",
+            "  ```  STATUS: DONE",
+            "  ```\nSTATUS: DONE_WITH_CONCERNS\n",
+        ] {
+            let text = format!("Read it.\n\n{open}{end}");
+            assert_eq!(
+                parse_output(kind, &text, &sent),
+                Some(output.clone()),
+                "{kind}: {end:?}"
+            );
+        }
+        for end in [
+            "```  STATUS: DONE and more",
+            "```  done. STATUS: DONE",
+            "```STATUS: DONE",
+            "```\nAll done.\nSTATUS: DONE",
+            "```  STATUS: DONE\nSTATUS: DONE",
+        ] {
+            let text = format!("Read it.\n\n{open}{end}");
+            assert_eq!(parse_output(kind, &text, &sent), None, "{kind}: {end:?}");
+        }
     }
 }
 
@@ -2910,6 +2970,7 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
 fn an_order_carries_its_repos_timeouts_to_the_runner() {
     let setup = Setup::new("order-timeouts");
     let order = CheckOrder {
+        builds: Some(5),
         check: "true".to_string(),
         check_tests: None,
         base_branch: "develop".to_string(),
@@ -3263,7 +3324,9 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
 
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
-    let late = runner.base_command(&base, &dir, &checkout, &shell).unwrap();
+    let late = runner
+        .base_command(&base, &dir, &checkout, &shell, None)
+        .unwrap();
     runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);
@@ -4097,6 +4160,80 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
     }
 }
 
+/// A lane's model job runs with the host's `test_threads` as
+/// `RUST_TEST_THREADS`, over a value its order brings; a check run by the
+/// same runner gets none, so it keeps full parallelism (worker.md section
+/// 6c).
+#[test]
+fn a_model_job_gets_the_hosts_test_threads_and_a_check_does_not() {
+    let setup = Setup::new("test-threads");
+    let mut config = setup.config();
+    config.test_threads = 4;
+    config.check = "printf 'threads=%s' \"${RUST_TEST_THREADS-unset}\"".to_string();
+    let runner = LiveJobRunner::new(config.clone());
+    setup.record("DONE", "Built it.");
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order
+        .env
+        .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
+    let job = runner.launch("t-3-build-1-1", &order).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(fs::read_to_string(setup.bin("run-1.threads")).unwrap(), "4");
+
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("threads=unset"), "{log}");
+
+    // 0 sets nothing: the order's own value reaches the job.
+    config.test_threads = 0;
+    let runner = LiveJobRunner::new(config);
+    let job = runner.launch("t-3-build-1-2", &order).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-2.threads")).unwrap(),
+        "11"
+    );
+}
+
+/// A role's activation is not a lane's job: the host's `test_threads` is
+/// not set for it, so the value its order carries (which stands in for
+/// whatever the environment gave it) reaches it as it is.
+#[test]
+fn an_activation_does_not_get_the_hosts_test_threads() {
+    let setup = Setup::new("test-threads-activation");
+    let mut config = setup.config();
+    config.test_threads = 37;
+    let runner = LiveJobRunner::new(config);
+    setup.record("DONE", "Closed the topic.");
+    let spec = JobSpec {
+        head: None,
+        kind: JobKind::Activation,
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let mut order = runner.prepare(&spec).unwrap();
+    order
+        .env
+        .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
+    let job = runner.launch("t-0-activation-1000-9", &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-1.threads")).unwrap(),
+        "11"
+    );
+}
+
 /// A check runs with a cleared environment, and its lane token is put back
 /// in it; the job dir never holds the token.
 #[test]
@@ -4613,6 +4750,115 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
             ("PATH", OsString::from("/pinned")),
             ("CARGO_BUILD_JOBS", OsString::from("2"))
         ]
+    );
+}
+
+/// repos.md section 5: with a build cap the check gets `RUST_TEST_THREADS`
+/// and `CARGO_BUILD_JOBS` of the cores over it, rounded down and at least 1;
+/// with none, neither. A `check_env` entry naming one, an inherit entry
+/// included, keeps it from being set.
+#[test]
+fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
+    let order = |builds: Option<u32>, check_env: &[&str]| CheckOrder {
+        builds,
+        check: "true".to_string(),
+        check_tests: None,
+        base_branch: "main".to_string(),
+        check_timeout_ms: 1,
+        check_env: check_env.iter().map(|entry| entry.to_string()).collect(),
+        base_timeout_ms: None,
+        failed_test_pattern: None,
+    };
+    let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
+    let both = |n: &str| {
+        [
+            ("RUST_TEST_THREADS", n.to_string()),
+            ("CARGO_BUILD_JOBS", n.to_string()),
+        ]
+    };
+    assert_eq!(share(Some(5), &[], 24), both("4"));
+    assert_eq!(share(Some(48), &[], 24), both("1"));
+    assert!(share(None, &[], 24).is_empty());
+    assert!(share(Some(0), &[], 24).is_empty());
+    assert_eq!(
+        share(Some(2), &["CI", "CARGO_BUILD_JOBS=12"], 24),
+        [("RUST_TEST_THREADS", "12".to_string())]
+    );
+    assert_eq!(
+        share(Some(2), &["RUST_TEST_THREADS"], 24),
+        [("CARGO_BUILD_JOBS", "12".to_string())]
+    );
+}
+
+/// A check started with a build cap runs with both variables in its
+/// environment, and a `check_env` value wins over the computed one.
+#[test]
+fn a_started_check_runs_with_its_share_and_a_check_env_value_wins() {
+    let setup = Setup::new("check-share");
+    let mut config = setup.config();
+    config.check = "env".to_string();
+    config.check_env = vec!["CARGO_BUILD_JOBS=3".to_string()];
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        builds: Some(1),
+        ..setup.spec(JobKind::Check)
+    };
+    assert_eq!(
+        runner.prepare(&spec).unwrap().check.unwrap().builds,
+        Some(1)
+    );
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let cores = std::thread::available_parallelism().unwrap().get();
+    let threads = format!("RUST_TEST_THREADS={cores}");
+    assert!(log.lines().any(|l| l == threads), "{log}");
+    assert!(log.lines().any(|l| l == "CARGO_BUILD_JOBS=3"), "{log}");
+}
+
+/// On an in-process host the runner's config carries no cap: a failed
+/// check's base rerun takes the cap its order recorded, so it runs with the
+/// same share as the check did.
+#[test]
+fn a_base_rerun_gets_the_share_its_checks_order_recorded() {
+    let setup = Setup::new("base-share");
+    let lane = setup.repo();
+    let seen = setup.root.join("base-env");
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        &format!(
+            "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then env > {}; fi\n\
+             echo 'test widgets::a ... FAILED'\n\
+             exit 101\n",
+            p(&seen)
+        ),
+    );
+    config.check_tests = Some(config.check.clone());
+    assert_eq!(config.builds, None);
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        builds: Some(1),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+
+    let env = fs::read_to_string(&seen).unwrap();
+    let cores = std::thread::available_parallelism().unwrap().get();
+    assert!(
+        env.lines()
+            .any(|l| l == format!("RUST_TEST_THREADS={cores}")),
+        "{env}"
+    );
+    assert!(
+        env.lines()
+            .any(|l| l == format!("CARGO_BUILD_JOBS={cores}")),
+        "{env}"
     );
 }
 

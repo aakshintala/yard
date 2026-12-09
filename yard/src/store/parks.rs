@@ -2042,9 +2042,45 @@ mod tests {
                 "{error}"
             );
         }
-        // Admin is the owner over SSH, not switchyard.
+        // Admin gets any workflow_edit park while roles share yardd's user
+        // (D-419-1), and the bundle records admin with the taker beside it.
+        let by_admin = store.park_commit(id, "admin", true).unwrap();
+        assert_eq!(by_admin.taker, "switchyard");
+        let c1 = crate::types::CommitSha("c1".to_string());
+        let row = store
+            .record_park_bundle(id, &by_admin, &c1, "admin", true)
+            .unwrap();
+        assert_eq!(row.payload["by"], "admin");
+        assert_eq!(row.payload["taker"], "switchyard");
+
+        // It ends for a role once the role has a live token bound to a uid
+        // of its own: its sessions are then the role, not admin.
+        let bound = |uid| crate::store::NewToken {
+            identity: "role:switchyard".to_string(),
+            hash: format!("h{uid}"),
+            scope: json!({}),
+            bind_uid: Some(uid),
+            ticket: None,
+            claim_gen: None,
+            expires_at: None,
+        };
+        store
+            .issue_token(&bound(crate::service::actor::own_uid()), "admin")
+            .unwrap();
+        assert!(store.park_commit(id, "admin", true).is_ok());
+        let own = store
+            .issue_token(&bound(crate::service::actor::own_uid() + 1), "admin")
+            .unwrap();
         let error = refused(store.park_commit(id, "admin", true));
-        assert!(error.contains("the park's taker is switchyard"), "{error}");
+        assert!(
+            error.contains("the park's taker is switchyard, not admin"),
+            "{error}"
+        );
+        assert!(store.park_commit(id, "switchyard", false).is_ok());
+        store
+            .revoke_tokens(&crate::store::Revoke::Id(own.id), "admin")
+            .unwrap();
+        assert!(store.park_commit(id, "admin", true).is_ok());
 
         // A moved park is its new taker's.
         store
@@ -2058,7 +2094,6 @@ mod tests {
             .unwrap();
         let moved = store.park_commit(id, "flywheel", false).unwrap();
         assert!(store.park_commit(id, "switchyard", false).is_err());
-        let c1 = crate::types::CommitSha("c1".to_string());
         let row = store
             .record_park_bundle(id, &moved, &c1, "flywheel", false)
             .unwrap();
