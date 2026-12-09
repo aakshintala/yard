@@ -161,6 +161,9 @@ impl Server {
     /// [`Server::answer_from`], for a waiter whose client may leave: `gone`
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
+        if let Some(released) = self.release(request, request.token.as_deref()) {
+            return released;
+        }
         let caller = self.caller(request, peer);
         self.respond_as(request, caller, None, gone)
     }
@@ -179,6 +182,9 @@ impl Server {
         from: &str,
         gone: &mut dyn FnMut() -> bool,
     ) -> (bool, Response) {
+        if let Some(released) = self.release(request, Some(bearer)) {
+            return (true, released);
+        }
         let caller = Store::open_configured(&self.config, self.clock.clone())
             .and_then(|store| actor::resolve_bearer(&store, bearer, from));
         let caller = match caller {
@@ -261,6 +267,34 @@ impl Server {
                 Response::Error(error)
             }
         }
+    }
+
+    /// `yard slot free` under a lane's token, whether the token is live or
+    /// was revoked: a guard frees its slot once its command's process group
+    /// is gone, and an owner's stop revokes the lane's token before that.
+    /// The token names the lane, which may free only its own job's slots;
+    /// nothing else a revoked token carries is accepted. `None` for any other
+    /// request, which goes the usual way.
+    fn release(&self, request: &Request, token: Option<&str>) -> Option<Response> {
+        let Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Free { key },
+        }) = &request.command
+        else {
+            return None;
+        };
+        let store = Store::open_configured(&self.config, self.clock.clone()).ok()?;
+        let row = store.token_by_hash(&actor::hash(token?)).ok()??;
+        let lane = match (actor::Kind::of(&row.identity), row.claim_gen) {
+            (Some(actor::Kind::Lane), Some(_)) => row.ticket?,
+            _ => return None,
+        };
+        eprintln!("yardd: slot free from lane:{lane}");
+        Some(
+            match super::slot::free(&self.config, &store, &self.shared, lane, key) {
+                Ok(output) => Response::Ok(output),
+                Err(error) => Response::Error(error.to_string()),
+            },
+        )
     }
 
     /// Resolve who sent `request`, and log it.
@@ -703,7 +737,11 @@ impl Server {
                         lane,
                         job,
                         super::slot::TAKE_WAIT,
+                        gone,
                     ),
+                    SlotCommand::Claim { key } => {
+                        super::slot::claim(&self.config, &store, &self.shared, lane, key)
+                    }
                     SlotCommand::Free { key } => {
                         super::slot::free(&self.config, &store, &self.shared, lane, key)
                     }
@@ -1395,13 +1433,13 @@ pub fn status(
             .flat_map(|read| &read.disks)
             .map(|disk| format!("{} {} GB free", disk.path, disk.free_gb))
             .collect();
-        let slot_dirs = match in_process {
-            true => super::slot::slot_dirs(&config.worktrees),
+        let slot_dirs = match connected {
+            true => super::slot::slot_dirs(config, shared, name),
             false => Vec::new(),
         };
         let mut sizes: Vec<String> = slot_dirs
             .iter()
-            .map(|(repo, dir, gb)| format!("{repo} {dir} {gb} GB"))
+            .map(|size| format!("{} {} {} GB", size.repo, size.dir, size.gb))
             .collect();
         if !disks.is_empty() {
             sizes.insert(0, format!("disks: {}", disks.join(", ")));
@@ -1411,8 +1449,8 @@ pub fn status(
             "name": name,
             "connected": connected,
             "in_process": in_process,
-            "slot_dirs": slot_dirs.iter().map(|(repo, dir, gb)| json!({
-                "repo": repo, "dir": dir, "slot_dir_gb": gb,
+            "slot_dirs": slot_dirs.iter().map(|size| json!({
+                "repo": size.repo, "dir": size.dir, "slot_dir_gb": size.gb,
             })).collect::<Vec<_>>(),
             "down_since": down_since,
             "alert": alert,

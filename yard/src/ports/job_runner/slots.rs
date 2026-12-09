@@ -4,7 +4,9 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 /// The placeholders a `check_env` value may hold.
 pub const PLACEHOLDERS: [&str; 3] = ["{slot}", "{cache}", "{slot_dir}"];
@@ -64,6 +66,65 @@ impl SlotPaths {
 }
 
 const GB: u64 = 1 << 30;
+
+/// One slot directory under a repo's cache and its size.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlotDirSize {
+    /// `<owner>/<name>`.
+    pub repo: String,
+    /// The directory's name: `slot-<n>`.
+    pub dir: String,
+    pub gb: f64,
+}
+
+/// Each slot directory under the caches in `worktrees`.
+pub fn slot_dirs(worktrees: &Path) -> Vec<SlotDirSize> {
+    let read = |path: &Path| -> Vec<PathBuf> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(path)
+            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        entries.sort();
+        entries
+    };
+    fn name(path: &Path) -> std::borrow::Cow<'_, str> {
+        path.file_name().unwrap_or_default().to_string_lossy()
+    }
+    let mut dirs = Vec::new();
+    for owner in read(&worktrees.join(".cache")) {
+        for repo in read(&owner) {
+            for dir in read(&repo) {
+                if name(&dir).starts_with("slot-") && dir.is_dir() {
+                    dirs.push(SlotDirSize {
+                        repo: format!("{}/{}", name(&owner), name(&repo)),
+                        dir: name(&dir).into_owned(),
+                        gb: size_gb(&dir),
+                    });
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// Remove `repo`'s whole `{cache}` under `worktrees`; whether there was one.
+/// `repo` is `<owner>/<name>` and nothing else: it names a directory below
+/// the cache root.
+pub fn clear_cache(worktrees: &Path, repo: &Path) -> io::Result<bool> {
+    let plain = repo
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    if !plain || repo.components().count() != 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not <owner>/<name>", repo.display()),
+        ));
+    }
+    match fs::remove_dir_all(cache_of(worktrees, repo)) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 /// The bytes of the files under `path`, symlinks not followed; 0 when it
 /// cannot be read.
@@ -147,6 +208,32 @@ mod tests {
         assert!(paths.slot_dir.is_dir());
         assert!(!paths.slot_dir.join("target").exists());
         assert!(paths.cache.join("shared").exists());
+    }
+
+    #[test]
+    fn slot_directories_are_listed_and_a_repo_cache_is_removed_whole() {
+        let root = std::env::temp_dir().join(format!("yard-slot-dirs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        crate::testing::remove_at_exit(&root);
+        let repo = Path::new("o/r");
+        let paths = SlotPaths::new(&root, repo, 2);
+        fs::create_dir_all(&paths.slot_dir).unwrap();
+        fs::write(paths.slot_dir.join("big"), vec![0u8; 4096]).unwrap();
+        fs::create_dir_all(paths.cache.join("registry")).unwrap();
+        let dirs = slot_dirs(&root);
+        assert_eq!(dirs.len(), 1, "{dirs:?}");
+        assert_eq!(
+            (dirs[0].repo.as_str(), dirs[0].dir.as_str()),
+            ("o/r", "slot-2")
+        );
+        assert!(clear_cache(&root, repo).unwrap());
+        assert!(!paths.cache.exists());
+        assert!(!clear_cache(&root, repo).unwrap());
+        // A name that leaves the cache root is refused, and nothing goes.
+        fs::create_dir_all(root.join("keep")).unwrap();
+        assert!(clear_cache(&root, Path::new("../keep")).is_err());
+        assert!(clear_cache(&root, Path::new("o")).is_err());
+        assert!(root.join("keep").exists());
     }
 
     #[test]

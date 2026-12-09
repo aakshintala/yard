@@ -12,7 +12,75 @@ pub struct Caps {
     pub builds: u32,
 }
 
+/// A build slot a host holds, as kept for a restart (repos.md section 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotHold {
+    pub key: String,
+    pub host: String,
+    pub ticket: Option<i64>,
+    pub repo: String,
+    pub slot: u32,
+    pub builds: Option<u32>,
+    pub mem_mb: u64,
+    pub disk_gb: u64,
+    /// When the guard has killed the command at the latest, in ms since the
+    /// epoch; `None` for a check.
+    pub until_ms: Option<i64>,
+}
+
 impl Store {
+    /// Keep a hold, as the slot is taken. A key already kept stays as it was.
+    pub fn keep_slot_hold(&self, hold: &SlotHold) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO slot_holds
+                 (key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                hold.key,
+                hold.host,
+                hold.ticket,
+                hold.repo,
+                hold.slot,
+                hold.builds,
+                i64::try_from(hold.mem_mb).unwrap_or(i64::MAX),
+                i64::try_from(hold.disk_gb).unwrap_or(i64::MAX),
+                hold.until_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Drop a hold, as the slot is freed.
+    pub fn drop_slot_hold(&self, key: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM slot_holds WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// The holds kept for `host`, in the order they were taken.
+    pub fn slot_holds(&self, host: &str) -> Result<Vec<SlotHold>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms
+             FROM slot_holds WHERE host = ?1 ORDER BY rowid",
+        )?;
+        let holds = statement
+            .query_map([host], |row| {
+                Ok(SlotHold {
+                    key: row.get(0)?,
+                    host: row.get(1)?,
+                    ticket: row.get(2)?,
+                    repo: row.get(3)?,
+                    slot: row.get(4)?,
+                    builds: row.get(5)?,
+                    mem_mb: row.get::<_, i64>(6)?.try_into().unwrap_or(0),
+                    disk_gb: row.get::<_, i64>(7)?.try_into().unwrap_or(0),
+                    until_ms: row.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(holds)
+    }
+
     pub fn set_caps(&self, host: &str, caps: Caps) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO slots (host, lane_cap, build_cap) VALUES (?1, ?2, ?3)

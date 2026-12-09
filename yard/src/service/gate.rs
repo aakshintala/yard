@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::dispatcher::{Medians, brake, stopped};
@@ -158,6 +158,10 @@ pub struct Need {
     /// Free space it needs on the lanes disk, in GB: the repo's
     /// `build_free_gb`.
     pub disk_gb: u64,
+    /// For a `yard slot run`: the longest its guard lets the command run,
+    /// and so the longest its hold can last without the guard freeing it.
+    /// `None` for a check.
+    pub hold_secs: Option<u64>,
 }
 
 impl Need {
@@ -170,8 +174,26 @@ impl Need {
             builds: settings.and_then(|repo| repo.builds),
             mem_mb: settings.map_or(0, |repo| repo.build_mem_gb.saturating_mul(1000)),
             disk_gb: settings.map_or(0, |repo| repo.build_free_gb),
+            hold_secs: None,
         }
     }
+}
+
+/// How long a `yard slot run`'s hold may go on after its command's timeout
+/// before a restart of yardd drops it as the guard's lost.
+pub const HOLD_GRACE: Duration = Duration::from_secs(600);
+
+/// How long a slot taken for `yard slot run` waits for its guard to claim
+/// it, before it is given back: the caller died between the answer and the
+/// guard's start.
+pub const CLAIM_WITHIN: Duration = Duration::from_secs(60);
+
+/// Where a host's slot holds are kept for a restart (repos.md section 3).
+pub trait HoldLedger: Send + Sync {
+    /// A slot was taken.
+    fn kept(&self, hold: &crate::store::SlotHold);
+    /// A slot was freed.
+    fn dropped(&self, key: &str);
 }
 
 /// Why a build may not start now.
@@ -242,6 +264,8 @@ pub struct BuildSlots {
     cap: AtomicU32,
     taken: Mutex<Taken>,
     changed: Condvar,
+    /// The host's name and where its holds are kept, once set.
+    ledger: std::sync::OnceLock<(String, Arc<dyn HoldLedger>)>,
 }
 
 #[derive(Default)]
@@ -252,6 +276,10 @@ struct Taken {
     /// The number of the slot each key in `keys` holds, from 1: the lowest
     /// no other key holds (repos.md section 3).
     numbers: HashMap<String, u32>,
+    /// The slots taken for a `yard slot run` whose guard has not yet claimed
+    /// them, each with when it is given back if none does. In memory only: a
+    /// restart treats every hold it finds as claimed.
+    unclaimed: HashMap<String, Instant>,
     /// The keys of the model jobs holding a job slot (worker.md section 6a).
     jobs: HashMap<String, JobAsk>,
     /// The job cap in effect; `None` is no cap.
@@ -305,6 +333,24 @@ struct Waiter {
 }
 
 impl Taken {
+    /// Give back every slot whose claim is overdue; the keys given back.
+    fn reap(&mut self) -> Vec<String> {
+        let now = Instant::now();
+        let overdue: Vec<String> = self
+            .unclaimed
+            .iter()
+            .filter(|(_, by)| **by <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &overdue {
+            self.unclaimed.remove(key);
+            self.keys.remove(key);
+            self.numbers.remove(key);
+            self.handles.retain(|_, held| held != key);
+        }
+        overdue
+    }
+
     /// The lowest slot number, from 1, that no key holds.
     fn lowest_free(&self) -> u32 {
         (1..)
@@ -395,6 +441,37 @@ impl BuildSlots {
             cap: AtomicU32::new(cap),
             taken: Mutex::new(Taken::default()),
             changed: Condvar::new(),
+            ledger: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Keep this host's holds in `ledger`, so a restart finds them again.
+    pub fn keep_in(&self, host: &str, ledger: Arc<dyn HoldLedger>) {
+        let _ = self.ledger.set((host.to_string(), ledger));
+    }
+
+    fn keep(&self, key: &str, number: u32, need: &Need) {
+        if let Some((host, ledger)) = self.ledger.get() {
+            ledger.kept(&crate::store::SlotHold {
+                key: key.to_string(),
+                host: host.clone(),
+                ticket: need.ticket.map(|ticket| ticket.0),
+                repo: need.repo.clone(),
+                slot: number,
+                builds: need.builds,
+                mem_mb: need.mem_mb,
+                disk_gb: need.disk_gb,
+                until_ms: need.hold_secs.map(|secs| {
+                    crate::ports::job_runner::remote::now_ms()
+                        + i64::try_from((secs + HOLD_GRACE.as_secs()) * 1000).unwrap_or(i64::MAX)
+                }),
+            });
+        }
+    }
+
+    fn forget(&self, key: &str) {
+        if let Some((_, ledger)) = self.ledger.get() {
+            ledger.dropped(key);
         }
     }
 
@@ -743,12 +820,14 @@ impl BuildSlots {
     ) {
         let mut taken = self.lock();
         if !taken.keys.contains_key(key) {
+            let need_kept = need.clone();
             taken.keys.insert(key.to_string(), need);
             let number = match slot {
                 Some(slot) if !taken.numbers.values().any(|held| *held == slot) => slot,
                 _ => taken.lowest_free(),
             };
             taken.numbers.insert(key.to_string(), number);
+            self.keep(key, number, &need_kept);
         }
         if let Some(handle) = handle {
             taken.handles.insert(handle.clone(), key.to_string());
@@ -772,6 +851,20 @@ impl BuildSlots {
         need: &Need,
         noted: &dyn Fn(&HeldBack),
     ) -> Result<u32, HeldBack> {
+        self.take_unless(key, bound, need, noted, &mut || false)
+    }
+
+    /// [`BuildSlots::take_noting`] that stops waiting, answering as held,
+    /// once `gone` says nobody reads the answer. A slot taken in the same
+    /// moment is the caller's to give back.
+    pub fn take_unless(
+        &self,
+        key: &str,
+        bound: Duration,
+        need: &Need,
+        noted: &dyn Fn(&HeldBack),
+        gone: &mut dyn FnMut() -> bool,
+    ) -> Result<u32, HeldBack> {
         let deadline = Instant::now() + bound;
         let mut taken = self.lock();
         if let Some(number) = taken.numbers.get(key) {
@@ -781,7 +874,13 @@ impl BuildSlots {
         self.changed.notify_all();
         let mut held = None;
         let mut cause = None;
-        while let Some(why) = taken.held(self.cap(), need) {
+        loop {
+            for reaped in taken.reap() {
+                self.forget(&reaped);
+            }
+            let Some(why) = taken.held(self.cap(), need) else {
+                break;
+            };
             if let HeldBack::Guard { limit, .. } = &why {
                 taken.guarded.entry(*limit).or_default().extend(need.ticket);
             }
@@ -793,13 +892,15 @@ impl BuildSlots {
                 continue;
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || gone() {
                 held = Some(why);
                 break;
             }
+            // A wait wakes at least this often, to see a caller gone and a
+            // claim overdue.
             taken = self
                 .changed
-                .wait_timeout(taken, left)
+                .wait_timeout(taken, left.min(Duration::from_millis(250)))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -808,9 +909,29 @@ impl BuildSlots {
         if held.is_none() {
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
+            self.keep(key, number, need);
         }
         self.changed.notify_all();
         held.map_or(Ok(number), Err)
+    }
+
+    /// Give a slot taken for a `yard slot run` back unless its guard claims
+    /// it within `within`.
+    pub fn lend(&self, key: &str, within: Duration) {
+        self.lock()
+            .unclaimed
+            .insert(key.to_string(), Instant::now() + within);
+    }
+
+    /// The guard of the slot `key` holds it: whether the slot is still the
+    /// key's. False once it was given back.
+    pub fn claim(&self, key: &str) -> bool {
+        let mut taken = self.lock();
+        for reaped in taken.reap() {
+            self.forget(&reaped);
+        }
+        taken.unclaimed.remove(key);
+        taken.keys.contains_key(key)
     }
 
     /// The number of the slot `key` holds, from 1; `None` when it holds
@@ -864,7 +985,9 @@ impl BuildSlots {
     fn free_build(&self, key: &str) {
         let mut taken = self.lock();
         taken.numbers.remove(key);
+        taken.unclaimed.remove(key);
         if taken.keys.remove(key).is_some() {
+            self.forget(key);
             self.changed.notify_all();
         }
     }
@@ -876,7 +999,12 @@ impl BuildSlots {
         taken.ambiguous.remove(key);
         let job = taken.jobs.remove(key).is_some();
         taken.numbers.remove(key);
-        if taken.keys.remove(key).is_some() || job {
+        taken.unclaimed.remove(key);
+        let build = taken.keys.remove(key).is_some();
+        if build {
+            self.forget(key);
+        }
+        if build || job {
             self.changed.notify_all();
         }
     }
@@ -1865,6 +1993,33 @@ mod tests {
     }
 
     #[test]
+    fn a_checks_slot_number_is_kept_when_it_takes_the_slot_and_dropped_when_it_frees() {
+        #[derive(Default)]
+        struct Rows(Mutex<Vec<(String, u32)>>);
+        impl HoldLedger for Rows {
+            fn kept(&self, hold: &crate::store::SlotHold) {
+                self.0.lock().unwrap().push((hold.key.clone(), hold.slot));
+            }
+            fn dropped(&self, key: &str) {
+                self.0.lock().unwrap().retain(|(held, _)| held != key);
+            }
+        }
+        let rows = Arc::new(Rows::default());
+        let jobs = Held::default();
+        let slots = BuildSlots::new(2);
+        slots.keep_in("lane-host", rows.clone());
+        gated(&jobs, &slots, FOREVER, |gate| {
+            gate.start("c1", &spec(JobKind::Check)).unwrap();
+            gate.start("c2", &spec(JobKind::Check)).unwrap();
+            gate.start("b3", &spec(JobKind::Build)).unwrap();
+            let kept = rows.0.lock().unwrap().clone();
+            assert_eq!(kept, [("c1".to_string(), 1), ("c2".to_string(), 2)]);
+            gate.stop("c1").unwrap();
+            assert_eq!(*rows.0.lock().unwrap(), [("c2".to_string(), 2)]);
+        });
+    }
+
+    #[test]
     fn a_failed_stop_keeps_the_slot() {
         let jobs = Held::default();
         let slots = BuildSlots::new(1);
@@ -2058,6 +2213,7 @@ mod tests {
             builds: None,
             mem_mb,
             disk_gb,
+            hold_secs: None,
         }
     }
 

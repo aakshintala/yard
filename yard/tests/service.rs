@@ -3037,6 +3037,259 @@ fn a_restart_keeps_the_usage_of_a_stopped_tickets_build() {
     assert_eq!(ended.tokens, Some(100));
 }
 
+/// yardd died after a check took slot 2 and launched, before its
+/// `check.started` was written: the restart keeps the slot's kept number, and
+/// a new build is not given slot 2's checkout while the check still uses it.
+#[test]
+fn a_restart_keeps_a_running_checks_kept_slot_number_with_no_check_started_event() {
+    let world = World::new("recover-slot-number");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_check(a);
+    world
+        .store
+        .keep_slot_hold(&yard::store::SlotHold {
+            key: key.clone(),
+            host: "lane-host".to_string(),
+            ticket: Some(a.0),
+            repo: "example/widgets".to_string(),
+            slot: 2,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: None,
+        })
+        .unwrap();
+    let shared = Shared::new(2);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
+    let slots = shared.slots("lane-host");
+    assert_eq!(slots.number(&key), Some(2));
+    assert_eq!(
+        slots.take("next", Duration::ZERO, &Default::default()),
+        Ok(1)
+    );
+}
+
+/// A lane with a running job and a slot-run hold on its host; the lane's
+/// token, whose claim generation is set as a minted one's is.
+fn lane_with_slot_hold(world: &World) -> (TicketId, String, String) {
+    let a = world.ticket("a", TicketKind::Task);
+    let job = world.running_build(a);
+    let key = format!("{job}.slot.1-1");
+    let host = world.config().service.host.clone();
+    world.shared.slots(&host).set_cap(3);
+    world
+        .shared
+        .slots(&host)
+        .take(&key, Duration::ZERO, &Default::default())
+        .unwrap();
+    let token = format!("yard_lane_{a}_release");
+    let new = yard::store::NewToken {
+        identity: format!("lane:{a}"),
+        hash: yard::service::actor::hash(&token),
+        scope: json!({}),
+        bind_uid: None,
+        ticket: Some(a),
+        claim_gen: Some(1),
+        expires_at: None,
+    };
+    world.store.issue_token(&new, "admin").unwrap();
+    (a, key, token)
+}
+
+#[test]
+fn a_guard_frees_its_slot_with_the_lane_token_an_owner_stop_revoked() {
+    let world = World::new("slot-free-revoked");
+    let (a, key, token) = lane_with_slot_hold(&world);
+    let host = world.config().service.host.clone();
+    // The owner's stop revokes the lane's token, then kills the job; the
+    // guard frees its slot once its command's group is gone.
+    world
+        .store
+        .revoke_tokens(
+            &yard::store::Revoke::Identity(&format!("lane:{a}")),
+            "admin",
+        )
+        .unwrap();
+    let args = ["slot", "free", key.as_str()];
+    // The token no longer opens any other command...
+    let refused = ask_as(&world, &["ticket", "list"], own() + 1, Some(&token));
+    assert_eq!(refusal(refused), "unauthorized");
+    assert!(world.shared.slots(&host).number(&key).is_some());
+    // ...but a free of its own slot, over the socket and over the network.
+    let freed = ask_as(&world, &args, own() + 1, Some(&token));
+    assert!(matches!(freed, Response::Ok(_)), "{freed:?}");
+    assert!(world.shared.slots(&host).number(&key).is_none());
+    world
+        .shared
+        .slots(&host)
+        .take(&key, Duration::ZERO, &Default::default())
+        .unwrap();
+    let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: None,
+    };
+    let (_, freed) = world
+        .server()
+        .answer_bearer(&request, &token, "10.0.0.2:1", &mut || false);
+    assert!(matches!(freed, Response::Ok(_)), "{freed:?}");
+    assert!(world.shared.slots(&host).number(&key).is_none());
+    // It frees only its own lane's slots.
+    world
+        .shared
+        .slots(&host)
+        .take(&key, Duration::ZERO, &Default::default())
+        .unwrap();
+    let other = world.ticket("b", TicketKind::Task);
+    let other_token = "yard_lane_other_release";
+    world
+        .store
+        .issue_token(
+            &yard::store::NewToken {
+                identity: format!("lane:{other}"),
+                hash: yard::service::actor::hash(other_token),
+                scope: json!({}),
+                bind_uid: None,
+                ticket: Some(other),
+                claim_gen: Some(1),
+                expires_at: None,
+            },
+            "admin",
+        )
+        .unwrap();
+    let refused = ask_as(&world, &args, own() + 1, Some(other_token));
+    assert!(refusal(refused).contains("not"), "another lane's token");
+    assert!(world.shared.slots(&host).number(&key).is_some());
+}
+
+/// The peer end of a fake worker answers each `cache` call with `answer`,
+/// on a thread of its own; the calls it saw come back through `seen`.
+fn answer_cache_calls(
+    shared: &Arc<Shared>,
+    host: &str,
+    peer: std::net::TcpStream,
+    answer: serde_json::Value,
+) -> std::sync::mpsc::Receiver<yard::worker::protocol::CacheCall> {
+    use std::io::BufRead;
+    use yard::worker::protocol::Message;
+    let (seen, calls) = std::sync::mpsc::channel();
+    let (shared, host) = (shared.clone(), host.to_string());
+    std::thread::spawn(move || {
+        let mut lines = std::io::BufReader::new(peer);
+        let mut line = String::new();
+        while lines.read_line(&mut line).is_ok_and(|read| read > 0) {
+            if let Ok(Message::Cache { id, call }) = serde_json::from_str(&line) {
+                let _ = seen.send(call);
+                let reply = Message::Reply {
+                    id,
+                    ok: answer.clone(),
+                };
+                shared.workers.get(&host).unwrap().receive(reply);
+            }
+            line.clear();
+        }
+    });
+    calls
+}
+
+/// A world whose service host runs through a worker, as `enforcing`'s does,
+/// and the peer end of that worker's connection.
+fn world_with_worker(name: &str) -> (World, std::net::TcpStream) {
+    let world = World::with(name, |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+        .replacen(
+            "[service]\n",
+            "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+            1,
+        )
+    });
+    let host = world.config().service.host.clone();
+    let repos: Vec<String> = world.config().repos.keys().cloned().collect();
+    let repos: Vec<&str> = repos.iter().map(String::as_str).collect();
+    let peer = fake_worker(&world.shared, &host, &repos);
+    (world, peer)
+}
+
+#[test]
+fn a_worker_hosts_cache_is_cleared_through_its_runner_while_no_build_of_the_repo_holds_a_slot() {
+    let (world, peer) = world_with_worker("cache-clear-worker");
+    let host = world.config().service.host.clone();
+    assert!(world.config().remote(&host));
+    let repo = world.config().repos.keys().next().unwrap().clone();
+    let calls = answer_cache_calls(&world.shared, &host, peer, json!(true));
+    // A build of the repo holds a slot: refused, and the worker is not asked.
+    let need = yard::service::gate::Need {
+        repo: repo.clone(),
+        ..Default::default()
+    };
+    world
+        .shared
+        .slots(&host)
+        .take("c1", Duration::ZERO, &need)
+        .unwrap();
+    let args = ["cache", "clear", "--repo", repo.as_str()];
+    let refused = refusal(ask_as(&world, &args, own(), None));
+    assert!(refused.contains("hold a slot"), "{refused}");
+    assert!(calls.try_recv().is_err());
+    // Once it is freed, the worker's runner is told to remove the cache.
+    world.shared.slots(&host).free_key("c1");
+    let cleared = world.ask(&args);
+    assert_eq!(cleared.value["removed"], true, "{cleared:?}");
+    assert_eq!(
+        calls.recv_timeout(Duration::from_secs(10)).unwrap(),
+        yard::worker::protocol::CacheCall::Clear { repo }
+    );
+}
+
+#[test]
+fn status_shows_each_slot_directory_a_workers_runner_reports() {
+    let (world, peer) = world_with_worker("status-worker-slot-dirs");
+    let host = world.config().service.host.clone();
+    let reply = json!([{"repo": "example/widgets", "dir": "slot-2", "gb": 12.5}]);
+    answer_cache_calls(&world.shared, &host, peer, reply);
+    let status = world.ask(&["status"]);
+    let dirs = &status.value["hosts"][0]["slot_dirs"];
+    assert_eq!(
+        dirs,
+        &json!([{"repo": "example/widgets", "dir": "slot-2", "slot_dir_gb": 12.5}]),
+        "{}",
+        status.value
+    );
+    assert!(
+        status.text.contains("example/widgets slot-2 12.5 GB"),
+        "{}",
+        status.text
+    );
+}
+
+#[test]
+fn status_does_not_wait_for_a_worker_that_does_not_answer_for_its_slot_directories() {
+    // The peer end is held and never read: the worker's runner is stuck.
+    let (world, _peer) = world_with_worker("status-worker-silent");
+    let started = std::time::Instant::now();
+    let status = world.ask(&["status"]);
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(status.value["hosts"][0]["slot_dirs"], json!([]));
+    // The second status does not wait for the read still going.
+    let started = std::time::Instant::now();
+    world.ask(&["status"]);
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
 #[test]
 fn a_service_stop_keeps_the_usage_of_the_jobs_it_ends() {
     let world = World::new("stop-usage");

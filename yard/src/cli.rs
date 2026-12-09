@@ -1044,6 +1044,10 @@ pub enum SlotCommand {
         #[arg(long, env = "YARD_JOB")]
         job: String,
     },
+    /// Claim the slot `slot run` took, as its guard; refused once it was
+    /// given back. yardd only.
+    #[command(hide = true)]
+    Claim { key: String },
     /// Free the slot `slot run` took. yardd only.
     #[command(hide = true)]
     Free { key: String },

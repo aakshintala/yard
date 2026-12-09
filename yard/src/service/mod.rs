@@ -71,11 +71,15 @@ pub struct Shared {
     /// One `BuildSlots` per host, made on first use with the cap
     /// [`Shared::new`] was given; the dispatcher sets each host's cap.
     slots: Mutex<HashMap<String, Arc<BuildSlots>>>,
+    /// Where the hosts' slot holds are kept for a restart, once set.
+    holds: Mutex<Option<Arc<dyn gate::HoldLedger>>>,
     first_cap: u32,
     /// Held while a host's caps are read and set on its slots.
     caps: Mutex<()>,
     /// The workers' connections, by host.
     pub workers: Arc<Workers>,
+    /// The hosts' slot directories as last read, for `yard status`.
+    pub sizes: slot::SlotSizes,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     /// The GitHub tokens, kept across passes and main reads, and the values
@@ -268,9 +272,11 @@ impl Shared {
             admission: Mutex::new(()),
             starts: Starts::default(),
             slots: Mutex::new(HashMap::new()),
+            holds: Mutex::new(None),
             first_cap: build_cap,
             caps: Mutex::new(()),
             workers: Arc::new(Workers::default()),
+            sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
             tokens: TokenCache::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
@@ -296,10 +302,26 @@ impl Shared {
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let ledger = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
         slots
             .entry(host.to_string())
-            .or_insert_with(|| Arc::new(BuildSlots::new(self.first_cap)))
+            .or_insert_with(|| {
+                let made = Arc::new(BuildSlots::new(self.first_cap));
+                if let Some(ledger) = ledger.as_ref() {
+                    made.keep_in(host, ledger.clone());
+                }
+                made
+            })
             .clone()
+    }
+
+    /// Keep every host's slot holds in `ledger` from now on.
+    pub fn keep_holds(&self, ledger: Arc<dyn gate::HoldLedger>) {
+        let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        for (host, held) in slots.iter() {
+            held.keep_in(host, ledger.clone());
+        }
+        *self.holds.lock().unwrap_or_else(PoisonError::into_inner) = Some(ledger);
     }
 
     /// The host a pass over `id` runs on: the one `admit` let it in on, else
@@ -728,21 +750,31 @@ pub fn reserve_unfinished(
     // What it asks includes whether it is its repo's fix of a red main, so
     // the exemption a fix that ran over a role's cap used is still used.
     let ask = |job: &UnfinishedJob| gate::job_ask_of(store, job.ticket);
-    // The slot a check's `check.started` names, so it keeps its checkout.
-    let slot = |job: &UnfinishedJob| -> Result<Option<u32>, StoreError> {
-        let id = store
-            .jobs(job.ticket)?
-            .into_iter()
-            .find(|row| row.key == job.key)
-            .map(|row| row.id);
-        Ok(store.events(job.ticket)?.iter().rev().find_map(|row| {
-            match crate::conductor::Event::from_row(row) {
-                Ok(crate::conductor::Event::CheckStarted { job, slot }) if Some(job) == id => {
-                    Some(slot)
-                }
-                _ => None,
-            }
-        }))
+    // The slots the store kept for this host (repos.md section 3). A `yard
+    // slot run`'s hold comes back as it was, for as long as its guard may
+    // still be running the command: yardd's restart does not free its slot.
+    // A check keeps the number it was given, so it keeps its checkout.
+    let kept = store.slot_holds(host)?;
+    let now_ms = crate::ports::job_runner::remote::now_ms();
+    for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
+        if hold.until_ms.is_some_and(|until| until < now_ms) {
+            store.drop_slot_hold(&hold.key)?;
+            continue;
+        }
+        let need = gate::Need {
+            ticket: hold.ticket.map(TicketId),
+            repo: hold.repo.clone(),
+            builds: hold.builds,
+            mem_mb: hold.mem_mb,
+            disk_gb: hold.disk_gb,
+            hold_secs: None,
+        };
+        slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
+    }
+    let slot = |job: &UnfinishedJob| -> Option<u32> {
+        kept.iter()
+            .find(|hold| hold.key == job.key)
+            .map(|hold| hold.slot)
     };
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
@@ -760,7 +792,7 @@ pub fn reserve_unfinished(
             continue;
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
-                slots.reserve_numbered(&job.key, Some(&handle), need(&job)?, slot(&job)?);
+                slots.reserve_numbered(&job.key, Some(&handle), need(&job)?, slot(&job));
             }
             if gate::takes_a_job(job.kind) {
                 slots.reserve_job(&job.key, Some(&handle), ask(&job)?);
@@ -780,13 +812,20 @@ pub fn reserve_unfinished(
             Err(error) => {
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
                 if gate::takes_a_slot(job.kind) {
-                    slots.reserve_numbered(&job.key, None, need(&job)?, slot(&job)?);
+                    slots.reserve_numbered(&job.key, None, need(&job)?, slot(&job));
                 }
                 if gate::takes_a_job(job.kind) {
                     slots.reserve_job(&job.key, None, ask(&job)?);
                 }
                 shared.lock().unstopped.insert(job.key, job.ticket);
             }
+        }
+    }
+    // A kept hold nothing took up again is of a job that ended while yardd
+    // was down.
+    for hold in &kept {
+        if slots.number(&hold.key).is_none() {
+            store.drop_slot_hold(&hold.key)?;
         }
     }
     Ok(())
@@ -1571,6 +1610,29 @@ struct Args {
     config: PathBuf,
 }
 
+/// The slot holds kept in the store the config names.
+struct StoreHolds {
+    config: Config,
+}
+
+impl gate::HoldLedger for StoreHolds {
+    fn kept(&self, hold: &crate::store::SlotHold) {
+        let kept = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.keep_slot_hold(hold));
+        if let Err(error) = kept {
+            eprintln!("yardd: keeping the slot hold {}: {error}", hold.key);
+        }
+    }
+
+    fn dropped(&self, key: &str) {
+        let dropped = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.drop_slot_hold(key));
+        if let Err(error) = dropped {
+            eprintln!("yardd: dropping the slot hold {key}: {error}");
+        }
+    }
+}
+
 /// The state `yardd` starts with: its keys and, from `store`, a pause given
 /// before a restart, which still holds: nothing launches until `yard resume`.
 pub fn started(
@@ -1579,6 +1641,9 @@ pub fn started(
     keys: Vec<String>,
 ) -> Result<Arc<Shared>, ServiceError> {
     let shared = Arc::new(Shared::new(configured_build_cap(config)?));
+    shared.keep_holds(Arc::new(StoreHolds {
+        config: config.clone(),
+    }));
     shared.read_local_gauges();
     shared.lock().keys = keys;
     shared.lock().restore_pause(store)?;

@@ -249,10 +249,86 @@ fn end_group(group: libc::pid_t, child: &mut std::process::Child) {
     }
 }
 
+/// Call `yard slot <verb> <key>` under `config`, when it names one, as this
+/// process: with the lane's token it inherited.
+fn slot_call(config: &std::ffi::OsStr, verb: &str, key: &str) -> Result<(), CliError> {
+    let mut argv = vec![std::ffi::OsString::from("yard")];
+    if !config.is_empty() {
+        argv.push("--config".into());
+        argv.push(config.to_os_string());
+    }
+    argv.extend(["slot".into(), verb.into(), key.into()]);
+    <super::Cli as clap::Parser>::try_parse_from(&argv)
+        .map_err(|error| CliError::Usage(error.to_string()))
+        .and_then(|cli| super::run(&cli))
+        .map(|_| ())
+}
+
+/// Run `attempt` up to `tries` times, `pause` apart, until it goes through;
+/// whether it did.
+fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), CliError>) -> bool {
+    for left in (0..tries).rev() {
+        match attempt() {
+            Ok(()) => return true,
+            Err(error) if left == 0 => eprintln!("yard slot-guard: {error}"),
+            Err(_) => std::thread::sleep(pause),
+        }
+    }
+    false
+}
+
+/// How often the freer a guard hands off to asks yardd, and how long it
+/// goes on: a day.
+const FREER_PAUSE: Duration = Duration::from_secs(10);
+const FREER_TRIES: u32 = 8640;
+
+/// Free `key` as the guard does once its command's group is gone. A few
+/// quick tries answer the caller at once; when yardd stays out of reach a
+/// freer of its own, in a session apart, goes on asking until it answers, so
+/// the slot is never left held for want of three tries.
+fn free_slot(key: &str, config: &std::ffi::OsStr) {
+    if retried(3, Duration::from_secs(1), || slot_call(config, "free", key)) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut freer = Process::new(exe);
+    freer
+        .arg("slot-guard")
+        .arg("--free")
+        .arg(key)
+        .arg(config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid takes no arguments and only changes the new child's
+    // session; it is async-signal-safe.
+    unsafe {
+        freer.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    if let Err(error) = freer.spawn() {
+        eprintln!("yard slot-guard: starting the freer of {key}: {error}");
+    }
+}
+
 /// `yard slot-guard <key> <timeout-secs> <config> <command>...`: started
-/// by [`run`], never by hand. Frees the slot through yardd with the
-/// caller's token, under `<config>` when it names one.
+/// by [`run`], never by hand. Claims the slot, runs the command, and frees
+/// the slot through yardd with the caller's token, under `<config>` when it
+/// names one. `yard slot-guard --free <key> <config>` is the freer it hands
+/// off to.
 pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
+    if let [flag, key, config] = args
+        && flag == "--free"
+    {
+        let freed = retried(FREER_TRIES, FREER_PAUSE, || {
+            slot_call(config, "free", &key.to_string_lossy())
+        });
+        return if freed { 0 } else { 1 };
+    }
     let [key, timeout, config, command @ ..] = args else {
         eprintln!("yard slot-guard: started without its arguments");
         return 2;
@@ -262,6 +338,14 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         return 2;
     };
     let key = key.to_string_lossy().into_owned();
+    // The slot is the command's only once the guard says so: one taken for a
+    // caller that has gone is given back, and the command never runs.
+    if !retried(3, Duration::from_secs(1), || {
+        slot_call(config, "claim", &key)
+    }) {
+        eprintln!("yard slot-guard: the slot {key} was not claimed: the command did not run");
+        return 1;
+    }
     let timeout = timeout
         .to_str()
         .and_then(|secs| secs.parse::<u64>().ok())
@@ -276,27 +360,9 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     });
     let mut process = Process::new(program);
     process.args(&command[1..]);
-    let free = || {
-        let mut argv = vec![std::ffi::OsString::from("yard")];
-        if !config.is_empty() {
-            argv.push("--config".into());
-            argv.push(config.clone());
-        }
-        argv.extend(["slot".into(), "free".into(), key.clone().into()]);
-        for attempt in 0..3 {
-            let freed = <super::Cli as clap::Parser>::try_parse_from(&argv)
-                .map_err(|error| CliError::Usage(error.to_string()))
-                .and_then(|cli| super::run(&cli));
-            match freed {
-                Ok(_) => return,
-                Err(error) if attempt == 2 => {
-                    eprintln!("yard slot-guard: freeing {key}: {error}");
-                }
-                Err(_) => std::thread::sleep(Duration::from_secs(1)),
-            }
-        }
-    };
-    match guard(&mut process, timeout, &caller_gone, free) {
+    match guard(&mut process, timeout, &caller_gone, || {
+        free_slot(&key, config)
+    }) {
         Ok(Ended::TimedOut) => {
             eprintln!("yard: the command ran past the repo's check timeout and was killed");
             EXIT_TIMEOUT
@@ -320,46 +386,78 @@ mod tests {
         unsafe { libc::kill(-group, 0) == 0 }
     }
 
+    /// The pid `file` holds once its line is complete.
+    fn pid_in(file: &Path) -> Option<libc::pid_t> {
+        let text = std::fs::read_to_string(file).ok()?;
+        text.strip_suffix('\n')?.parse().ok()
+    }
+
     #[test]
     fn when_the_caller_dies_no_process_of_the_group_is_left_when_the_slot_frees() {
         let dir = std::env::temp_dir().join(format!("yard-slot-guard-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
-        let pid_file = dir.join("pid");
-        // The command, its group's leader, leaves a child of its own in the
-        // group, and says its pid: the group's id.
+        let (pid_file, child_file) = (dir.join("pid"), dir.join("child"));
+        // The command, its group's leader, says its pid: the group's id. It
+        // leaves a child of its own in the group and says that pid after the
+        // child is started, so the caller dies only once the child lives.
         let mut command = Process::new("sh");
         command.args([
             "-c",
-            &format!("echo $$ > {}; sleep 300 & sleep 300", pid_file.display()),
+            &format!(
+                "echo $$ > {}; sleep 300 & echo $! > {}; sleep 300",
+                pid_file.display(),
+                child_file.display()
+            ),
         ]);
         let (gone, caller_gone) = mpsc::channel();
-        let watched = pid_file.clone();
+        let watched = child_file.clone();
         std::thread::spawn(move || {
-            while std::fs::read_to_string(&watched).map_or(true, |pid| !pid.ends_with('\n')) {
+            while pid_in(&watched).is_none() {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(100));
             // The caller dies: its end of the pipe closes.
             drop(gone);
         });
         let left = Arc::new(Mutex::new(None));
         let at_free = left.clone();
         let ended = guard(&mut command, None, &caller_gone, || {
-            let group: libc::pid_t = std::fs::read_to_string(&pid_file)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            *at_free.lock().unwrap() = Some(alive(group));
+            let group = pid_in(&pid_file).unwrap();
+            let child = pid_in(&child_file).unwrap();
+            // SAFETY: signal 0 only asks.
+            let child_alive = unsafe { libc::kill(child, 0) } == 0;
+            *at_free.lock().unwrap() = Some((alive(group), child_alive));
         })
         .unwrap();
         assert_eq!(ended, Ended::CallerGone);
         assert_eq!(
             *left.lock().unwrap(),
-            Some(false),
+            Some((false, false)),
             "a process of the group was alive at the free"
         );
+    }
+
+    #[test]
+    fn a_free_that_cannot_reach_yardd_is_tried_again_until_it_does() {
+        let mut refusals = 2;
+        let mut asked = 0;
+        let freed = retried(5, Duration::ZERO, || {
+            asked += 1;
+            match refusals {
+                0 => Ok(()),
+                _ => {
+                    refusals -= 1;
+                    Err(CliError::Service("yardd is not reachable".to_string()))
+                }
+            }
+        });
+        assert!(freed);
+        assert_eq!(asked, 3);
+        // Out of tries it says so, for the freer that goes on asking.
+        let freed = retried(2, Duration::ZERO, || {
+            Err(CliError::Service("yardd is not reachable".to_string()))
+        });
+        assert!(!freed);
     }
 
     #[test]
