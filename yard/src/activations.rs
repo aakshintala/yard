@@ -4904,7 +4904,9 @@ mod tests {
         );
         let shown = alert.body.matches("post P-").count();
         assert!(
-            alert.body.ends_with(&format!(", and {} more", 3500 - shown)),
+            alert
+                .body
+                .ends_with(&format!(", and {} more", 3500 - shown)),
             "{}",
             alert.body
         );
