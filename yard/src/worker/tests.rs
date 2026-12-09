@@ -106,6 +106,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         max_mem_pressure: None,
         clear_below_gb: 30,
         check_env: Vec::new(),
+        test_threads: 4,
         review: false,
         socket: None,
         remote: None,
@@ -263,6 +264,7 @@ fn check_order(lane: &Path) -> Order {
         prompt: None,
         model: None,
         check: Some(CheckOrder {
+            builds: None,
             check: "touch ran; sleep 30".to_string(),
             check_tests: None,
             base_branch: "main".to_string(),
@@ -369,6 +371,12 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
             .unwrap()
             .only_marked
     );
+    // Each model job's RUST_TEST_THREADS (worker.md section 6c): 4 unless
+    // the file sets it.
+    assert_eq!(config.test_threads, 4);
+    let threads = format!("{example}\ntest_threads = 2\n");
+    let config = WorkerConfig::parse(&threads, Path::new("")).unwrap();
+    assert_eq!((config.test_threads, config.live().test_threads), (2, 2));
     let unknown = format!("{example}\nlane_cap = 2\n");
     let error = WorkerConfig::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
@@ -849,6 +857,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         ticket: lane.ticket,
         ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Check,
@@ -982,6 +991,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         ticket: lane.ticket,
         ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Check,
@@ -1494,8 +1504,8 @@ case "$prompt" in
 *yard-verify*) printf '%s' "$prompt" > ../verify-prompt.md
   text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
 *yard-review*) text='```yard-review\n{\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\n```\nSTATUS: DONE' ;;
-*yard-questions*) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
-*'Fix review findings'*) text='[1] refuted: the fix report says plain is the spec\n[2] refuted: the fix report says plain is the spec\nSTATUS: DONE' ;;
+*'# Questions on'*) text='No questions.' ;;
+*'Fix review findings'*) text='the fix report says plain is the spec' ;;
 *) echo built > widget.txt
   : BUILD_GATE
   text='Built.\n\nSTATUS: DONE' ;;
@@ -1768,6 +1778,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
     let command = format!("sh {script:?}");
     let mut order = check_order(&worktree);
     order.check = Some(CheckOrder {
+        builds: None,
         check: command.clone(),
         check_tests: Some(command),
         base_branch: "main".to_string(),
@@ -1844,6 +1855,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     let command = format!("sh {script:?}");
     let mut order = check_order(&worktree);
     order.check = Some(CheckOrder {
+        builds: None,
         check: command.clone(),
         check_tests: Some(command),
         base_branch: "main".to_string(),
@@ -1983,7 +1995,9 @@ fn a_verify_after_a_fix_reads_the_fix_report_from_yardds_copy() {
         text.contains("the fix report says plain is the spec"),
         "{text}"
     );
-    // The verify's prompt carries that report's text.
+    // The verify's prompt carries the fix's claims, from its form, not that
+    // report's text: this runner's jobs cannot end through the tool, so
+    // there are none.
     let worktree = lane.payload("claim.done")["worktree"]["path"]
         .as_str()
         .map(PathBuf::from)
@@ -1991,7 +2005,8 @@ fn a_verify_after_a_fix_reads_the_fix_report_from_yardds_copy() {
     let prompt = fs::read_to_string(worktree.parent().unwrap().join("verify-prompt.md")).unwrap();
     assert!(
         prompt.contains("## Fix report")
-            && prompt.contains("the fix report says plain is the spec"),
+            && prompt.contains("(the fix recorded no claims)")
+            && !prompt.contains("the fix report says plain is the spec"),
         "{prompt}"
     );
 }
@@ -3047,6 +3062,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -3089,6 +3105,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket: TicketId(1),
         ticket_kind: crate::store::TicketKind::Task,
@@ -3318,6 +3335,7 @@ impl ScriptedWorker {
             only_marked: false,
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
+            test_threads: None,
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }
@@ -3451,6 +3469,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
+            builds: None,
             token: None,
             ticket,
             ticket_kind: TicketKind::Task,
@@ -3715,6 +3734,28 @@ fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capac
     let worker = Arc::new(Worker::new(config).unwrap());
     std::thread::spawn(move || worker.connect_once());
     wait_until("the slot cap", || shared.slots("lane-host").cap() == 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// worker.md section 6c: the worker tells yardd its `test_threads` in its
+/// `capacity`, so `yard status` can show it beside the host's ceilings.
+#[test]
+fn the_workers_capacity_carries_its_test_threads() {
+    let dir = temp_dir("capacity-test-threads");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut config = worker_config(&dir, &addr, RIGHT);
+    config.test_threads = 2;
+    let worker = Arc::new(Worker::new(config).unwrap());
+    let serving = worker.clone();
+    std::thread::spawn(move || drop(serving.connect_once()));
+    let (mut yardd, _) = accept_with(&listener, 7200, Vec::new());
+    let sent = yardd.until("the worker's capacity", |line| match line {
+        Message::Capacity { test_threads, .. } => Some(test_threads),
+        _ => None,
+    });
+    assert_eq!(sent, Some(2));
+    yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -6872,6 +6913,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     let (pinned, orders) = mpsc::channel();
     let mut replies = server.try_clone().unwrap();
@@ -6915,6 +6957,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
     let spec = JobSpec {
         quota: Default::default(),
         head: None,
+        builds: None,
         token: None,
         ticket: TicketId(1),
         ticket_kind: crate::store::TicketKind::Task,
@@ -7011,6 +7054,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: vec!["A=1".to_string()],
+        test_threads: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -7314,9 +7358,9 @@ fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
         },
         store: &store,
     };
-    assert!(!router.ends_through_tool());
+    assert!(!router.ends_through_tool(JobKind::Build));
     lanes.through_tool();
-    assert!(router.ends_through_tool());
+    assert!(router.ends_through_tool(JobKind::Build));
 }
 
 /// Identities 6, D-63-1: `trust-on` during a pass takes effect at its next
@@ -7355,6 +7399,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
     let spec = JobSpec {
         quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
+        builds: None,
         ticket: id,
         ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Review,
@@ -7473,6 +7518,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
     let spec = |kind: JobKind| JobSpec {
         quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
+        builds: None,
         ticket: TicketId(1),
         ticket_kind: crate::store::TicketKind::Task,
         kind,
@@ -7569,6 +7615,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(router.review.workers.insert(connection));
     router
@@ -7645,6 +7692,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         only_marked: false,
         refuse_harness: vec!["claude".to_string()],
         check_env: Vec::new(),
+        test_threads: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -7681,6 +7729,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         token: None,
         ticket: TicketId(1),
         ticket_kind: TicketKind::Task,

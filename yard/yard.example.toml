@@ -118,6 +118,10 @@ worker_token = "keys/lane-host.token"
 # min_avail_mem_pct = 10
 # max_mem_pressure = 40
 # clear_below_gb = 30
+# Optional, for a host that runs inside yardd: RUST_TEST_THREADS for each
+# model job it launches, as worker.toml's test_threads sets it for a worker
+# (docs/design/worker.md section 6c). 0 sets nothing. Default 4.
+# test_threads = 4
 # [[hosts.lane-host.disks]]
 # path = "/var"
 # min_free_gb = 10
