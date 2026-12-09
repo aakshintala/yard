@@ -656,6 +656,11 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     std::fs::create_dir_all(&work).unwrap();
     let script = work.join("files_browser.js");
     std::fs::write(&script, include_str!("files_browser.js")).unwrap();
+    std::fs::write(
+        work.join("ready_file.js"),
+        include_str!("../../../../console/ready_file.js"),
+    )
+    .unwrap();
     let base = format!("http://{}", world.addr);
     let out = std::process::Command::new("node")
         .arg(&script)
