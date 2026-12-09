@@ -380,8 +380,12 @@ pub struct ParkCommit {
 impl Store {
     /// The commit `yard park bundle` gives `caller` for `ticket`. Refused,
     /// naming why, when the ticket has no open park, its park is not
-    /// `workflow_edit`, or `caller` is not the park's taker. `admin` is the
-    /// owner over SSH, so it gets the commit of a park the owner takes.
+    /// `workflow_edit`, or `caller` is not the park's taker. `admin` gets
+    /// the commit of any `workflow_edit` park while roles run as `yardd`'s
+    /// own user (identities.md section 5, D-419-1): their sessions reach the
+    /// socket as `admin`. That ends per role, when the role has a live token
+    /// bound to its own uid; then `admin` is the owner over SSH and gets
+    /// only the owner's park.
     pub fn park_commit(
         &self,
         ticket: TicketId,
@@ -405,7 +409,12 @@ impl Store {
             )));
         }
         let taker = root.addressee;
-        if caller != taker && !(admin && taker == "owner") {
+        // Admin stands in for a role only while that role shares yardd's uid:
+        // a live token of the role bound to another uid ends it (D-419-1).
+        let admin_stands_in = admin
+            && (taker == "owner"
+                || !self.role_has_own_uid(&taker, crate::service::actor::own_uid())?);
+        if caller != taker && !admin_stands_in {
             return Err(refuse(format!(
                 "the park's taker is {taker}, not {caller}; only the taker gets its commit"
             )));
@@ -472,7 +481,8 @@ impl Store {
                 ),
             });
         }
-        let payload = json!({ "commit": commit, "ref": park.reference, "by": by });
+        let payload =
+            json!({ "commit": commit, "ref": park.reference, "by": by, "taker": park.taker });
         let row = self.append_event(ticket, PARK_BUNDLED, &payload)?;
         if let Some(tx) = tx {
             tx.commit()?;
