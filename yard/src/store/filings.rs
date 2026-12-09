@@ -215,7 +215,9 @@ impl Store {
             let mut repeats = Vec::new();
             for (test, ticket) in file {
                 if let Some(known) = self.flake_ticket(test)? {
-                    self.reopen_quiet(known, super::commitments::YARDD)?;
+                    if !self.reopen_quiet(known, super::commitments::YARDD)? {
+                        self.note_sighting_in_close(known, test)?;
+                    }
                 } else if self.sighted(seen, test)? {
                     repeats.push((test.clone(), ticket.clone()));
                 }
@@ -344,6 +346,59 @@ mod tests {
         assert_eq!(store.ticket(by_hand).unwrap().state, TicketState::Open);
         assert_eq!(store.flake_sightings("a").unwrap(), 2);
         assert_eq!(store.open_flake_ticket("a").unwrap(), Some(by_hand));
+    }
+
+    /// A sighting while a quiet close is under way opens nothing yet: the
+    /// close finishes, and the ticket opens again (move.md, section 4a).
+    #[test]
+    fn a_sighting_during_a_quiet_close_opens_the_ticket_once_the_close_finishes() {
+        let (store, _) = store();
+        let lease = Duration::from_secs(60);
+        let one = ticket(&store, "one", &[]).id;
+        store.claim(one, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: one,
+            holder: "lane-a",
+            lease,
+        };
+        let by_hand = ticket(&store, "Flaky test: a", &[]).id;
+        let quiet = json!({"reason": crate::store::flakes::QUIET, "by": "yardd"});
+        store
+            .append_event(by_hand, "close.requested", &quiet)
+            .unwrap();
+        let file = [("a".to_string(), new_ticket("Flaky test: a", &[]))];
+        let seen = [(
+            "flake.seen".to_string(),
+            json!({"test": "a", "commit": "c1"}),
+        )];
+
+        store
+            .file_seen_before(held, "flake.seen", "flake.filed", &file, &seen)
+            .unwrap();
+        assert_eq!(store.ticket(by_hand).unwrap().state, TicketState::Open);
+        store.close_ticket(by_hand).unwrap();
+
+        assert_eq!(store.ticket(by_hand).unwrap().state, TicketState::Open);
+        let names: Vec<_> = store
+            .events(by_hand)
+            .unwrap()
+            .into_iter()
+            .map(|event| event.name)
+            .collect();
+        assert!(names.contains(&"ticket.reopened".to_string()), "{names:?}");
+    }
+
+    /// A close nobody sighted a flake during stays closed.
+    #[test]
+    fn a_quiet_close_with_no_sighting_in_it_stays_closed() {
+        let (store, _) = store();
+        let by_hand = ticket(&store, "Flaky test: a", &[]).id;
+        let quiet = json!({"reason": crate::store::flakes::QUIET, "by": "yardd"});
+        store
+            .append_event(by_hand, "close.requested", &quiet)
+            .unwrap();
+        store.close_ticket(by_hand).unwrap();
+        assert_eq!(store.ticket(by_hand).unwrap().state, TicketState::Closed);
     }
 
     #[test]

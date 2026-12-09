@@ -3142,15 +3142,11 @@ fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
 }
 
 #[test]
-fn a_check_with_no_check_tests_reruns_whole_and_a_pass_names_what_it_read_flaky() {
-    // One check names its failed test; the other names none.
-    for (script, flaky) in [
-        (
-            "echo 'test widgets::a ... FAILED'; exit 101",
-            vec!["widgets::a".to_string()],
-        ),
-        ("exit 101", Vec::new()),
-    ] {
+fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
+    // One check names its failed test; the other names none. Neither reran
+    // the test by name, so neither has one to call flaky: the conductor
+    // records the check itself (D-424-2).
+    for script in ["echo 'test widgets::a ... FAILED'; exit 101", "exit 101"] {
         let setup = Setup::new("check-rerun-whole");
         let lane = setup.repo();
         let mut config = setup.config();
@@ -3174,18 +3170,52 @@ fn a_check_with_no_check_tests_reruns_whole_and_a_pass_names_what_it_read_flaky(
         );
         let JobOutput::Check {
             failed,
-            flaky: named,
+            flaky,
             exit,
             ..
         } = runner.result(&job).unwrap().output
         else {
             panic!("expected a check");
         };
-        assert!(failed.is_empty(), "{script}");
-        assert_eq!(named, flaky, "{script}");
+        assert!(failed.is_empty() && flaky.is_empty(), "{script}");
         assert_eq!(exit, "exit 101");
         assert!(rerun_log(&setup, key).contains("args: \n"), "{script}");
     }
+}
+
+/// A whole rerun that fails names flaky only the first run's failed tests
+/// its log shows ran and did not fail: one it never reached, because an
+/// earlier command failed first, may still fail.
+#[test]
+fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
+    let setup = Setup::new("check-rerun-early");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101; fi\n\
+         echo 'test widgets::a ... ok'\n\
+         echo 'test widgets::c ... FAILED'; exit 101\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert_eq!(flaky, ["widgets::a"]);
+    assert_eq!(failed, ["widgets::b"]);
 }
 
 /// A check whose first run and rerun both fail with no test named fails as

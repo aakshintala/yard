@@ -4933,6 +4933,50 @@ fn a_fix_that_changes_no_file_is_checked_by_the_receipt_and_runs_no_second_check
     assert_eq!(checked[1]["job"], checked[0]["job"]);
 }
 
+/// A check that passed its rerun leaves its sighting before its receipt: a
+/// pass that fails between the two finds no receipt to pass the check on,
+/// so its sighting is not lost.
+#[test]
+fn a_flaky_check_leaves_no_receipt_when_its_sighting_is_not_recorded() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (state, output) = rerun_check(&[], &["widgets::holds_three"]);
+    world.jobs.script(JobKind::Check, state, output);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    // The claim goes while the check runs: the write that records the
+    // sighting is refused.
+    let started = |kind| {
+        match kind {
+            JobKind::Check => world.store.release_claim(ticket, "lane-a").unwrap(),
+            _ => world.git.touch(),
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+
+    assert!(conductor.run(ticket).is_err());
+
+    assert!(sightings(&world, ticket).is_empty());
+    let command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    let key = ReceiptKey {
+        repo: REPO.to_string(),
+        tree: "tree-c1".to_string(),
+        command_hash: command_hash(&command),
+        tools: String::new(),
+        host: "test-host".to_string(),
+    };
+    assert_eq!(world.store.receipt(&key, RECEIPT_DAYS).unwrap(), None);
+}
+
 #[test]
 fn a_fix_that_changes_a_file_runs_the_check_again() {
     let world = World::new();
@@ -5554,9 +5598,15 @@ fn a_repair_that_changes_nothing_parks_and_the_check_is_not_run_again() {
 /// A check that fails, then a repair build that leaves the worktree as it
 /// was, then the park that follows and its unpark.
 fn unparked_after_a_repair_that_changed_nothing(world: &World) -> TicketId {
-    let ticket = world.ticket(TicketKind::Task, &[]);
     let output = local_failure(&["widgets::holds_three"], &[]);
-    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    unparked_after_a_check_failed(world, JobState::Failed, output)
+}
+
+/// [`unparked_after_a_repair_that_changed_nothing`] for a first check with
+/// this result.
+fn unparked_after_a_check_failed(world: &World, state: JobState, output: JobOutput) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(JobKind::Check, state, output);
     let builds = Cell::new(0);
     let started = |kind| {
         if kind == JobKind::Build && builds.replace(builds.get() + 1) == 1 {
@@ -5602,6 +5652,25 @@ fn unparking_after_a_repair_that_changed_nothing_checks_the_same_head_again() {
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+/// A test that passed its rerun in two check jobs on one head is two
+/// sightings, though another test fails both times.
+#[test]
+fn a_test_that_passes_its_rerun_in_two_checks_on_one_head_is_sighted_twice() {
+    let world = World::new();
+    let flaky = "widgets::other";
+    let (state, output) = rerun_check(&["widgets::holds_three"], &[flaky]);
+    let ticket = unparked_after_a_check_failed(&world, state, output);
+    let (state, output) = rerun_check(&["widgets::holds_three"], &[flaky]);
+    world.jobs.script(JobKind::Check, state, output);
+
+    world.run(ticket);
+
+    let seen = sightings(&world, ticket);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_ne!(seen[0]["job"], seen[1]["job"]);
+    assert_eq!(seen[0]["commit"], seen[1]["commit"]);
 }
 
 /// `yard unpark --ruling` with `ruling`, by flywheel.

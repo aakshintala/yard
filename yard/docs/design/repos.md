@@ -51,7 +51,7 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 | `check_timeout_secs` | `[jobs] check_timeout_secs` | The check's timeout for this repo |
 | `base_timeout_secs` | `check_timeout_secs` | The base run's own timeout (section 3) |
 | `check_env` | `[jobs] check_env` | Environment for this repo's checks; takes the placeholders of section 3 |
-| `failed_test_pattern` | The libtest line, `test <name> ... FAILED` | A regular expression with one capture group, the test's name, matched against each line of a failed check's log, or a list of them for a check that runs more than one test runner: each line is read with the first that matches. A pattern that does not compile or has no group, or an empty list, fails config load. The failed check's rerun, its base run and the flake record read names with it (`docs/contracts.md`) |
+| `failed_test_pattern` | The libtest line, `test <name> ... FAILED` | A regular expression with one capture group, the test's name, matched against each line of a failed check's log, or a list of them for a check that runs more than one test runner: each line is read with the first that matches. A pattern that does not compile or has no group, or an empty list, fails config load. The failed check's rerun, its base run, the flake record and the failed jobs' logs in CI read names with it (`docs/contracts.md`) |
 | `required_checks` | `[]` | Names of the checks a pushed head must have before CI counts as green (section 4) |
 | `main_checks` | `required_checks` | Names of the checks that decide whether main is red (section 4). When both lists are empty, any failed check makes main red, as today |
 | `lanes`, `builds` | none | This repo's ceiling on each host, under the host's own cap (section 5) |

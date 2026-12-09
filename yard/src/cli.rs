@@ -783,13 +783,9 @@ pub enum Command {
 #[serde(rename_all = "snake_case")]
 pub enum FlakeCommand {
     /// One line per test ever seen flaky: its open flake ticket or `-`, its
-    /// sightings over the last `--days` days by host, and its total, most
-    /// recent sightings first.
-    List {
-        /// Days of the window, from 1 to 90.
-        #[arg(long, default_value_t = 7)]
-        days: u32,
-    },
+    /// sightings over the last 7 days by host, and its total, most recent
+    /// sightings first.
+    List,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -2850,7 +2846,17 @@ pub fn live_github(
         Arc::new(SystemClock),
         Box::new(move |call| log.record_github_call(call)),
     )
-    .with_cache(tokens.clone()))
+    .with_cache(tokens.clone())
+    .with_failed_test_patterns(
+        config
+            .repos
+            .iter()
+            .filter_map(|(name, repo)| {
+                let patterns = repo.failed_test_pattern.as_ref()?;
+                Some((name.clone(), patterns.compile().ok()?))
+            })
+            .collect(),
+    ))
 }
 
 /// The list of each model job kind at each ticket tier.
@@ -3176,8 +3182,8 @@ pub fn execute_store_on(
         Command::Pipeline { command } => pipeline_command(command),
         Command::Waits { days } => waits(store, *days),
         Command::Flake {
-            command: FlakeCommand::List { days },
-        } => flake_list(store, *days),
+            command: FlakeCommand::List,
+        } => flake_list(store),
         Command::Check {
             command: CheckCommand::Forget { ticket },
         } => {
@@ -5486,16 +5492,14 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     Output::new(value, text)
 }
 
-/// `yard waits`: `held[]` over the last `days` days, as `GET /api/rounds`
-/// gives it, with `unseen_secs` and `held_from`. A window longer than the
-/// record says since when it counts.
-fn flake_list(store: &Store, days: u32) -> Result<Output, CliError> {
-    if !(1..=90).contains(&days) {
-        return Err(CliError::Usage(format!(
-            "--days is {days}: it is from 1 to 90"
-        )));
-    }
-    let since = Timestamp(store.now().0 - i64::from(days) * 24 * 60 * 60 * 1000);
+/// The days `yard flake list` counts recent sightings over.
+const FLAKE_DAYS: i64 = 7;
+
+/// `yard flake list`: each test seen flaky, with its open flake ticket,
+/// its sightings in the last [`FLAKE_DAYS`] days by host, and its total.
+fn flake_list(store: &Store) -> Result<Output, CliError> {
+    let days = FLAKE_DAYS;
+    let since = Timestamp(store.now().0 - days * 24 * 60 * 60 * 1000);
     let lines = store.flake_list(since)?;
     let mut text = format!("flaky tests, last {days} days");
     if lines.is_empty() {
@@ -5532,6 +5536,9 @@ fn flake_list(store: &Store, days: u32) -> Result<Output, CliError> {
     Output::new(json!({ "days": days, "flakes": value }), text)
 }
 
+/// `yard waits`: `held[]` over the last `days` days, as `GET /api/rounds`
+/// gives it, with `unseen_secs` and `held_from`. A window longer than the
+/// record says since when it counts.
 fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     if !(1..=90).contains(&days) {
         return Err(CliError::Usage(format!(
@@ -5904,7 +5911,6 @@ mod tests {
         let value = world.value(&["flake", "list", "--json"]);
         assert_eq!(value["flakes"][0]["hosts"]["ci"], 1);
         assert_eq!(value["flakes"][0]["total"], 2);
-        assert!(world.yard(&["flake", "list", "--days", "91"]).is_err());
     }
 
     /// A temp directory with a config file and its database, the fakes, and

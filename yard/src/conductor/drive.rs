@@ -1769,13 +1769,15 @@ impl Conductor<'_> {
                 }
                 // A check that changes a file, as one that rewrites a lock
                 // file, leaves no receipt: what it passed is not the tree.
-                if let Some(key) = receipt
-                    && !self.git.changed(worktree)?
-                {
-                    self.store.write_receipt(&key, job)?;
-                }
+                let receipt = match receipt {
+                    Some(key) if !self.git.changed(worktree)? => Some(key),
+                    _ => None,
+                };
                 // A check that failed and passed its rerun passed: what
-                // failed is recorded as flaky with it (contracts.md).
+                // failed is recorded as flaky with it (contracts.md). Its
+                // receipt follows the record, never comes before it: a pass
+                // that died between the two would find the receipt, and
+                // pass the check with its sightings lost.
                 let flakes = Self::local_flakes(ticket, state, &result);
                 let event = Event::Checked {
                     job,
@@ -1783,8 +1785,14 @@ impl Conductor<'_> {
                     receipt: None,
                 };
                 if !flakes.is_empty() {
-                    self.flakes_seen(ticket, &commit, &flakes, Seen::Local, Some(event))?;
+                    self.flakes_seen(ticket, &commit, &flakes, Seen::Local(job), Some(event))?;
+                    if let Some(key) = receipt {
+                        self.store.write_receipt(&key, job)?;
+                    }
                     return Ok(());
+                }
+                if let Some(key) = receipt {
+                    self.store.write_receipt(&key, job)?;
                 }
                 event
             }
@@ -2781,9 +2789,14 @@ impl Conductor<'_> {
         seen: Seen,
         then_event: Option<Event>,
     ) -> Result<(), ConductorError> {
-        let (host, source, place) = match seen {
-            Seen::Ci => ("ci".to_string(), "ci", "in CI"),
-            Seen::Local => (self.config.host.clone(), "local", "in the local check"),
+        let (host, source, place, job) = match seen {
+            Seen::Ci => ("ci".to_string(), "ci", "in CI", None),
+            Seen::Local(job) => (
+                self.config.host.clone(),
+                "local",
+                "in the local check",
+                Some(job),
+            ),
         };
         let mut file = Vec::new();
         let mut then = Vec::new();
@@ -2802,6 +2815,7 @@ impl Conductor<'_> {
                 commit: commit.clone(),
                 host: host.clone(),
                 source: source.to_string(),
+                job,
             })?);
         }
         if let Some(event) = then_event {
@@ -2902,21 +2916,23 @@ impl Conductor<'_> {
         };
         // The tests that passed their rerun are flaky, whatever the ones
         // that failed again lead to. A pass that died after recording them
-        // reads the same result again: a sighting already on the record is
-        // not counted twice.
+        // reads the same result again: a sighting this check job already
+        // has on the record is not counted twice, though the same test on
+        // the same head seen by another check job's rerun is a sighting of
+        // its own.
         let flakes = Self::local_flakes(ticket, JobState::Failed, &result);
         let recorded = self.events(ticket.id)?;
         let flakes: Vec<String> = flakes
             .into_iter()
             .filter(|test| {
                 !recorded.iter().any(|event| {
-                    matches!(event, Event::FlakeSeen { test: seen, commit: on, .. }
-                        if seen == test && *on == commit)
+                    matches!(event, Event::FlakeSeen { test: seen, job: by, .. }
+                        if seen == test && *by == Some(job))
                 })
             })
             .collect();
         if !flakes.is_empty() {
-            self.flakes_seen(ticket, &commit, &flakes, Seen::Local, None)?;
+            self.flakes_seen(ticket, &commit, &flakes, Seen::Local(job), None)?;
         }
         let short = &commit.0[..commit.0.len().min(7)];
         let mut reason = ParkReason::JobFailed;
@@ -5582,7 +5598,8 @@ fn pr_branch(ticket: &Ticket, lane: &Worktree) -> String {
 #[derive(Debug, Clone, Copy)]
 enum Seen {
     Ci,
-    Local,
+    /// In the local check job `JobId`.
+    Local(JobId),
 }
 
 fn filed(from: &Ticket, title: String, body: String) -> NewTicket {

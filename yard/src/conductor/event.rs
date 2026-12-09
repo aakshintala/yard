@@ -224,6 +224,11 @@ pub enum Event {
         host: String,
         #[serde(default = "ci")]
         source: String,
+        /// The local check job that showed it, so a pass that reads the same
+        /// job's result again does not count it twice, and one that reads
+        /// another job's counts it. Absent for CI's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<JobId>,
     },
     /// A flake ticket was filed for `test`: it was seen a second time.
     #[serde(rename = "flake.filed")]

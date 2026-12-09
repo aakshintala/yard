@@ -24,9 +24,9 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
-    IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt,
+    BaseCi, Check, CheckState, CommentWrite, FailedLog, FailedTestPattern, GitHub, Issue,
+    IssueClose, IssueComment, IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot,
+    PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -209,6 +209,9 @@ pub struct LiveGitHub {
     /// Who the calls are made for, set by [`LiveGitHub::with_actor`].
     actor: Option<String>,
     cache: TokenCache,
+    /// Each repo's `failed_test_pattern`, read as the local check reads it.
+    /// A repo with none has its CI logs read with the libtest line.
+    patterns: HashMap<String, FailedTestPattern>,
 }
 
 /// One request as it went: the status and rate limit when an answer came, and
@@ -298,7 +301,18 @@ impl LiveGitHub {
             ticket: Cell::new(None),
             actor: None,
             cache: TokenCache::default(),
+            patterns: HashMap::new(),
         }
+    }
+
+    /// Read the failed jobs' logs of each repo of `patterns` with its
+    /// `failed_test_pattern`, as its local check is read.
+    pub fn with_failed_test_patterns(
+        mut self,
+        patterns: HashMap<String, FailedTestPattern>,
+    ) -> LiveGitHub {
+        self.patterns = patterns;
+        self
     }
 
     /// Keep installations and tokens in `cache`, which other instances share.
@@ -616,8 +630,8 @@ impl LiveGitHub {
     }
 
     /// Add to `tests` each test the logs of run `run`'s first attempt's
-    /// failed jobs name. A log that cannot be had names none. A job whose
-    /// log was read and names no test is named itself, as
+    /// failed jobs name, read with the repo's `failed_test_pattern`. A job
+    /// whose log names no test, or cannot be had, is named itself, as
     /// `job:<workflow>/<job>`, so a rerun it passes still sights a flake.
     fn first_attempt_tests(
         &self,
@@ -638,10 +652,11 @@ impl LiveGitHub {
                 &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
                 None,
             )?;
-            if !log.ok() {
-                continue;
-            }
-            let mut names = super::failed_tests(&log.body);
+            let mut names = if log.ok() {
+                self.log_tests(repo, &log.body)
+            } else {
+                Vec::new()
+            };
             if names.is_empty() && !job.name.is_empty() {
                 names.push(format!("job:{}/{}", run.name, job.name));
             }
@@ -652,6 +667,23 @@ impl LiveGitHub {
             }
         }
         Ok(())
+    }
+
+    /// The tests a CI job log names as failed: with `repo`'s
+    /// `failed_test_pattern`, else the libtest line. GitHub puts a timestamp
+    /// before each line; a pattern is matched against the line without it.
+    fn log_tests(&self, repo: &str, log: &str) -> Vec<String> {
+        let Some(pattern) = self.patterns.get(repo) else {
+            return super::failed_tests(log);
+        };
+        let plain: Vec<&str> = log
+            .lines()
+            .map(|line| match line.split_once(' ') {
+                Some((stamp, rest)) if is_log_timestamp(stamp) => rest,
+                _ => line,
+            })
+            .collect();
+        pattern.failed_tests(&plain.join("\n"))
     }
 
     /// The jobs of one attempt of an Actions run.
@@ -1342,6 +1374,18 @@ struct Job {
 }
 
 /// One Actions run on a commit, at its latest attempt.
+/// Whether `word` is the timestamp GitHub puts before each line of a job log
+/// (`2026-12-01T10:00:01.1234567Z`).
+fn is_log_timestamp(word: &str) -> bool {
+    let b = word.as_bytes();
+    b.len() >= 20
+        && b.ends_with(b"Z")
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[..4].iter().all(u8::is_ascii_digit)
+}
+
 #[derive(Deserialize)]
 struct CiRun {
     id: i64,
@@ -1703,7 +1747,8 @@ impl GitHub for LiveGitHub {
     /// failed jobs; then asks for a rerun of the failed jobs of each run that
     /// failed and is still on its first attempt. A run on a later attempt has
     /// been rerun already and is not rerun again. A log that cannot be had
-    /// (an expired one) names no tests and fails nothing. GitHub refusing a
+    /// (an expired one) names no tests: its job is named
+    /// `job:<workflow>/<job>`. GitHub refusing a
     /// rerun (403, 404 or 422), or no run to rerun, is [`Rerun::Refused`]:
     /// for a refusal, `<status>: <message>`.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {

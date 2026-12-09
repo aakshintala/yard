@@ -424,8 +424,9 @@ pub trait GitHub {
     /// so a caller that crashed after asking can ask again and nothing is
     /// rerun twice. Asks for nothing while a failed run has not completed.
     /// The tests named are those [`failed_tests`] reads in the first
-    /// attempt's failed jobs' logs, and `job:<workflow>/<job>` for a failed
-    /// job whose log was read and names none; empty when no log was read.
+    /// attempt's failed jobs' logs (with the repo's `failed_test_pattern`
+    /// when it has one), and `job:<workflow>/<job>` for a failed job whose
+    /// log names none or could not be had.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError>;
 
     /// The reruns already made on `commit`, whoever asked for them. Asks for

@@ -1130,10 +1130,15 @@ impl LiveJobRunner {
     /// What a failed check leaves for the rest of the failed-check path
     /// after its rerun: the tests that failed again, and those that passed
     /// on the rerun (flaky). A check with no rerun keeps every test its log
-    /// names. A rerun that passed leaves none failed. One that failed as a
-    /// run and names some of the check's tests leaves those; one that names
-    /// none of them, or ended some other way (lost, timed out, stopped),
-    /// leaves them all, and none is flaky.
+    /// names. A rerun that passed leaves none failed: each test it ran by
+    /// name is flaky, and one that ran the whole check names none (the
+    /// conductor records that as the check's own flake). A rerun that failed
+    /// as a run leaves flaky each test of the check that its log shows ran
+    /// and does not name failed: a test it never reached, because an earlier
+    /// command failed first, is not shown to pass, and stays failed. A rerun
+    /// that ended some other way (lost, timed out, stopped) leaves them all
+    /// failed. When every test is flaky yet the rerun failed, what the rerun
+    /// itself names failed goes on.
     pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let first = self.check_failed(key)?;
         let rerun = rerun_key(key);
@@ -1141,33 +1146,51 @@ impl LiveJobRunner {
             return Ok((first, Vec::new()));
         };
         if again.trim() == "0" {
-            return Ok((Vec::new(), first));
+            return Ok(match self.rerun_names(key)? {
+                Some(_) => (Vec::new(), first),
+                None => (Vec::new(), Vec::new()),
+            });
         }
-        let named = match CheckEnd::of(&again) {
-            CheckEnd::Failed => self.check_failed(&rerun)?,
-            _ => Vec::new(),
-        };
-        let still: Vec<String> = first
-            .iter()
-            .filter(|test| named.contains(test))
-            .cloned()
-            .collect();
-        if still.is_empty() {
+        if CheckEnd::of(&again) != CheckEnd::Failed {
             return Ok((first, Vec::new()));
         }
-        let flaky = first
+        let named = self.check_failed(&rerun)?;
+        let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
+        let (flaky, still): (Vec<String>, Vec<String>) = first
             .into_iter()
-            .filter(|test| !still.contains(test))
-            .collect();
+            .partition(|test| !named.contains(test) && log.contains(test.as_str()));
+        if still.is_empty() {
+            return Ok((named, flaky));
+        }
         Ok((still, flaky))
     }
 
+    /// The tests a failed check's rerun runs by name, or `None` when it runs
+    /// the whole check: when the check's recorded order has no `check_tests`
+    /// or its log names no failed test.
+    fn rerun_names(&self, key: &str) -> Result<Option<Vec<String>>, PortError> {
+        let names = self.check_failed(key)?;
+        let tests = self.recorded_check_order(key)?.check_tests;
+        Ok((tests.is_some() && !names.is_empty()).then_some(names))
+    }
+
+    /// The check settings the order of `key` recorded; this runner's own when
+    /// it recorded none.
+    fn recorded_check_order(&self, key: &str) -> Result<CheckOrder, PortError> {
+        let recorded = read(&self.dir(key).join(ORDER))?;
+        let recorded = recorded.and_then(|text| serde_json::from_str::<Order>(&text).ok());
+        Ok(recorded
+            .and_then(|order| order.check)
+            .unwrap_or_else(|| self.check_order()))
+    }
+
     /// Start a failed check's rerun, once, in its lane worktree on the head
-    /// it checked: `names` with the repo's `check_tests`, or the whole check
-    /// when there are none or no `check_tests`. It runs under the check's
-    /// own limit: what is left of `check_timeout` after the check's run. With
-    /// nothing left it is stopped before it starts, and the failure stands.
-    fn start_rerun(&self, key: &str, rerun: &str, names: &[String]) -> Result<(), PortError> {
+    /// it checked: its failed tests with the check's `check_tests`, or the
+    /// whole check ([`LiveJobRunner::rerun_names`]). It runs under the
+    /// check's own limit: what is left of `check_timeout` after the check's
+    /// run. With nothing left it is stopped before it starts, and the
+    /// failure stands.
+    fn start_rerun(&self, key: &str, rerun: &str) -> Result<(), PortError> {
         if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
             return Err(failed(format!(
                 "check {key} ran with a lane token this runner lost in a restart: its rerun cannot run as the lane"
@@ -1180,11 +1203,8 @@ impl LiveJobRunner {
         }
         // The check's settings are the ones its order recorded, as for the
         // run it reruns.
-        let recorded = read(&self.dir(key).join(ORDER))?;
-        let recorded = recorded.and_then(|text| serde_json::from_str::<Order>(&text).ok());
-        let mut order = recorded
-            .and_then(|order| order.check)
-            .unwrap_or_else(|| self.check_order());
+        let mut order = self.recorded_check_order(key)?;
+        let names = self.rerun_names(key)?.unwrap_or_default();
         let limit = Duration::from_millis(order.check_timeout_ms);
         let left = limit.saturating_sub(self.ran_for(key));
         if left < Duration::from_secs(1) {
@@ -1651,7 +1671,7 @@ impl LiveJobRunner {
         }
         let rerun = rerun_key(key);
         if !self.dir(&rerun).join("lock").exists() {
-            self.start_rerun(key, &rerun, &self.check_failed(key)?)?;
+            self.start_rerun(key, &rerun)?;
         }
         let left = timeout.saturating_sub(begun.elapsed());
         let Some(again) = self.supervised(&rerun, left)? else {

@@ -958,6 +958,7 @@ impl World {
                             commit,
                             host: "ci".to_string(),
                             source: "ci".to_string(),
+                            job: None,
                         });
                     }
                 }
@@ -1243,6 +1244,7 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             host: "box".to_string(),
             source: "local".to_string(),
+            job: None,
         },
         15 => Event::FlakeFiled {
             test: "a".to_string(),
