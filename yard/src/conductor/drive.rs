@@ -2579,12 +2579,30 @@ impl Conductor<'_> {
             Step::Merge => {
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
-                if let Some(command) = &self.config.merge_check
-                    && !self.merge_check(ticket, run, facts, head, command)?
-                {
-                    return Ok(());
-                }
                 let github = self.github.for_ticket(ticket.id);
+                if let Some(command) = &self.config.merge_check {
+                    // The merge call guards the PR head only, not the base the
+                    // check read. A base that moved while the check ran is a
+                    // wait: the next pass checks the merge with the new base.
+                    // The sliver after this look is GitHub's to close.
+                    let before = github.base_head(&ticket.repo)?;
+                    if !self.merge_check(ticket, run, facts, head, command)? {
+                        return Ok(());
+                    }
+                    let after = github.base_head(&ticket.repo)?;
+                    if before != after {
+                        let message = "the base branch moved while the merge check ran; \
+                                       the merge is checked again against it"
+                            .to_string();
+                        let event = Event::MergeRefused {
+                            commit: head.clone(),
+                            message: message.clone(),
+                            count: facts.merge_refusals + 1,
+                        };
+                        self.append(ticket.id, &event)?;
+                        return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
+                    }
+                }
                 github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
                 // A 405 clears on its own often enough (a check still due, main
                 // merged at the same moment, a branch behind under a strict

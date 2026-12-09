@@ -14499,6 +14499,38 @@ fn with_no_merge_check_the_merge_step_runs_none() {
 }
 
 #[test]
+fn a_base_that_moves_while_the_merge_check_runs_waits_instead_of_merging() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    // Main read as b1 before the check and b2 after it.
+    world.github.queue_base_heads(&["b1", "b2"]);
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    let record = world.record(ticket);
+    assert!(record.contains(&"merge.refused".to_string()), "{record:?}");
+    assert!(!record.contains(&"merge.done".to_string()));
+    assert!(world.github.statuses().is_empty());
+}
+
+#[test]
+fn with_the_base_still_the_merge_check_runs_once() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.github.queue_base_heads(&["b1", "b1"]);
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(merge_checks(&world).len(), 1);
+}
+
+#[test]
 fn a_merge_check_that_passes_on_the_merge_with_main_lets_the_pushed_head_merge() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -14689,7 +14721,10 @@ fn a_merge_check_killed_at_its_timeout_takes_the_failed_check_on_the_merge_repai
     );
 
     let record = world.record(ticket);
-    assert!(record.contains(&"merge_check.failed".to_string()), "{record:?}");
+    assert!(
+        record.contains(&"merge_check.failed".to_string()),
+        "{record:?}"
+    );
     assert!(record.contains(&"check.repaired".to_string()), "{record:?}");
     let events = world.store.events(ticket).unwrap();
     let failed = events
