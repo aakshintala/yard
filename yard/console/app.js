@@ -1228,7 +1228,7 @@ function postHtml(p, ctx, prev) {
   const who = `<div class="who">${cont ? SR(name) : `<b>${name}</b>`} <time>${when(p.at)}</time>${own ? tickHtml(p) : ""}${tagged ? `<span class="tags">, ${tagged}</span>` : ""}</div>`;
   let text;
   if (p.question) text = "";   // a question's text is its title, which heads its card
-  else if (p.card) {
+  else if (p.card_rule) {
     // A card from yardd: its text is read open, below the headline its first line repeats; its detail, when it has one, is kept apart, closed, as written.
     const t = String(p.text || ""), rest = firstLine(t) === headOf(p) ? t.slice(firstLine(t).length).trim() : t;
     text = `<p class="head">${headHtml(headOf(p))}</p>${rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : ""}${p.detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><pre class="detail">${esc(p.detail)}</pre></details>` : ""}`;

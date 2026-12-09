@@ -812,7 +812,9 @@ impl Console {
                 .and_then(|store| {
                     let roles = self.config.role_names();
                     let triage = self.config.triage();
-                    by.run(&store, || writes::run(&store, &roles, triage, target, body))
+                    by.run(&store, || {
+                        writes::run(&store, &roles, triage, target, body, by.signed())
+                    })
                 }),
         };
         match done {

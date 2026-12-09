@@ -563,6 +563,7 @@ fn a_note_goes_only_to_a_role_the_config_names() {
             "coordinator",
             &Target::Note(name.to_string()),
             br#"{"text": "hi"}"#,
+            false,
         )
     };
     assert!(note("coordinator").is_ok());
@@ -1686,4 +1687,234 @@ fn a_failed_post_lookup_is_a_server_error_not_a_bad_request() {
     let db = StoreError::from(rusqlite::Error::InvalidQuery);
     let error = in_root(Err(db), 1).unwrap_err();
     assert_eq!(super::super::writes::Refusal::from(error).status, 500);
+}
+
+/// The design's card (console-cards.md, Example).
+pub(super) fn example_card() -> Value {
+    json!({
+        "fields": [
+            {"key": "day", "type": "date", "label": "Day"},
+            {"key": "hosts", "type": "pick", "label": "Machines to restart", "many": true,
+             "options": [{"label": "The box", "value": "box"}, {"label": "The Mac", "value": "mac"}]},
+            {"key": "note", "type": "text", "label": "Anything to keep running", "lines": "many"}
+        ],
+        "buttons": [
+            {"id": "go", "label": "Schedule it", "says": "Schedule the maintenance window", "primary": true},
+            {"id": "skip", "label": "Not this week", "says": "No maintenance window this week"}
+        ],
+        "values": {"day": "2026-12-10", "hosts": ["box", "mac"], "note": ""}
+    })
+}
+
+/// A question from `sender` to the owner, with `body` and `card`: its id.
+pub(super) fn card_question(world: &World, sender: &str, body: &str, card: &Value) -> i64 {
+    let id = root(world, sender, "owner", PostKind::Question, body);
+    let post = world.store.post(id).unwrap();
+    world.store.put_card(post, &card.to_string()).unwrap().id
+}
+
+#[test]
+fn a_press_writes_the_buttons_says_the_changed_fields_and_card_answer() {
+    let (world, phone) = enrolled("w-card-press");
+    let question = card_question(&world, "surveyor", Q95, &example_card());
+    let path = format!("/api/questions/{question}/answer");
+    let body = json!({"source": "go", "values": {
+        "day": "2026-12-10", "hosts": ["box"], "note": "the review lane on t-231"}});
+    let (status, value) = post_json(world.addr, &phone, &path, &body.to_string());
+    assert_eq!(status, "200", "{value}");
+    let answered = topic(&world, question);
+    assert!(!answered.open, "the answer closes the question");
+    let answer = &answered.replies[0];
+    assert_eq!(
+        (
+            answer.sender.as_str(),
+            answer.addressee.as_str(),
+            answer.kind
+        ),
+        ("owner", "surveyor", PostKind::Answer)
+    );
+    assert_eq!(
+        answer.body,
+        "Schedule the maintenance window\nMachines to restart: The box\n\
+         Anything to keep running: the review lane on t-231"
+    );
+    let read = super::tickets::json_of(&world, &format!("/api/topics/{question}"));
+    let posts = read["posts"].as_array().unwrap();
+    assert_eq!(posts[0]["card"]["v"], 1, "{}", posts[0]);
+    assert!(
+        posts[0]["card_text"]
+            .as_str()
+            .unwrap()
+            .ends_with("[Schedule it] [Not this week]")
+    );
+    assert_eq!(posts[0]["card_answer"], Value::Null);
+    assert_eq!(
+        posts[1]["card_answer"],
+        json!({"source": "go", "values": {"day": "2026-12-10", "hosts": ["box"],
+            "note": "the review lane on t-231"}, "changed": ["hosts", "note"], "signed": false})
+    );
+    assert_eq!(posts[1]["card"], Value::Null);
+}
+
+#[test]
+fn a_press_that_leaves_a_pick_at_null_is_written() {
+    let (world, phone) = enrolled("w-card-null");
+    let card = json!({
+        "fields": [{"key": "host", "type": "pick", "label": "Host",
+            "options": [{"label": "The box", "value": "box"}, {"label": "The Mac", "value": "mac"}]}],
+        "buttons": [{"id": "go", "label": "Go", "says": "Go ahead"}],
+        "values": {"host": null}
+    });
+    let question = card_question(&world, "surveyor", Q95, &card);
+    let path = format!("/api/questions/{question}/answer");
+    let body = r#"{"source": "go", "values": {"host": null}}"#;
+    let (status, value) = post_json(world.addr, &phone, &path, body);
+    assert_eq!(status, "200", "{value}");
+    let answer = world
+        .store
+        .post(topic(&world, question).replies[0].id)
+        .unwrap();
+    assert_eq!(answer.body, "Go ahead");
+    assert_eq!(
+        answer.card_answer.unwrap(),
+        json!({"source": "go", "values": {"host": null}, "changed": [], "signed": false})
+    );
+}
+
+#[test]
+fn a_press_is_refused_400_naming_what_is_wrong_and_writes_nothing() {
+    let (world, phone) = enrolled("w-card-refused");
+    let card = json!({
+        "fields": [
+            {"type": "note", "text": "Read this first."},
+            {"key": "t", "type": "text", "label": "T"},
+            {"key": "n", "type": "number", "label": "N", "min": 0, "max": 10, "step": 2},
+            {"key": "d", "type": "date", "label": "D", "min": "2026-01-01"},
+            {"key": "c", "type": "check", "label": "C"},
+            {"key": "p", "type": "pick", "label": "P",
+             "options": [{"label": "A", "value": "a"}, {"label": "B", "value": "b"}]},
+            {"key": "m", "type": "pick", "label": "M", "many": true,
+             "options": [{"label": "A", "value": "a"}, {"label": "B", "value": "b"}]}
+        ],
+        "buttons": [{"id": "go", "label": "Go", "says": "Go"}],
+        "values": {"t": "", "n": 4, "d": "2026-02-01", "c": false, "p": null, "m": []}
+    });
+    let question = card_question(&world, "surveyor", Q95, &card);
+    let path = format!("/api/questions/{question}/answer");
+    let good = json!({"t": "", "n": 4, "d": "2026-02-01", "c": false, "p": null, "m": []});
+    let with = |key: &str, value: Value| {
+        let mut values = good.clone();
+        values[key] = value;
+        json!({"source": "go", "values": values}).to_string()
+    };
+    let without_t = {
+        let mut values = good.clone();
+        values.as_object_mut().unwrap().remove("t");
+        json!({"source": "go", "values": values}).to_string()
+    };
+    for (body, names) in [
+        (without_t, "`t` is missing"),
+        (with("x", json!(1)), "`x`"),
+        (with("t", json!(1)), "`t`"),
+        (with("n", json!(3)), "`n`"),
+        (with("n", json!(12)), "`n`"),
+        (with("n", json!("4")), "`n`"),
+        (with("d", json!("2025-12-31")), "`d`"),
+        (with("d", json!("tomorrow")), "`d`"),
+        (with("c", json!("yes")), "`c`"),
+        (with("p", json!("z")), "`p`"),
+        (with("p", json!(["a"])), "`p`"),
+        (with("m", json!(["a", "a"])), "`m`"),
+        (with("m", json!("a")), "`m`"),
+        (
+            json!({"source": "stop", "values": good}).to_string(),
+            "`stop`",
+        ),
+        (json!({"source": "go"}).to_string(), "values"),
+        (
+            json!({"source": "go", "values": good, "text": "hi"}).to_string(),
+            "text",
+        ),
+        (json!({"option": "A"}).to_string(), "has a card"),
+    ] {
+        let (status, value) = post_json(world.addr, &phone, &path, &body);
+        assert_eq!(status, "400", "{body}: {value}");
+        let error = value["error"].as_str().unwrap();
+        assert!(error.contains(names), "{body}: {error} should name {names}");
+    }
+    assert!(
+        topic(&world, question).replies.is_empty(),
+        "nothing written"
+    );
+    assert!(topic(&world, question).open);
+    // A question with no card takes no `source` or `values`.
+    let plain = root(&world, "surveyor", "owner", PostKind::Question, Q95);
+    let path = format!("/api/questions/{plain}/answer");
+    for body in [r#"{"source": "go"}"#, r#"{"option": "A", "values": {}}"#] {
+        assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
+    }
+    assert!(topic(&world, plain).replies.is_empty());
+}
+
+/// A press of `card`'s button `go` whose body is `size` bytes as sent, with
+/// the three text fields filled with quote marks and backslashes.
+fn heavy_press(size: usize) -> String {
+    let fill = |n: usize| -> String { "\"\\".repeat(n / 2) };
+    let shape = |a: &str, b: &str, c: &str| {
+        json!({"source": "go", "values": {"a": a, "b": b, "c": c}}).to_string()
+    };
+    let empty = shape("", "", "").len();
+    // Each raw character is two bytes once escaped; a text holds 8 KB raw.
+    let mut left = size - empty;
+    let mut parts = Vec::new();
+    for _ in 0..3 {
+        let raw = (left / 2).min(8 * 1024) & !1;
+        parts.push(fill(raw));
+        left -= raw * 2;
+    }
+    // What is left (under 4 bytes) is plain letters.
+    parts[2].push_str(&"x".repeat(left));
+    let body = shape(&parts[0], &parts[1], &parts[2]);
+    assert_eq!(body.len(), size);
+    body
+}
+
+#[test]
+fn a_keep_list_card_takes_the_same_tier_and_24_kb_of_escapes_fits_its_challenge() {
+    let (world, phone) = super::passkey::enrolled_with("w-card-keep-list", false);
+    let card = json!({
+        "fields": [
+            {"key": "a", "type": "text", "label": "A", "lines": "many"},
+            {"key": "b", "type": "text", "label": "B", "lines": "many"},
+            {"key": "c", "type": "text", "label": "C", "lines": "many"}
+        ],
+        "buttons": [{"id": "go", "label": "Go", "says": "Install it now"}],
+        "values": {"a": "", "b": "", "c": ""}
+    });
+    let question = card_question(&world, "switchyard", Q2, &card);
+    let path = format!("/api/questions/{question}/answer");
+    // Without its challenge, as a keep-list question without a card.
+    let fits = heavy_press(crate::store::ANSWER_MAX_BYTES);
+    let s = Some(phone.session.as_str());
+    let answer = request(world.addr, s, "POST", &path, &fits, None);
+    assert_eq!(status(&answer), "401", "{answer}");
+    // One byte over: its challenge is given, and the write refuses it.
+    let over = heavy_press(crate::store::ANSWER_MAX_BYTES + 1);
+    let (code, value) = super::threads::pressed(&world, &phone, &path, &over);
+    assert_eq!(code, "400", "{value}");
+    assert!(
+        value["error"].as_str().unwrap().contains("24576"),
+        "{value}"
+    );
+    assert!(topic(&world, question).replies.is_empty());
+    let (code, value) = super::threads::pressed(&world, &phone, &path, &fits);
+    assert_eq!(code, "200", "{value}");
+    let answer = world
+        .store
+        .post(topic(&world, question).replies[0].id)
+        .unwrap();
+    assert_eq!(
+        answer.card_answer.unwrap()["changed"],
+        json!(["a", "b", "c"])
+    );
 }

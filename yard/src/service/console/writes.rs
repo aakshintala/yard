@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use super::topics::OWNER;
 use crate::store::{
-    DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError, check_title,
+    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, PostKind, QuestionBody, QuestionCard, Store,
+    StoreError, check_title,
 };
 use crate::types::TicketId;
 
@@ -333,13 +334,87 @@ pub fn slug_of(name: &str) -> String {
 /// The body as `T`. Serde reads a struct from an array too, by position, so
 /// the body must first be an object.
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
-    let bad =
-        |error: String| Refusal::new(400, format!("the body is not the JSON asked for: {error}"));
-    let value: Value = serde_json::from_slice(body).map_err(|error| bad(error.to_string()))?;
+    let value: Value = serde_json::from_slice(body).map_err(|error| bad_body(error.to_string()))?;
     if !value.is_object() {
-        return Err(bad("it must be an object".into()));
+        return Err(bad_body("it must be an object".into()));
     }
-    serde_json::from_value(value).map_err(|error| bad(error.to_string()))
+    from_value(value)
+}
+
+/// A body already read as an object, as `T`.
+fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Refusal> {
+    serde_json::from_value(value).map_err(|error| bad_body(error.to_string()))
+}
+
+fn bad_body(error: String) -> Refusal {
+    Refusal::new(400, format!("the body is not the JSON asked for: {error}"))
+}
+
+/// The owner's press of a card's button.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Press {
+    /// The button's id.
+    source: String,
+    /// Every field's value as the owner left it, by key.
+    values: serde_json::Map<String, Value>,
+}
+
+/// Answer `question`, which carries `card`, with the press `asked`, whose
+/// request body was `size` bytes (console-cards.md, Pressing a button):
+/// the button's `says` and a line per changed field, and the press as
+/// `card_answer`. A card is the only way to answer its question by button,
+/// so an `option` is refused.
+fn card_answer(
+    store: &Store,
+    question: &crate::store::Post,
+    card: &Value,
+    asked: Value,
+    size: usize,
+    signed: bool,
+) -> Result<(Value, Option<i64>), Refusal> {
+    if size > ANSWER_MAX_BYTES {
+        return Err(Refusal::new(
+            400,
+            format!(
+                "the answer is {size} bytes as sent, more than {ANSWER_MAX_BYTES}: shorten the text"
+            ),
+        ));
+    }
+    if asked.get("option").is_some() {
+        return Err(Refusal::new(
+            400,
+            format!(
+                "question {} has a card: answer it by a button, with source and values, not option",
+                question.id
+            ),
+        ));
+    }
+    let Press { source, values } = from_value(asked)?;
+    let card = QuestionCard::parse_stored(card).map_err(|why| {
+        eprintln!(
+            "yardd: console: the card on question {}: {why}",
+            question.id
+        );
+        Refusal::new(500, "Internal Server Error")
+    })?;
+    let answer = card
+        .answer(&source, &values)
+        .map_err(|why| Refusal::new(400, why))?;
+    let post = store.new_post(&NewPost {
+        sender: OWNER.to_string(),
+        addressee: None,
+        kind: PostKind::Answer,
+        ticket: None,
+        reply_to: Some(question.id),
+        body: answer.text.clone(),
+    })?;
+    store.put_card_answer(post.id, answer.stored(signed))?;
+    let reply = json!({
+        "ok": true,
+        "text": format!("Answered {} with {}", post.addressee, source),
+    });
+    Ok((reply, Some(post.id)))
 }
 
 #[derive(Deserialize)]
@@ -406,6 +481,7 @@ pub fn run(
     triage: &str,
     target: &Target,
     body: &[u8],
+    signed: bool,
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
         Target::Picture => Err(Refusal::new(
@@ -695,11 +771,7 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Unarchived" }), Some(event.id)))
         }
         Target::Answer(id) => {
-            let Choice {
-                option,
-                text,
-                files,
-            } = parse(body)?;
+            let asked: Value = parse(body)?;
             let id = post_id(id)?;
             let topic = store.topic(id).map_err(|error| match error {
                 StoreError::NotInTopic(id) => StoreError::NotAQuestion(id),
@@ -710,12 +782,20 @@ pub fn run(
             }
             // `{id}` names a question inside the thread, or any post of a
             // topic whose root is the question.
-            let asked = store.post(id)?;
-            let question = match (asked.kind, topic.root.kind) {
-                (PostKind::Question, _) => asked,
+            let named = store.post(id)?;
+            let question = match (named.kind, topic.root.kind) {
+                (PostKind::Question, _) => named,
                 (_, PostKind::Question) => topic.root.clone(),
                 _ => return Err(StoreError::NotAQuestion(id).into()),
             };
+            if let Some(card) = &question.card {
+                return card_answer(store, &question, card, asked, body.len(), signed);
+            }
+            let Choice {
+                option,
+                text,
+                files,
+            } = from_value(asked)?;
             // A question from before bodies were checked has no options.
             let options = QuestionBody::parse(&question.body)
                 .map(|question| question.options)

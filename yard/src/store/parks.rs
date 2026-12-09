@@ -633,6 +633,9 @@ impl Store {
             headline: Some(super::posts::fit_headline(headline)),
             quiet: false,
             detail,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         self.fire_on_post(&post)?;
         Ok(post)

@@ -1583,6 +1583,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         },
         // A post's files go up in chunks first and travel as ids.
         Command::Post { files, .. } if !files.is_empty() => Some("file"),
+        // The client reads a card file and sends its text as `card_body`.
+        Command::Post { card: Some(_), .. } => Some("card"),
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
@@ -1658,6 +1660,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::GhToken { .. }
         | Command::Credential { .. }
         | Command::Pipeline { .. }
+        | Command::Card { .. }
         | Command::Waits { .. }
         | Command::Check { .. } => None,
     }

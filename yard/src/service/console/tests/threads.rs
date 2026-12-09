@@ -27,7 +27,12 @@ fn write(world: &World, phone: &Authenticator, path: &str, body: &Value) -> (Str
 
 /// `body` posted to `path` with a one-use challenge asked for it first, as
 /// the app presses a button with `signed_writes` off: the status and reply.
-fn pressed(world: &World, phone: &Authenticator, path: &str, body: &str) -> (String, Value) {
+pub(super) fn pressed(
+    world: &World,
+    phone: &Authenticator,
+    path: &str,
+    body: &str,
+) -> (String, Value) {
     let asked = json!({"method": "POST", "path": path, "body": body});
     let (code, challenge) = write(world, phone, "/auth/challenge", &asked);
     assert_eq!(code, "200", "{challenge}");
@@ -330,6 +335,20 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         &phone,
         &format!("/api/topics/{general}/mute"),
         json!({"muted": true}),
+    );
+
+    // A question with the design's card, answered by its button.
+    let carded = super::writes::card_question(
+        &world,
+        "surveyor",
+        &question("Schedule the window?"),
+        &super::writes::example_card(),
+    );
+    ok(
+        &world,
+        &phone,
+        &format!("/api/questions/{carded}/answer"),
+        json!({"source": "go", "values": {"day": "2026-12-10", "hosts": ["box"], "note": "the review lane on t-231"}}),
     );
 
     let nav = json_of(&world, "/api/nav");
@@ -2114,14 +2133,14 @@ fn a_card_from_yardd_says_it_is_a_card_whether_or_not_it_has_a_detail() {
     let detailed = card("Fix it (t-5) is stopped: CI failed", Some("seen: red"));
     let read = |id: i64| json_of(&world, &format!("/api/topics/{id}"))["posts"][0].clone();
     let (plain, detailed) = (read(plain), read(detailed));
-    assert_eq!(plain["card"], true, "{plain}");
+    assert_eq!(plain["card_rule"], true, "{plain}");
     assert_eq!(plain["detail"], Value::Null, "{plain}");
-    assert_eq!(detailed["card"], true, "{detailed}");
+    assert_eq!(detailed["card_rule"], true, "{detailed}");
     assert_eq!(detailed["detail"], "seen: red", "{detailed}");
     open_work(&world, "eval", None);
     let owner = placed(&world, "owner", "surveyor", "eval", None, "A note");
     let note = json_of(&world, &format!("/api/topics/{owner}"))["posts"][0].clone();
-    assert_eq!(note["card"], false, "{note}");
+    assert_eq!(note["card_rule"], false, "{note}");
     assert_eq!(note["detail"], Value::Null, "{note}");
 }
 

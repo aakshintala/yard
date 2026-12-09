@@ -250,6 +250,7 @@ pub fn authorize(
         Command::Events { .. }
         | Command::Status { .. }
         | Command::Pipeline { .. }
+        | Command::Card { .. }
         | Command::Waits { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),

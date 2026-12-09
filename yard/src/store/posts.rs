@@ -105,6 +105,17 @@ pub struct Post {
     /// but `yardd`'s, and on posts from before the column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// On a role's question to the owner: its card as the role wrote it,
+    /// with `v` (`docs/design/console-cards.md`). None on every other post.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<serde_json::Value>,
+    /// The card's text form, derived when the post was written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_text: Option<String>,
+    /// On the owner's answer by a card's button: `source`, `values`,
+    /// `changed` and `signed`. None on every other post.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_answer: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -831,10 +842,25 @@ pub fn closed_headline(by: &str, text: Option<&str>) -> String {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet, detail, major";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 20;
+pub(super) const COLUMN_COUNT: usize = 23;
+
+/// A column holding JSON text, or NULL.
+fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_json::Value>> {
+    let text: Option<String> = row.get(index)?;
+    text.map(|text| {
+        serde_json::from_str(&text).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                index,
+                rusqlite::types::Type::Text,
+                error.into(),
+            )
+        })
+    })
+    .transpose()
+}
 
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
     let kind: PostKind = parsed(row, 4)?;
@@ -864,6 +890,9 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         decision: super::reach::row_reach(row, 12, kind == PostKind::Decision)?,
         quiet: row.get(17)?,
         detail: row.get(18)?,
+        card: json_column(row, 19)?,
+        card_text: row.get(20)?,
+        card_answer: json_column(row, 21)?,
     })
 }
 
@@ -1241,6 +1270,9 @@ impl Store {
             headline,
             quiet,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         let post = self.file_doc_ticket(post)?;
         if let Some(verdict) = verdict {
@@ -1565,6 +1597,9 @@ impl Store {
             headline: Some(fit_headline(&format!("{name} added by {by}"))),
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         Ok(())
     }
@@ -1703,6 +1738,9 @@ impl Store {
             decision: None,
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })
     }
 
@@ -1785,6 +1823,9 @@ impl Store {
             headline: Some(closed_headline(by, text)),
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         self.detach_closed(root.id)?;
         // The close applies the unobjected changes and drops the rest, in
@@ -2255,6 +2296,9 @@ impl Store {
             headline: Some(line.to_string()),
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -2516,7 +2560,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet, p.detail, p.major
+                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major
              FROM posts p
              WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
@@ -2582,6 +2626,87 @@ impl Store {
         ))?;
         let rows = statement.query_map([since.0], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Put the card in `file` on `post`, a question just written, in the
+    /// caller's transaction, and return the post with it (console-cards.md,
+    /// Who may post one). Refused unless `post` is a configured role's
+    /// question to `owner` written with no lane's token, and unless the card
+    /// passes every rule of the format. Its strings go through the redactor
+    /// as a body does; the text form is derived from what is stored.
+    pub fn put_card(&self, post: Post, file: &str) -> Result<Post, StoreError> {
+        let refuse = |why: String| Err(StoreError::Board(format!("--card: {why}")));
+        let by_lane = self
+            .caller
+            .as_deref()
+            .is_some_and(|caller| caller.starts_with("lane:"));
+        if by_lane {
+            return refuse(
+                "a lane's post takes no card: its questions reach the owner through a park".into(),
+            );
+        }
+        if !self.routing.roles.contains(&post.sender) {
+            return refuse(format!(
+                "only a configured role posts a card, not {}",
+                post.sender
+            ));
+        }
+        if post.kind != PostKind::Question {
+            return refuse(format!(
+                "a card goes on a question, not a {}",
+                post.kind.word()
+            ));
+        }
+        if post.addressee != OWNER {
+            return refuse(format!(
+                "a card goes to owner, not {}: a role reads text",
+                post.addressee
+            ));
+        }
+        let card = super::QuestionCard::parse_file(file)
+            .map_err(|why| StoreError::Board(format!("--card: {why}")))?;
+        let file: serde_json::Value = serde_json::from_str(file)?;
+        let stored = self.redacted_strings(card.stored(&file));
+        let text = super::QuestionCard::parse_stored(&stored)
+            .map_err(|why| StoreError::Board(format!("--card: once redacted, {why}")))?
+            .text_form();
+        self.conn.execute(
+            "UPDATE posts SET card = ?2, card_text = ?3 WHERE id = ?1",
+            params![post.id, stored.to_string(), text],
+        )?;
+        Ok(Post {
+            card: Some(stored),
+            card_text: Some(text),
+            ..post
+        })
+    }
+
+    /// Put `answer`, the `card_answer` of the owner's press, on answer
+    /// `post` just written, in the caller's transaction.
+    pub fn put_card_answer(&self, post: i64, answer: serde_json::Value) -> Result<(), StoreError> {
+        let answer = self.redacted_strings(answer);
+        self.conn.execute(
+            "UPDATE posts SET card_answer = ?2 WHERE id = ?1",
+            params![post, answer.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// `value` with every string in it, not its keys, through the redactor.
+    fn redacted_strings(&self, value: serde_json::Value) -> serde_json::Value {
+        use serde_json::Value;
+        match value {
+            Value::String(text) => Value::String(self.redacted(&text)),
+            Value::Array(list) => {
+                Value::Array(list.into_iter().map(|v| self.redacted_strings(v)).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, v)| (key, self.redacted_strings(v)))
+                    .collect(),
+            ),
+            other => other,
+        }
     }
 }
 

@@ -3541,6 +3541,47 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
 }
 
 #[test]
+fn a_card_posted_through_the_socket_goes_as_its_text_and_is_stored() {
+    let world = World::new("board-card");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    let path = world.config_path.clone();
+    let card = world.dir.join("card.json");
+    std::fs::write(
+        &card,
+        r#"{"fields": [{"key": "ok", "type": "check", "label": "Restart the box"}],
+            "buttons": [{"id": "go", "label": "Go", "says": "Go ahead"}],
+            "values": {"ok": true}}"#,
+    )
+    .unwrap();
+    let posted = cli::run(&cli(
+        &path,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "question",
+            "--text",
+            &question("Restart?"),
+            "--card",
+            card.to_str().unwrap(),
+        ],
+    ))
+    .unwrap();
+    let stored = world.store.post(posted.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.card.unwrap()["v"], 1);
+    assert_eq!(
+        stored.card_text.as_deref(),
+        Some("Restart the box: yes\n[Go]")
+    );
+}
+
+#[test]
 fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_socket() {
     let world = World::new("board-cap");
     let socket = world.config().service.socket.clone();

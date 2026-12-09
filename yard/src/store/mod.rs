@@ -39,6 +39,7 @@ mod pause;
 mod pickups;
 mod pictures;
 mod posts;
+mod question_card;
 mod quota;
 mod reach;
 mod receipts;
@@ -151,6 +152,7 @@ pub use posts::{
     check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
+pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
 pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};

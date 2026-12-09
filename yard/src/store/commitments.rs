@@ -981,6 +981,9 @@ impl Store {
             ))),
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         let state = match commitment.repeat {
             true => CommitmentState::Open,
