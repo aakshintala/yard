@@ -27,6 +27,7 @@ pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shar
 mod issue_sync;
 mod journal;
 mod lessons;
+mod major;
 mod marks;
 #[cfg(test)]
 mod migration_checks;
@@ -50,7 +51,9 @@ mod search;
 mod sends;
 mod service;
 mod session_log;
+mod session_read;
 pub use session_log::{SessionEvent, SessionRun};
+pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
@@ -113,6 +116,7 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
 };
+pub use major::{DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line};
 pub use marks::{MARK_CHANGED, MARKS_JSON, Mark, MarkChange, MarkSet, RoleMark, mark_set};
 pub use overrides::{
     OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
@@ -235,7 +239,7 @@ pub enum StoreError {
     ReservedSender,
     #[error("the body is blank")]
     BlankPost,
-    #[error("--reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
+    #[error("--major, --reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
     ReachNotDecision,
     #[error("{0}")]
     ReachRefused(String),
@@ -378,6 +382,9 @@ pub enum StoreError {
     /// (roles.md, section 10, Looking things up).
     #[error("{0}")]
     Lookup(String),
+    /// The session log's readers (harness.md section 3) refused the call.
+    #[error("{0}")]
+    SessionRefused(String),
     /// An activation or topic attach rule refused the call.
     #[error("{0}")]
     Activation(String),
@@ -444,6 +451,10 @@ pub struct Store {
     /// store opened by the CLI itself, whose caller is not known. Pick-ups
     /// by the caller are recorded for it (console-api.md, ticket 23).
     caller: Option<String>,
+    /// The job key the caller's token was minted for, when it names one:
+    /// what a lane's reads of the session log are held to (harness.md
+    /// section 3).
+    caller_job: Option<String>,
 }
 
 impl Store {
@@ -555,6 +566,7 @@ impl Store {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         store.migrate()?;
         Ok(store)
@@ -1141,6 +1153,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         store
             .conn
@@ -1468,6 +1481,7 @@ mod tests {
             tools_repo: None,
             activation: None,
             caller: None,
+            caller_job: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

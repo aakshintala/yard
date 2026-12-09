@@ -727,13 +727,22 @@ mod tests {
             kind: PostKind::Decision,
             ticket: Some(ticket),
             reply_to: None,
-            body: body.to_string(),
+            body: format!("Read at: none.\n{body}"),
         };
         let reach = replaces.map(|replaces| NewReach {
             replaces: Some(replaces),
             ..NewReach::default()
         });
-        store.new_post_reaching(&new, reach.as_ref()).unwrap()
+        store
+            .new_post_with(
+                &new,
+                &[],
+                &[],
+                Some("Decide it."),
+                (None, None),
+                reach.as_ref(),
+            )
+            .unwrap()
     }
 
     /// harness.md section 2: only what a role or the owner wrote is sent.

@@ -797,6 +797,11 @@ impl LiveGit {
         let remote = {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
             let _clone = self.lock_clone_of(worktree)?;
+            // Main as it is now: a head that merged a main this clone has not
+            // fetched (a lane moved from another host, a merge made by hand)
+            // would otherwise be measured against an older base, and the
+            // workflow lines the merge brought would read as the branch's.
+            self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
             match against {
                 // A ref the save will update: read what it holds.
                 Some(reference) => match self
@@ -826,8 +831,9 @@ impl LiveGit {
                 }
             }
         };
-        // The newest commit of main the head descends from. None when they
-        // share no history.
+        // The newest commit of main the head descends from, as just fetched:
+        // the base of `git diff <main>...<head>`. None when they share no
+        // history.
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         let base = self.run(path, &["merge-base", head.0.as_str(), main.as_str()])?;
         let base = base.success.then(|| base.stdout.trim().to_string());
@@ -5673,6 +5679,44 @@ mod tests {
         let texts = sandbox.git.workflows(&worktree).unwrap();
         let texts: Vec<_> = texts.iter().map(|text| text.trim()).collect();
         assert_eq!(texts, ["on: pull_request", "on: push"]);
+    }
+
+    /// The push compare measures the head against main as fetched now, not
+    /// as the clone last saw it: a branch that merged a main whose workflow
+    /// changed, with the clone's `origin/main` from before that change, holds
+    /// no workflow edit of its own; one that then edits the workflow does.
+    #[test]
+    fn a_merge_of_a_main_the_clone_had_not_fetched_is_no_workflow_edit() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = &worktree.path;
+        sandbox.write(path, "work", "one\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.push_to_main("other", ".github/workflows/ci.yml", "on: push\n");
+        // Merged by URL, so the clone's `origin/main` stays at the seed.
+        let remote = sandbox.root.join("remote.git");
+        sandbox.run(
+            path,
+            &["fetch", "--quiet", remote.to_str().unwrap(), "main"],
+        );
+        sandbox.run(path, &["merge", "--quiet", "--no-edit", "FETCH_HEAD"]);
+        let stale = sandbox.run(path, &["rev-parse", "refs/remotes/origin/main"]);
+        assert_ne!(stale, sandbox.remote_head("main"));
+
+        let read = sandbox.git.workflow_files(&worktree).unwrap();
+        assert_eq!(read.files.len(), 1);
+        assert_eq!(read.files[0].base.as_deref(), Some("on: push\n"));
+        assert_eq!(
+            crate::conductor::workflow_edits(&read.files),
+            crate::conductor::WorkflowEdits::default()
+        );
+
+        sandbox.write(path, ".github/workflows/ci.yml", "on: pull_request\n");
+        sandbox.git.commit(&worktree, "t-7: ci").unwrap();
+        let read = sandbox.git.workflow_files(&worktree).unwrap();
+        let edits = crate::conductor::workflow_edits(&read.files);
+        assert_eq!(edits.paths, [".github/workflows/ci.yml"]);
     }
 
     /// The close's compare reads `refs/yard/closed/<ticket>`, the ref the
