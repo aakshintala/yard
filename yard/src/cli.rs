@@ -2813,6 +2813,7 @@ pub fn live_ports(
     git.yard = Some(crate::ports::git::live::cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
+        builds: None,
         yard: yard.to_path_buf(),
         path: config.jobs.path.clone().map(Into::into),
         state: config.jobs.state.clone(),
@@ -10224,6 +10225,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             activation: None,
             docs: String::new(),
             head: None,
+            builds: None,
         };
         let order = |config: &Config| {
             let live = live_ports(

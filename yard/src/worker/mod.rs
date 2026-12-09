@@ -327,6 +327,7 @@ impl WorkerConfig {
     /// brings its own.
     pub(crate) fn live(&self) -> LiveConfig {
         LiveConfig {
+            builds: None,
             lease: Some(self.lease()),
             yard: self.yard.clone(),
             path: None,
