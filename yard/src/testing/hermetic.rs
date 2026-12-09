@@ -372,19 +372,13 @@ pub(crate) fn build_args(yard: &Path) -> Vec<OsString> {
     args
 }
 
-/// The build's command: cargo by the absolute path it had when this crate was
-/// compiled, in the environment this process has, so every build setting the
-/// host gives cargo (a linker for a target, flags, a target dir) reaches the
-/// build as it reached the tests. Other tests in the process put fake
-/// programs first on `PATH`, and the first test to call `yard_binary()` runs
-/// this at whatever moment that is; so `PATH`, `HOME`, `RUSTC` and
-/// `RUSTC_WRAPPER` are as cargo had them at compile time, when it had them. This is the one
-/// child here that does not start from [`command`]: cargo needs its own
-/// toolchain, caches and settings.
-pub(crate) fn build_command(cargo: &OsStr, yard: &Path) -> Command {
-    let mut command = Command::new(cargo);
-    command.args(build_args(yard));
-    let pinned: [(&str, Option<&str>); 7] = [
+/// The names the build is pinned to, as cargo had them when this crate was
+/// compiled. Other tests in the process put fake programs first on `PATH`,
+/// and the first test to call `yard_binary()` runs the build at whatever
+/// moment that is. A name cargo did not have then is left out, not read from
+/// the host now.
+pub(crate) fn pinned() -> [(&'static str, Option<&'static str>); 7] {
+    [
         ("PATH", option_env!("PATH")),
         ("HOME", option_env!("HOME")),
         ("CARGO_HOME", option_env!("CARGO_HOME")),
@@ -392,12 +386,51 @@ pub(crate) fn build_command(cargo: &OsStr, yard: &Path) -> Command {
         ("RUSTUP_TOOLCHAIN", option_env!("RUSTUP_TOOLCHAIN")),
         ("RUSTC", option_env!("RUSTC")),
         ("RUSTC_WRAPPER", option_env!("RUSTC_WRAPPER")),
-    ];
-    for (name, value) in pinned {
-        if let Some(value) = value {
-            command.env(name, value);
-        }
+    ]
+}
+
+/// Whether the build may read `name` from the host: the settings cargo and
+/// the toolchain take (`CARGO_*`, `RUSTUP_*`, `RUSTC*`, `RUSTFLAGS`,
+/// `RUSTDOCFLAGS`) and what a macOS linker needs to find the SDK. Not a pinned
+/// name, which comes from [`pinned`] alone.
+pub(crate) fn build_env_allows(name: &str) -> bool {
+    if pinned().iter().any(|(pin, _)| *pin == name) {
+        return false;
     }
+    ["CARGO_", "RUSTUP_", "RUSTC", "RUSTFLAGS", "RUSTDOCFLAGS"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        || ["SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"].contains(&name)
+}
+
+/// The environment the build gets from `host`, a process's variables:
+/// the compile-time pins, then each host variable [`build_env_allows`].
+/// Nothing else: a token or `TMPDIR` of the host never reaches cargo or a
+/// build script it runs.
+pub(crate) fn build_env(
+    host: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = pinned()
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.into(), value?.into())))
+        .collect();
+    env.extend(
+        host.into_iter()
+            .filter(|(name, _)| name.to_str().is_some_and(build_env_allows)),
+    );
+    env
+}
+
+/// The build's command: cargo by the absolute path it had when this crate was
+/// compiled, in an environment cleared but for [`build_env`], so the settings
+/// the host gives cargo (a linker for a target, flags, a target dir) reach the
+/// build as they reached the tests, and nothing else of the host's does. This
+/// is the one child here that does not start from [`command`]: cargo needs
+/// its own toolchain, caches and settings.
+pub(crate) fn build_command(cargo: &OsStr, yard: &Path) -> Command {
+    let mut command = Command::new(cargo);
+    command.args(build_args(yard)).env_clear();
+    command.envs(build_env(std::env::vars_os()));
     command
 }
 

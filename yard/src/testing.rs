@@ -10,14 +10,50 @@ pub(crate) use hermetic::*;
 
 mod tests {
     use super::*;
+    use std::ffi::OsString;
     use std::path::Path;
 
     /// The build runs cargo by an absolute path, and cargo gets the settings
-    /// the host gave this process (a linker for a target, flags) with `PATH`,
-    /// `HOME` and `RUSTC` as they were at compile time, so a test that changes
-    /// `PATH` in the process cannot reach it.
+    /// the host gave this process for cargo and the toolchain (a linker for a
+    /// target, flags) with `PATH`, `HOME` and `RUSTC` as they were at compile
+    /// time, so a test that changes `PATH` in the process cannot reach it.
+    /// Nothing else of the host's reaches it: not a token, not `TMPDIR`.
     #[test]
-    fn the_build_keeps_the_hosts_cargo_settings_and_pins_the_toolchain() {
+    fn the_build_gets_cargo_settings_and_the_pinned_toolchain_and_nothing_else() {
+        let host = |names: &[&str]| -> Vec<(OsString, OsString)> {
+            names
+                .iter()
+                .map(|n| (n.into(), format!("host-{n}").into()))
+                .collect()
+        };
+        let env = build_env(host(&[
+            "YARD_TOKEN",
+            "TMPDIR",
+            "GIT_ALLOW_PROTOCOL",
+            "SECRET",
+            "PATH",
+            "RUSTC",
+            "CARGO_BUILD_TARGET",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+            "RUSTFLAGS",
+        ]));
+        let names: Vec<&str> = env.iter().map(|(n, _)| n.to_str().unwrap()).collect();
+        for name in ["YARD_TOKEN", "TMPDIR", "GIT_ALLOW_PROTOCOL", "SECRET"] {
+            assert!(!names.contains(&name), "{name} leaked: {names:?}");
+        }
+        for name in [
+            "CARGO_BUILD_TARGET",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+            "RUSTFLAGS",
+        ] {
+            assert!(names.contains(&name), "{name} lost: {names:?}");
+        }
+        // A pinned name is the compile-time value, or absent: never the host's.
+        for name in ["PATH", "RUSTC"] {
+            let got = env.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+            assert_ne!(got, Some(&OsString::from(format!("host-{name}"))), "{name}");
+        }
+
         let dir = TempDir::new("build-env", "fake-cargo");
         let cargo = dir.join("cargo");
         std::fs::write(&cargo, "#!/bin/sh\nenv\n").unwrap();
@@ -28,14 +64,24 @@ mod tests {
         let out = command.output().unwrap();
         // Lossy: another test may have left a non-UTF-8 variable in the process.
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        // Cargo sets this for every test process: a setting the build was
-        // given that is not one of the pinned names still arrives.
+        // Cargo sets this for every test process: a cargo setting the build
+        // was given that is not one of the pinned names still arrives.
         assert!(
             text.contains(&format!("CARGO_PKG_NAME={}\n", env!("CARGO_PKG_NAME"))),
             "{text}"
         );
         if let Some(path) = option_env!("PATH") {
             assert!(text.contains(&format!("\nPATH={path}\n")), "{text}");
+        }
+        for line in text.lines() {
+            let name = line.split_once('=').map_or(line, |(n, _)| n);
+            // `PWD`, `SHLVL` and `_` are the shell's own, not the host's.
+            let pin = pinned().iter().any(|(pin, _)| *pin == name)
+                || ["PWD", "SHLVL", "_"].contains(&name);
+            assert!(
+                pin || build_env_allows(name),
+                "{name} reached the build: {text}"
+            );
         }
     }
 
@@ -329,6 +375,28 @@ mod tests {
         assert_eq!(lines, [4, 4], "temp_dir, twice over");
     }
 
+    /// A test outside a `#[cfg(test)]` module, or under a `cfg` spelled with
+    /// extra whitespace, is test code: a host read in it is seen.
+    #[test]
+    fn the_lint_sees_standalone_tests_and_spaced_cfg_attributes() {
+        let sources = [
+            "fn prod() {}\n#[test]\nfn t() { std::env::var(\"YARD_TOKEN\"); }\n",
+            "#[ test ]\nfn t() { std::env::var(\"YARD_TOKEN\"); }\n",
+            "#[tokio::test]\nasync fn t() { std::env::var(\"YARD_TOKEN\"); }\n",
+            "#[cfg( test )]\nmod m { fn t() { std::env::var(\"YARD_TOKEN\"); } }\n",
+            "#[cfg ( all ( test , unix ) )]\nmod m { fn t() { std::env::var(\"X\"); } }\n",
+            "#[\ncfg(test)]\nmod m { fn t() { std::env::var(\"X\"); } }\n",
+        ];
+        for source in sources {
+            let code = code_only(source);
+            let found = violations(source, &code, &test_regions(&code));
+            assert!(!found.is_empty(), "not seen: {source}");
+        }
+        let prod = "fn prod() { std::env::var(\"X\"); }\n#[test]\nfn t() {}\n";
+        let code = code_only(prod);
+        assert!(violations(prod, &code, &test_regions(&code)).is_empty());
+    }
+
     /// Reading the host is caught however it is spelled: an import of the
     /// function, spaces in the path, a renamed module, a glob.
     #[test]
@@ -419,17 +487,19 @@ mod tests {
         whole
     }
 
-    /// Where each `#[cfg(test)]` or `#[cfg(all(test, ...))]` starts in `code`.
+    /// Where each test attribute starts in `code`: `#[cfg(test)]`,
+    /// `#[cfg(all(test, ...))]` and `#[test]` (or `#[tokio::test]`), with
+    /// whitespace allowed wherever Rust allows it. A `#[test]` fn outside a
+    /// `cfg(test)` module is test code too.
     fn cfg_test_attributes(code: &str) -> Vec<usize> {
-        let mut found = Vec::new();
-        for pattern in ["#[cfg(test)]", "#[cfg(all(test"] {
-            found.extend(code.match_indices(pattern).map(|(at, _)| at));
-        }
-        found.sort();
-        found
+        let re = regex::Regex::new(
+            r"#\s*\[\s*(cfg\s*\(\s*(all\s*\(\s*)?test\b|(\w+\s*::\s*)*test\s*\])",
+        )
+        .unwrap();
+        re.find_iter(code).map(|hit| hit.start()).collect()
     }
 
-    /// The spans of `code` an item under `#[cfg(test)]` covers: from the
+    /// The spans of `code` an item under a test attribute covers: from the
     /// attribute to the brace that closes the item's body. An item that ends
     /// in `;` first, such as `mod tests;` or a `use`, covers nothing here.
     fn test_regions(code: &str) -> Vec<(usize, usize)> {
