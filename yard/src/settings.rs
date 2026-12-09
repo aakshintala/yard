@@ -416,14 +416,17 @@ fn remember(store: &Store, config: &Config) {
     *store.last_settings.borrow_mut() = Some(Box::new(config.clone()));
 }
 
+/// What a launch is handed: a callback given the runner to use.
+pub type Launch<'l> = &'l mut dyn FnMut(&dyn crate::ports::job_runner::JobRunner);
+
 /// A launch's runner source for [`crate::ports::job_runner::FreshJobs`]:
 /// each call reads the values in force now ([`in_force`]) and runs `build`
 /// with them; `false`, `build` not run, when no read has ever succeeded.
 pub fn fresh<'a>(
     file: &'a Config,
     store: &'a Store,
-    build: impl Fn(&Config, &mut dyn FnMut(&dyn crate::ports::job_runner::JobRunner)) -> bool + 'a,
-) -> impl Fn(&mut dyn FnMut(&dyn crate::ports::job_runner::JobRunner)) -> bool + 'a {
+    build: impl Fn(&Config, Launch<'_>) -> bool + 'a,
+) -> impl Fn(Launch<'_>) -> bool + 'a {
     move |launch| match in_force(file, store) {
         Ok(now) => build(&now, launch),
         Err(error) => {
