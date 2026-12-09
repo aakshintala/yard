@@ -1133,9 +1133,10 @@ impl LiveJobRunner {
     /// names. A rerun that passed leaves none failed: each test it ran by
     /// name is flaky, and one that ran the whole check names none (the
     /// conductor records that as the check's own flake). A rerun that failed
-    /// as a run leaves flaky each test of the check that its log shows ran
-    /// and does not name failed: a test it never reached, because an earlier
-    /// command failed first, is not shown to pass, and stays failed. A rerun
+    /// as a run leaves flaky each test of the check that its log shows passing
+    /// (its own `test <name> ... ok` line): a test it never reached, because
+    /// an earlier command failed first, is not shown to pass, and stays
+    /// failed. A rerun
     /// that ended some other way (lost, timed out, stopped) leaves them all
     /// failed. When every test is flaky yet the rerun failed, what the rerun
     /// itself names failed goes on.
@@ -1158,7 +1159,7 @@ impl LiveJobRunner {
         let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
         let (flaky, still): (Vec<String>, Vec<String>) = first
             .into_iter()
-            .partition(|test| !named.contains(test) && names_in(&log, test));
+            .partition(|test| !named.contains(test) && passes_in(&log, test));
         if still.is_empty() {
             return Ok((named, flaky));
         }
@@ -1795,17 +1796,25 @@ fn base_key(key: &str) -> String {
     format!("{key}{BASE_SUFFIX}")
 }
 
-/// The key of a failed check's rerun.
-/// Whether `log` names `test` whole: not as the head or tail of a longer
-/// test name (`widgets::b` in `widgets::bc`).
-fn names_in(log: &str, test: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':' | '-');
-    log.match_indices(test).any(|(at, _)| {
-        !log[..at].chars().next_back().is_some_and(word)
-            && !log[at + test.len()..].chars().next().is_some_and(word)
+/// Whether `log` shows `test` passing: its own libtest line
+/// `test <test> ... ok`, with or without the timestamp prefix. A name in a
+/// failure message, a longer name or a runner that prints no pass line shows
+/// nothing.
+fn passes_in(log: &str, test: &str) -> bool {
+    let line = format!("test {test} ... ok");
+    log.lines().any(|text| {
+        text.trim_end()
+            .strip_suffix(line.as_str())
+            .is_some_and(|head| {
+                !head
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
     })
 }
 
+/// The key of a failed check's rerun.
 fn rerun_key(key: &str) -> String {
     format!("{key}{RERUN_SUFFIX}")
 }

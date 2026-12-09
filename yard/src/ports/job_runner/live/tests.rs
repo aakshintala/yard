@@ -3057,7 +3057,13 @@ fn flaky_check(setup: &Setup, first: &[&str], again: &[&str]) -> String {
             "echo \"args: $*\"\n\
              if [ ! -e .ran ]; then touch .ran\n{}fi\n{}",
             fails(first),
-            fails(again)
+            // A rerun prints a pass line for each first-run test it passes.
+            first
+                .iter()
+                .filter(|test| !again.contains(test))
+                .map(|test| format!("echo 'test {test} ... ok'\n"))
+                .collect::<String>()
+                + &fails(again)
         ),
     )
 }
@@ -3184,8 +3190,8 @@ fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
 }
 
 /// A whole rerun that fails names flaky only the first run's failed tests
-/// its log shows ran and did not fail: one it never reached, because an
-/// earlier command failed first, may still fail.
+/// its log shows passing: one it never reached, because an earlier command
+/// failed first, may still fail.
 #[test]
 fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
     let setup = Setup::new("check-rerun-early");
@@ -3218,8 +3224,42 @@ fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
     assert_eq!(failed, ["widgets::b"]);
 }
 
+/// A rerun that stops at an earlier failing command, whose log only names
+/// the first run's failed tests in its error text, shows none of them
+/// passing: none is a flake, and all stay in the failed list.
+#[test]
+fn a_rerun_that_names_a_test_without_a_pass_line_shows_no_flake() {
+    let setup = Setup::new("check-rerun-named");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101; fi\n\
+         echo 'lint: skipped widgets::a and widgets::b'; exit 1\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert!(flaky.is_empty(), "{flaky:?}");
+    assert_eq!(failed, ["widgets::a", "widgets::b"]);
+}
+
 /// A test whose name only begins or ends another test's name in the rerun's
-/// log is not shown to have run.
+/// log is not shown to have passed.
 #[test]
 fn a_rerun_log_naming_a_longer_test_does_not_show_a_shorter_one_ran() {
     let setup = Setup::new("check-rerun-prefix");
