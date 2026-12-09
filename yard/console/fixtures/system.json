@@ -18,13 +18,25 @@
       "builds": 1,
       "builds_busy": 0,
       "gauges": {
-        "disks": [{ "path": "/srv/worktrees", "free_gb": 12, "min_free_gb": 20, "lanes": true }],
-        "memory": { "total_mb": 30000, "avail_mb": 6000 },
+        "disks": [
+          {
+            "path": "/srv/worktrees",
+            "free_gb": 12,
+            "min_free_gb": 20,
+            "lanes": true
+          }
+        ],
+        "memory": {
+          "total_mb": 30000,
+          "avail_mb": 6000
+        },
         "mem_pressure": null,
         "min_avail_mem_pct": 10,
         "max_mem_pressure": null
       },
-      "past": ["disk"]
+      "past": [
+        "disk"
+      ]
     }
   ],
   "launching": {
@@ -78,7 +90,10 @@
       "name": "github",
       "role": "switchyard",
       "since": 1796216400000,
-      "tickets": ["t-41", "t-49"],
+      "tickets": [
+        "t-41",
+        "t-49"
+      ],
       "alerted": true,
       "detail": null
     },
@@ -86,7 +101,9 @@
       "name": "main:example/yard",
       "role": "flywheel",
       "since": 1796218200000,
-      "tickets": ["t-39"],
+      "tickets": [
+        "t-39"
+      ],
       "alerted": false,
       "detail": "Failed: test (run 7 on ubuntu-latest)."
     }
@@ -170,5 +187,63 @@
       "since": 1796206000000,
       "topic": 430
     }
-  ]
+  ],
+  "running": [
+    {
+      "ticket": "t-41",
+      "title": "Console 45: System: what is running",
+      "group": "Console",
+      "step": "building",
+      "host": "box",
+      "since": 1796218500000
+    },
+    {
+      "ticket": "t-49",
+      "title": "Console 46: System: the page",
+      "group": "Console",
+      "step": "in review",
+      "host": "box",
+      "since": 1796217000000
+    },
+    {
+      "ticket": "t-39",
+      "title": "Retry the flaky upload test",
+      "group": "Release notes",
+      "step": "waiting on CI",
+      "host": "box",
+      "since": 1796219280000
+    },
+    {
+      "ticket": "t-44",
+      "title": "Lane cap per host",
+      "group": "yard",
+      "step": "fixing 2 review findings",
+      "host": "mac",
+      "since": 1796219520000
+    }
+  ],
+  "roles_running": [
+    {
+      "role": "design",
+      "topic": 430,
+      "title": "Where the pause button goes",
+      "since": 1796219640000
+    },
+    {
+      "role": "flywheel",
+      "topic": null,
+      "title": null,
+      "since": 1796219820000
+    }
+  ],
+  "merged_today": {
+    "count": 3,
+    "latest": {
+      "ticket": "t-38",
+      "title": "Console 44: files in the page",
+      "at": 1796217600000
+    }
+  },
+  "quota_warn_pct": 20,
+  "version": "0.1.0"
 }

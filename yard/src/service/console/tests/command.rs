@@ -10,6 +10,7 @@ use crate::cli::{Cli, CliError, Output};
 use crate::service::actor;
 use crate::service::server::{Request as Command, Response, Server};
 use crate::store::NewToken;
+use crate::testing::wait::wait_until;
 
 const LANE: &str = "yard_lane_testtokenforthenetworkapi";
 const WORKER: &str = "yard_worker_testtokenforthenetworkapi";
@@ -63,6 +64,7 @@ fn host_reports(world: &World) {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     // The worker's end stays open for the test.
     std::mem::forget(peer);
@@ -1161,19 +1163,13 @@ fn a_wait_whose_http_client_leaves_stops_and_frees_its_connection() {
     );
     let mut client = TcpStream::connect(world.addr).unwrap();
     client.write_all(request.as_bytes()).unwrap();
-    let until = std::time::Instant::now() + Duration::from_secs(10);
-    while world.shared.waits.load(Ordering::SeqCst) != 1 {
-        assert!(std::time::Instant::now() < until, "the wait never began");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the wait to begin", || {
+        world.shared.waits.load(Ordering::SeqCst) == 1
+    });
     drop(client);
-    while world.shared.waits.load(Ordering::SeqCst) != 0 {
-        assert!(
-            std::time::Instant::now() < until,
-            "the wait outlived its client"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the wait to end with its client", || {
+        world.shared.waits.load(Ordering::SeqCst) == 0
+    });
 }
 
 /// Waits cannot take every connection: past `MAX_WAITS` the next wait is
@@ -1204,11 +1200,9 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
         client.write_all(wait.as_bytes()).unwrap();
         clients.push(client);
     }
-    let until = std::time::Instant::now() + Duration::from_secs(10);
-    while world.shared.waits.load(Ordering::SeqCst) != crate::service::console::MAX_WAITS {
-        assert!(std::time::Instant::now() < until, "the waits never began");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("every wait to begin", || {
+        world.shared.waits.load(Ordering::SeqCst) == crate::service::console::MAX_WAITS
+    });
     // One more command is refused at once, not queued behind the others.
     let over = send(world.addr, wait.as_bytes());
     assert_eq!(status(&over), "503", "{over}");

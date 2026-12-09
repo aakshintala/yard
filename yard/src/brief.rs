@@ -352,14 +352,28 @@ pub fn resume_prompt(
         text += &brief.text()[..brief.stable_bytes];
         text += "</yard-fixed>\n\n";
     }
+    // A post delivered to the session while it ran is not repeated
+    // (`docs/design/harness.md` section 2): in no subject, and not by the
+    // subject part standing in for what is new.
+    let delivered = store.delivered_to_activation(last.id)?;
     let written = store.written_after(last.shown_seq)?;
-    let new_posts: std::collections::BTreeSet<i64> = written
+    let is_delivered = |id: i64| delivered.contains(&format!("P-{id}"));
+    let written_posts: std::collections::BTreeSet<i64> = written
         .iter()
         .filter(|(kind, _, _)| kind == "post")
         .map(|(_, id, _)| *id)
         .collect();
-    match new_on_topic(store, name, role, subject, &new_posts)? {
+    let new_posts: std::collections::BTreeSet<i64> = written_posts
+        .iter()
+        .copied()
+        .filter(|id| !is_delivered(*id))
+        .collect();
+    let all_delivered = new_posts.is_empty() && !written_posts.is_empty();
+    let delivered_posts: std::collections::BTreeSet<i64> =
+        written_posts.difference(&new_posts).copied().collect();
+    match new_on_topic(store, name, role, subject, &new_posts, &delivered_posts)? {
         Some(posts) => text += &posts,
+        None if all_delivered => {}
         None => text += part("Subject"),
     }
     let about = about(store, subject)?;
@@ -369,6 +383,11 @@ pub fn resume_prompt(
     let corrected: std::collections::BTreeSet<String> = corrections
         .iter()
         .map(|correction| format!("P-{}", correction.post))
+        .collect();
+    // One delivered mid-run was shown already: not repeated.
+    let corrections: Vec<_> = corrections
+        .into_iter()
+        .filter(|correction| !is_delivered(correction.post))
         .collect();
     if !corrections.is_empty() {
         text += &heading("Corrections to your decisions");
@@ -397,7 +416,7 @@ pub fn resume_prompt(
     let new_decisions: std::collections::BTreeSet<(u8, i64)> = written
         .iter()
         .filter_map(|(kind, id, _)| match kind.as_str() {
-            "post" => Some((0, *id)),
+            "post" if !is_delivered(*id) => Some((0, *id)),
             "decision" => Some((1, *id)),
             _ => None,
         })
@@ -421,12 +440,30 @@ fn new_on_topic(
     role: &Role,
     subject: Subject,
     new_posts: &std::collections::BTreeSet<i64>,
+    delivered: &std::collections::BTreeSet<i64>,
 ) -> Result<Option<String>, BriefError> {
-    let (SubjectKind::Topic, Some(id)) = (subject.kind, subject.id) else {
-        return Ok(None);
+    let id = match (subject.kind, subject.id) {
+        (SubjectKind::Topic, Some(id)) => id,
+        // A park's topic is where its posts are.
+        (SubjectKind::Park, Some(id)) => match store.park_topic(&park_event(store, id)?)? {
+            Some(root) => root,
+            None => return Ok(None),
+        },
+        // A post's subject is the topic it is in.
+        (SubjectKind::Post, Some(id)) => {
+            let post = store.post(id)?;
+            post.topic.unwrap_or(post.id)
+        }
+        _ => return Ok(None),
     };
     let topic = store.topic(id)?;
     let posts: Vec<&Post> = std::iter::once(&topic.root).chain(&topic.replies).collect();
+    let has_delivered = posts.iter().any(|post| delivered.contains(&post.id));
+    // A park's or a post's subject part stands unless the session was
+    // delivered a post of its topic: then what is new replaces it.
+    if subject.kind != SubjectKind::Topic && !has_delivered {
+        return Ok(None);
+    }
     let own: std::collections::BTreeSet<i64> = posts
         .iter()
         .filter(|post| post.sender == name)
@@ -459,7 +496,9 @@ fn new_on_topic(
         .collect();
     let lines = entries.len();
     if entries.is_empty() && whole_entries.is_empty() {
-        return Ok(None);
+        // Nothing new, but a post was delivered: the subject part would
+        // give it again, so it is left out, not put back.
+        return Ok(has_delivered.then(String::new));
     }
     let head = heading("What is new");
     let footer = match lines {
@@ -2150,6 +2189,14 @@ fn triage_ask(subject: Subject) -> Part {
          other open threads, reply in this thread saying which; tag who should answer in one \
          line; do not answer for them. Stop once you have posted."
     );
+    // The posts of these subjects reach a running session
+    // (`docs/design/harness.md` section 2, "How it arrives").
+    let body = match subject.kind {
+        SubjectKind::Topic | SubjectKind::Post | SubjectKind::Park => {
+            format!("{body}\n\n{}", crate::sends::HOW_IT_ARRIVES_ACTIVATION)
+        }
+        _ => body,
+    };
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);
     part.text = format!("{}\n", part.text.trim_end());
     part
@@ -4094,6 +4141,13 @@ mod tests {
     /// item, a long `seen` in the park report and 50 events before the park,
     /// so 40 are candidates: the subject, the park's seq and the ticket.
     fn long_park(budget: usize) -> (String, i64, TicketId) {
+        let (store, seq, t1) = long_park_store();
+        (long_park_subject(&store, seq, budget), seq, t1)
+    }
+
+    /// The store `long_park` briefs: the ticket, its events and the park,
+    /// with the park's seq and the ticket.
+    fn long_park_store() -> (Store, i64, TicketId) {
         let (store, _) = store();
         let new = NewTicket {
             body: format!("Body.\n\nDone when:\n- [ ] {}\n", "d".repeat(2_000)),
@@ -4112,12 +4166,17 @@ mod tests {
                 &json!({"reason": "questions", "seen": "s".repeat(3_000)}),
             )
             .unwrap();
+        (store, park.seq, t1)
+    }
+
+    /// The subject part of the brief for the park at `seq` at `budget`.
+    fn long_park_subject(store: &Store, seq: i64, budget: usize) -> String {
         let role = Role {
             subject_max_bytes: budget,
             ..Role::default()
         };
-        let built = brief_with(&store, &role, &format!("park:{}", park.seq));
-        (part(&built, "Subject").to_string(), park.seq, t1)
+        let built = brief_with(store, &role, &format!("park:{seq}"));
+        part(&built, "Subject").to_string()
     }
 
     /// The event lines shown, and the footer's whole line, which must count
@@ -4153,8 +4212,11 @@ mod tests {
 
     #[test]
     fn a_budget_too_tight_for_the_newest_event_cuts_it_and_keeps_the_footer_whole() {
+        // One store for every budget: a brief reads it and writes nothing
+        // the next brief reads.
+        let (store, newest, t1) = long_park_store();
         for budget in 70..crate::config::MIN_PART_BYTES {
-            let (subject, newest, t1) = long_park(budget);
+            let subject = long_park_subject(&store, newest, budget);
             let shown = park_footer(&subject, budget, t1);
             let last = shown
                 .last()

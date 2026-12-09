@@ -303,6 +303,13 @@ pub fn authorize(
                 _ => refuse("record a note with an unpark: only a role or admin may"),
             }
         }
+        // A recheck says the host, not the change, failed the check: a
+        // role's claim, never a lane's about its own work.
+        Command::Unpark { recheck: true, .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("rerun a failed check with --recheck: only a role may"),
+        },
         Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
@@ -572,6 +579,16 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the archive: only a role, the owner or admin may"),
         },
+        // The stand-up's ledger: a role, the owner or admin; the store
+        // holds `measure` and `outcome` to the chair (roles.md section 4).
+        Command::Ledger { command } => match (command, who) {
+            (_, Owner | Admin) => Ok(()),
+            _ if role => Ok(()),
+            (crate::cli::LedgerCommand::List { .. }, _) => {
+                refuse("read the ledger: only a role, the owner or admin may")
+            }
+            _ => refuse("set a ledger measure or outcome: only the stand-up's chair does"),
+        },
         // A read of what a role's activation would be told.
         Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
@@ -598,17 +615,25 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("search or query the store: only a role, the owner or admin may"),
         },
-        // A role's sessions are read by the roles, the owner and admin; a
-        // reset is the session's role's or the owner's, which the store
-        // checks by `--by` (roles.md, section 10).
+        // The session log (harness.md section 3): the owner, admin and the
+        // roles, and a lane, whose reads the store holds to the job its
+        // token names: an author-side job its own ticket's runs, any other
+        // job nothing.
         Command::Session {
             command:
-                crate::cli::SessionCommand::List { .. } | crate::cli::SessionCommand::Show { .. },
+                crate::cli::SessionCommand::List { .. }
+                | crate::cli::SessionCommand::Show { .. }
+                | crate::cli::SessionCommand::Search { .. },
         } => match who {
-            Owner | Admin => Ok(()),
+            Owner | Admin | Lane(_) => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("read a role's sessions: only a role, the owner or admin may"),
+            _ => refuse(
+                "read the session log: only the owner, a role or a job on a ticket's author \
+                 side may",
+            ),
         },
+        // A reset is the session's role's or the owner's, which the store
+        // checks by `--by` (roles.md, section 10).
         Command::Session {
             command: crate::cli::SessionCommand::Reset { .. },
         } => match who {
@@ -749,6 +774,14 @@ pub fn marks_fixes_main(command: &Command) -> bool {
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
+    // A note to the lane reaches a running job as a message from yard
+    // (`docs/design/harness.md` section 2): never a lane's, whatever
+    // `enforce`.
+    if let Command::Post { to: Some(to), .. } = command
+        && to == crate::store::LANE
+    {
+        return true;
+    }
     matches!(
         command,
         Command::Token { .. }
@@ -794,13 +827,17 @@ pub fn always_applied(command: &Command) -> bool {
             // New with the journal (roles.md, section 10): a lane or a
             // stranger never reads a role's lines, whatever `enforce`.
             | Command::Journal { .. }
+            // New with the stand-up (roles.md, section 4).
+            | Command::Ledger { .. }
             // New with search and query (roles.md, section 10): the same.
             | Command::Search { .. }
             | Command::Query { .. }
-            // New with sessions (roles.md, section 10, R15).
+            // New with sessions (roles.md, section 10, R15) and the session
+            // log (harness.md section 3).
             | Command::Session {
                 command: crate::cli::SessionCommand::List { .. }
                     | crate::cli::SessionCommand::Show { .. }
+                    | crate::cli::SessionCommand::Search { .. }
                     | crate::cli::SessionCommand::Reset { .. }
             }
             | Command::Activation {
@@ -965,6 +1002,34 @@ mod tests {
         assert!(!always_applied(&command(&["activation", "list"])));
     }
 
+    /// harness.md section 2 (H6): a note to the lane is a role's or the
+    /// owner's, never a lane's, under every `enforce` value; any other post
+    /// keeps its warn period.
+    #[test]
+    fn a_note_to_the_lane_is_refused_to_a_lane_under_every_enforce() {
+        let facts = holding();
+        let note = [
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "lane",
+            "--kind",
+            "note",
+            "--ticket",
+            "t-1",
+            "--text",
+            "merge main",
+        ];
+        //                       oasfslwru
+        row(&note, &facts, "yyyyy----");
+        assert!(always_applied(&command(&note)));
+        let other = [
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
+        ];
+        assert!(!always_applied(&command(&other)));
+    }
+
     /// The import is admin or a role, under every `enforce` value.
     #[test]
     fn the_import_is_for_a_role_or_admin_and_always_applied() {
@@ -1016,6 +1081,26 @@ mod tests {
         row(&query, &facts, "yyyyy----");
         row(&schema, &facts, "yyyyy----");
         for words in [&search[..], &query[..], &schema[..]] {
+            assert!(always_applied(&command(words)));
+        }
+    }
+
+    /// The session log's reads are the owner's, admin's, a role's and a
+    /// lane's, whose reads the store holds to the job its token names;
+    /// a worker, the review worker and a caller with no token, as a helper
+    /// job is, are refused, under every `enforce` value (harness.md
+    /// section 3).
+    #[test]
+    fn the_session_log_is_read_by_the_owner_a_role_and_a_lane_and_always_applied() {
+        let facts = holding();
+        let list = ["session", "list", "--ticket", "t-1"];
+        let show = ["session", "show", "3", "--kind", "tool"];
+        let search = ["session", "search", "flake", "--since", "2d"];
+        //                         oasfslwru
+        row(&list, &facts, "yyyyyy---");
+        row(&show, &facts, "yyyyyy---");
+        row(&search, &facts, "yyyyyy---");
+        for words in [&list[..], &show[..], &search[..]] {
             assert!(always_applied(&command(words)));
         }
     }
@@ -1614,6 +1699,14 @@ mod tests {
             "-yyyy----",
         );
         row(&["unpark", "t-1", "--waive-proof"], &facts, "-yyyy----");
+        // A recheck says the host failed the check: the owner or a role
+        // may, the lane whose check it is may not.
+        row(&["unpark", "t-1", "--recheck"], &facts, "yyyyy----");
+        row(
+            &["unpark", "t-1", "--recheck", "--note", "go on"],
+            &facts,
+            "-yyyy----",
+        );
     }
 
     /// Identities 18: an override is a role's, never a lane's, a worker's
@@ -1656,6 +1749,7 @@ mod tests {
             ParkReason::RoundLimit,
             ParkReason::FindingStuck,
             ParkReason::Questions,
+            ParkReason::Question,
             ParkReason::Surveyor,
             ParkReason::CiMissing,
             ParkReason::PrClosed,

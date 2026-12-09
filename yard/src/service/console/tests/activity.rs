@@ -179,6 +179,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 causes: Default::default(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             },
         ],
     );

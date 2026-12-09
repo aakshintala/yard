@@ -52,6 +52,7 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 | `base_timeout_secs` | `check_timeout_secs` | The base run's own timeout (section 3) |
 | `check_env` | `[jobs] check_env` | Environment for this repo's checks; takes the placeholders of section 3 |
 | `failed_test_pattern` | The libtest line, `test <name> ... FAILED` | A regular expression with one capture group, the test's name, matched against each line of a failed check's log. A pattern that does not compile, or has no group, fails config load |
+| `running_test_pattern` | libtest's line, `test <name> has been running for over 60 seconds` | A regular expression with one capture group, the test's name, matched against each line of the log of a check killed at `check_timeout_secs`: the tests still running at the kill. A runner that prints no such line names none. A pattern that does not compile, or has no group, fails config load |
 | `required_checks` | `[]` | Names of the checks a pushed head must have before CI counts as green (section 4) |
 | `main_checks` | `required_checks` | Names of the checks that decide whether main is red (section 4). When both lists are empty, any failed check makes main red, as today |
 | `lanes`, `builds` | none | This repo's ceiling on each host, under the host's own cap (section 5) |
@@ -110,6 +111,7 @@ A job's build runs from the lane's worktree, a different path each ticket, so wi
 | Rule | Detail |
 |---|---|
 | Size cap | `cache_max_gb` per repo (default none). Before a build, a `{slot_dir}` over the cap is removed and that build is cold. A directory gathers what every branch built in it, so without a cap it only grows |
+| Idle worktrees | A ticket's worktree keeps its own `target/` between jobs. yardd deletes it, keeping the worktree and branch, when the ticket closes (a closed ticket whose worktree was kept, as a return keeps it, included), and 24 hours after it parks or is stopped. A close request that parked and was cancelled by an unpark is no close. The 24 hours is fixed, not a setting; an unpark within the day keeps the build. Only a directory named `target` that holds cargo's `CACHEDIR.TAG` is deleted, never while a job runs, and each clear is recorded as `build.cleared` (`bytes`, `why`) (t-435, D-435-1) |
 | By hand | `yard cache clear --repo <r> [--host <h>]` removes the repo's whole `{cache}` on that host, and is refused while a build of the repo runs there |
 | Shown | `yard status` reports free space on each guarded disk (section 5) and each `{slot_dir}`'s size |
 
@@ -151,6 +153,7 @@ Guards stop a full host from taking more work. The worker reports the numbers in
 | Guard | Config, in `worker.toml` | Effect past the limit |
 |---|---|---|
 | Free space on each disk a build writes to | `[[disks]]` entries of `path` and `min_free_gb`. Default: the lanes disk at 20. A host whose build tool keeps its registry, compiler cache or logs on another disk lists that disk too | The host is offered no new ticket and starts no build; running work goes on |
+| Free space before a launch | `clear_below_gb` (default 30), beside `min_free_gb`. Below it on the lanes disk, yardd clears `target/` of the host's worktrees with no job running before each build takes its slot: closed tickets first, then parked, then live lanes waiting on CI or review; within each, the earliest last job end first. It stops once free space is back above `clear_below_gb` (t-435, D-435-1) | The free-space guard then decides as before: below `min_free_gb` the host is held and `host:<name>:disk` alerts; otherwise the job launches. No new alert |
 | Available memory | `min_avail_mem_pct` (default 10): the memory the system says a new process can have, not free memory: `MemAvailable` on Linux; on macOS the free, inactive and speculative pages of `vm_stat` times the page size (D-180-1). A host that caches files shows no free memory while builds still fit | The same |
 | Memory pressure, Linux only | `max_mem_pressure` (default none): the 60-second `some` average from `/proc/pressure/memory`. It rises before available memory runs out | The same |
 
@@ -158,7 +161,7 @@ Each is a wait condition, `host:<name>:disk` or `host:<name>:memory` (parks.md s
 
 A worker sends its first reading as it connects, and yardd forgets the last one each time it registers. Until the first one arrives the host is offered no ticket and starts no build, and no condition opens (D-180-1).
 
-A host that runs in process has no worker: yardd reads its disks and memory itself each tick, with the same defaults (the lanes disk, `worktrees`, at 20 GB; 10% available memory). Such a host takes the same keys from `[hosts.<name>]`: `[[hosts.<name>.disks]]`, `min_avail_mem_pct` and `max_mem_pressure` (D-180-1).
+A host that runs in process has no worker: yardd reads its disks and memory itself each tick, with the same defaults (the lanes disk, `worktrees`, at 20 GB; 10% available memory). Such a host takes the same keys from `[hosts.<name>]`: `[[hosts.<name>.disks]]`, `min_avail_mem_pct`, `max_mem_pressure` and `clear_below_gb` (D-180-1).
 
 A floor read when a ticket is placed does not stop three link steps peaking together. So a build is admitted by what it needs, each time one starts:
 
@@ -168,7 +171,7 @@ A floor read when a ticket is placed does not stop three link steps peaking toge
 | Disk | The same, with `build_free_gb` on the lanes disk, promised only to a build whose `{slot_dir}` is empty or was just removed by the cap: a warm directory already holds its space |
 | Setting them | Section 6 reports each repo's peak memory per build and its build directory's size; the role that owns the host sets the two keys from those. Until they are set, `builds` alone bounds the host, as today |
 
-A build's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or its test runner's thread variable in `check_env`. Builds at once times threads per build should not pass the host's cores; `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` does. `worker.toml` gains `check_env`, appended after the repo's, so a small host can lower them for itself: an entry `NAME=value` sets the variable, and as it comes later it overrides the repo's.
+A check's thread count is its share of the host. With a `builds` cap set, the runner gives each check `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of the host's logical cores over its `builds` cap in effect as the check starts (the one placement uses), rounded down and at least 1, unless `check_env` names them: 24 cores over 5 builds gives 4. An entry naming the variable, a bare inherit entry included, wins over the computed value. `worker.toml` gains `check_env`, appended after the repo's, so a small host can set them for itself: an entry `NAME=value` sets the variable, and as it comes later it overrides the repo's. `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` passes the host's cores; a computed value cannot, so it never warns. This covers the conductor's checks only: `yard slot run` inside a job keeps the job's environment.
 
 ## 6. What to measure
 

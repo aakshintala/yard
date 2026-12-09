@@ -332,8 +332,17 @@ impl Server {
             && let Some(activation) = token.activation_id
         {
             let store = Store::open_configured(&self.config, self.clock.clone())?;
-            if store.activation(activation)?.subject == "improve"
+            let row = store.activation(activation)?;
+            if row.subject == "improve"
                 && let Some(refusal) = crate::improve::refusal(&store, &name, command)
+            {
+                return Err(CliError::Service(refusal));
+            }
+            // A `standup` activation's token permits a reply in its topic,
+            // and the chair's the ledger, the summary and the close.
+            if row.subject != "improve"
+                && let Some(standup) = row.standup
+                && let Some(refusal) = crate::standup::refusal(&store, &name, standup, command)
             {
                 return Err(CliError::Service(refusal));
             }
@@ -913,6 +922,13 @@ impl Server {
                     .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared))
                     .with_branch_heads(super::branch_heads(self.lanes.clone()))
                     .with_caller(&caller.actor.name());
+                // A lane's reads of the session log are held to the job its
+                // token names (harness.md section 3).
+                if let Presented::Valid(token) = &caller.token
+                    && let Some(job) = token.scope.get("job").and_then(|job| job.as_str())
+                {
+                    store = store.with_caller_job(job);
+                }
                 // A post an activation writes names it (D-170-1, 1).
                 if let Presented::Valid(token) = &caller.token
                     && let Some(activation) = token.activation_id
@@ -1176,7 +1192,7 @@ impl Server {
                 "{id}'s worktree could not be read, so nothing was stopped: {error}"
             ))
         })?;
-        record_lane_stop(&store, id, by, why, state.as_ref())?;
+        let (_, warning) = record_lane_stop(&store, id, by, why, state.as_ref())?;
         dispatcher::park_stopped(
             &store,
             id,
@@ -1200,7 +1216,7 @@ impl Server {
             text,
             code: 0,
             raw: false,
-            notes: Vec::new(),
+            notes: warning.into_iter().collect(),
         })
     }
 
@@ -1300,6 +1316,21 @@ fn issue_gh_token(
         .map_err(|error| github_error(CliError::Service(error.to_string())))
 }
 
+/// The `RUST_TEST_THREADS` each model job on `name` gets (worker.md section
+/// 6c; 0 is none): the config's for a host in this process, the worker's as
+/// its `capacity` gave it for any other, `None` before that or from an
+/// older worker.
+fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> Option<u32> {
+    if name != crate::store::REVIEW_WORKER && !config.remote(name) {
+        return Some(crate::config::Host::test_threads_of(config, name));
+    }
+    shared
+        .workers
+        .get(name)
+        .and_then(|connection| connection.capacity())
+        .and_then(|capacity| capacity.test_threads)
+}
+
 /// The `yard status` payload and its text: launching, red mains, running
 /// tickets, `parked` (the ids this host holds that are stopped), `parks`
 /// (every parked ticket with its reason, taker and since when), builds and
@@ -1375,6 +1406,7 @@ pub fn status(
         if !disks.is_empty() {
             sizes.insert(0, format!("disks: {}", disks.join(", ")));
         }
+        let test_threads = test_threads_of(config, shared, name);
         hosts.push(json!({
             "name": name,
             "connected": connected,
@@ -1387,6 +1419,7 @@ pub fn status(
             "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
             "job_slots": {"in_use": host_slots.jobs_in_use(), "cap": job_cap_here},
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
+            "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
         }));
         let standing = match (connected, down_since) {
@@ -1407,11 +1440,12 @@ pub fn status(
             })
             .collect();
         host_lines.push(format!(
-            "\nhost {name}: {standing}; lanes {in_use} of {}; waiting {waiting_here}; jobs {}; builds {} of {}{}",
+            "\nhost {name}: {standing}; lanes {in_use} of {}; waiting {waiting_here}; jobs {}; builds {} of {}; test_threads {}{}",
             caps.lanes,
             jobs_text(&host_slots, job_cap_here),
             host_slots.in_use(),
             caps.builds,
+            test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
         if !sizes.is_empty() {
@@ -1429,10 +1463,13 @@ pub fn status(
             "connected": true,
             "in_process": false,
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
+            "test_threads": test_threads_of(config, shared, review),
         }));
         host_lines.push(format!(
-            "\nhost {review}: connected; jobs {}",
-            jobs_text(&review_slots, cap)
+            "\nhost {review}: connected; jobs {}; test_threads {}",
+            jobs_text(&review_slots, cap),
+            test_threads_of(config, shared, review)
+                .map_or("unknown".to_string(), |n| n.to_string())
         ));
     }
     let unplaced: Vec<_> = state
@@ -1684,6 +1721,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Query { .. }
         | Command::Activation { .. }
         | Command::Improve { .. }
+        | Command::Ledger { .. }
         | Command::Job { .. }
         | Command::Slot { .. }
         | Command::Cache { .. }
@@ -1846,6 +1884,11 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Role {
             command:
                 crate::cli::RoleCommand::Mark { by, .. } | crate::cli::RoleCommand::Picture { by, .. },
+        }
+        | Command::Ledger {
+            command:
+                crate::cli::LedgerCommand::Measure { by, .. }
+                | crate::cli::LedgerCommand::Outcome { by, .. },
         }
         | Command::File {
             command:

@@ -91,8 +91,8 @@ fn epoch_ms(at: SystemTime) -> u128 {
 }
 
 /// `worker.toml`. The keys `url`, `lanes`, `builds`, `only_marked`,
-/// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`,
-/// `max_mem_pressure`, `check_env`, `refuse_harness`, `review`, `socket`,
+/// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`, `clear_below_gb`,
+/// `max_mem_pressure`, `check_env`, `test_threads`, `refuse_harness`, `review`, `socket`,
 /// `remote` and `[skills]` are optional, each with the default its field
 /// names; every other key is required and an unknown key is an error. A
 /// relative path is read against the file's directory.
@@ -107,8 +107,6 @@ pub struct WorkerConfig {
     pub token_file: PathBuf,
     /// The `yard` binary, run as `yard supervise` to launch each job.
     pub yard: PathBuf,
-    /// The `delegate` binary. A bare name is looked up on `PATH`.
-    pub delegate: PathBuf,
     /// Where the worker keeps one dir per job.
     pub state: PathBuf,
     /// The root of the per-lane temp dirs the check runs with.
@@ -152,10 +150,8 @@ pub struct WorkerConfig {
     /// empty name says the harness has none: its jobs' skills are unpinned.
     #[serde(default)]
     pub skills: std::collections::BTreeMap<String, String>,
-    /// Optional: harness names this host runs no job on, whichever path the
-    /// harness takes (`docs/design/harness.md`, section 1). yard reads
-    /// nothing of `delegate`'s own settings: whoever sets a harness to
-    /// `builtin` writes the host's refusals here first. Default none.
+    /// Optional: harness names this host runs no job on
+    /// (`docs/design/harness.md`, section 1). Default none.
     #[serde(default)]
     pub refuse_harness: Vec<String>,
     /// Optional: the disks a build writes to besides the lanes disk, each
@@ -169,11 +165,22 @@ pub struct WorkerConfig {
     /// Optional: the ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Optional: free space on the lanes disk, in GB, under which `yardd`
+    /// clears idle worktrees' build output before a launch (repos.md
+    /// section 5). Default 30.
+    #[serde(default = "crate::gauges::default_clear_below_gb")]
+    pub clear_below_gb: u64,
     /// Optional: environment entries a check on this host gets, appended
     /// after the ones the repo's order brings: a name the check inherits, or
     /// `NAME=value`, which sets it and so overrides the repo's.
     #[serde(default)]
     pub check_env: Vec<String>,
+    /// Optional: the `RUST_TEST_THREADS` each model job this worker
+    /// launches gets, over any the order or the worker's own environment
+    /// gives (worker.md section 6c). A check gets none. 0 sets nothing.
+    /// Default 4.
+    #[serde(default = "crate::config::default_test_threads")]
+    pub test_threads: u32,
     /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
     /// a loopback address. Set on a host other than `yardd`'s: each job and
     /// each git command runs with it as `YARD_URL`, the lane's token as
@@ -300,9 +307,6 @@ impl WorkerConfig {
         for disk in &mut config.disks {
             disk.path = base.join(&disk.path);
         }
-        if config.delegate.components().count() > 1 {
-            config.delegate = base.join(&config.delegate);
-        }
         Ok(config)
     }
 
@@ -312,6 +316,7 @@ impl WorkerConfig {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            clear_below_gb: self.clear_below_gb,
         }
         .read(&self.worktrees)
     }
@@ -328,9 +333,9 @@ impl WorkerConfig {
     /// brings its own.
     pub(crate) fn live(&self) -> LiveConfig {
         LiveConfig {
+            builds: None,
             lease: Some(self.lease()),
             yard: self.yard.clone(),
-            delegate: self.delegate.clone(),
             path: None,
             state: self.state.clone(),
             briefs: PathBuf::new(),
@@ -345,6 +350,7 @@ impl WorkerConfig {
             check_timeout: Duration::ZERO,
             base_timeout: Duration::ZERO,
             failed_test_pattern: None,
+            running_test_pattern: None,
             job_timeout: None,
             harness: Harnesses {
                 refuse: self.refuse_harness.clone(),
@@ -357,6 +363,7 @@ impl WorkerConfig {
             own_uid_sends: false,
             send_dir: Some(self.send_dir()),
             cache_max_gb: None,
+            test_threads: self.test_threads,
         }
     }
 
@@ -467,18 +474,6 @@ pub fn bare_root(path: &Path) -> Result<(), WorkerError> {
         }
     }
     Ok(())
-}
-
-/// Whether the model job in `dir`, whose `delegate run` ended well, still
-/// runs: its supervisor holds the `delegate` job until that ends, so the job
-/// runs while the supervisor its `lock` names is alive.
-pub(crate) fn holding(dir: &Path) -> bool {
-    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
-    let kind = read("kind");
-    let model = !kind.trim().is_empty() && kind.trim() != JobKind::Check.to_string();
-    model
-        && read("exit").trim() == "0"
-        && crate::ports::job_runner::live::alive(read("lock").trim())
 }
 
 /// The ticket a job key names: `t-<n>` from `t-<n>-<kind>-...`.
@@ -1141,6 +1136,7 @@ impl Worker {
             only_marked,
             refuse_harness: self.config.refuse_harness.clone(),
             check_env: self.config.check_env.clone(),
+            test_threads: Some(self.config.test_threads),
         });
     }
 
@@ -1534,8 +1530,8 @@ impl Worker {
     }
 
     /// Make sure `version` is installed: install it again from the tools
-    /// repo the last deploy named, with this host's `delegate`. A version
-    /// whose `delegate` differs from today's cannot be made again.
+    /// repo the last deploy named. A version named with a `delegate` hash,
+    /// from before `delegate` left yard, cannot be made again.
     fn ensure(&self, link: &Link, version: &str) -> Result<(), String> {
         let root = self
             .config
@@ -1554,7 +1550,7 @@ impl Worker {
         let made = self.install(link, &repo, sha, None, &forbid)?;
         if made != version {
             return Err(format!(
-                "{repo} at {sha} with this host's delegate is {made}: the delegate changed"
+                "{repo} at {sha} is now version {made}: a version named with a delegate hash cannot be made again"
             ));
         }
         Ok(())
@@ -1600,10 +1596,7 @@ impl Worker {
                 sha,
             )?,
         };
-        let delegate = tools::delegate_path(&self.config.delegate)
-            .ok_or_else(|| format!("no delegate at {}", self.config.delegate.display()))?;
-        let bytes = fs::read(&delegate).map_err(|e| format!("{}: {e}", delegate.display()))?;
-        Tools::new(root).install(repo, sha, n, &tree, &bytes, forbid)
+        Tools::new(root).install(repo, sha, n, &tree, forbid)
     }
 
     /// A 1-hour GitHub token for `repo` from `yardd`, limited to reading
@@ -1660,7 +1653,13 @@ impl Worker {
         };
         let counting: Vec<&JobEntry> = jobs
             .iter()
-            .filter(|job| matches!(job.state, JobDirState::Pending | JobDirState::Running))
+            // A lost job's session may still run until its wait stops it.
+            .filter(|job| {
+                matches!(
+                    job.state,
+                    JobDirState::Pending | JobDirState::Running | JobDirState::Lost
+                )
+            })
             .filter(|job| Some(job.key.as_str()) != ended)
             .collect();
         let in_use: std::collections::HashSet<String> = counting

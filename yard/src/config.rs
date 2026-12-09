@@ -94,6 +94,11 @@ pub struct Config {
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]
     pub role_order: Vec<String>,
+    /// `[roles] standup_chair` and `standup_wait_minutes`: the two keys of
+    /// `[roles]` that are not a role's table (`docs/design/roles.md`,
+    /// section 4, "The stand-up").
+    #[serde(skip)]
+    pub standup: Standup,
     /// The absolute path this config was loaded from; none when parsed from
     /// text. A lane's credential helper is given it, so it finds this
     /// config from a check's clean environment.
@@ -948,6 +953,10 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// Under this percent left, System names the subscription that runs out
+    /// first (console-api.md Amendment 13). 1 to 100; default 20.
+    #[serde(default = "quota_warn_pct")]
+    pub quota_warn_pct: u32,
     /// The largest file a post may carry, in bytes (console-api.md,
     /// Amendment 2026-12-06 (12)). Default 10 MB.
     #[serde(default = "file_max_bytes")]
@@ -1074,6 +1083,13 @@ pub const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
 
 fn workflow_diff_max_lines() -> usize {
     DEFAULT_WORKFLOW_DIFF_MAX_LINES
+}
+
+/// `[console] quota_warn_pct` when none is given.
+pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
+
+fn quota_warn_pct() -> u32 {
+    DEFAULT_QUOTA_WARN_PCT
 }
 
 /// `[console] triage` when none is given.
@@ -1276,6 +1292,13 @@ pub struct Repo {
     /// `test <name> ... FAILED`. Checked to compile, with a group, at load.
     #[serde(default)]
     pub failed_test_pattern: Option<String>,
+    /// A regex with one group, the test's name, matched against each line
+    /// of a check's log once it is killed at its timeout: the tests still
+    /// running then. Unset: libtest's
+    /// `test <name> has been running for over 60 seconds`. Checked as
+    /// `failed_test_pattern` is.
+    #[serde(default)]
+    pub running_test_pattern: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -1879,15 +1902,40 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Free space on the lanes disk, in GB, under which idle worktrees'
+    /// build output is cleared before a launch (repos.md section 5).
+    /// Default 30.
+    #[serde(default = "crate::gauges::default_clear_below_gb")]
+    pub clear_below_gb: u64,
     /// Optional: whether a running job on this host is given messages
     /// (`docs/design/harness.md` section 2, "The path"). False answers each
     /// `ended`, so a decision or a note reaches the next brief instead.
     /// Default true.
     #[serde(default = "yes")]
     pub send_mid_run: bool,
+    /// For a host that runs in `yardd`, the `RUST_TEST_THREADS` each model
+    /// job it launches gets (worker.md section 6c); 0 sets nothing. A
+    /// worker's host takes `worker.toml`'s. Default 4.
+    #[serde(default = "default_test_threads")]
+    pub test_threads: u32,
+}
+
+/// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none
+/// (worker.md section 6c).
+pub fn default_test_threads() -> u32 {
+    4
 }
 
 impl Host {
+    /// `host`'s `test_threads`; the default for a host the config does not
+    /// list.
+    pub fn test_threads_of(config: &Config, host: &str) -> u32 {
+        config
+            .hosts
+            .get(host)
+            .map_or_else(default_test_threads, |h| h.test_threads)
+    }
+
     /// `host`'s `send_mid_run`; true for a host the config does not list,
     /// such as the review worker's.
     pub fn sends_mid_run(config: &Config, host: &str) -> bool {
@@ -1900,6 +1948,7 @@ impl Host {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            clear_below_gb: self.clear_below_gb,
         }
     }
 }
@@ -1962,12 +2011,11 @@ impl App {
     }
 }
 
-/// How jobs run: `delegate` for model jobs, the repo's check for the check.
+/// How jobs run: model jobs in their harness (`[harness.<name>]`), the
+/// repo's check for the check.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Jobs {
-    /// The `delegate` binary. A bare name is looked up on `PATH`.
-    pub delegate: PathBuf,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
     /// The brief templates, one `<kind>.md` per model job kind.
@@ -1987,11 +2035,11 @@ pub struct Jobs {
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
     pub check_env: Vec<String>,
-    /// The `PATH` `delegate` and the check run with, and a bare `delegate`
-    /// is looked up on. Absent, yardd's own.
+    /// The `PATH` model jobs and the check run with, and a bare harness
+    /// program is looked up on. Absent, yardd's own.
     #[serde(default)]
     pub path: Option<String>,
-    /// How long a `builtin` harness may give no output before it is
+    /// How long a harness may give no output before it is
     /// stopped. At least 1.
     #[serde(default = "default_idle_secs")]
     pub idle_secs: u64,
@@ -2009,7 +2057,7 @@ fn default_tool_idle_secs() -> u64 {
 }
 
 /// `[harness.<name>]`: a program model jobs run in, and the models it
-/// serves.
+/// serves. Its name is one yard has a driver for.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Harness {
@@ -2017,9 +2065,6 @@ pub struct Harness {
     pub program: String,
     /// The model names it serves, or prefixes of them.
     pub models: Vec<String>,
-    /// Which path its jobs take. Absent, `delegate`.
-    #[serde(default)]
-    pub via: Via,
     /// Whether its jobs get the caller's environment. A helper job refuses
     /// a harness that does not (`docs/design/harness.md`, section 1).
     #[serde(default = "yes")]
@@ -2038,16 +2083,6 @@ impl Harness {
             .iter()
             .any(|prefix| model.starts_with(prefix.as_str()))
     }
-}
-
-/// How a harness's jobs run: through `delegate run`, or held by
-/// `yard supervise` itself.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Via {
-    #[default]
-    Delegate,
-    Builtin,
 }
 
 /// The models each kind of model job runs on (`docs/design/models.md`,
@@ -2318,6 +2353,68 @@ const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
 pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
      on its own host reaches it at as its lane: set [client] url or [console] listen";
 
+/// The keys of `[roles]` that are settings, not a role's table.
+pub const STANDUP_KEYS: [&str; 2] = ["standup_chair", "standup_wait_minutes"];
+
+/// The default `[roles] standup_wait_minutes`.
+pub const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
+
+/// `[roles] standup_chair` and `standup_wait_minutes` (roles.md section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standup {
+    /// The role that chairs the stand-up; `flywheel`, whose area it is,
+    /// when unset.
+    pub chair: String,
+    /// Minutes after the stand-up opens that the chair's activation starts
+    /// though the others have not all ended.
+    pub wait_minutes: u64,
+}
+
+impl Default for Standup {
+    fn default() -> Standup {
+        Standup {
+            chair: "flywheel".to_string(),
+            wait_minutes: DEFAULT_STANDUP_WAIT_MINUTES,
+        }
+    }
+}
+
+/// Take `[roles] standup_chair` and `standup_wait_minutes` out of `text`'s
+/// `[roles]` table: `None` when it has neither, so the text deserializes as
+/// written; else the table without them and their values.
+fn standup_keys(text: &str) -> Result<Option<(toml::Table, Standup, bool)>, toml::de::Error> {
+    let mut table: toml::Table = toml::from_str(text)?;
+    let Some(toml::Value::Table(roles)) = table.get_mut("roles") else {
+        return Ok(None);
+    };
+    if !STANDUP_KEYS.iter().any(|key| roles.contains_key(*key)) {
+        return Ok(None);
+    }
+    let mut standup = Standup::default();
+    let given = roles.contains_key("standup_chair");
+    match roles.remove("standup_chair") {
+        Some(toml::Value::String(chair)) => standup.chair = chair,
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_chair is a role's name, a string",
+            ));
+        }
+        None => {}
+    }
+    match roles.remove("standup_wait_minutes") {
+        Some(toml::Value::Integer(minutes)) if minutes >= 1 => {
+            standup.wait_minutes = minutes as u64
+        }
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_wait_minutes is a whole number of minutes, at least 1",
+            ));
+        }
+        None => {}
+    }
+    Ok(Some((table, standup, given)))
+}
+
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
@@ -2470,6 +2567,7 @@ impl Config {
                         max_minutes: role.activation_max_minutes,
                         max_tokens_per_day: role.max_tokens_per_day,
                         improve_every_hours: role.improve_every_hours,
+                        always_max_bytes: role.lessons_always_max_bytes,
                     };
                     (name.to_string(), activating)
                 })
@@ -2486,6 +2584,7 @@ impl Config {
                 .flatten()
                 .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
                 .collect(),
+            standup: self.standup.clone(),
         }
     }
 
@@ -2576,6 +2675,13 @@ impl Config {
             .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
     }
 
+    /// `[console] quota_warn_pct`, or its default with no console.
+    pub fn quota_warn_pct(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
+    }
+
     /// `[console] idle_close_days`, or its default with no console.
     pub fn idle_close_days(&self) -> u32 {
         self.console
@@ -2639,7 +2745,16 @@ impl Config {
 
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
-        let mut config: Config = toml::from_str(text)?;
+        // `[roles]` holds two settings beside the roles' tables: read them
+        // out first, so the rest deserializes as the role tables it is.
+        let (mut config, standup, chair_given): (Config, Standup, bool) = match standup_keys(text)?
+        {
+            None => (toml::from_str(text)?, Standup::default(), false),
+            Some((table, standup, given)) => {
+                (toml::Value::Table(table).try_into()?, standup, given)
+            }
+        };
+        config.standup = standup;
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
             let mut listed = BTreeSet::new();
@@ -2656,8 +2771,43 @@ impl Config {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                 })?;
             }
+            if let Some(pattern) = &repo.running_test_pattern {
+                crate::ports::github::FailedTestPattern::for_key("running_test_pattern", pattern)
+                    .map_err(|error| {
+                        serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                    })?;
+            }
         }
         config.role_order = table_order(text, "roles")?;
+        config
+            .role_order
+            .retain(|name| !STANDUP_KEYS.contains(&name.as_str()));
+        // A chair named must be a configured role (roles.md section 4).
+        if chair_given
+            && !config
+                .roles
+                .iter()
+                .flatten()
+                .any(|(name, _)| *name == config.standup.chair)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not a configured role: name one with a \
+                 [roles.<name>] table",
+                config.standup.chair
+            )));
+        }
+        // With two moved roles a stand-up runs, and its chair must be one of
+        // them: else each stand-up would close with no chair's turn, measure
+        // or summary, whether the chair was named or left to its default.
+        let moved = config.activating_roles();
+        if moved.len() >= 2 && !moved.iter().any(|(name, _)| *name == config.standup.chair) {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not one of the {} roles that start activations: \
+                 name one of them with standup_chair",
+                config.standup.chair,
+                moved.len()
+            )));
+        }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -2788,10 +2938,6 @@ impl Config {
         if let Some(path) = &mut config.client.token_file {
             resolve(path);
         }
-        // A bare `delegate` is looked up on `PATH`, not beside the file.
-        if jobs.delegate.components().count() > 1 {
-            resolve(&mut jobs.delegate);
-        }
         if let Some(tools) = &config.tools {
             if !config.repos.contains_key(&tools.repo) {
                 return Err(serde::de::Error::custom(format!(
@@ -2867,6 +3013,12 @@ impl Config {
                     console.workflow_diff_max_lines
                 )));
             }
+            if !(1..=100).contains(&console.quota_warn_pct) {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] quota_warn_pct is {}: it is 1 to 100",
+                    console.quota_warn_pct
+                )));
+            }
         }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
@@ -2913,13 +3065,12 @@ impl Config {
     }
 
     /// Every model of every list, `[models]` and the roles', is served by
-    /// exactly one harness, and a `builtin` harness is one yard can drive.
+    /// exactly one harness, and every harness is one yard can drive.
     fn check_harnesses(&self) -> Result<(), String> {
-        for (name, harness) in &self.harness {
-            if harness.via == Via::Builtin && harness::Driver::named(name).is_none() {
+        for name in self.harness.keys() {
+            if harness::Driver::named(name).is_none() {
                 return Err(format!(
-                    "[harness.{name}] via = \"builtin\": yard has no driver for harness \
-                     {name:?} (it drives {}); use via = \"delegate\"",
+                    "[harness.{name}]: yard has no driver for harness {name:?} (it drives {})",
                     harness::Driver::NAMES.join(", ")
                 ));
             }
@@ -3032,6 +3183,68 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
+    /// roles' tables; a chair that is not a configured role fails the load
+    /// (roles.md section 4).
+    #[test]
+    fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
+        let dir = Path::new("/tmp");
+        let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+        let config = Config::parse(
+            &with(
+                "[roles]\nstandup_chair = \"surveyor\"\nstandup_wait_minutes = 45\n\n\
+                 [roles.surveyor]\nmax_parallel = 3\n",
+            ),
+            dir,
+        )
+        .unwrap();
+        assert_eq!(
+            config.standup,
+            Standup {
+                chair: "surveyor".to_string(),
+                wait_minutes: 45
+            }
+        );
+        assert_eq!(config.role("surveyor").max_parallel, 3);
+        assert_eq!(config.role_order, ["surveyor"]);
+        assert_eq!(config.park_routing().standup.chair, "surveyor");
+        // Unset: flywheel chairs, 30 minutes.
+        let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
+        assert_eq!(config.standup, Standup::default());
+        assert_eq!(config.standup.wait_minutes, 30);
+        let error = Config::parse(
+            &with("[roles]\nstandup_chair = \"nobody\"\n\n[roles.surveyor]\nmax_parallel = 3\n"),
+            dir,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("standup_chair \"nobody\" is not a configured role"),
+            "{error}"
+        );
+        // Two moved roles and a chair that is not one of them: a stand-up
+        // would close with no chair's turn, so the load fails.
+        let charters = crate::testing::TempDir::new("config-chair", "charter");
+        let charter = charters.join("c.md");
+        std::fs::write(&charter, "# C\n").unwrap();
+        let moved = |name: &str| {
+            format!(
+                "[roles.{name}]\ncharter = {:?}\n\
+                 model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+                charter.display().to_string()
+            )
+        };
+        let two = format!("{}\n{}", moved("surveyor"), moved("switchyard"));
+        let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+        assert!(error.contains("standup_chair \"flywheel\""), "{error}");
+        let chaired = format!("[roles]\nstandup_chair = \"surveyor\"\n\n{two}");
+        Config::parse(&with(&chaired), dir).unwrap();
+        let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("standup_wait_minutes"), "{error}");
+    }
 
     /// A limit pattern that does not compile fails config load, naming
     /// it; patterns that compile load, with the backoff's default.
@@ -3198,7 +3411,9 @@ mod tests {
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                clear_below_gb: 30,
                 send_mid_run: true,
+                test_threads: 4,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -3208,7 +3423,6 @@ mod tests {
             Some(PathBuf::from("etc/keys/agents.pem"))
         );
         let jobs = &config.jobs;
-        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
         assert_eq!(jobs.state, PathBuf::from("etc/jobs"));
         assert_eq!(jobs.briefs, PathBuf::from("etc/briefs"));
         assert_eq!(jobs.check_tmp, PathBuf::from("etc/tmp"));
@@ -3255,9 +3469,6 @@ mod tests {
 
         let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
         assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
-        let text = testing::text("yard.db").replacen("\"delegate\"", "\"bin/delegate\"", 1);
-        let beside = Config::parse(&text, Path::new("etc")).unwrap();
-        assert_eq!(beside.jobs.delegate, PathBuf::from("etc/bin/delegate"));
     }
 
     #[test]
@@ -3538,6 +3749,16 @@ mod tests {
             let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
             assert!(error.to_string().contains("failed_test_pattern"), "{error}");
         }
+        for bad in [
+            "running_test_pattern = '('",
+            "running_test_pattern = 'running .*'",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("running_test_pattern"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -3550,6 +3771,7 @@ mod tests {
             base_timeout_secs: None,
             check_env: None,
             failed_test_pattern: None,
+            running_test_pattern: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
@@ -3596,14 +3818,14 @@ mod tests {
         serve_all(&format!("{}{body}\n{}", &text[..start], &text[end..]))
     }
 
-    /// `text` with the example's second harness serving every model these
+    /// `text` with the example's claude harness serving every model these
     /// tests name.
     fn serve_all(text: &str) -> String {
-        let models = "models = [\"model-a\", \"model-b\"]";
+        let models = "models = [\"claude-\", \"model-a\", \"model-b\"]";
         assert!(text.contains(models));
         text.replacen(
             models,
-            "models = [\"model-\", \"a\", \"b\", \"c\", \"d\", \"m1\", \"m2\", \"n\", \"q\", \"s\", \"role-\"]",
+            "models = [\"claude-\", \"model-\", \"a\", \"b\", \"c\", \"d\", \"m1\", \"m2\", \"n\", \"q\", \"s\", \"role-\"]",
             1,
         )
     }
@@ -3799,7 +4021,7 @@ mod tests {
     }
 
     /// The shipped example serves every model it lists, each by one
-    /// harness, and the claude harness goes through delegate.
+    /// harness.
     #[test]
     fn the_example_serves_every_model_it_lists() {
         let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
@@ -3818,27 +4040,19 @@ mod tests {
         let (name, claude) = config.harness_for("claude-opus-5-5").unwrap();
         assert_eq!(name, "claude");
         assert_eq!(claude.program, "claude");
-        assert_eq!(claude.via, Via::Delegate);
         assert!(claude.carries_env);
         // Its sessions run in a daemon that does not get the job's
         // environment.
         let (name, fiber) = config.harness_for("fiber/provider/model").unwrap();
         assert_eq!(name, "fiber");
         assert!(!fiber.carries_env);
-        let builtin = testing::text("yard.db").replacen(
-            "models = [\"fiber/\"]\nvia = \"delegate\"",
-            "models = [\"fiber/\"]\nvia = \"builtin\"",
-            1,
-        );
-        let config = Config::parse(&builtin, Path::new("")).unwrap();
-        assert_eq!(config.harness["fiber"].via, Via::Builtin);
     }
 
     #[test]
     fn a_model_no_harness_serves_fails_to_load() {
         let text = testing::text("yard.db").replacen(
-            "models = [\"model-a\", \"model-b\"]",
-            "models = [\"model-a\"]",
+            "models = [\"claude-\", \"model-a\", \"model-b\"]",
+            "models = [\"claude-\", \"model-a\"]",
             1,
         );
         let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
@@ -3850,40 +4064,45 @@ mod tests {
 
     #[test]
     fn a_model_two_harnesses_serve_fails_naming_both() {
-        let text = testing::text("yard.db")
-            + "\n[harness.other]\nprogram = \"other\"\nmodels = [\"model-\"]\n";
-        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
-        assert!(error.contains("model \"model-a\""), "{error}");
-        assert!(error.contains("[harness.example-agent]"), "{error}");
-        assert!(error.contains("[harness.other]"), "{error}");
-    }
-
-    /// A delegate harness takes any name; builtin only one yard drives.
-    #[test]
-    fn builtin_needs_a_driver_and_delegate_takes_any_name() {
-        let full = testing::text("yard.db");
-        let builtin = full.replacen(
-            "program = \"example-agent\"",
-            "program = \"example-agent\"\nvia = \"builtin\"",
+        let text = testing::text("yard.db").replacen(
+            "models = [\"fiber/\"]",
+            "models = [\"fiber/\", \"model-\"]",
             1,
         );
-        let error = Config::parse(&builtin, Path::new(""))
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("model \"model-a\""), "{error}");
+        assert!(error.contains("[harness.claude]"), "{error}");
+        assert!(error.contains("[harness.fiber]"), "{error}");
+    }
+
+    /// A harness is one yard drives: any other name fails the load, and
+    /// a `via` key is no longer read.
+    #[test]
+    fn a_harness_yard_has_no_driver_for_fails_to_load() {
+        let full = testing::text("yard.db");
+        let other = full
+            + "\n[harness.example-agent]\nprogram = \"example-agent\"\nmodels = [\"other-\"]\n";
+        let error = Config::parse(&other, Path::new(""))
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("[harness.example-agent] via = \"builtin\""),
+            error.contains("[harness.example-agent]: yard has no driver for harness"),
             "{error}"
         );
-        let claude = full.replacen("via = \"delegate\"", "via = \"builtin\"", 1);
-        let config = Config::parse(&claude, Path::new("")).unwrap();
-        assert_eq!(config.harness["claude"].via, Via::Builtin);
-        let renamed = full.replacen("[harness.example-agent]", "[harness.\"Any Name 2\"]", 1);
-        assert!(
-            Config::parse(&renamed, Path::new(""))
-                .unwrap()
-                .harness
-                .contains_key("Any Name 2")
+        assert!(error.contains("claude, fiber"), "{error}");
+        let via = testing::text("yard.db").replacen(
+            "program = \"claude\"",
+            "program = \"claude\"\nvia = \"builtin\"",
+            1,
         );
+        let error = Config::parse(&via, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("unknown field `via`"), "{error}");
+        let delegate =
+            testing::text("yard.db").replacen("[jobs]", "[jobs]\ndelegate = \"delegate\"", 1);
+        let error = Config::parse(&delegate, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown field `delegate`"), "{error}");
     }
 
     #[test]
@@ -4433,6 +4652,42 @@ mod tests {
     }
 
     #[test]
+    fn quota_warn_pct_defaults_to_20_and_is_set_from_1_to_100() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        for pct in [1, 35, 100] {
+            let set = console(&format!("quota_warn_pct = {pct}\n"));
+            assert_eq!(
+                Config::parse(&set, Path::new("")).unwrap().quota_warn_pct(),
+                pct
+            );
+        }
+        for pct in [0, 101] {
+            let error = Config::parse(
+                &console(&format!("quota_warn_pct = {pct}\n")),
+                Path::new(""),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("[console] quota_warn_pct is"), "{error}");
+            assert!(error.contains("1 to 100"), "{error}");
+        }
+    }
+
+    #[test]
     fn file_settings_default_and_a_host_that_is_not_bare_stops_the_load() {
         let text = testing::text("yard.db");
         let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
@@ -4509,6 +4764,25 @@ mod tests {
         config.hosts.insert("a-service".into(), service);
         config.hosts.insert("z-worker".into(), worker);
         assert_eq!(config.file_limits().floor_bytes, 20_000_000_000);
+    }
+
+    /// Each host that runs in `yardd` gives its own `test_threads`, 4 when
+    /// it sets none; a host the config does not list has the default
+    /// (worker.md section 6c).
+    #[test]
+    fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 4);
+        assert_eq!(Host::test_threads_of(&config, "unlisted"), 4);
+        let set = text.replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\ntest_threads = 0\n",
+            1,
+        );
+        assert_ne!(set, text);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 0);
     }
 
     #[test]
@@ -4794,7 +5068,6 @@ mod tests {
             assert!(path.is_absolute(), "{}", path.display());
             assert_eq!(*path, dir.join(relative));
         }
-        assert_eq!(jobs.delegate, PathBuf::from("delegate"));
     }
 
     #[test]

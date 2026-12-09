@@ -2,8 +2,9 @@
 //! per version under the worker's `tools` root, which the worker writes and
 //! each job's link names.
 //!
-//! A version is named `<sha[..12]>-<delegate hash>`: the tools repo's
-//! commit and the `delegate` copied in. It is staged under a dot name,
+//! A version is named by the tools repo's commit alone, `<sha[..12]>`. A
+//! version installed before `delegate` left yard is named
+//! `<sha[..12]>-<delegate hash>` and is read as before. It is staged under a dot name,
 //! filled, then renamed into place whole, so a worker killed mid-install
 //! leaves no version dir, and a version once in place is never written
 //! again. `current` names the version of the highest deploy installed: it
@@ -41,32 +42,15 @@ pub const KEEP_NEWEST: usize = 3;
 /// never write the same staging dir or race on `current`.
 static INSTALL: Mutex<()> = Mutex::new(());
 
-/// The version name for the tools repo at `sha` with `delegate`'s bytes.
-pub fn version_name(sha: &str, delegate: &[u8]) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, delegate);
-    let hash: String = digest.as_ref()[..4]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let short = &sha[..sha.len().min(12)];
-    format!("{short}-{hash}")
+/// The version name for the tools repo at `sha`: its first 12 characters.
+pub fn version_name(sha: &str) -> String {
+    sha[..sha.len().min(12)].to_string()
 }
 
-/// The commit a version was installed from: its name up to the last `-`.
+/// The commit a version was installed from: its name, or for an older
+/// version named with a `delegate` hash, its name up to the last `-`.
 pub fn version_sha(version: &str) -> &str {
     version.rsplit_once('-').map_or(version, |(sha, _)| sha)
-}
-
-/// The `delegate` binary `configured` names: a path, or a bare name looked
-/// up on `PATH`.
-pub fn delegate_path(configured: &Path) -> Option<PathBuf> {
-    if configured.components().count() > 1 {
-        return Some(configured.to_path_buf());
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(configured))
-        .find(|candidate| candidate.is_file())
 }
 
 /// The tree of the clone `clone` at `sha`: every blob and link, with its
@@ -203,7 +187,7 @@ impl Tools {
         serde_json::from_str(&text).ok()
     }
 
-    /// Install `entries` with `delegate` as the version for `sha`, unless it
+    /// Install `entries` as the version for `sha`, unless it
     /// is installed already, then move `current` to it for deploy `n` if
     /// `n` is the highest yet. Returns the version.
     pub fn install(
@@ -212,7 +196,6 @@ impl Tools {
         sha: &str,
         n: Option<u64>,
         entries: &[TreeEntry],
-        delegate: &[u8],
         forbid: &[String],
     ) -> Result<String, String> {
         // A version is named by the first 12 characters of the commit, so a
@@ -223,7 +206,7 @@ impl Tools {
             ));
         }
         let _held = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
-        let version = version_name(sha, delegate);
+        let version = version_name(sha);
         let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
         ensure_dir(&self.root).map_err(|e| io(&self.root, e))?;
         write_atomic(
@@ -234,9 +217,9 @@ impl Tools {
         // Checked whether or not the version is there: `forbid` may have
         // grown since it was installed, and the version `current` is moved to
         // must pass the list the deploy carries.
-        let decoded = vet(entries, delegate, forbid)?;
+        let decoded = vet(entries, forbid)?;
         if !self.dir(&version).is_dir() {
-            self.stage(&version, &decoded, delegate)?;
+            self.stage(&version, &decoded)?;
         }
         if let Some(n) = n {
             self.advance(&version, n)
@@ -246,12 +229,7 @@ impl Tools {
     }
 
     /// Write `version` under a staging name, then rename it into place.
-    fn stage(
-        &self,
-        version: &str,
-        decoded: &[(&TreeEntry, Vec<u8>)],
-        delegate: &[u8],
-    ) -> Result<(), String> {
+    fn stage(&self, version: &str, decoded: &[(&TreeEntry, Vec<u8>)]) -> Result<(), String> {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let staging = self
@@ -278,19 +256,10 @@ impl Tools {
                 // The umask does not narrow what git says the mode is.
                 fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
             }
-            // `bin/` is the tree's own dir: a link there would send the
-            // copy of `delegate` through it.
-            let bin = staging.join("bin");
-            make_dirs(&staging, &bin)?;
-            let copied = bin.join("delegate");
-            let _ = fs::remove_file(&copied);
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o755)
-                .open(&copied)?;
-            file.write_all(delegate)?;
-            fs::set_permissions(&copied, fs::Permissions::from_mode(0o755))?;
+            // `bin/` is the tree's own dir, first on a job's `PATH`: a link
+            // there would put what it names on the `PATH` past the `forbid`
+            // check, which reads the entries under `bin/`.
+            make_dirs(&staging, &staging.join("bin"))?;
             fs::File::open(&staging)?.sync_all()?;
             #[cfg(test)]
             tests::mid_install(&staging);
@@ -448,10 +417,9 @@ impl Tools {
 
 /// Decode `entries` and refuse a tree that cannot be installed: a path that
 /// leaves it, a link that leaves it, or a file a `bin/` entry runs that holds
-/// a `forbid` string. The program copied in is under `bin/` too.
+/// a `forbid` string.
 fn vet<'a>(
     entries: &'a [TreeEntry],
-    delegate: &[u8],
     forbid: &[String],
 ) -> Result<Vec<(&'a TreeEntry, Vec<u8>)>, String> {
     let mut decoded = Vec::new();
@@ -479,7 +447,6 @@ fn vet<'a>(
         decoded.push((entry, data));
     }
     refuse_forbidden_under_bin(&decoded, forbid)?;
-    refuse_forbidden("bin/delegate", delegate, forbid)?;
     Ok(decoded)
 }
 
@@ -766,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn install_keeps_modes_and_adds_delegate() {
+    fn install_keeps_modes_and_names_the_version_by_its_commit() {
         let scratch = temp("modes");
         let tools = Tools::new(&scratch);
         let entries = [
@@ -775,18 +742,18 @@ mod tests {
             entry("bin/alias", "120000", "run"),
         ];
         let version = tools
-            .install("o/t", &"a".repeat(40), Some(1), &entries, b"delegate", &[])
+            .install("o/t", &"a".repeat(40), Some(1), &entries, &[])
             .unwrap();
         let dir = tools.dir(&version);
         let mode = |path: &str| fs::metadata(dir.join(path)).unwrap().mode() & 0o777;
         assert_eq!(mode("bin/run"), 0o755);
         assert_eq!(mode("skills/a.md"), 0o644);
-        assert_eq!(mode("bin/delegate"), 0o755);
+        assert!(!dir.join("bin/delegate").exists());
+        assert_eq!(version, "a".repeat(12));
         assert_eq!(
             fs::read_link(dir.join("bin/alias")).unwrap(),
             Path::new("run")
         );
-        assert_eq!(fs::read(dir.join("bin/delegate")).unwrap(), b"delegate");
         assert_eq!(tools.current().unwrap().version, version);
         assert_eq!(tools.repo().unwrap().0, "o/t");
     }
@@ -839,7 +806,7 @@ mod tests {
             entry("lib/deep/a.md", "100644", "y"),
         ];
         let version = tools
-            .install("o/t", &"a".repeat(40), Some(1), &entries, b"d", &[])
+            .install("o/t", &"a".repeat(40), Some(1), &entries, &[])
             .unwrap();
         let mut seen = Vec::new();
         let mut stack = vec![root.clone()];
@@ -872,16 +839,26 @@ mod tests {
         let tools = Tools::new(&scratch);
         let entries = [entry("bin/x", "100755", "x")];
         let refused = tools
-            .install("o/t", "abc1234", Some(1), &entries, b"d", &[])
+            .install("o/t", "abc1234", Some(1), &entries, &[])
             .unwrap_err();
         assert!(refused.contains("at least 12"), "{refused}");
         assert!(tools.versions().is_empty());
         // 12 or more name the same version the full hash does.
         let full = "0123456789abcdef0123456789abcdef01234567";
         let named = tools
-            .install("o/t", &full[..12], Some(1), &entries, b"d", &[])
+            .install("o/t", &full[..12], Some(1), &entries, &[])
             .unwrap();
-        assert_eq!(named, version_name(full, b"d"));
+        assert_eq!(named, version_name(full));
+        assert_eq!(named, &full[..12]);
+    }
+
+    /// A version is its commit; one named with a `delegate` hash, from
+    /// before `delegate` left yard, still reads as its commit.
+    #[test]
+    fn a_versions_commit_is_its_name_or_the_part_before_an_old_hash() {
+        let sha = "0123456789ab";
+        assert_eq!(version_sha(sha), sha);
+        assert_eq!(version_sha("0123456789ab-9f3c21aa"), sha);
     }
 
     #[test]
@@ -890,13 +867,9 @@ mod tests {
         let tools = Tools::new(&scratch);
         let sha = "b".repeat(40);
         let first = [entry("bin/x", "100755", "one")];
-        let version = tools
-            .install("o/t", &sha, Some(1), &first, b"d", &[])
-            .unwrap();
+        let version = tools.install("o/t", &sha, Some(1), &first, &[]).unwrap();
         let second = [entry("bin/x", "100755", "two")];
-        tools
-            .install("o/t", &sha, Some(2), &second, b"d", &[])
-            .unwrap();
+        tools.install("o/t", &sha, Some(2), &second, &[]).unwrap();
         assert_eq!(
             fs::read_to_string(tools.dir(&version).join("bin/x")).unwrap(),
             "one"
@@ -910,14 +883,14 @@ mod tests {
         let tools = Tools::new(&scratch);
         let forbid = vec!["/home/".to_string()];
         let bad = [entry("bin/x", "100755", "cd /home/someone")];
-        let refused = tools.install("o/t", &"c".repeat(40), Some(1), &bad, b"d", &forbid);
+        let refused = tools.install("o/t", &"c".repeat(40), Some(1), &bad, &forbid);
         assert!(refused.unwrap_err().contains("bin/x"));
         assert!(tools.versions().is_empty() && tools.current().is_none());
         // Outside bin/ it may.
         let fine = [entry("docs/x", "100644", "cd /home/someone")];
         assert!(
             tools
-                .install("o/t", &"c".repeat(40), Some(1), &fine, b"d", &forbid)
+                .install("o/t", &"c".repeat(40), Some(1), &fine, &forbid)
                 .is_ok()
         );
     }
@@ -959,7 +932,7 @@ mod tests {
             }));
         });
         let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tools.install("o/t", &"d".repeat(40), Some(1), &entries, b"d", &[])
+            tools.install("o/t", &"d".repeat(40), Some(1), &entries, &[])
         }));
         MID_INSTALL.with(|hook| *hook.borrow_mut() = None);
         assert!(killed.is_err(), "the install was interrupted");
@@ -980,43 +953,29 @@ mod tests {
         tools.clean_staging();
         assert_eq!(staging(&tools), 0);
         let version = tools
-            .install("o/t", &"d".repeat(40), Some(1), &entries, b"d", &[])
+            .install("o/t", &"d".repeat(40), Some(1), &entries, &[])
             .unwrap();
         assert_eq!(tools.versions(), vec![version]);
     }
 
     /// A link in the tree to a version already installed, named as `bin`,
-    /// would send the copy of `delegate` into that version.
+    /// would have the install write into that version.
     #[test]
     fn a_tree_cannot_reach_an_installed_version_through_a_link() {
         let scratch = temp("links");
         let tools = Tools::new(&scratch);
         let first = [entry("bin/x", "100755", "first")];
         let installed = tools
-            .install(
-                "o/t",
-                &"1".repeat(40),
-                Some(1),
-                &first,
-                b"delegate one",
-                &[],
-            )
+            .install("o/t", &"1".repeat(40), Some(1), &first, &[])
             .unwrap();
-        let before = fs::read(tools.dir(&installed).join("bin/delegate")).unwrap();
+        let before = fs::read(tools.dir(&installed).join("bin/x")).unwrap();
         let sneaky = [entry("bin", "120000", &format!("../{installed}/bin"))];
         let refused = tools
-            .install(
-                "o/t",
-                &"2".repeat(40),
-                Some(2),
-                &sneaky,
-                b"delegate two",
-                &[],
-            )
+            .install("o/t", &"2".repeat(40), Some(2), &sneaky, &[])
             .unwrap_err();
         assert!(refused.contains("leaves the tree"), "{refused}");
         assert_eq!(
-            fs::read(tools.dir(&installed).join("bin/delegate")).unwrap(),
+            fs::read(tools.dir(&installed).join("bin/x")).unwrap(),
             before,
             "an installed version was written through the link"
         );
@@ -1026,17 +985,10 @@ mod tests {
             entry("bin", "120000", "lib"),
         ];
         let refused = tools
-            .install(
-                "o/t",
-                &"3".repeat(40),
-                Some(3),
-                &inside,
-                b"delegate three",
-                &[],
-            )
+            .install("o/t", &"3".repeat(40), Some(3), &inside, &[])
             .unwrap_err();
         assert!(refused.contains("not a dir"), "{refused}");
-        assert!(!tools.dir(&installed).join("bin/delegate").is_symlink());
+        assert!(!tools.dir(&installed).join("bin/x").is_symlink());
         assert_eq!(tools.versions(), vec![installed]);
         // An absolute link, and a file under a link the tree names, are refused.
         for bad in [
@@ -1044,50 +996,25 @@ mod tests {
             vec![entry("a", "120000", "."), entry("a/b", "100644", "x")],
         ] {
             let sha = "4".repeat(40);
-            assert!(
-                tools
-                    .install("o/t", &sha, Some(4), &bad, b"d", &[])
-                    .is_err()
-            );
+            assert!(tools.install("o/t", &sha, Some(4), &bad, &[]).is_err());
         }
         // A `..` after a name can leave through a link: `e` is the root, so
         // `e/..` is above it.
         let sha = "7".repeat(40);
         let escape = [entry("e", "120000", "."), entry("l", "120000", "e/..")];
         let refused = tools
-            .install("o/t", &sha, Some(4), &escape, b"d", &[])
+            .install("o/t", &sha, Some(4), &escape, &[])
             .unwrap_err();
         assert!(refused.contains("leaves the tree"), "{refused}");
         // One that stays inside is kept.
         let fine = [entry("bin/x", "100755", "x"), entry("bin/y", "120000", "x")];
         let version = tools
-            .install("o/t", &"5".repeat(40), Some(5), &fine, b"d", &[])
+            .install("o/t", &"5".repeat(40), Some(5), &fine, &[])
             .unwrap();
         assert_eq!(
             fs::read_link(tools.dir(&version).join("bin/y")).unwrap(),
             Path::new("x")
         );
-    }
-
-    /// The program copied in is under `bin/` too.
-    #[test]
-    fn a_forbidden_string_in_the_delegate_refuses_the_tree() {
-        let scratch = temp("forbid-delegate");
-        let tools = Tools::new(&scratch);
-        let forbid = vec!["/home/".to_string()];
-        let entries = [entry("bin/x", "100755", "fine")];
-        let refused = tools
-            .install(
-                "o/t",
-                &"6".repeat(40),
-                Some(1),
-                &entries,
-                b"#!/bin/sh\ncd /home/someone\n",
-                &forbid,
-            )
-            .unwrap_err();
-        assert!(refused.contains("bin/delegate"), "{refused}");
-        assert!(tools.versions().is_empty() && tools.current().is_none());
     }
 
     /// A link under `bin/` runs the file it names: that file is held to the
@@ -1133,7 +1060,7 @@ mod tests {
             let scratch = temp(&format!("forbid-link-{n}"));
             let tools = Tools::new(&scratch);
             let refused = tools
-                .install("o/t", &"c".repeat(40), Some(1), entries, b"d", &forbid)
+                .install("o/t", &"c".repeat(40), Some(1), entries, &forbid)
                 .expect_err(what);
             assert!(refused.contains("/home/"), "{what}: {refused}");
             assert!(tools.versions().is_empty() && tools.current().is_none());
@@ -1149,7 +1076,7 @@ mod tests {
         ];
         assert!(
             tools
-                .install("o/t", &"c".repeat(40), Some(1), &fine, b"d", &forbid)
+                .install("o/t", &"c".repeat(40), Some(1), &fine, &forbid)
                 .is_ok()
         );
     }
@@ -1162,12 +1089,10 @@ mod tests {
         let tools = Tools::new(&scratch);
         let sha = "c".repeat(40);
         let entries = [entry("bin/x", "100755", "cd /home/someone")];
-        let version = tools
-            .install("o/t", &sha, Some(1), &entries, b"d", &[])
-            .unwrap();
+        let version = tools.install("o/t", &sha, Some(1), &entries, &[]).unwrap();
         let forbid = vec!["/home/".to_string()];
         let refused = tools
-            .install("o/t", &sha, Some(2), &entries, b"d", &forbid)
+            .install("o/t", &sha, Some(2), &entries, &forbid)
             .unwrap_err();
         assert!(refused.contains("bin/x"), "{refused}");
         assert_eq!(tools.current().unwrap().n, 1, "current moved");
@@ -1181,10 +1106,10 @@ mod tests {
         let later = [entry("bin/x", "100755", "later")];
         let earlier = [entry("bin/x", "100755", "earlier")];
         let v2 = tools
-            .install("o/t", &"2".repeat(40), Some(2), &later, b"d", &[])
+            .install("o/t", &"2".repeat(40), Some(2), &later, &[])
             .unwrap();
         let v1 = tools
-            .install("o/t", &"1".repeat(40), Some(1), &earlier, b"d", &[])
+            .install("o/t", &"1".repeat(40), Some(1), &earlier, &[])
             .unwrap();
         assert!(tools.has(&v1));
         assert_eq!(tools.current().unwrap(), ToolsAt { version: v2, n: 2 });
@@ -1246,10 +1171,10 @@ mod tests {
         let a = [entry("bin/x", "100755", "a")];
         let b = [entry("bin/x", "100755", "b")];
         let va = tools
-            .install("o/t", &"a".repeat(40), Some(1), &a, b"d", &[])
+            .install("o/t", &"a".repeat(40), Some(1), &a, &[])
             .unwrap();
         let vb = tools
-            .install("o/t", &"b".repeat(40), None, &b, b"d", &[])
+            .install("o/t", &"b".repeat(40), None, &b, &[])
             .unwrap();
         let path = tools.root().join("current/bin/x");
         let (reads, stop, thread) = reader(move || {
@@ -1268,10 +1193,10 @@ mod tests {
         let a = [entry("bin/x", "100755", "a")];
         let b = [entry("bin/x", "100755", "b")];
         let va = tools
-            .install("o/t", &"a".repeat(40), Some(1), &a, b"d", &[])
+            .install("o/t", &"a".repeat(40), Some(1), &a, &[])
             .unwrap();
         let vb = tools
-            .install("o/t", &"b".repeat(40), None, &b, b"d", &[])
+            .install("o/t", &"b".repeat(40), None, &b, &[])
             .unwrap();
         let root = tools.root().to_path_buf();
         let (reads, stop, thread) = reader(move || {
@@ -1290,9 +1215,7 @@ mod tests {
         for n in 1..=6u64 {
             let entries = [entry("bin/x", "100755", &n.to_string())];
             let sha = format!("{n}").repeat(40);
-            let version = tools
-                .install("o/t", &sha, Some(n), &entries, b"d", &[])
-                .unwrap();
+            let version = tools.install("o/t", &sha, Some(n), &entries, &[]).unwrap();
             // Installed in order, whatever the clock says.
             let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 * n);
             fs::File::open(tools.dir(&version))
@@ -1317,7 +1240,7 @@ mod tests {
         let tools = Tools::new(&scratch);
         let entries = [entry("bin/x", "100755", "x")];
         tools
-            .install("o/t", &"e".repeat(40), Some(1), &entries, b"d", &[])
+            .install("o/t", &"e".repeat(40), Some(1), &entries, &[])
             .unwrap();
         // SAFETY: neither call can fail.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
@@ -1336,7 +1259,7 @@ mod tests {
         let tools = Tools::new(&scratch);
         let entries = [entry("bin/x", "100755", "x")];
         tools
-            .install("o/t", &"e".repeat(40), Some(1), &entries, b"d", &[])
+            .install("o/t", &"e".repeat(40), Some(1), &entries, &[])
             .unwrap();
         // Group-writable and not owner- or world-writable, but for the root
         // itself.
