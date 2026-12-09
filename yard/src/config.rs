@@ -1281,6 +1281,13 @@ pub struct Repo {
     /// `test <name> ... FAILED`. Checked to compile, with a group, at load.
     #[serde(default)]
     pub failed_test_pattern: Option<String>,
+    /// A regex with one group, the test's name, matched against each line
+    /// of a check's log once it is killed at its timeout: the tests still
+    /// running then. Unset: libtest's
+    /// `test <name> has been running for over 60 seconds`. Checked as
+    /// `failed_test_pattern` is.
+    #[serde(default)]
+    pub running_test_pattern: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -2728,6 +2735,12 @@ impl Config {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                 })?;
             }
+            if let Some(pattern) = &repo.running_test_pattern {
+                crate::ports::github::FailedTestPattern::for_key("running_test_pattern", pattern)
+                    .map_err(|error| {
+                        serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                    })?;
+            }
         }
         config.role_order = table_order(text, "roles")?;
         config
@@ -3694,6 +3707,16 @@ mod tests {
             let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
             assert!(error.to_string().contains("failed_test_pattern"), "{error}");
         }
+        for bad in [
+            "running_test_pattern = '('",
+            "running_test_pattern = 'running .*'",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("running_test_pattern"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -3706,6 +3729,7 @@ mod tests {
             base_timeout_secs: None,
             check_env: None,
             failed_test_pattern: None,
+            running_test_pattern: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),

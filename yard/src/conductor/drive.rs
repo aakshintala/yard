@@ -72,6 +72,9 @@ pub struct Config {
     /// How many days a passed check's receipt answers a check of the same
     /// tree on this host; 0 uses none (pipeline.md section 5).
     pub receipt_days: u32,
+    /// The repo's `check_timeout_secs`, named in a park on a check killed
+    /// at it.
+    pub check_timeout: Duration,
 }
 
 pub struct Conductor<'a> {
@@ -2867,9 +2870,10 @@ impl Conductor<'_> {
     /// command ran and failed goes on to [`Conductor::check_failed`]. A lost
     /// check (exit 75, a signal, no exit) is recorded as `check.lost` and
     /// runs again with no repair, up to [`LOST_CHECKS`] times on the head;
-    /// the next loss parks `environment`, as the host is at fault. A
-    /// timeout, or a check that never ran, parks at once: no model can
-    /// repair either, nor a failure whose exit is unknown.
+    /// the next loss parks `environment`, as the host is at fault. A check
+    /// killed at `check_timeout_secs` is a failed check and goes on as one
+    /// (contracts.md). A check that never ran parks at once: no model can
+    /// repair it, nor a failure whose exit is unknown.
     fn check_ended(
         &self,
         ticket: &Ticket,
@@ -2885,7 +2889,7 @@ impl Conductor<'_> {
         let short = &commit.0[..commit.0.len().min(7)];
         let mut reason = ParkReason::JobFailed;
         let seen = match CheckEnd::of(exit) {
-            CheckEnd::Passed | CheckEnd::Failed => {
+            CheckEnd::Passed | CheckEnd::Failed | CheckEnd::TimedOut => {
                 return self.check_failed(ticket, facts, job, commit, result);
             }
             CheckEnd::Lost if facts.lost.iter().filter(|c| **c == commit).count() < LOST_CHECKS => {
@@ -2906,9 +2910,6 @@ impl Conductor<'_> {
                     LOST_CHECKS + 1
                 )
             }
-            CheckEnd::TimedOut => format!(
-                "the local check on {short} timed out after check_timeout_secs; no repair job started"
-            ),
             CheckEnd::NotRun(exit) if exit.is_empty() => {
                 format!("the local check on {short} failed with no exit recorded")
             }
@@ -2948,15 +2949,13 @@ impl Conductor<'_> {
         // base: the merge's own grant (D-241-1). With that spent it is the
         // repair failing: no second repair and no host ticket.
         if facts.merge_grant && facts.head_job.is_some() && !facts.repaired {
-            let tests = match &result.output {
-                JobOutput::Check { failed, .. } => failed.clone(),
-                _ => Vec::new(),
-            };
+            let (tests, running) = failure_of(&result.output);
             let log = result.log;
             let event = Event::CheckFailed {
                 job,
                 commit,
                 tests,
+                running,
                 log,
             };
             return Ok(self.append(ticket.id, &event)?);
@@ -2966,6 +2965,8 @@ impl Conductor<'_> {
         // there is no second repair, and no host ticket. The park names the
         // failure the repair was sent, so a ruling can start the repair.
         if let Some(kind) = facts.repair_unchanged {
+            let timed_out_again = matches!(&result.output,
+                JobOutput::Check { exit, .. } if CheckEnd::of(exit) == CheckEnd::TimedOut);
             let earlier = facts
                 .rerun_failure
                 .iter()
@@ -2973,10 +2974,17 @@ impl Conductor<'_> {
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
-                seen: format!(
-                    "the {kind} job sent back to repair the failed local check changed \
-                     nothing, and the check run again failed"
-                ),
+                seen: match timed_out_again {
+                    true => format!(
+                        "the {kind} job sent back to repair the failed local check changed \
+                         nothing, and {}",
+                        self.check_failed_seen(&result.output, true)
+                    ),
+                    false => format!(
+                        "the {kind} job sent back to repair the failed local check changed \
+                         nothing, and the check run again failed"
+                    ),
+                },
                 logs: std::iter::once(result.log).chain(earlier).collect(),
             }));
         }
@@ -3008,22 +3016,28 @@ impl Conductor<'_> {
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
-                seen: format!("the {} job failed", JobKind::Check),
+                seen: self.check_failed_seen(&result.output, true),
                 logs: std::iter::once(result.log).chain(earlier).collect(),
             }));
         }
+        // The suspects are the failed tests and, for a check killed at its
+        // timeout, the ones still running then. One the base does not fail
+        // (or no test named) is the lane's to repair; a base run killed at
+        // its own timeout is main hanging, whatever it names.
         let tests = match &result.output {
             JobOutput::Check {
-                failed,
                 failed_on_base,
+                base_timed_out,
                 ..
-            } if failed.is_empty() || failed.iter().any(|test| !failed_on_base.contains(test)) => {
-                Some(failed.clone())
-            }
-            // A `--recheck` run that fails goes to the repair, whatever the
-            // base says.
-            JobOutput::Check { failed, .. } if facts.recheck && facts.head_job.is_some() => {
-                Some(failed.clone())
+            } => {
+                let suspects = suspects(&result.output);
+                let main_hangs = *base_timed_out;
+                let ours = suspects.is_empty()
+                    || suspects.iter().any(|test| !failed_on_base.contains(test));
+                // A `--recheck` run that fails goes to the repair, whatever
+                // the base says.
+                let rechecked = facts.recheck && facts.head_job.is_some();
+                ((ours && !main_hangs) || rechecked).then(|| failure_of(&result.output))
             }
             _ => None,
         };
@@ -3033,10 +3047,7 @@ impl Conductor<'_> {
         // section 4). The ticket marked to fix main is not held by its red.
         if tests.is_none()
             && !ticket.fixes_main
-            && matches!(
-                &result.output,
-                JobOutput::Check { failed, .. } if !failed.is_empty()
-            )
+            && !suspects(&result.output).is_empty()
             && let Some(red) = self.red_main(ticket)?.filter(|red| !red.failed.is_empty())
         {
             let event = Event::CheckMainRed {
@@ -3047,17 +3058,18 @@ impl Conductor<'_> {
             return Ok(self.append(ticket.id, &event)?);
         }
         match tests {
-            Some(tests) if ruled || (facts.head_job.is_some() && !facts.repaired) => {
+            Some((tests, running)) if ruled || (facts.head_job.is_some() && !facts.repaired) => {
                 let log = result.log;
                 let event = Event::CheckFailed {
                     job,
                     commit,
                     tests,
+                    running,
                     log,
                 };
                 Ok(self.append(ticket.id, &event)?)
             }
-            _ => self.host_failure(ticket, job, commit, result),
+            _ => self.host_failure(ticket, job, commit, result, facts.repaired),
         }
     }
 
@@ -3158,6 +3170,7 @@ impl Conductor<'_> {
             tier: self.tier(ticket.id, Step::Check)?,
             repair: Some(CheckFailure {
                 tests: failure.tests.clone(),
+                running: failure.running.clone(),
                 log: failure.log.clone(),
             }),
             conflict: None,
@@ -3547,6 +3560,34 @@ impl Conductor<'_> {
         Ok((Some(RedMain { commit, failed }), false))
     }
 
+    /// The `seen` of a park on a failed check. A check killed at its
+    /// timeout says so, with the seconds and the tests still running then,
+    /// so the reader knows it is a hang and not a test failing; `repaired`:
+    /// it came after the check's repair.
+    fn check_failed_seen(&self, output: &JobOutput, repaired: bool) -> String {
+        let JobOutput::Check { exit, running, .. } = output else {
+            return format!("the {} job failed", JobKind::Check);
+        };
+        if CheckEnd::of(exit) != CheckEnd::TimedOut {
+            return format!("the {} job failed", JobKind::Check);
+        }
+        let (again, after) = match repaired {
+            true => (" again", " after the repair"),
+            false => ("", ""),
+        };
+        let running = match running.is_empty() {
+            true => "no test named as still running".to_string(),
+            false => {
+                let names: Vec<_> = running.iter().map(|test| format!("`{test}`")).collect();
+                format!("still running: {}", names.join(", "))
+            }
+        };
+        format!(
+            "the local check timed out{again} at {} s (check_timeout_secs){after}; {running}",
+            self.config.check_timeout.as_secs()
+        )
+    }
+
     /// The local check failed. When every test it names fails on the base
     /// too and CI on the base is green, the host is at fault: file a host
     /// ticket per test and record the check as done in one transaction, and
@@ -3557,15 +3598,23 @@ impl Conductor<'_> {
         job: JobId,
         commit: CommitSha,
         result: JobResult,
+        repaired: bool,
     ) -> Result<(), Halt> {
+        // Every suspect fails on the base too, or the base run was killed at
+        // its own timeout: the failure is the base's, and its own named tests
+        // (none: the check timing out) are the ones filed.
+        let suspects = suspects(&result.output);
         let host = match &result.output {
             JobOutput::Check {
-                failed,
                 failed_on_base,
+                base_timed_out,
                 ..
-            } if !failed.is_empty() && failed.iter().all(|test| failed_on_base.contains(test)) => {
+            } if !suspects.is_empty()
+                && (suspects.iter().all(|test| failed_on_base.contains(test))
+                    || *base_timed_out) =>
+            {
                 let github = self.github.for_ticket(ticket.id);
-                (github.base_ci(&ticket.repo)? == BaseCi::Green).then_some(failed)
+                (github.base_ci(&ticket.repo)? == BaseCi::Green).then_some(failed_on_base)
             }
             _ => None,
         };
@@ -3573,25 +3622,46 @@ impl Conductor<'_> {
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
-                seen: format!("the {} job failed", JobKind::Check),
+                seen: self.check_failed_seen(&result.output, repaired),
                 logs: vec![result.log],
             }));
         };
-        let file: Vec<_> = failed
-            .iter()
-            .map(|test| {
+        let file: Vec<_> = match failed.is_empty() {
+            // The base run of the suspects was killed at base_timeout_secs
+            // and named no test: one ticket for the check timing out.
+            true => {
                 let body = format!(
-                    "`{test}` fails the local check of {} at {commit} and on the base \
+                    "The local check of {} at {commit} timed out, and its rerun on the \
+                     base commit of {} was killed at base_timeout_secs too, naming no \
+                     test, while CI on the base is green, so the host is at fault. \
+                     The lane went on; CI is the merge gate. Log: {}",
+                    ticket.id,
+                    suspects
+                        .iter()
+                        .map(|test| format!("`{test}`"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    result.log
+                );
+                let title = "Host times out the local check on the base".to_string();
+                vec![("check timeout".to_string(), filed(ticket, title, body))]
+            }
+            false => failed
+                .iter()
+                .map(|test| {
+                    let body = format!(
+                        "`{test}` fails the local check of {} at {commit} and on the base \
                      commit, while CI on the base is green, so the host is at fault. \
                      The lane went on; CI is the merge gate. Log: {}",
-                    ticket.id, result.log
-                );
-                (
-                    test.clone(),
-                    filed(ticket, format!("Host fails test: {test}"), body),
-                )
-            })
-            .collect();
+                        ticket.id, result.log
+                    );
+                    (
+                        test.clone(),
+                        filed(ticket, format!("Host fails test: {test}"), body),
+                    )
+                })
+                .collect(),
+        };
         let then = [row(&Event::Checked {
             job,
             commit,
@@ -5693,6 +5763,34 @@ fn workflow_edit(
 /// The remote branch the ticket's PR is from: its `branch`, else the lane's.
 fn pr_branch(ticket: &Ticket, lane: &Worktree) -> String {
     ticket.branch.clone().unwrap_or_else(|| lane.branch.clone())
+}
+
+/// A failed check's suspects: its failed tests, then the ones still
+/// running when it was killed at its timeout.
+fn suspects(output: &JobOutput) -> Vec<String> {
+    match output {
+        JobOutput::Check {
+            failed, running, ..
+        } => failed.iter().chain(running).cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A failed check as `check.failed` records it: its failed tests and, for a
+/// check killed at its timeout, the tests still running then.
+fn failure_of(output: &JobOutput) -> (Vec<String>, Option<Vec<String>>) {
+    match output {
+        JobOutput::Check {
+            failed,
+            running,
+            exit,
+            ..
+        } => {
+            let timed_out = CheckEnd::of(exit) == CheckEnd::TimedOut;
+            (failed.clone(), timed_out.then(|| running.clone()))
+        }
+        _ => (Vec::new(), None),
+    }
 }
 
 fn filed(from: &Ticket, title: String, body: String) -> NewTicket {

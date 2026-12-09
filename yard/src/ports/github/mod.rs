@@ -825,18 +825,27 @@ fn push_name(names: &mut Vec<String>, name: &str) {
     }
 }
 
-/// A repo's `failed_test_pattern`: a regex whose first group is a failed
-/// test's name, matched against each line of a check's log.
+/// A repo's `failed_test_pattern` or `running_test_pattern`: a regex whose
+/// first group is a test's name, matched against each line of a check's log.
 #[derive(Debug, Clone)]
 pub struct FailedTestPattern(regex::Regex);
+
+/// The default `running_test_pattern`: libtest's line for a test still
+/// running after 60 seconds.
+pub const RUNNING_TEST_PATTERN: &str = r"test (\S+) has been running for over 60 seconds";
 
 impl FailedTestPattern {
     /// The pattern, refused when it does not compile or has no group.
     pub fn new(pattern: &str) -> Result<FailedTestPattern, String> {
-        let regex =
-            regex::Regex::new(pattern).map_err(|error| format!("failed_test_pattern: {error}"))?;
+        FailedTestPattern::for_key("failed_test_pattern", pattern)
+    }
+
+    /// The pattern of config key `key`, refused as [`FailedTestPattern::new`]
+    /// refuses one, with `key` named in the error.
+    pub fn for_key(key: &str, pattern: &str) -> Result<FailedTestPattern, String> {
+        let regex = regex::Regex::new(pattern).map_err(|error| format!("{key}: {error}"))?;
         if regex.captures_len() < 2 {
-            return Err(format!("failed_test_pattern {pattern:?} has no group"));
+            return Err(format!("{key} {pattern:?} has no group"));
         }
         Ok(FailedTestPattern(regex))
     }
@@ -911,6 +920,18 @@ mod tests {
                 "adds two numbers"
             ]
         );
+    }
+
+    #[test]
+    fn the_default_running_pattern_names_libtests_slow_tests() {
+        let pattern =
+            FailedTestPattern::for_key("running_test_pattern", RUNNING_TEST_PATTERN).unwrap();
+        let log = "test worker::a has been running for over 60 seconds\n\
+                   test worker::b ... FAILED\n\
+                   test worker::c has been running for over 60 seconds\n";
+        assert_eq!(pattern.failed_tests(log), ["worker::a", "worker::c"]);
+        let error = FailedTestPattern::for_key("running_test_pattern", "x").unwrap_err();
+        assert!(error.starts_with("running_test_pattern"), "{error}");
     }
 
     #[test]

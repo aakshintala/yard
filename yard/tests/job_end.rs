@@ -143,6 +143,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                check_timeout: std::time::Duration::from_secs(1800),
             },
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
@@ -314,6 +315,8 @@ fn the_description_holds_the_check_repairs_four_fields() {
         failed: vec!["widgets::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        running: Vec::new(),
+        base_timed_out: false,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The repair's row, seeded with all four fields.
@@ -772,6 +775,8 @@ fn an_answered_question_check_repair_is_not_adopted_as_done() {
         failed: vec!["widgets::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        running: Vec::new(),
+        base_timed_out: false,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The build ends done, its repair asks, the repair again ends done.
@@ -892,6 +897,8 @@ fn a_check_repair_ends_with_the_repair_form() {
         failed: vec!["widgets::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        running: Vec::new(),
+        base_timed_out: false,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     let open = world.opener();
@@ -1076,6 +1083,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        running_test_pattern: None,
         job_timeout: Some(Duration::from_secs(600)),
         harness,
     });
