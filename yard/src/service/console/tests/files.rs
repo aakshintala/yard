@@ -682,7 +682,7 @@ fn find_tool(
         .ok_or_else(|| {
             format!(
                 "no {} (set {var}, or put it on PATH or in {})",
-                names[0],
+                names.first().unwrap_or(&var),
                 places.join(", ")
             )
         })
@@ -869,4 +869,26 @@ fn a_tool_path_that_is_not_utf8_is_passed_over() {
     let found = find_tool("YARD_TEST_FIND_TOOL", &[], &[good.to_str().unwrap()], None);
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(found, Ok(good));
+}
+
+/// A `CHROME` that is not UTF-8 is passed over for the next place, as for any
+/// tool: discovery falls through without panicking.
+#[test]
+fn a_chrome_path_that_is_not_utf8_is_passed_over() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("yard-find-chrome-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Never created, as above.
+    let bad = dir.join(std::ffi::OsStr::from_bytes(b"chrome\xff"));
+    let good = dir.join("chrome");
+    std::fs::write(&good, "").unwrap();
+    std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: a unique variable name no other test reads.
+    unsafe { std::env::set_var("YARD_TEST_FIND_CHROME", &bad) };
+    let found = find_tool("YARD_TEST_FIND_CHROME", &[], &[good.to_str().unwrap()], None);
+    let none = find_tool("YARD_TEST_FIND_CHROME", &[], &[], None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, Ok(good));
+    assert!(none.is_err());
 }
