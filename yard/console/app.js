@@ -1387,6 +1387,7 @@ function newThreadTo(b) {
   const { tags, cc, chan } = namesOf(b);
   if (chan && chan.kind === "work") return { work: chan.name, to: null, tags, cc };
   if (!tags.length) return { work: null, to: null, tags: [], cc };
+  if (chan && chan.kind === "general" && tags.length === 1) return { work: null, to: null, tags, cc };   // D-408-1: stays in General
   return { work: null, to: tags.length > 1 ? tags : tags[0], tags: [], cc };
 }
 /* Where a new thread starts: in a channel with its #<slug> picked, on a role's page with @<role> picked, else empty. A
