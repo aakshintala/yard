@@ -2476,13 +2476,13 @@ The console began as a forum: a list of threads, each a title with its headline,
 
 | Item | Rule |
 |---|---|
-| Order | A channel, a role's page and Between roles are timelines: one entry per thread, open or done, by when the thread started, oldest at the top, with a line for each day. Each opens at the newest, and scrolling up loads older entries 30 at a time. Needs you and search results stay lists |
+| Order | A channel and a role's page are timelines: one entry per thread, open or done, by when the thread started, oldest at the top, with a line for each day. Each opens at the newest, and scrolling up loads older entries 30 at a time. Needs you and search results stay lists |
 | An entry | The mark and name of who started the thread, the time, and the root post drawn as Markdown, as a post is (console-cards.md, Markdown in the page), cut at three lines when the place is at least 560px wide and two below, with no "Show more" and no "…" drawn by the page. Pressing the entry opens the thread. Under it the reply line of Amendment 21, at every width: every member's mark in order of name, the reply count and the time of the last reply |
 | No title | An entry shows no title: the first post says what the thread is about. The title stays where a thread must be named in one line: the thread's bar, search results, Needs you, notifications and Forward's picker |
 | A done thread | Drawn exactly as an open one: not dimmed and with no "Done" beside the name. It is never unread and never carries the "needs you" tag. Inside, one quiet event line at the foot names who marked it done, and the box's empty text reads "Reply (reopens the thread)" |
 | A muted thread | Stays where it started, drawn as any other entry, with a small muted glyph after the name. Nothing sorts it last and no "Muted" heading is drawn. What mute stops is unchanged (Amendment 4, "Mute") |
 | A role's post | Drawn in full in every thread, open or done, with "Show more" past 2,000 bytes. The headline is what a notification and search show. A card from `yardd` keeps its own "Show the detail" |
-| Between roles | `GET /api/topics?between=roles` orders by the id of each thread's root post, as `order=started` does, and pages with `before=<id>` on that id. The page draws it as a channel: started order, opening at the newest, each entry a channel entry naming its piece of work when it has one |
+| Between roles, for the CLI | The page has no Between roles ("Every channel is one kind" below). `GET /api/topics?between=roles` stays for the CLI, ordered by the id of each thread's root post, as `order=started` does, and paged with `before=<id>` on that id |
 | What goes | The "All threads" link and view, and `all=1` as a list the page draws: search finds any thread. The "Yours, nothing needed" subheading, and the "Needs you first" ordering of a place: a thread that needs the owner carries the tag where it is, and Needs you lists them all |
 
 ### Words on the page
@@ -2640,7 +2640,7 @@ Anyone in a thread may react to a post: the owner and every role. A reaction is 
 
 ### What it replaces
 
-Amendment 10's "A done entry is dimmed and reads 'Done' beside the name", its "Done" row's places and foot line, and "Opening a done thread"'s header. The ticket 38 criteria on the dimmed entry and the Done controls. Amendment 5's entry "cut at 600 bytes with 'Show more'", "the marks of up to three roles that replied, latest first" from 900px, and "One entry per open thread". The headline-first drawing of a role's post in "A thread" (Amendment 2) and Amendment 15's "in any open thread". The muted sort and "Muted" heading of Amendment 4. The "all threads" link, "Needs you first" and "Yours, nothing needed" of the three-column layout. Amendment 18's Between roles order, paging and entry, and "any other channel lists the owner's threads only". Every rule that sets a stream apart from a piece of work: a channel with a keeper keeps only what the table gives. Amendment 17's "Where the owner starts". Amendment 20's hover bar and its swipe-free iPhone post. Amendment 10's swipe left to Done and right to mute. Home from 900px.
+Amendment 10's "A done entry is dimmed and reads 'Done' beside the name", its "Done" row's places and foot line, and "Opening a done thread"'s header. The ticket 38 criteria on the dimmed entry and the Done controls. Amendment 5's entry "cut at 600 bytes with 'Show more'", "the marks of up to three roles that replied, latest first" from 900px, and "One entry per open thread". The headline-first drawing of a role's post in "A thread" (Amendment 2) and Amendment 15's "in any open thread". The muted sort and "Muted" heading of Amendment 4. The "all threads" link, "Needs you first" and "Yours, nothing needed" of the three-column layout. Amendment 18's Between roles as a place in the page, its order, paging and entry, and "any other channel lists the owner's threads only". Every rule that sets a stream apart from a piece of work: a channel with a keeper keeps only what the table gives. Amendment 17's "Where the owner starts". Amendment 20's hover bar and its swipe-free iPhone post. Amendment 10's swipe left to Done and right to mute. Home from 900px.
 
 Rejected: keeping Done as an owner button that files threads away. Needs you already clears itself when nothing is owed, so a Done button mostly repeats it, and it carries the forum's filing habit into a chat. Rejected: removing done entirely. Roles would have no signal that a conversation is finished, and every card from `yardd` would stay open in every list. Rejected: a channel listing only the owner's threads. Following a piece of work then means two places, and Between roles fills with every channel's role threads. Rejected: keeping streams as a second kind of channel. The owner cannot tell them apart on screen, and what made them different, a keeper and one thread per key, works as options. Rejected: an entry led by the thread's title. Titles written by roles run to several lines and repeat the first post, so each entry said the same thing twice. Rejected: yard's notices as threads, in General, in a #yard channel or in their work's channel. Of 920 such threads, 8 were ever answered, so they were a work queue drawn as chat. Rejected: the ticket's facts in a right rail. The ticket opens in a pane often 520 to 700 px wide, where a rail squeezes the log. Rejected: railway words for states and actions (a ticket as a car, parked as on a siding, System as the signal box). Each needs translating, for the owner and for anyone after. Rejected: grouping on Tickets, by state or by workstream. A list by number is the familiar scan, and a label or goal is a filter. Rejected: a Home page at Mac width. The left column is always in view and holds what a home page would, and a home page costs a press each time the app opens. Rejected: reactions that only the owner's wake. A role's text wakes another role, and a reaction is the same act made smaller. Rejected: a fixed set of reactions that act and others that only show: every emoji would need a meaning the owner has to remember. Rejected: 👍 for agreement. It reads as "go ahead", which is a different thing to say. Rejected: a link in Share. It opens only for the owner.
 
@@ -2651,7 +2651,7 @@ Rejected: keeping Done as an owner button that files threads away. Needs you alr
 Depends on tickets 31, 38 and 52.
 
 Done when:
-- [ ] A channel, a role's page and Between roles draw one entry per thread in started order with day lines, open at the newest, and load 30 older entries on scrolling up (tests of each with 45 threads).
+- [ ] A channel and a role's page draw one entry per thread in started order with day lines, open at the newest, and load 30 older entries on scrolling up (tests of each with 45 threads).
 - [ ] An entry's root is drawn as Markdown and cut at three lines from 560px and two below, with no "Show more" (tests with a list, code and bold).
 - [ ] A done entry is drawn as an open one, with no dimming and no "Done"; a muted entry stays in started order with its glyph (test over a channel holding open, done and muted threads).
 - [ ] Every box starts empty with the empty text its place gives (tests in a channel, General, a role's page, a thread, a done thread and from home).
@@ -2659,7 +2659,7 @@ Done when:
 - [ ] From 900px there is no home page: the page opens to the last place, General on the first run, and `#home` goes there (tests).
 - [ ] A yardd notice about a ticket opens no topic; it is a line in `GET /api/tickets/{id}`'s activity; a role's unpark, settle or park move without a reason is refused (store and CLI tests).
 - [ ] The ticket page has the order above, draws no empty section, and folds routine steps (page test).
-- [ ] `between=roles` orders and pages by root id and holds only General's role threads; a channel's read lists every thread in it, the owner a member or not, and only the owner's threads make it bold or count (store tests).
+- [ ] The page draws no Between roles; `between=roles` orders and pages by root id for the CLI; a channel's read lists every thread in it, the owner a member or not, and only the owner's threads make it bold or count (store tests).
 - [ ] `works.kind` is gone; `yard work open --keeper` makes a channel with a keeper and keyed threads, existing streams migrate to it, and no "stream" is left in the page or the CLI's help (tests).
 
 ### 64. Reactions in the store and the CLI
@@ -2689,3 +2689,40 @@ Done when:
 Done when:
 - [ ] A member role may close a thread the owner started once it owes nothing, no question to the owner is open and its piece of work, if any, is merged or closed; otherwise it is refused with the reason (store tests of each case).
 - [ ] The close writes the event "<Role name> marked this thread done" (test).
+
+### 67. What a ticket carries, in the store
+
+Done when:
+- [ ] Tickets carry `goal` (one or none) and `labels` (free text, any number); `milestone` becomes `goal` in a migration, and `yard ticket new` and `edit` take `--goal` and `--label` (repeatable), with `--milestone` refused naming `--goal` (store and CLI tests).
+- [ ] The migration turns a title's series word ("Console 62:") into an `area:<word>` label, lowercased, and leaves the title as it is; a title with no series word gains no label (test over fixture titles).
+- [ ] `works.kind = design` goes, with its rows migrated to plain channels (test).
+- [ ] The dispatcher orders work by goal, then by priority within a goal; no code reads a label (tests of the order, and a grep test that no dispatcher path names `labels`).
+- [ ] `GET /api/tickets` and `GET /api/tickets/{id}` give `goal` and `labels`; contracts.md and models.md name the fields (tests).
+
+### 68. The Tickets place, and the ticket page's facts line
+
+Depends on tickets 63 and 67.
+
+Done when:
+- [ ] Tickets lists every ticket, open and done, newest first by number; the sort menu offers oldest, recently updated and goal order (tests over a fixture of 200 tickets).
+- [ ] A row is GitHub's two lines as "The Tickets place" gives, with what it is doing or waiting on at the right; a title wraps in full and is never cut (rendered test with a 200-character title).
+- [ ] The text filter, the Open, Running, Parked and Done tabs with counts, and the Labels, Goal, Kind, Repo and sort menus filter the list; the Labels menu shows open and done counts; nothing groups the list (tests).
+- [ ] Pressing a row opens the ticket page in the right pane (test).
+- [ ] The ticket page's facts line shows the goal with its flag mark and each label as a chip, with no caption; each opens Tickets filtered to it; each thread that mentions the ticket is a speech mark with its place and opens the thread; a fact with no value is left out (tests).
+- [ ] Tickets, a ticket, System and Reports centre their content in a column of at most 1000px for a list and 720px for reading, with the title bar the pane's full width (rendered tests at 1440px and 1920px). `console/shots.sh` takes Tickets and a ticket at 1440px and 390px.
+
+### 69. Fuel, in System
+
+Done when:
+- [ ] `yardd` records a reading per subscription from the quota source (models.md section 2) at most every 15 minutes in `quota_readings`, and keeps 30 days (store test with a fake clock).
+- [ ] The burn rate is the drop over the last 24 hours with a rise at a reset not counted; the projection is what is left at reset at that rate; with fewer than two readings in the window the row shows "<n>% left" alone (tests of each, a reset inside the window included).
+- [ ] System draws one row per subscription as "Fuel, in System" gives; a row projected below empty is drawn in the warning colour with a mark and the words (rendered test).
+- [ ] System's third sentence names the first subscription to run out before its reset, and `quota_warn_pct` and its sentence are gone from the config, the read and the page (tests).
+- [ ] Nothing about fuel reaches Needs you (test).
+
+### 70. Reports
+
+Done when:
+- [ ] `GET /api/reports?range=week|30d|90d` gives per-day merged, filed, parks by cause and spend in dollars, the median and one-in-ten filed-to-merged time, findings by cause, and the count of jobs with no cost recorded (store tests over a fixture week).
+- [ ] The page draws up to four sentences, the three charts with a legend for two or more series, a total on each bar and a hover with the day's numbers, and the findings line (rendered tests).
+- [ ] Spend is in dollars only; no quota figure appears on Reports (test over the page's text).
