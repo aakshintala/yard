@@ -338,14 +338,22 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` 
 | `passkeys[].kind` | `built_in`, `separate`, `unknown` | Built into the device it was made on, or a separate key or another device | the transports stored in owner_credentials.passkey at enrolment: `built_in` when they include `internal`, `separate` for any others (a phone used through the hybrid flow included), `unknown` when it holds none |
 | `passkeys[].created_at` | ms | When it was registered | owner_credentials.created_at |
 | `passkeys[].last_used_at` | ms or null | When it last signed | owner_credentials.last_used_at |
-| `recorded_answers[].decision` | string | The answer's decision, by its name, as the retract endpoint takes it (`D-<ticket>-<n>` or `D-P<topic>-<n>`). The list holds each answer a role recorded in the owner's name in the last 30 days by `recorded_at`, retracted ones included, newest recorded first, at most 200 (identities.md section 4a) | decisions |
+| `recorded_answers[].decision` | string | The answer's decision, by its name, as the retract endpoint takes it (`D-<ticket>-<n>` or `D-P<topic>-<n>`). The list holds every answer a role recorded in the owner's name that is `pending` or holds, whatever its age, and the others recorded in the last 30 days by `recorded_at`, retracted ones included; newest recorded first, with no cap (identities.md section 4a) | decisions |
 | `recorded_answers[].text` | string | The owner's words, quoted | decisions.text |
 | `recorded_answers[].role` | string | The role that recorded it | decisions.recorded_by |
 | `recorded_answers[].said_at` | ms | When the owner said it | decisions.said_at |
 | `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
 | `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
-| `recorded_answers[].holds` | bool | It holds on its subject: no later owner answer is there, console or in session, by when the owner said it, and it is not retracted. The same rule `yard read --decisions` marks `holds` or `replaced` by (identities.md section 4a) | decisions, posts |
+| `recorded_answers[].holds` | bool | `state` is `holds`: it is live (not `pending`, `used`, `expired`, `ended` or retracted) and no later owner answer is on its subject, console or in session, by when the owner said it. The same rule `yard read --decisions` marks by (identities.md section 4a) | decisions, decision_events, posts |
+| `recorded_answers[].asked` | string or null | What the owner was asked, in the words used (`--asked`, or filled from the question); null on a record written before records had lives | decisions.asked |
+| `recorded_answers[].covers` | string or null | The action, its target and any bound the answer covers; null on a record written before records had lives | decisions.covers |
+| `recorded_answers[].life` | string | `once`, `until` or `standing` | decisions.life |
+| `recorded_answers[].until` | ms or null | The time an `until` record holds to; null for any other life | decisions.until_at |
+| `recorded_answers[].ends_when` | string or null | The event that ends a `standing` record, in the owner's words | decisions.ends_when |
+| `recorded_answers[].keep_list` | string or null | The keep-list item it approves once confirmed | decisions.keep_list |
+| `recorded_answers[].state` | string | `pending`, `holds`, `used`, `expired`, `ended`, `replaced` or `retracted`, read now. A `pending` one counts in `GET /api/nav`'s `needs_you` and shows "Confirm" and "Not what I said"; one that holds shows "Not what I said" and "End"; any other shows no button | decisions, decision_events |
+| `recorded_answers[].for` | array of strings | The roles that must act on it (`--for`), each alerted | decisions.for_roles |
 | `trouble[].kind` | `unstarted`, `untriaged` | `unstarted`: a role's posts started nothing (ticket 21). `untriaged`: a thread the owner started with no `to` is still unplaced and no role is tagged in it an hour after it opened (ticket 16) | configuration, posts, triage_notes |
 | `trouble[].role` | string | `unstarted`: a role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing; a role with none is left out. `untriaged`: the triage role | configuration, posts |
 | `trouble[].count` | integer | `unstarted`: posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic. `untriaged`: 1 | posts |
@@ -430,6 +438,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `note` from `owner` to `{name}`, which opens a topic. Replies `{"ok": true, "text": ..., "topic": <id>}` |
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
 | `POST /api/decisions/{id}/confirm` | `{}` | A signed write, of the tier of an answer to a keep-list question (identities.md section 4). `{id}` names a `pending` owner answer a role recorded in session: `decision.confirmed` is appended, it approves its keep-list item from then, and each `--for` role gets its `alert` (identities.md section 4a). Replies `{"ok": true, "text": ..., "state": ...}`; 404 for no such decision, 409 for one that is not such a record or is not `pending` |
+| `POST /api/decisions/{id}/end` | `{}`, or `{"why": "..."}` | A session write. `{id}` names an owner answer a role recorded in session that holds: `decision.ended` is appended with the owner as actor and `why` (by default "the owner ended it on the console"), and it stops holding; nothing is parked (identities.md section 4a). Replies `{"ok": true, "text": ..., "state": "ended"}`; 404 for no such decision, 409 for one that is not such a record or does not hold (a `replaced` record included, which `yard decision end` takes) |
 | `POST /api/actions/pause` | `{}` or `{"reason": "..."}` | Pauses launching (memory), holding the reason when given: one line, at most 200 bytes, else 400 |
 | `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Cancels the role's running activation through the job runner; the next tag, note or commitment starts a fresh one. 404 for an unknown role, 409 `<role> has nothing running` otherwise. Until roles.md R5's runner no activation runs through yardd, so it answers 409. Confirm sheet: "Stops <role>'s current session. It starts again the next time something is addressed to it." |
@@ -778,7 +787,8 @@ The left column. Fixture: `fixtures/nav.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `needs_you` | integer | Open threads in which the owner owes | topics |
+| `needs_you` | integer | Open threads in which the owner owes, plus `pending_answers` | topics, decisions |
+| `pending_answers` | integer | Answers a role recorded in the owner's name that are `pending`: each waits for the owner to confirm it on System (identities.md section 4a), and Needs you links there | decisions, decision_events |
 | `merged_today` | integer | Tickets merged today | events |
 | `works[].slug`, `works[].name`, `works[].kind` | string | Open pieces of work, then streams | works |
 | `works[].scope` | string | The one line saying what belongs in it | works.scope |
