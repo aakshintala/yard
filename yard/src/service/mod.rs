@@ -642,6 +642,10 @@ pub fn run_pass(
             docs,
             merge,
             receipt_days: config.repos.get(&repo).map_or(0, |repo| repo.receipt_days),
+            merge_check: config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.merge_check.clone()),
         },
     };
     conductor.run(ticket)
@@ -1055,6 +1059,7 @@ impl Lanes for LiveLanes {
         };
         let jobs = &routed as &dyn JobRunner;
         let spec = crate::ports::job_runner::JobSpec {
+            command: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
             kind,

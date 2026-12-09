@@ -1296,7 +1296,15 @@ impl LiveJobRunner {
             harness: None,
         };
         if spec.kind == JobKind::Check {
-            order.check = Some(self.check_order());
+            let mut check = self.check_order();
+            // The merge step's check runs the repo's `merge_check` under the
+            // check's timeout and environment; it names no test, so it has
+            // no base run.
+            if let Some(command) = &spec.command {
+                check.check = command.clone();
+                check.check_tests = None;
+            }
+            order.check = Some(check);
             return Ok(order);
         }
         // An activation's model is its role's, and its prompt the brief

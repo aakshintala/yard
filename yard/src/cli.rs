@@ -2758,6 +2758,7 @@ pub fn live_ports(
     // one in a repo the config does not name, nothing runs that reads them.
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
     let repo = repo.unwrap_or_else(|| crate::config::Repo {
+        merge_check: None,
         base_branch: "main".to_string(),
         check: "false".to_string(),
         check_tests: None,
@@ -5250,6 +5251,11 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .map_or(0, |repo| repo.receipt_days),
+            merge_check: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.merge_check.clone()),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -9989,6 +9995,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let repo = &config.repos["example/widgets"];
         assert_eq!(repo.check_timeout_secs, Some(5400));
         let spec = JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             token: None,
