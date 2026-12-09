@@ -1738,6 +1738,7 @@ mod tests {
             ParkReason::RoundLimit,
             ParkReason::FindingStuck,
             ParkReason::Questions,
+            ParkReason::Question,
             ParkReason::Surveyor,
             ParkReason::CiMissing,
             ParkReason::PrClosed,

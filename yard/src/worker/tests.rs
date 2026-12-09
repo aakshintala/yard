@@ -1494,8 +1494,8 @@ case "$prompt" in
 *yard-verify*) printf '%s' "$prompt" > ../verify-prompt.md
   text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
 *yard-review*) text='```yard-review\n{\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\n```\nSTATUS: DONE' ;;
-*yard-questions*) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
-*'Fix review findings'*) text='[1] refuted: the fix report says plain is the spec\n[2] refuted: the fix report says plain is the spec\nSTATUS: DONE' ;;
+*'# Questions on'*) text='No questions.' ;;
+*'Fix review findings'*) text='the fix report says plain is the spec' ;;
 *) echo built > widget.txt
   : BUILD_GATE
   text='Built.\n\nSTATUS: DONE' ;;
@@ -1983,7 +1983,9 @@ fn a_verify_after_a_fix_reads_the_fix_report_from_yardds_copy() {
         text.contains("the fix report says plain is the spec"),
         "{text}"
     );
-    // The verify's prompt carries that report's text.
+    // The verify's prompt carries the fix's claims, from its form, not that
+    // report's text: this runner's jobs cannot end through the tool, so
+    // there are none.
     let worktree = lane.payload("claim.done")["worktree"]["path"]
         .as_str()
         .map(PathBuf::from)
@@ -1991,7 +1993,8 @@ fn a_verify_after_a_fix_reads_the_fix_report_from_yardds_copy() {
     let prompt = fs::read_to_string(worktree.parent().unwrap().join("verify-prompt.md")).unwrap();
     assert!(
         prompt.contains("## Fix report")
-            && prompt.contains("the fix report says plain is the spec"),
+            && prompt.contains("(the fix recorded no claims)")
+            && !prompt.contains("the fix report says plain is the spec"),
         "{prompt}"
     );
 }
@@ -7314,9 +7317,9 @@ fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
         },
         store: &store,
     };
-    assert!(!router.ends_through_tool());
+    assert!(!router.ends_through_tool(JobKind::Build));
     lanes.through_tool();
-    assert!(router.ends_through_tool());
+    assert!(router.ends_through_tool(JobKind::Build));
 }
 
 /// Identities 6, D-63-1: `trust-on` during a pass takes effect at its next

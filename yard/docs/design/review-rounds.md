@@ -228,6 +228,8 @@ A ruling that changes what the ticket asks changes the ticket. Rulings left besi
 
 ### 2a. The diagnosis verdict
 
+Amended by pipeline.md, P3: the diagnosis gives its verdict in its form through `yard job end` (`verdict` `confirmed` or `not_found`, `symptoms`, and `cause`, `file`, `line` and `reproduce` or `ruled_out`), with the same checks; the block below is the format it replaced.
+
 `briefs/diagnose.md`: the closing sentence "End with one line: `STATUS: DONE` when you found the cause, `STATUS: BLOCKED` when you could not." is replaced by:
 
 > End with exactly one block in one of these forms, then only the `STATUS: DONE` line. When you found the cause, give its file and line and a reproduction that fails on this branch now: a test name or a command, one of them `null`. Say whether it fails where the repo's local check runs; if it does not, name the CI job in this repo's workflow files that runs where it fails, or `null` when none does:
@@ -327,6 +329,9 @@ The model reads both files, so the cap that matters is the assembled brief's. Fo
 ## 3. A fix job's evidence (#144)
 
 A finding can ask for a measurement or an explanation and not a change: a cause, a count of runs. A fix job that measures changes no file and makes no commit, and the PR body is built from commits, decisions and notes, so its evidence reached nothing until a role pasted it into a decision. Now the fix brief asks for a block per such finding, after the `F-<id>:` lines:
+
+
+Amended by pipeline.md, P3: the fix gives its claims and its evidence in its form through `yard job end`: `claims`, one per finding, `fixed`, `not_a_defect` or `cannot` with one line, and `evidence`, keyed `F-<id>`, at most 20 lines each, which `yard job end` refuses past that. The block below is the format they replaced.
 
 ```
 EVIDENCE F-<id>:
