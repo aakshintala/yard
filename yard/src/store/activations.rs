@@ -1143,27 +1143,6 @@ impl Store {
         Ok(())
     }
 
-    /// Replace what the jobs delegated by the ended activation `id` used,
-    /// when a job it started was resumed by a later activation of its
-    /// session and used more: the tokens count to the activation that
-    /// started it (roles.md section 3). A running or queued one is left as
-    /// it is; its own end records the figure.
-    pub fn record_delegated(&self, id: i64, delegated: Delegated) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE activations SET delegated_jobs = ?2, delegated_tokens = ?3,
-                 delegated_unknown = ?4, delegated_counted = ?5
-             WHERE id = ?1 AND state = 'ended'",
-            params![
-                id,
-                delegated.jobs as i64,
-                (delegated.unknown == 0).then_some(delegated.tokens as i64),
-                delegated.unknown as i64,
-                delegated.tokens as i64,
-            ],
-        )?;
-        Ok(())
-    }
-
     pub fn set_activation_handle(&self, id: i64, handle: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET handle = ?2 WHERE id = ?1",

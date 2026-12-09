@@ -1141,6 +1141,23 @@ impl LiveJobRunner {
             .find(|candidate| candidate.is_file())
     }
 
+    /// The ids the shims of the activation jobs `own` saw `delegate resume`
+    /// print, each once.
+    fn resumed_by(&self, own: &[JobHandle]) -> Result<Vec<String>, PortError> {
+        let mut ids: Vec<String> = Vec::new();
+        for job in own {
+            check_key(&job.0)?;
+            let path = self.dir(&job.0).join(SHIM_DIR).join(RESUMED);
+            let text = read(&path)?.unwrap_or_default();
+            for id in text.lines().map(str::trim).filter(|id| !id.is_empty()) {
+                if !ids.iter().any(|seen| seen == id) {
+                    ids.push(id.to_string());
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     /// The ids `delegate list --tag <tag>` prints, only the running ones
     /// with `running`.
     fn tagged(&self, tag: &str, running: bool) -> Result<Vec<String>, PortError> {
@@ -1890,6 +1907,9 @@ const RUNNING: &str = "RUNNING";
 
 /// The dir in an activation's job dir that holds its `delegate` shim.
 const SHIM_DIR: &str = "delegated";
+/// The file in [`SHIM_DIR`] that the shim appends the id of each job it
+/// resumed to, one per line.
+const RESUMED: &str = "resumed";
 
 /// Put a `delegate` shim first on an activation's `PATH`: it runs `real`
 /// with every argument, its exit code passed through, without `YARD_TOKEN`
@@ -1913,13 +1933,25 @@ fn delegate_shim(command: &mut Command, dir: &Path, real: &Path) -> Result<(), P
     }
     let shim_dir = dir.join(SHIM_DIR);
     fs::create_dir_all(&shim_dir).map_err(io_failed(&shim_dir))?;
-    let quoted = real.to_string_lossy().replace('\'', "'\\''");
+    let quote = |path: &Path| path.to_string_lossy().replace('\'', "'\\''");
+    let (quoted, resumed) = (quote(real), quote(&shim_dir.join(RESUMED)));
+    // `delegate resume` keeps the old record's tag, so a helper an earlier
+    // activation started and this one resumes still carries the earlier
+    // tag. The shim saves the id each successful resume prints, and the end
+    // counts and cancels those as this activation's (D-196-5).
     let script = format!(
         "#!/bin/sh\n\
          # yard: a job an activation delegates writes nothing to the store.\n\
          unset YARD_TOKEN\n\
          YARD_DELEGATED=1\n\
          export YARD_DELEGATED\n\
+         if [ \"$1\" = resume ]; then\n\
+         \x20 out=$('{quoted}' \"$@\")\n\
+         \x20 code=$?\n\
+         \x20 [ -n \"$out\" ] && printf '%s\\n' \"$out\"\n\
+         \x20 [ \"$code\" -eq 0 ] && printf '%s\\n' \"$out\" | tail -n 1 >> '{resumed}'\n\
+         \x20 exit \"$code\"\n\
+         fi\n\
          exec '{quoted}' \"$@\"\n"
     );
     let shim = shim_dir.join("delegate");
@@ -3009,25 +3041,35 @@ impl JobRunner for LiveJobRunner {
     /// Cancels each running job `delegate list --tag <tag> --running` names,
     /// then sums the usage of each `delegate list --tag <tag>` names. Every
     /// model job yard starts runs in its own harness and carries no tag, so
-    /// the tag lists only what the activation delegated, or an earlier
-    /// activation of its session did and a later one resumed, so `_own`, the
-    /// activation's own jobs, never appear in it. A host with no `delegate`
-    /// has none.
+    /// the tag lists only what the activation delegated. Added to them are
+    /// the jobs the shim of each of `own` saw resumed: they carry the tag of
+    /// the activation that started them, and belong to this one (D-196-5).
+    /// A host with no `delegate` has none.
     fn end_delegated(
         &self,
         tag: &str,
-        _own: &[JobHandle],
+        own: &[JobHandle],
     ) -> Result<Option<crate::store::Delegated>, PortError> {
         if self.control_delegate().is_none() {
             return Ok(Some(crate::store::Delegated::default()));
         }
-        for id in self.tagged(tag, true)? {
-            self.cancel(&id)?;
+        let mut running = self.tagged(tag, true)?;
+        let mut all = self.tagged(tag, false)?;
+        for id in self.resumed_by(own)? {
+            if !all.contains(&id) {
+                all.push(id.clone());
+            }
+            if !running.contains(&id) && self.job_state(&id)? == RUNNING {
+                running.push(id);
+            }
+        }
+        for id in &running {
+            self.cancel(id)?;
         }
         let mut ended = crate::store::Delegated::default();
-        for id in self.tagged(tag, false)? {
+        for id in &all {
             ended.jobs += 1;
-            match self.delegated_tokens(&id)? {
+            match self.delegated_tokens(id)? {
                 Some(tokens) => ended.tokens += tokens,
                 None => ended.unknown += 1,
             }

@@ -49,6 +49,8 @@ printf '%s' "${DELEGATE_TAG-unset}" > "$dir/run-$n.tag"
 printf '%s' "${DELEGATE_NO_FIBER-unset}" > "$dir/run-$n.nofiber"
 # An activation that delegates: a bare `delegate run`, found on PATH.
 if [ -f "$dir/nest" ]; then rm "$dir/nest"; delegate run --model nested > /dev/null; fi
+# And one that resumes the job named in `resume`, as a later activation does.
+if [ -f "$dir/resume" ]; then id=$(cat "$dir/resume"); rm "$dir/resume"; delegate resume "$id" --model nested > /dev/null; fi
 printf '%s' "${RUST_TEST_THREADS-unset}" > "$dir/run-$n.threads"
 pwd > "$dir/run-$n.cwd"
 head -n 1 > "$dir/claude-$n.stdin"
@@ -71,7 +73,8 @@ exit $(cat "$dir/claude.exit" 2>/dev/null || echo 0)
 /// still lists, reads and cancels the ones an activation delegated. A `run`
 /// or `resume` counts itself in `delegate.count` and writes `d-<n>.args`,
 /// `.activation`, `.token`, `.delegated` and `.tag` (`unset` when unset),
-/// keeps the tag of the job `job-<n>` and prints its id. `list --tag <t>
+/// keeps the tag of the job `job-<n>` (a `resume` the tag of the job it
+/// resumes) and prints its id. `list --tag <t>
 /// [--running]` prints the ids with that tag, `cancel <id>` marks one
 /// cancelled and stops it unless `<id>.stuck` exists, `watch <id>` prints
 /// `delegate.record` unless the job runs or `<id>.exit2` exists, and `status`
@@ -82,14 +85,19 @@ case "$1" in
 run|resume)
     n=$(( $(cat "$dir/delegate.count" 2>/dev/null || echo 0) + 1 ))
     echo "$n" > "$dir/delegate.count"
+    cmd=$1
     echo "$1" > "$dir/d-$n.cmd"
     shift
+    old=$1
     echo "$@" > "$dir/d-$n.args"
     echo "$YARD_ACTIVATION" > "$dir/d-$n.activation"
     printf '%s' "${YARD_TOKEN-unset}" > "$dir/d-$n.token"
     printf '%s' "${YARD_DELEGATED-unset}" > "$dir/d-$n.delegated"
     printf '%s' "${DELEGATE_TAG-unset}" > "$dir/d-$n.tag"
-    if [ -n "$DELEGATE_TAG" ]; then printf '%s' "$DELEGATE_TAG" > "$dir/job-$n.tag"; fi
+    if [ "$cmd" = resume ]; then
+        # The old record's tag, whatever the resumer's environment.
+        [ -f "$dir/$old.tag" ] && cp "$dir/$old.tag" "$dir/job-$n.tag"
+    elif [ -n "$DELEGATE_TAG" ]; then printf '%s' "$DELEGATE_TAG" > "$dir/job-$n.tag"; fi
     echo "job-$n"
     ;;
 list)
@@ -668,6 +676,62 @@ fn an_activations_delegated_job_runs_without_its_token_and_ends_with_it() {
         .unwrap();
     assert!(setup.bin("job-1.cancelled").exists());
     assert!(!setup.bin("job-7.cancelled").exists());
+    assert_eq!(
+        ended,
+        Some(crate::store::Delegated {
+            jobs: 1,
+            tokens: 1200,
+            unknown: 0
+        })
+    );
+}
+
+/// F-1473, F-1476, D-196-5: a job from an earlier activation, tagged for it,
+/// that this one resumes through its shim is cancelled and counted at this
+/// one's end, and the earlier tag's own list does not give it to anyone
+/// else.
+#[test]
+fn a_job_an_activation_resumes_is_cancelled_and_counted_with_its_own() {
+    let setup = Setup::new("delegated-resume");
+    let runner = setup.runner();
+    setup.record("DONE", "Read the diff.");
+    // A helper of activation 8, ended.
+    fs::write(setup.bin("job-5.tag"), "activation:8").unwrap();
+    fs::write(setup.bin("delegate.count"), "5").unwrap();
+    fs::write(setup.bin("resume"), "job-5").unwrap();
+    let spec = JobSpec {
+        head: None,
+        kind: JobKind::Activation,
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let key = "t-0-activation-1000-9";
+    let job = runner.start(key, &spec).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    // The resumed job, job-6, has activation 8's tag and no token, and the
+    // shim saved its id.
+    assert_eq!(
+        fs::read_to_string(setup.bin("job-6.tag")).unwrap(),
+        "activation:8"
+    );
+    assert_eq!(fs::read_to_string(setup.bin("d-6.token")).unwrap(), "unset");
+    assert_eq!(fs::read_to_string(setup.bin("d-6.delegated")).unwrap(), "1");
+    fs::write(setup.bin("job-6.running"), "").unwrap();
+    let ended = runner
+        .end_delegated("activation:9", std::slice::from_ref(&job))
+        .unwrap();
+    assert!(setup.bin("job-6.cancelled").exists());
+    assert!(!setup.bin("job-5.cancelled").exists());
     assert_eq!(
         ended,
         Some(crate::store::Delegated {

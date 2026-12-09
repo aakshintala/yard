@@ -52,6 +52,9 @@ pub struct FakeJobRunner {
     written: RefCell<Vec<std::path::PathBuf>>,
     /// `delegate` job records by tag, as `delegate list --tag` reads them.
     delegated: RefCell<Vec<FakeDelegated>>,
+    /// `(activation tag, job id)` of each `delegate resume` an activation's
+    /// shim saw: the job belongs to that activation, whatever its tag.
+    shimmed: RefCell<Vec<(String, String)>>,
 }
 
 /// One `delegate` job record that carries a tag.
@@ -106,6 +109,7 @@ impl FakeJobRunner {
             on_start: RefCell::new(HashMap::new()),
             check_command: RefCell::new(None),
             delegated: RefCell::new(Vec::new()),
+            shimmed: RefCell::new(Vec::new()),
         }
     }
 
@@ -125,12 +129,23 @@ impl FakeJobRunner {
         id
     }
 
-    /// `delegate resume <id>`, whatever the resumer's environment: the new
-    /// job keeps the old record's tag, and runs when `running`. Returns its
-    /// id; `None` when there is no job `id`.
-    pub fn resume_delegated(&self, id: &str, tokens: Option<u64>, running: bool) -> Option<String> {
+    /// Activation `by` runs `delegate resume <id>` through its shim: the new
+    /// job keeps the old record's tag whatever the resumer's environment,
+    /// and the shim saves its id for `by`. It runs when `running`. Returns
+    /// its id; `None` when there is no job `id`.
+    pub fn resume_delegated(
+        &self,
+        by: i64,
+        id: &str,
+        tokens: Option<u64>,
+        running: bool,
+    ) -> Option<String> {
         let tag = self.delegated_tag(id)?;
-        Some(self.delegate(&tag, tokens, running))
+        let new = self.delegate(&tag, tokens, running);
+        self.shimmed
+            .borrow_mut()
+            .push((super::activation_tag(by), new.clone()));
+        Some(new)
     }
 
     /// The tag on the `delegate` record `id`, when it has one.
@@ -551,8 +566,8 @@ impl JobRunner for FakeJobRunner {
         Ok(handle)
     }
 
-    /// Cancels the running jobs carrying `tag`, then sums them all, `own`
-    /// left out.
+    /// Cancels the running jobs carrying `tag` or resumed by the activation
+    /// of that tag, then sums them all, `own` left out.
     fn end_delegated(
         &self,
         tag: &str,
@@ -560,9 +575,13 @@ impl JobRunner for FakeJobRunner {
     ) -> Result<Option<crate::store::Delegated>, PortError> {
         let mut ended = crate::store::Delegated::default();
         let mut delegated = self.delegated.borrow_mut();
+        let shimmed = self.shimmed.borrow();
+        let ours = |job: &FakeDelegated| {
+            job.tag == tag || shimmed.iter().any(|(by, id)| by == tag && *id == job.id)
+        };
         for job in delegated
             .iter_mut()
-            .filter(|job| job.tag == tag && !own.iter().any(|own| own.0 == job.id))
+            .filter(|job| ours(job) && !own.iter().any(|own| own.0 == job.id))
         {
             if job.running {
                 job.running = false;

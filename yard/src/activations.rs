@@ -125,7 +125,7 @@ fn end_if_over(
     // The jobs it delegated end with it, and their tokens are its role's
     // (roles.md section 3, "An activation delegates"). One that cannot be
     // stopped or listed leaves the row running for the next tick.
-    let delegated = end_delegated(store, jobs, row, handle.as_ref())
+    let delegated = end_delegated(jobs, row, handle.as_ref())
         .map_err(|error| format!("its delegated jobs: {error}"))?;
     let ended = match (ended, &handle) {
         (Some(ended), _) => ended,
@@ -139,50 +139,18 @@ fn end_if_over(
     Ok(())
 }
 
-/// End the jobs `row` delegated and read what they used. A job `row`
-/// resumed from an earlier activation of its session keeps that
-/// activation's tag (`delegate resume` copies it), so the earlier ones'
-/// tags are swept too: a job still running under them is stopped, and the
-/// tokens it used are added to the activation that started it, whose row
-/// is rewritten. The jobs of the session's own activations are left out of
-/// every sweep, since a resumed one carries an earlier tag.
+/// End the jobs `row` delegated and read what they used: those its tag
+/// names, and the ones it resumed, which keep the tag of the activation that
+/// started them (`delegate resume` copies it) and belong to `row` from the
+/// resume (D-196-5). The earlier activation's stored totals are not touched.
 fn end_delegated(
-    store: &Store,
     jobs: &dyn JobRunner,
     row: &Activation,
     handle: Option<&JobHandle>,
 ) -> Result<Option<Delegated>, String> {
-    let mut earlier = Vec::new();
-    let mut next = row.resumes;
-    while let Some(id) = next.filter(|id| earlier.iter().all(|a: &Activation| a.id != *id)) {
-        let before = store.activation(id).map_err(|error| error.to_string())?;
-        next = before.resumes;
-        earlier.push(before);
-    }
-    let own: Vec<JobHandle> = handle
-        .cloned()
-        .into_iter()
-        .chain(
-            earlier
-                .iter()
-                .filter_map(|a| a.handle.clone().map(JobHandle)),
-        )
-        .collect();
     let tag = crate::ports::job_runner::activation_tag(row.id);
-    let delegated = jobs.end_delegated(&tag, &own).map_err(|e| e.to_string())?;
-    for before in earlier
-        .iter()
-        .filter(|before| before.delegated_jobs.is_some_and(|jobs| jobs > 0))
-    {
-        let tag = crate::ports::job_runner::activation_tag(before.id);
-        let Some(now) = jobs.end_delegated(&tag, &own).map_err(|e| e.to_string())? else {
-            continue;
-        };
-        store
-            .record_delegated(before.id, now)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(delegated)
+    jobs.end_delegated(&tag, &handle.cloned().into_iter().collect::<Vec<_>>())
+        .map_err(|error| error.to_string())
 }
 
 /// Whether the job log at `path` ends with the note of a job cancelled at
@@ -2573,43 +2541,13 @@ mod tests {
         );
     }
 
-    /// A delegated job another activation resumes keeps the first one's
-    /// tag, so its tokens count to the first activation, not the resumer.
+    /// F-1473, F-1476, D-196-5: the first activation has ended when a later
+    /// one of its session resumes one of its helpers. The resumed job keeps
+    /// the first tag in `delegate`'s records, but belongs to the later
+    /// activation: its end stops it, its usage after the resume is in that
+    /// row and in the day's cap, and the first row is as it was.
     #[test]
-    fn a_delegated_job_a_later_activation_resumes_counts_to_the_first() {
-        let h = harness("");
-        h.jobs.hold(true);
-        h.park(ticket(&h.store, "one", &[]).id);
-        h.park(ticket(&h.store, "two", &[]).id);
-        let [first, later] = h.tick().try_into().unwrap();
-        let first_tag = format!("activation:{first}");
-        let job = h.jobs.delegate(&first_tag, Some(10), false);
-        // The later activation resumes it.
-        let resumed = h.jobs.resume_delegated(&job, Some(7), false).unwrap();
-        assert_eq!(h.jobs.delegated_tag(&resumed), Some(first_tag));
-        h.store.stop_activation(later).unwrap();
-        h.tick();
-        let later = h.row(later);
-        assert_eq!(
-            (later.delegated_jobs, later.delegated_tokens),
-            (Some(0), Some(0))
-        );
-        h.store.stop_activation(first).unwrap();
-        h.tick();
-        let first = h.row(first);
-        assert_eq!(
-            (first.delegated_jobs, first.delegated_tokens),
-            (Some(2), Some(17))
-        );
-    }
-
-    /// F-1473, F-1476: the first activation has ended when a later one of
-    /// its session resumes one of its helpers. The helper keeps the first
-    /// tag; the later end stops it, and its tokens are added to the first
-    /// activation's row, which counts toward the day.
-    #[test]
-    fn a_helper_resumed_after_its_activation_ended_is_stopped_with_the_resumer_and_counted_to_the_first()
-     {
+    fn a_helper_resumed_after_its_activation_ended_belongs_to_the_resumer() {
         let h = harness("");
         let note = h.post("owner", ROLE, PostKind::Note, None);
         let [first] = h.tick().try_into().unwrap();
@@ -2627,21 +2565,22 @@ mod tests {
         h.post("owner", ROLE, PostKind::Note, None);
         let [later] = h.tick().try_into().unwrap();
         crate::store::testing::set_resumed(&h.store, later, first);
-        let resumed = h.jobs.resume_delegated(&job, Some(7), true).unwrap();
+        let resumed = h.jobs.resume_delegated(later, &job, Some(7), true).unwrap();
+        assert_eq!(
+            h.jobs.delegated_tag(&resumed),
+            Some(format!("activation:{first}"))
+        );
         h.store.stop_activation(later).unwrap();
         h.tick();
         assert_eq!(h.jobs.cancelled_delegated(), vec![resumed]);
-        let first = h.row(first);
-        assert_eq!(
-            (first.delegated_jobs, first.delegated_tokens),
-            (Some(2), Some(17))
-        );
-        // The later activation delegated nothing of its own.
+        // The later activation has the resumed job's usage; the first row
+        // is as it was at its end.
         let later = h.row(later);
         assert_eq!(
             (later.delegated_jobs, later.delegated_tokens),
-            (Some(0), Some(0))
+            (Some(1), Some(7))
         );
+        assert_eq!(h.row(first), ended);
         // 100 each for the two activations' own jobs, plus the helpers.
         assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 217);
     }
