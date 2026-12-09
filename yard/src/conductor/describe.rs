@@ -97,35 +97,6 @@ pub fn render(parts: &Parts<'_>) -> String {
     }
 }
 
-/// The lines of the last `<name>:` block in a job's report: the lines after
-/// a line that is `<name>:` alone, up to a blank line or the next block's
-/// line (`CHECK:`, `STATUS:`, `F-1:` and the like). `None` when the report
-/// has no such block, or it holds no line.
-pub fn block(report: &str, name: &str) -> Option<Vec<String>> {
-    let lines: Vec<&str> = report.lines().collect();
-    let marker = format!("{name}:");
-    let start = lines.iter().rposition(|line| line.trim() == marker)?;
-    let found: Vec<String> = lines[start + 1..]
-        .iter()
-        .map(|line| line.trim_end())
-        .take_while(|line| !line.trim().is_empty() && !starts_block(line))
-        .map(str::to_string)
-        .collect();
-    (!found.is_empty()).then_some(found)
-}
-
-/// A line such as `STATUS: DONE`, `CHECK:` or `F-3: FIXED`.
-pub(super) fn starts_block(line: &str) -> bool {
-    let Some((label, _)) = line.split_once(':') else {
-        return false;
-    };
-    !label.is_empty()
-        && label.starts_with(|c: char| c.is_ascii_uppercase())
-        && label
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '-')
-}
-
 /// `text` as a Markdown quote, each line after `indent`.
 pub(super) fn quoted(text: &str, indent: &str) -> String {
     text.lines()
@@ -352,18 +323,6 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains("Preamble"), "{rendered}");
-    }
-
-    #[test]
-    fn a_block_ends_at_a_blank_line_or_the_next_block() {
-        let report = "Done.\n\nCHANGED:\n- one\n- two\nCHECK:\n- `make`: ok\n\nSTATUS: DONE\n";
-        assert_eq!(
-            block(report, "CHANGED"),
-            Some(vec!["- one".into(), "- two".into()])
-        );
-        assert_eq!(block(report, "CHECK"), Some(vec!["- `make`: ok".into()]));
-        assert_eq!(block("STATUS: DONE", "CHANGED"), None);
-        assert_eq!(block("CHANGED:\n\nSTATUS: DONE", "CHANGED"), None);
     }
 
     #[test]

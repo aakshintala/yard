@@ -644,6 +644,11 @@ mod tests {
             .iter()
             .find(|(name, _)| name.ends_with("_post_detail"))
             .unwrap();
+        // And `posts.lane`, which H6's migration adds.
+        let sends = all
+            .iter()
+            .find(|(name, _)| name.ends_with("_sends"))
+            .unwrap();
         // `posts.major` likewise (roles.md R19).
         let major = all
             .iter()
@@ -656,7 +661,7 @@ mod tests {
             .unwrap();
         let before: Vec<_> = all[..upto]
             .iter()
-            .chain([detail, major, standup])
+            .chain([detail, sends, major, standup])
             .copied()
             .collect();
         store.migrate_with(&before).unwrap();

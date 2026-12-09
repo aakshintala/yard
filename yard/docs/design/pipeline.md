@@ -177,10 +177,10 @@ It has three uses, and each field is for one or more of them.
 | `check`: how to check it, each line a command with its expected result, at most 5 lines | `build`, `fix`, `repair` | The PR's description, reviewers |
 | `left_out`: what the ticket asks that the branch does not do, and why | `build`, `fix`, `repair` | The PR's description, reviewers |
 | `weakened`: every test ignored, skipped or removed and every assertion loosened on the branch, with the reason, or `none` | `build`, `fix`, `repair` | The PR's description, reviewers |
-| `symptoms`, `cause`, `verdict`, `reproduce` | `diagnose` | The builder, reviewers, roles |
+| `symptoms`, `cause`, `verdict`, `reproduce`; with them `file` and `line` for a confirmed cause and `ruled_out` for one not found, the checks of review-rounds.md section 2a | `diagnose` | The builder, reviewers, roles |
 | `approach`: how the change works and why this way, at most 20 lines | `build`, `fix` | A fresh author session only |
 | `rejected`: what was tried or considered and dropped, with the reason | `build`, `fix`, `diagnose` | A fresh author session only |
-| `traps`: what the next session would otherwise find out the hard way | every author form | A fresh author session only |
+| `traps`: what the next session would otherwise find out the hard way | every author form; with `state`, all the `merge` form (a merge repair) has | A fresh author session only |
 | `state`: where the work stands, and the next thing to do | every author form | A fresh author session only |
 | `claims`: per finding sent, `fixed`, `not_a_defect` or `cannot`, with one line | `fix` | The verifier, as today's finding lines |
 | `evidence`: per finding that asks for one, at most 20 lines | `fix` | The verifier (review-rounds.md section 3) |

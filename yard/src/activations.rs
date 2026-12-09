@@ -1009,7 +1009,7 @@ mod tests {
         h.post("owner", "", PostKind::Reply, Some(topic));
         h.post(ROLE, "", PostKind::Reply, Some(topic));
         let [row] = h.rows().try_into().unwrap();
-        assert!(row.again);
+        assert!(waits_to_be_sent(&h.store, &row), "{row:?}");
         // It ends unsettled with the park still there: one restart.
         h.jobs.hold(false);
         let [restart] = h.tick().try_into().unwrap();
@@ -1370,6 +1370,132 @@ mod tests {
             crate::brief::shown_posts(&prompt).contains(&during),
             "{prompt}"
         );
+    }
+
+    /// harness.md section 2 (H6): a post in the subject of a running
+    /// activation is sent to it and starts no second; the next boundary
+    /// prompt does not repeat it, and still carries a decision on the
+    /// subject's ticket, recorded before that post, that the session was
+    /// never shown.
+    #[test]
+    fn a_post_delivered_mid_run_is_not_repeated_and_an_earlier_unshown_decision_still_is() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let root = h.post_on("surveyor", ROLE, t1);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.clock.advance(Duration::from_secs(60));
+        // Outside the subject: not sent, and shown at the next boundary.
+        let decision = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Decision,
+            ticket: Some(t1),
+            reply_to: None,
+            body: "Use the new crate.".to_string(),
+        };
+        h.store.new_post(&decision).unwrap();
+        h.clock.advance(Duration::from_secs(60));
+        let during = h.post("surveyor", "", PostKind::Reply, Some(root));
+        let key = h.row(first).job_key();
+        let [send] = h.store.sends_for(&key).unwrap().try_into().unwrap();
+        assert_eq!(send.item, format!("P-{during}"));
+        crate::sends::deliver_job(&h.store, &key, &|_, _, _| Ok(harness::Sent::Sent)).unwrap();
+        assert_eq!(h.store.sends_for(&key).unwrap()[0].state, "sent");
+        assert!(!h.row(first).again);
+
+        // Read in that run: its end starts nothing for it.
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        assert_eq!(h.rows().len(), 1);
+
+        h.clock.advance(Duration::from_secs(60));
+        let later = h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        let shown = crate::brief::shown_posts(&prompt);
+        assert!(shown.contains(&later), "{prompt}");
+        assert!(!shown.contains(&during), "{prompt}");
+        assert!(prompt.contains("Use the new crate."), "{prompt}");
+    }
+
+    /// A reply in a park's topic delivered to its running activation is not
+    /// given again by the subject part a resumed park prompt falls back to.
+    #[test]
+    fn a_reply_in_a_park_topic_delivered_mid_run_is_not_in_the_resume_prompt() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let topic = h.store.parks().unwrap()[0].topic;
+        let reply = |body: &str| NewPost {
+            sender: "owner".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(topic),
+            body: body.to_string(),
+        };
+        h.clock.advance(Duration::from_secs(60));
+        h.store.new_post(&reply("DELIVERED-MID-RUN")).unwrap();
+        let key = h.row(first).job_key();
+        crate::sends::deliver_job(&h.store, &key, &|_, _, _| Ok(harness::Sent::Sent)).unwrap();
+        h.post_on(ROLE, "surveyor", t1);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        h.clock.advance(Duration::from_secs(60));
+        h.store.new_post(&reply("NEW-AFTER")).unwrap();
+        // The same park goes on: its topic is the one the session was in.
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(prompt.contains("NEW-AFTER"), "{prompt}");
+        assert!(!prompt.contains("DELIVERED-MID-RUN"), "{prompt}");
+    }
+
+    /// With a post delivered in its subject and nothing new in it, the
+    /// resume prompt of a park or a post subject leaves the subject part out
+    /// and does not put the delivered post back through it.
+    #[test]
+    fn a_delivered_post_is_not_restored_by_the_subject_part_of_a_park_resume() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let topic = h.store.parks().unwrap()[0].topic;
+        h.clock.advance(Duration::from_secs(60));
+        h.store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(topic),
+                body: "DELIVERED-MID-RUN".to_string(),
+            })
+            .unwrap();
+        let key = h.row(first).job_key();
+        crate::sends::deliver_job(&h.store, &key, &|_, _, _| Ok(harness::Sent::Sent)).unwrap();
+        // Another post, elsewhere, so not every new post was delivered.
+        h.post_on(ROLE, "surveyor", t1);
+        h.jobs.hold(false);
+        h.tick();
+        h.clock.advance(Duration::from_secs(60));
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(!prompt.contains("DELIVERED-MID-RUN"), "{prompt}");
     }
 
     #[test]
@@ -1885,6 +2011,18 @@ mod tests {
         assert!(brief.contains(&format!("- A-{earlier} (topic:")), "{brief}");
     }
 
+    /// Whether a post waits to be sent to running activation `row`
+    /// (`docs/design/harness.md` section 2): it is read in that run, so it
+    /// does not mark the row to run again unless it is never delivered.
+    fn waits_to_be_sent(store: &Store, row: &Activation) -> bool {
+        !row.again
+            && store
+                .sends_for(&row.job_key())
+                .unwrap()
+                .iter()
+                .any(|send| send.state == "pending")
+    }
+
     #[test]
     fn an_event_that_came_while_it_ran_starts_another_though_it_settled() {
         let h = harness("");
@@ -1892,7 +2030,7 @@ mod tests {
         let root = h.post("surveyor", ROLE, PostKind::Note, None);
         let [id] = h.tick().try_into().unwrap();
         h.post("surveyor", "", PostKind::Reply, Some(root));
-        assert!(h.row(id).again);
+        assert!(waits_to_be_sent(&h.store, &h.row(id)));
         h.post(ROLE, "", PostKind::Reply, Some(root));
         h.store.close_topic(root, ROLE, Some("done")).unwrap();
         h.jobs.hold(false);
@@ -2051,7 +2189,8 @@ mod tests {
         assert_eq!(h.row(id).subject, format!("post:{note}"));
         h.post("owner", "", PostKind::Reply, Some(note));
         let [row] = h.rows().try_into().unwrap();
-        assert!(row.again, "the reply is an event on the running subject");
+        // The reply is an event on the running subject, sent to it.
+        assert!(waits_to_be_sent(&h.store, &row), "{row:?}");
         assert_eq!(h.tick().len(), 0);
         assert_eq!(h.rows().len(), 1);
     }
@@ -2078,7 +2217,7 @@ mod tests {
         let root = h.post("surveyor", ROLE, PostKind::Note, None);
         let [id] = h.tick().try_into().unwrap();
         h.post("surveyor", "", PostKind::Reply, Some(root));
-        assert!(h.row(id).again);
+        assert!(waits_to_be_sent(&h.store, &h.row(id)));
         h.store.attach_topic(root, ROLE).unwrap();
         h.jobs.hold(false);
         assert!(h.tick().is_empty());
@@ -2156,7 +2295,7 @@ mod tests {
         assert_eq!(h.row(retry).retry_of, Some(first));
         h.jobs.hold(true);
         h.post("surveyor", "", PostKind::Reply, Some(root));
-        assert!(h.row(retry).again);
+        assert!(waits_to_be_sent(&h.store, &h.row(retry)));
         h.jobs.hold(false);
         let [follow_up] = h.tick().try_into().unwrap();
         assert_eq!(h.row(retry).end_reason, Some(EndReason::Unsettled));
@@ -3556,6 +3695,51 @@ mod tests {
         let since = crate::store::parse_at(at).unwrap();
         let listed = h.store.role_writes_since(ROLE, since).unwrap();
         assert!(listed.len() >= n, "{at}: {}", listed.len());
+    }
+
+    /// A correction delivered to the session mid-run is not repeated under
+    /// "Corrections to your decisions" in the next boundary prompt.
+    #[test]
+    fn a_correction_delivered_mid_run_is_not_repeated_in_the_boundary_prompt() {
+        let mut h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [a1] = h.tick().try_into().unwrap();
+        h.writing(Some(a1));
+        let mine = h.decide(t1, "Read at: none.\nKeep the old flag.");
+        h.writing(None);
+        h.end_all(&[t1]);
+        let new = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("switchyard".to_string()),
+            kind: PostKind::Decision,
+            ticket: Some(t1),
+            reply_to: None,
+            body: "Read at: none.\nDrop the old flag.".to_string(),
+        };
+        let asked = crate::store::NewReach {
+            replaces: Some(mine),
+            ..crate::store::NewReach::default()
+        };
+        let fix = h
+            .store
+            .new_post_with(&new, &[], &[], Some("A fix"), (None, None), Some(&asked))
+            .unwrap()
+            .id;
+        let item = format!("P-{fix}");
+        let id = h
+            .store
+            .queue_send("k", Some(t1), Some(a1), &item, "decision", "text")
+            .unwrap()
+            .unwrap();
+        h.store.answer_send(id, harness::Sent::Sent).unwrap();
+        let prompt = h.resumed_park(t1);
+        assert!(
+            !prompt.contains("## Corrections to your decisions"),
+            "{prompt}"
+        );
     }
 
     #[test]

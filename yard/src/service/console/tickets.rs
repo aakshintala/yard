@@ -580,6 +580,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
         ParkReason::CauseNotFound => "the diagnosis found no cause",
         ParkReason::NoCiJob => "no CI job proves the fix where the bug shows",
+        ParkReason::Question => "waiting on the answer to a job's question",
     }
 }
 
@@ -593,6 +594,7 @@ fn edge(reason: ParkReason) -> bool {
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound
             | ParkReason::NoCiJob
+            | ParkReason::Question
     )
 }
 
@@ -727,6 +729,11 @@ fn step_text(event: &Event) -> Option<String> {
             n => format!("Questions: {n} found"),
         },
         Event::QuestionsAnswered { by } => format!("Questions settled by {by}"),
+        Event::QuestionAnswered { by, then: None } => format!("Question answered by {by}"),
+        Event::QuestionAnswered {
+            by,
+            then: Some(node),
+        } => format!("Question answered by {by}: back to {node}"),
         Event::Diagnosed { .. } => "Diagnosed".to_string(),
         Event::DiagnoseAgain { by } => format!("Diagnosis run again on the deep list by {by}"),
         Event::CaptureFiled { capture, by } => {
@@ -745,6 +752,7 @@ fn step_text(event: &Event) -> Option<String> {
         },
         Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
+        Event::CheckUnchanged { .. } => "Check repair changed nothing: checking again".to_string(),
         Event::CheckMainRed { .. } => {
             "Local check fails as main does: waiting for main".to_string()
         }

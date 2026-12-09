@@ -39,6 +39,16 @@ pub enum Event {
     /// Surveyor settled the question pass's questions.
     #[serde(rename = "questions.answered")]
     QuestionsAnswered { by: String },
+    /// A role answered the question an author job ended with (a `question`
+    /// park). The node that asked runs again, or `then`, an earlier job node
+    /// of the ticket's pipeline, when the answer names one
+    /// (`docs/design/pipeline.md`, section 2).
+    #[serde(rename = "question.answered")]
+    QuestionAnswered {
+        by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then: Option<String>,
+    },
     /// The diagnosis ran; `report` is where its text is. `verdict` and its
     /// fields are absent on a record from before verdicts, which reads as
     /// a confirmed cause (`docs/design/review-rounds.md`, section 2a).
@@ -103,6 +113,12 @@ pub enum Event {
     /// checked.
     #[serde(rename = "check.repaired")]
     CheckRepaired { job: JobId, commit: CommitSha },
+    /// The repair job `job` sent back to repair the failed local check on
+    /// `commit` left the head where it was. The check runs again on
+    /// `commit` before anything parks: a pass goes on, and a failure parks
+    /// `job_failed` with no second repair (parks.md section 3a).
+    #[serde(rename = "check.unchanged")]
+    CheckUnchanged { job: JobId, commit: CommitSha },
     /// The job sent back to repair the failed local check on `commit` ended
     /// `STATUS: BLOCKED main_red: <what>` while main was red: the failure is
     /// main's. The repair is not spent and no round counts; once main is
@@ -275,6 +291,11 @@ pub enum Event {
         unclaimed: Vec<FindingId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         evidence_notes: Vec<EvidenceNote>,
+        /// The fix's claim on each finding it named in its form's `claims`:
+        /// `fixed`, `not_a_defect` or `cannot`, and its line. Absent on a
+        /// record from before forms, whose claims are lines in `report`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        claims: Vec<(FindingId, String)>,
     },
     /// A fix job's `EVIDENCE` block for `finding`: what it measured or
     /// found, at most 20 lines. Appended with the job's `fix.done`, whether
@@ -488,6 +509,12 @@ pub enum Event {
         /// merge with no CI job proving it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         waive_proof: bool,
+        /// `yard unpark --recheck` on a `job_failed` park at the check step:
+        /// the host, not the change, failed the check, so it runs again
+        /// before any repair. A pass goes on; a failure goes to the repair
+        /// (parks.md section 3a).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        recheck: bool,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -673,6 +700,7 @@ mod tests {
             findings: Vec::new(),
             unclaimed: Vec::new(),
             evidence_notes: Vec::new(),
+            claims: Vec::new(),
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");
@@ -799,6 +827,7 @@ mod tests {
                 causes: Causes::new(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
@@ -812,6 +841,7 @@ mod tests {
                 causes: Causes::new(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }
         );
     }

@@ -45,9 +45,9 @@ Nothing refuses, parks or holds a ticket because of what its body leaves out. A 
 
 The check, word for word:
 
-> Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your answer's `DESCRIPTION:` line.
+> Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your form's `description`.
 
-`DESCRIPTION:` is one of `ok`, `problem`, `after`, `problem,after`, on the line before the `yard-questions` block. A missing or malformed line counts as `ok`, sends no note, and is recorded as a warning on the job (D-86-1).
+`description` is one of `ok`, `problem`, `after`, `problem,after`, a field of the question pass's form (pipeline.md, section 3). A missing one counts as `ok` and sends no note; `yard job end` refuses any other value, so the job corrects it (D-86-1's warning is no longer needed).
 
 Why it does not park. A product repo that yard serves may rule that no check refuses or blocks on what a body says, and the first one does: its earlier tools once gated on body wording, and lanes spent rounds fixing prose, not code. A park here would also come at the worst moment, after a lane has a slot. The question pass still asks its questions when a ticket is too unclear to build; that is a different test, of whether a lane can do the work.
 
