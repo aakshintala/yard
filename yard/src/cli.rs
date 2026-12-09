@@ -38,10 +38,12 @@ pub mod check_perms;
 pub mod doctor;
 mod file;
 mod journal;
+mod ledger;
 mod lessons;
 mod search;
 pub use archive::ArchiveCommand;
 pub use journal::JournalCommand;
+pub use ledger::LedgerCommand;
 pub use lessons::{LessonCommand, SessionCommand};
 
 /// Exit codes of `yard run`, one per outcome.
@@ -665,6 +667,12 @@ pub enum Command {
     Improve {
         #[command(subcommand)]
         command: ImproveCommand,
+    },
+    /// The stand-up's ledger: each change, the figure it should move and
+    /// whether it did (roles.md section 4).
+    Ledger {
+        #[command(subcommand)]
+        command: LedgerCommand,
     },
     /// Stop a ticket's running jobs, move a job to other tools, or show a
     /// job. yardd only.
@@ -1848,6 +1856,7 @@ fn cost_line(day: &crate::store::CostDay) -> String {
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
          journal {} lines, {per} per activation, {} activations wrote none\t\
          lookups {} searches, {} queries, {} found nothing, {} session shows\t\
+         improve runs {} tokens, stand-up {} tokens\t\
          long session: {session}",
         day.role,
         day.day,
@@ -1868,6 +1877,8 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         day.queries,
         day.lookups_empty,
         day.session_shows,
+        day.improve_tokens,
+        day.standup_tokens,
     )
 }
 
@@ -2062,13 +2073,24 @@ fn activation_command(
     }
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
-    let brief = crate::brief::build(
+    let mut brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &charter, &triage,
     )
     .map_err(|error| match error {
         crate::brief::BriefError::Store(error) => CliError::from(error),
         other => CliError::Usage(other.to_string()),
     })?;
+    // A stand-up's topic ends on the stand-up's text and ask (roles.md
+    // section 4), as its activation's brief does.
+    if subject.kind == crate::store::SubjectKind::Topic
+        && let Some(id) = subject.id
+        && let Some(standup) = store.standup_of_topic(id)?
+    {
+        let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
+        let chair = role == store.standup_chair();
+        let part = crate::standup::part(&text, standup, id, chair).map_err(CliError::Usage)?;
+        crate::standup::into_brief(&mut brief, part);
+    }
     let text = brief.text();
     let value = json!({
         "brief": text,
@@ -3075,6 +3097,7 @@ pub fn execute_store_on(
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
+        Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search {
             words,
             kind,
@@ -4286,6 +4309,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Role {
             command: RoleCommand::Mark { by, .. } | RoleCommand::Picture { by, .. },
+        }
+        | Command::Ledger {
+            command: LedgerCommand::Measure { by, .. } | LedgerCommand::Outcome { by, .. },
         }
         | Command::File {
             command:
