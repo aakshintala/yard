@@ -1643,6 +1643,7 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,

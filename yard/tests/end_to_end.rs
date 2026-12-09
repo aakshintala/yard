@@ -107,6 +107,7 @@ impl World {
             jobs,
             git: &self.git,
             config: Config {
+                merge_check: None,
                 quota: Default::default(),
                 holder: holder.to_string(),
                 host: "test-host".to_string(),
@@ -2948,6 +2949,7 @@ fn running_build(world: &World) -> (TicketId, String) {
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -5105,6 +5107,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
     let left = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(left.id, &sha("c1")).unwrap();
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         token: None,
@@ -6172,6 +6175,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -6566,6 +6570,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         .jobs
         .script(JobKind::Verify, JobState::Succeeded, stale);
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -8740,6 +8745,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
         jobs: &world.jobs,
         git: &world.git,
         config: Config {
+            merge_check: None,
             quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
@@ -8989,6 +8995,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     let stale = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(stale.id, &sha("A")).unwrap();
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -9904,6 +9911,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let left = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(left.id, &sha("c2")).unwrap();
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -14231,6 +14239,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let stale = world.store.new_job(run, ticket, JobKind::Review).unwrap();
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         head: None,
         builds: None,
@@ -14460,4 +14469,281 @@ fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
     let from_saved = world.git.located_from_saved().split_off(before);
     assert!(!from_saved.is_empty());
     assert!(from_saved.iter().all(|saved| *saved), "{from_saved:?}");
+}
+
+/// The world's conductor with the repo's `merge_check` set.
+fn merge_checked(world: &World) -> Conductor<'_> {
+    let conductor = world.conductor("lane-a");
+    Conductor {
+        config: Config {
+            merge_check: Some("scripts/merge-check.sh".to_string()),
+            ..conductor.config.clone()
+        },
+        ..conductor
+    }
+}
+
+/// Main moves on, as `merge`, after the claim found it in the branch.
+fn main_moves_before_the_merge(world: &World, merge: MergeMain) {
+    world.git.set_merge_main_after(1, merge);
+}
+
+/// The check jobs that ran the repo's `merge_check`.
+fn merge_checks(world: &World) -> Vec<JobSpec> {
+    let checks = jobs_of(world, JobKind::Check);
+    checks
+        .into_iter()
+        .filter(|spec| spec.command.is_some())
+        .collect()
+}
+
+#[test]
+fn with_no_merge_check_the_merge_step_runs_none() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    assert!(merge_checks(&world).is_empty());
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+#[test]
+fn a_base_that_moves_while_the_merge_check_runs_waits_instead_of_merging() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    // Main read as b1 before the check and b2 after it.
+    world.github.queue_base_heads(&["b1", "b2"]);
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    let record = world.record(ticket);
+    assert!(record.contains(&"merge.refused".to_string()), "{record:?}");
+    assert!(!record.contains(&"merge.done".to_string()));
+    // The base is re-read right before the merge call, after the status post.
+    assert!(!world.github.statuses().is_empty());
+}
+
+#[test]
+fn with_the_base_still_the_merge_check_runs_once() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.github.queue_base_heads(&["b1", "b1"]);
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(merge_checks(&world).len(), 1);
+}
+
+#[test]
+fn a_merge_check_that_passes_on_the_merge_with_main_lets_the_pushed_head_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    let checks = merge_checks(&world);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].command.as_deref(), Some("scripts/merge-check.sh"));
+    let jobs = world.store.jobs(ticket).unwrap();
+    let ran_on: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == JobKind::Check)
+        .map(|job| job.commit.clone())
+        .collect();
+    assert_eq!(ran_on, [Some(sha("c1")), Some(sha("m1"))]);
+    // The merge is of the pushed head; the merge with main was only checked.
+    let record = world.record(ticket);
+    assert!(!record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
+    assert!(!record.contains(&"merge_check.failed".to_string()));
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("c1"), ReviewStatus::Approved)]
+    );
+}
+
+/// The output of a merge check that finds two migrations with one version.
+const SHARED_VERSION: &str = "migration version 202612071600 is in two files:\n  \
+    src/store/migrations/202612071600_ticket_waits.sql\n  \
+    src/store/migrations/202612071600_role_alerts.sql\n";
+
+#[test]
+fn a_merge_check_that_fails_on_the_merge_with_main_sends_the_build_back_with_its_output() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The build's check passes, the merge check on the merge with main
+    // fails, and after the repair both pass.
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&[], &[]),
+        SHARED_VERSION,
+    );
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    let record = world.record(ticket);
+    assert_eq!(
+        from_ci_merge(&record, 6),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "merge_check.failed",
+            "check.failed",
+            "check.repaired",
+            "check.done",
+            "push.done"
+        ]
+    );
+    let events = world.store.events(ticket).unwrap();
+    let failed = events
+        .iter()
+        .find(|event| event.name == "merge_check.failed")
+        .unwrap();
+    assert_eq!(failed.payload["commit"], "m1");
+    assert_eq!(failed.payload["base"], "m1");
+    let output = failed.payload["output"].as_str().unwrap();
+    assert!(output.contains("202612071600_ticket_waits.sql"), "{output}");
+    assert!(output.contains("202612071600_role_alerts.sql"), "{output}");
+    // The build is sent back once with the merge check's log as what failed.
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2);
+    let repair = builds[1].repair.as_ref().expect("a repair");
+    assert!(repair.tests.is_empty());
+    // The repaired head is checked, pushed, waits on CI and is reviewed
+    // again before it merges, and the merge check runs on it too.
+    assert_eq!(merge_checks(&world).len(), 2);
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
+    let after = record
+        .iter()
+        .position(|name| name == "check.repaired")
+        .unwrap();
+    let rest = &record[after..];
+    assert!(rest.contains(&"wait_ci.done".to_string()), "{rest:?}");
+    assert!(rest.contains(&"review.done".to_string()), "{rest:?}");
+    assert!(rest.contains(&"merge.done".to_string()), "{rest:?}");
+}
+
+#[test]
+fn a_merge_check_that_fails_again_after_its_repair_parks_job_failed() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let fail = || {
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&[], &[]),
+            SHARED_VERSION,
+        )
+    };
+    let pass = || {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Succeeded, JobOutput::None)
+    };
+    // Local check, merge check, local check after the repair, merge check.
+    pass();
+    fail();
+    pass();
+    fail();
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+
+    let Outcome::Park(report) = drive_with(&world, &merge_checked(&world), ticket) else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert_eq!(report.step, Step::Merge);
+    assert!(
+        report.seen.contains("the merge check failed"),
+        "{}",
+        report.seen
+    );
+    assert!(
+        report.seen.contains("202612071600_role_alerts.sql"),
+        "{}",
+        report.seen
+    );
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    let record = world.record(ticket);
+    let failures = record
+        .iter()
+        .filter(|name| *name == "merge_check.failed")
+        .count();
+    assert_eq!(failures, 2);
+    assert!(!record.contains(&"merge.done".to_string()));
+}
+
+#[test]
+fn a_merge_check_on_a_merge_with_main_that_conflicts_starts_the_merge_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conflict = MergeMain::Conflict {
+        main: sha("main1"),
+        paths: vec!["src/widget.rs".to_string()],
+    };
+    main_moves_before_the_merge(&world, conflict);
+
+    let report = merge_checked(&world).run(ticket).unwrap();
+
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"merge.repair_started".to_string()),
+        "{record:?} {report:?}"
+    );
+    assert!(merge_checks(&world).is_empty());
+}
+
+#[test]
+fn a_merge_check_killed_at_its_timeout_takes_the_failed_check_on_the_merge_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        timed_out(&[], &["store::slow"], &[], false),
+        SHARED_VERSION,
+    );
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"merge_check.failed".to_string()),
+        "{record:?}"
+    );
+    assert!(record.contains(&"check.repaired".to_string()), "{record:?}");
+    let events = world.store.events(ticket).unwrap();
+    let failed = events
+        .iter()
+        .find(|event| event.name == "check.failed")
+        .unwrap();
+    assert_eq!(failed.payload["running"][0], "store::slow");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
 }

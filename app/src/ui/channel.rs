@@ -10,7 +10,6 @@ use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::stub::Stub;
 use super::{Device, Screen, State, home, mark, settings};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
@@ -664,7 +663,9 @@ fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
         .role("button")
         .label(r.title.clone())
         .on_press(move |st: &mut State| {
-            super::open_thread(st, Screen::Stub(Stub::thread(id, title.clone())))
+            if let Some(origin) = st.kept() {
+                super::thread::open(st, origin, id, title.clone())
+            }
         })
         .on_layout(move |st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
@@ -978,7 +979,7 @@ mod tests {
         rt.click("entry-75");
         rt.frame(1.0 / 60.0);
         let thread = read(&mut rt, |st| match st.top() {
-            Screen::Stub(s) => s.thread,
+            Screen::Thread(t) => Some(t.id),
             _ => None,
         });
         assert_eq!(thread, Some(75));

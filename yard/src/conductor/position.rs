@@ -1213,7 +1213,9 @@ impl Facts {
                         _ => {}
                     }
                 }
-                Event::FlakeSeen { .. }
+                // The `check.failed` or park that follows it decides.
+                Event::MergeCheckFailed { .. }
+                | Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
