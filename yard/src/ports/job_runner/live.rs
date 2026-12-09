@@ -1993,14 +1993,22 @@ fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
 
 /// The JSON in the fenced block tagged `tag`, when the text holds exactly one
 /// such block and nothing follows it but blank lines and at most one
-/// `STATUS: <WORD>` line, which the harness layer tells every model to end with. An
-/// example block before a different conclusion, two blocks, or anything else
-/// after the block, is no output.
+/// `STATUS: <WORD>` line, which the harness layer tells every model to end with.
+/// The status line may sit on the closing fence's own line, after spaces, as
+/// some models write it. An example block before a different conclusion, two
+/// blocks, or anything else after the block, is no output.
 fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let text = text.trim_end();
     let text = match text.rsplit_once('\n') {
         Some((before, last)) if status_line(last) => before.trim_end(),
-        _ => text,
+        Some((before, last)) => match last.strip_prefix("```") {
+            // The fence and the status line on one line: keep the fence.
+            Some(rest) if rest.starts_with([' ', '\t']) && status_line(rest.trim_start()) => {
+                &text[..before.len() + 1 + "```".len()]
+            }
+            _ => text,
+        },
+        None => text,
     };
     let open = format!("```{tag}\n");
     if text.matches(&open).count() != 1 {
