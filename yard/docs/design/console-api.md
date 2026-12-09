@@ -2525,7 +2525,7 @@ The page's places are Chat (Needs you, channels, Direct), Tickets, System and Re
 
 One column at every width. In order:
 - The park, when parked: its reason, then Unpark, Move to a role and Reply in a thread when it is the owner's.
-- The title, then one line of facts: state, `t-<n>`, the pull request, Changes, the issue, review rounds, and jobs with their cost. A fact with no value is left out.
+- The title, then one line of facts, wrapping only when the column is too narrow: state, `t-<n>`, the pull request, Changes, the issue, review rounds, jobs with their cost, the goal with a flag mark, each label as a chip, and each thread that mentions the ticket as a speech mark and its place ("#flaky-tests", "Coordinator"). No fact carries a caption such as "Goal" or "Labels". The goal and each label open Tickets filtered to that goal or label; a thread mark opens the thread. A fact with no value is left out.
 - Problem as prose, then Done when as a checklist, ticked once the ticket merges.
 - Activity: one timeline, oldest first. Failed checks with their log, review findings inline, parks, a role's action with its reason, the merge, and threads about the ticket stand out. Each run of routine steps between them is one quiet line naming them, which opens to the steps.
 - Decisions, Spend and Blocks are drawn only when they hold something.
@@ -2543,6 +2543,12 @@ Every fact on a ticket is one of three sorts, by who sets it and what reads it.
 A goal is what the work is for and finishes when its last ticket merges: for Fiber a release (`v0.0.2`), for yard a goal such as an amendment's tickets or `health`. Work runs in goal order, and within a goal by priority, which puts what needs the owner's iteration ahead of internals. Today's `milestone` becomes the goal, the empty `labels` field holds labels, the series word in a title ("Console 62:") becomes an `area:` label and a goal, and the unused `works.kind = design` goes.
 
 Rejected: labels for everything, as GitHub does. GitHub has no state machine, so its labels carry state (`blocked`, `needs-plan`); yard's state is kept by yard, and a field read by the dispatcher cannot be misspelled. Rejected: goal order alone, with no priority. Within a goal, the owner's loop needs to run ahead of internals.
+
+### Channels are not tied to tickets
+
+A channel is a place to talk, made when someone needs one. No channel follows a goal or a label, and a ticket names no channel. A thread whose text names `t-<n>` is linked to that ticket and listed on its page. A role continuing a ticket's conversation replies in the thread it is already in; with none, it starts one in General.
+
+Rejected: a channel per label (`#console` for `area:console`) or per goal. A ticket with two areas has no single home, and every labelling decision would also decide where people talk. With notices on the ticket's log, a ticket has little conversation, and its page gathers what there is.
 
 ### The Tickets place
 
