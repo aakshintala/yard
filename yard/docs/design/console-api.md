@@ -2546,7 +2546,7 @@ Rejected: labels for everything, as GitHub does. GitHub has no state machine, so
 
 ### Channels are not tied to tickets
 
-A channel is a place to talk, made when someone needs one. No channel follows a goal or a label, and a ticket names no channel. A thread whose text names `t-<n>` is linked to that ticket and listed on its page. A role continuing a ticket's conversation replies in the thread it is already in; with none, it starts one in General.
+A channel is a place to talk, made when someone needs one. No channel follows a goal or a label, and a ticket names no channel. A thread whose text names `t-<n>` is linked to that ticket and listed on its page. A role continuing a ticket's conversation replies in the thread it is already in. With none, it starts one in the channel whose subject fits, and when no channel fits it opens a new one (`yard work open <name>`) rather than piling the thread into General. General is for what spans the whole factory.
 
 Rejected: a channel per label (`#console` for `area:console`) or per goal. A ticket with two areas has no single home, and every labelling decision would also decide where people talk. With notices on the ticket's log, a ticket has little conversation, and its page gathers what there is.
 
