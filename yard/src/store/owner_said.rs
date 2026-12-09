@@ -307,7 +307,7 @@ impl Store {
             }
             None => said,
         };
-        let decision = self.insert_owner_said_with(said, terms, false)?;
+        let decision = self.insert_owner_said_with(said, terms, false, false)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -327,9 +327,17 @@ impl Store {
             .ticket
             .ok_or_else(|| StoreError::OwnerSaid("an answer names its ticket".into()))?;
         let tx = self.transaction()?;
-        let before = before(&self.events(ticket)?)
-            .map_err(|reason| StoreError::Refused { ticket, reason })?;
-        let decision = self.insert_owner_said_with(said, &super::Terms::default(), true)?;
+        let rows = self.events(ticket)?;
+        let before = before(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        // The question is what was asked, and its ticket bounds the answer.
+        let (asked, keep_list) = self.question_asked(ticket, said.topic, &rows)?;
+        let covers = format!("the answer to that question, for {ticket} only");
+        let terms = super::Terms {
+            asked: Some(&asked),
+            covers: Some(&covers),
+            ..super::Terms::default()
+        };
+        let decision = self.insert_owner_said_with(said, &terms, true, keep_list)?;
         for (name, payload) in before.into_iter().chain(events(&decision)) {
             self.append_event(ticket, &name, &payload)?;
         }
@@ -337,14 +345,83 @@ impl Store {
         Ok(decision)
     }
 
+    /// What an answer on `ticket` answers: the question's words, and
+    /// whether it has `keep_list` set (not asked of a topic, whose posts
+    /// [`Store::insert_owner_said_with`] reads itself). The topic's question
+    /// when `topic` names one (the post named when it is a question, else
+    /// the topic's root); else a `question` park's job question, or the open question
+    /// posts about the ticket.
+    fn question_asked(
+        &self,
+        ticket: TicketId,
+        topic: Option<i64>,
+        rows: &[EventRow],
+    ) -> Result<(String, bool), StoreError> {
+        let mut asked: Vec<String> = Vec::new();
+        let mut keep_list = false;
+        let mut take = |post: &Post| {
+            if post.kind == PostKind::Question {
+                match super::QuestionBody::parse(&post.body) {
+                    Ok(question) => {
+                        keep_list |= question.keep_list;
+                        asked.push(question.title);
+                    }
+                    Err(_) => asked.push(post.body.clone()),
+                }
+            }
+        };
+        if let Some(id) = topic {
+            let named = self.post(id)?;
+            let post = match named.kind == PostKind::Question {
+                true => named,
+                false => self.topic_root(id)?,
+            };
+            take(&post);
+        } else {
+            let parked = crate::store::last_record(rows)
+                .map(Event::from_row)
+                .and_then(Result::ok);
+            match parked {
+                Some(Event::Parked(report)) if report.reason == ParkReason::Question => {
+                    if let Some(handoff) = self.newest_question(ticket)? {
+                        asked.push(handoff.text("question").to_string());
+                    }
+                }
+                _ => {
+                    let mut statement = self.conn.prepare(&format!(
+                        "SELECT {} FROM posts p
+                         WHERE p.ticket = ?1 AND p.kind = 'question' AND p.topic IS NULL
+                           AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {})
+                         ORDER BY p.id",
+                        super::posts::COLUMNS,
+                        super::posts::CLOSES
+                    ))?;
+                    let open: Vec<Post> = statement
+                        .query_map([ticket.0], super::posts::row_post)?
+                        .collect::<Result<_, _>>()?;
+                    open.iter().for_each(&mut take);
+                }
+            }
+        }
+        asked.retain(|line| !line.trim().is_empty());
+        let asked = match asked.is_empty() {
+            true => format!("the open question on {ticket}"),
+            false => asked.join("; "),
+        };
+        Ok((asked, keep_list))
+    }
+
     /// Insert an `owner_session` decision and post the owner its report,
     /// inside the caller's transaction. A topic is stored as its root, and
     /// gives the ticket when none is named and its root names one.
+    /// `keep_list_question` says the question answered has `keep_list` set,
+    /// where the topic does not show it.
     fn insert_owner_said_with(
         &self,
         said: &OwnerSaid<'_>,
         terms: &super::Terms<'_>,
         unparked: bool,
+        keep_list_question: bool,
     ) -> Result<Decision, StoreError> {
         // The words are kept exactly as given, spaces included.
         let text = said.text;
@@ -393,10 +470,19 @@ impl Store {
         };
         // A record that names a keep-list item, or answers a keep-list
         // question, approves nothing until the owner confirms it.
-        let keep_list_question = root.as_ref().is_some_and(|root| {
-            root.kind == PostKind::Question
-                && super::QuestionBody::parse(&root.body).is_ok_and(|q| q.keep_list)
-        });
+        // The question may be a post inside a topic, not its root.
+        let asks_keep_list = |post: &Post| {
+            post.kind == PostKind::Question
+                && super::QuestionBody::parse(&post.body).is_ok_and(|q| q.keep_list)
+        };
+        let keep_list_question = keep_list_question
+            || root.as_ref().is_some_and(asks_keep_list)
+            || said
+                .topic
+                .map(|id| self.post(id))
+                .transpose()?
+                .as_ref()
+                .is_some_and(asks_keep_list);
         let needs_confirm = terms.keep_list.is_some() || keep_list_question;
         let for_roles = serde_json::to_string(&terms.for_roles)
             .map_err(|error| StoreError::OwnerSaid(error.to_string()))?;

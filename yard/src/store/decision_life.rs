@@ -335,12 +335,8 @@ impl Store {
         // Time counts from when the record was written, not from when the
         // owner said it.
         let past_once_days = now.0 - decision.at.0 > self.once_days * DAY_MS;
-        if record.needs_confirm && !record.confirmed {
-            return Ok(Some(match past_once_days {
-                true => LifeState::Expired,
-                false => LifeState::Pending,
-            }));
-        }
+        // The life's own end comes first: a record that is pending when its
+        // life runs out is expired, not still waiting to be confirmed.
         match record.life {
             Life::Once => {
                 if record.used_up() {
@@ -360,6 +356,12 @@ impl Store {
                 }
             }
             Life::Standing => {}
+        }
+        if record.needs_confirm && !record.confirmed {
+            return Ok(Some(match past_once_days {
+                true => LifeState::Expired,
+                false => LifeState::Pending,
+            }));
         }
         Ok(None)
     }
@@ -498,6 +500,15 @@ impl Store {
         }
         let tx = self.join()?;
         let (decision, record) = self.session_named(name)?;
+        // The state first: a record that does not hold is refused as what it
+        // is, whatever its life.
+        let state = self.state_of(&decision, &record)?;
+        if state != LifeState::Holds {
+            return Err(StoreError::OwnerSaid(format!(
+                "{name} is {}: only a record that holds is used",
+                state.word()
+            )));
+        }
         if record.life != Life::Once {
             return Err(StoreError::OwnerSaid(format!(
                 "{name} is {}: only a once record is used",
@@ -512,13 +523,6 @@ impl Store {
         }
         if record.used_by.iter().any(|r| r == role) {
             return Err(StoreError::OwnerSaid(format!("{role} already used {name}")));
-        }
-        let state = self.state_of(&decision, &record)?;
-        if state != LifeState::Holds {
-            return Err(StoreError::OwnerSaid(format!(
-                "{name} is {}: only a record that holds is used",
-                state.word()
-            )));
         }
         self.life_event(
             &decision,
@@ -699,6 +703,7 @@ mod tests {
     use super::*;
     use crate::store::OwnerSaid;
     use crate::store::testing::{store, ticket};
+    use serde_json::json;
 
     const DAY: Duration = Duration::from_secs(86_400);
 
@@ -1124,5 +1129,163 @@ mod tests {
         assert!(sent[0].1.contains(&holds.name()), "{}", sent[0].1);
         assert!(!sent[0].1.contains(&gone.name()), "{}", sent[0].1);
         assert!(sent[0].1.contains("--life standing"), "{}", sent[0].1);
+    }
+
+    /// A record whose life runs out before it is confirmed is `expired`, not
+    /// `pending`: an `until` one past its time, a `once` one on a ticket
+    /// that closed. Neither can be confirmed, so no alert goes out.
+    #[test]
+    fn a_pending_record_whose_life_ran_out_is_expired_and_cannot_be_confirmed() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let until = Timestamp(store.now().0 + 3_600_000);
+        let named = |life, until| Terms {
+            keep_list: Some(KeepItem::Permissions),
+            until,
+            for_roles: vec!["flywheel".to_string()],
+            ..terms(life)
+        };
+        let timed = record(&store, id, &named(Life::Until, Some(until)));
+        assert_eq!(state(&store, &timed), LifeState::Pending);
+        clock.advance(Duration::from_secs(2 * 3_600));
+        assert_eq!(state(&store, &timed), LifeState::Expired);
+        let refused = store.confirm_decision(&timed.name(), "owner");
+        assert!(matches!(refused, Err(StoreError::OwnerSaid(ref r)) if r.contains("expired")));
+
+        let once = record(&store, id, &named(Life::Once, None));
+        assert_eq!(state(&store, &once), LifeState::Pending);
+        store.close_ticket(id).unwrap();
+        assert_eq!(state(&store, &once), LifeState::Expired);
+        let refused = store.confirm_decision(&once.name(), "owner");
+        assert!(matches!(refused, Err(StoreError::OwnerSaid(ref r)) if r.contains("expired")));
+        assert!(alerts(&store, FOR_HEADLINE).is_empty());
+    }
+
+    /// `use` and `end` name the state of a record that does not hold, whatever
+    /// its life: a pending `standing` or `until` record is `pending`, not
+    /// "standing".
+    #[test]
+    fn use_names_the_state_of_a_record_that_does_not_hold_before_its_life() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let until = Timestamp(store.now().0 + 3_600_000);
+        let pending = |life, until| {
+            record(
+                &store,
+                id,
+                &Terms {
+                    keep_list: Some(KeepItem::Spend),
+                    until,
+                    ..terms(life)
+                },
+            )
+        };
+        for decision in [
+            pending(Life::Standing, None),
+            pending(Life::Until, Some(until)),
+        ] {
+            let refused = store.use_decision(&decision.name(), "surveyor", "did it");
+            assert!(
+                matches!(refused, Err(StoreError::OwnerSaid(ref r)) if r.contains("is pending")),
+                "{refused:?}"
+            );
+            let refused = store.end_decision(&decision.name(), "surveyor", "done");
+            assert!(
+                matches!(refused, Err(StoreError::OwnerSaid(ref r)) if r.contains("is pending")),
+                "{refused:?}"
+            );
+        }
+        let ended = record(&store, id, &terms(Life::Standing));
+        store
+            .end_decision(&ended.name(), "surveyor", "over")
+            .unwrap();
+        let refused = store.use_decision(&ended.name(), "surveyor", "did it");
+        assert!(
+            matches!(refused, Err(StoreError::OwnerSaid(ref r)) if r.contains("is ended")),
+            "{refused:?}"
+        );
+        // A record that holds and is not `once` is refused for its life.
+        let standing = record(&store, id, &terms(Life::Standing));
+        let refused = store.use_decision(&standing.name(), "surveyor", "did it");
+        assert!(
+            matches!(refused, Err(StoreError::OwnerSaid(ref r)) if r.contains("only a once")),
+            "{refused:?}"
+        );
+    }
+
+    /// `yard answer --owner-said` carries what was asked and its bound, read
+    /// from the question, and an answer to a keep-list question is pending.
+    #[test]
+    fn an_answer_recorded_with_yard_answer_carries_the_question_and_its_bound() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let body = r#"{"topic": "t", "keep_list": true, "title": "May I lift the cap?", "context": [], "options": [], "recommendation": "A."}"#;
+        store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: Some(id),
+                reply_to: None,
+                body: body.into(),
+            })
+            .unwrap();
+        // The park is a `questions` one here: the open question post is read.
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let decision = store
+            .record_owner_answer(&said(Some(id), store.now()), |_| Ok(vec![]), |_| vec![])
+            .unwrap();
+        let record = store.session_record(&decision).unwrap();
+        assert_eq!(record.asked.as_deref(), Some("May I lift the cap?"));
+        assert!(
+            record
+                .covers
+                .as_deref()
+                .is_some_and(|c| c.contains(&id.to_string())),
+            "{:?}",
+            record.covers
+        );
+        assert_eq!(state(&store, &decision), LifeState::Pending);
+    }
+
+    /// A keep-list question posted inside an existing topic, answered with
+    /// `--topic` naming that question, makes the record pending though the
+    /// topic's root is a note.
+    #[test]
+    fn a_keep_list_question_inside_a_topic_makes_the_answer_pending() {
+        let (store, _clock) = store();
+        let root = store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Note,
+                ticket: None,
+                reply_to: None,
+                body: "About the workflow".into(),
+            })
+            .unwrap();
+        let body = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [], "recommendation": "A."}"#;
+        let inner = store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: None,
+                reply_to: Some(root.id),
+                body: body.into(),
+            })
+            .unwrap();
+        let answer = |topic| {
+            store
+                .record_owner_said(&OwnerSaid {
+                    topic: Some(topic),
+                    ..said(None, store.now())
+                })
+                .unwrap()
+        };
+        assert_eq!(state(&store, &answer(inner.id)), LifeState::Pending);
+        // The same words on the note itself are not an answer to it.
+        assert_eq!(state(&store, &answer(root.id)), LifeState::Holds);
     }
 }
