@@ -321,17 +321,10 @@ impl Drop for Setup {
     }
 }
 
-/// The `yard` binary, which runs the supervisor. `cargo test` builds it
-/// beside the test binary's `deps` dir.
+/// The `yard` binary, which runs the supervisor, built if a filtered test
+/// run left it out.
 fn yard_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let yard = exe.parent().unwrap().parent().unwrap().join("yard");
-    assert!(
-        yard.exists(),
-        "{} is not built: run `cargo test`",
-        yard.display()
-    );
-    yard
+    crate::testing::yard_binary()
 }
 
 /// A watch on a directory, taken before the caller looks, so an entry made
@@ -460,7 +453,9 @@ fn nearest_dir(path: &Path) -> PathBuf {
 /// Wait for `path` to appear, failing the test after a deadline. It blocks
 /// on a watch of the nearest directory above it, taken before each look.
 fn wait_for_file(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // The wait wakes on the file itself, so a long limit costs a passing
+    // test nothing and holds on a host under a full lane load.
+    let deadline = Instant::now() + 2 * MINUTE;
     loop {
         let watch = DirWatch::new(&nearest_dir(path));
         if path.exists() {
@@ -1021,6 +1016,12 @@ fn no_live_check_test_starts_the_machines_sccache_server() {
         .env("HOME", &home)
         .env("RUSTC_WRAPPER", &stub)
         .env_remove("CARGO_HOME")
+        // The child's cargo would run the stub as its rustc wrapper, so the
+        // `yard` binary its tests need is built here and handed to it.
+        .env(
+            crate::worker::tests::YARD_TEST_BINARY,
+            crate::worker::tests::yard_binary(),
+        )
         .output()
         .unwrap();
 
@@ -1939,19 +1940,76 @@ fn a_temp_dir_the_check_locked_is_still_removed() {
     assert!(!setup.root.join("tmp").join(key).exists());
 }
 
+/// Runs `unlock <path>` when dropped, so a panic or an early error cannot
+/// leave a locked dir behind. Ignores the command's own failure: the dir may
+/// never have been locked.
+struct Unlock {
+    command: [&'static str; 2],
+    path: PathBuf,
+}
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        let _ = Command::new(self.command[0])
+            .arg(self.command[1])
+            .arg(&self.path)
+            .status();
+    }
+}
+
+/// The guard unlocks on a panic, which is how a failed `wait` unwinds.
+#[test]
+fn a_locked_dir_is_unlocked_when_the_test_panics() {
+    let setup = Setup::new("unlock-guard");
+    let dir = setup.root.join("locked");
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let guard = Unlock {
+        command: ["chmod", "755"],
+        path: dir.clone(),
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _guard = guard;
+        panic!("wait failed");
+    }));
+    assert!(result.is_err());
+    let mode = fs::metadata(&dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+}
+
 /// Finding 4: when the temp dir still cannot be removed, here because the
 /// check locked the dir that holds it, the job fails and says why.
+///
+/// macOS's immutable flag stops root too. Elsewhere the lock is mode 555,
+/// which root ignores, so as root the test skips.
 #[test]
 fn a_temp_dir_that_cannot_be_removed_fails_the_check() {
+    let (lock, unlock) = if cfg!(target_os = "macos") {
+        ("chflags uchg \"$TMPDIR/..\"", ["chflags", "nouchg"])
+    } else {
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!(
+                "skipped: root removes a dir under mode 555, and this platform has no lock that stops root"
+            );
+            return;
+        }
+        ("chmod 555 \"$TMPDIR/..\"", ["chmod", "755"])
+    };
     let setup = Setup::new("check-tmp-stuck");
     let mut config = setup.config();
-    config.check = "chmod 555 \"$TMPDIR/..\"".to_string();
+    config.check = lock.to_string();
     let key = "t-3-check-1-1";
+    let tmp_root = setup.root.join("tmp");
+    // Held until the end: unlocks even if `start` or `wait` fails.
+    let guard = Unlock {
+        command: unlock,
+        path: tmp_root.clone(),
+    };
     let runner = LiveJobRunner::new(config);
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
     let state = runner.wait(&job).unwrap();
-    let tmp_root = setup.root.join("tmp");
-    fs::set_permissions(&tmp_root, fs::Permissions::from_mode(0o755)).unwrap();
+    drop(guard);
     assert_eq!(state, JobState::Failed);
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
     assert_eq!(exit, "cleanup");
@@ -3871,18 +3929,30 @@ fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen
 /// at all, as while the conductor is down.
 #[test]
 fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
-    let setup = Setup::new("job-timeout-unwatched");
-    setup.record("DONE", "Done.");
-    fs::write(setup.bin("claude.hold"), "").unwrap();
-    let mut config = setup.config();
-    config.job_timeout = Some(Duration::from_secs(1));
-    let runner = LiveJobRunner::new(config);
+    // Nobody waits: the supervisor stops the held harness at the limit. The
+    // limit counts from before the harness runs, so on a loaded host it can
+    // pass before the stub writes its stdin, and that job proves nothing
+    // about stopping a running harness. Such a job is tried again in a fresh
+    // setup (so a late write of the first cannot count for the next), up to a
+    // few times; the checks below run only on a job whose harness started.
     let key = "t-3-build-1-1";
-    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-    wait_for_file(&setup.bin("claude-1.stdin"));
-
-    // Nobody waits: the supervisor stops the harness at the limit.
-    wait_for_file(&setup.job_dir(key).join("exit"));
+    let mut tried = None;
+    for _ in 0..4 {
+        let setup = Setup::new("job-timeout-unwatched");
+        setup.record("DONE", "Done.");
+        fs::write(setup.bin("claude.hold"), "").unwrap();
+        let mut config = setup.config();
+        config.job_timeout = Some(Duration::from_secs(10));
+        let runner = LiveJobRunner::new(config);
+        let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+        wait_for_file(&setup.job_dir(key).join("exit"));
+        if setup.bin("claude-1.stdin").exists() {
+            tried = Some((setup, runner, job));
+            break;
+        }
+    }
+    let (setup, runner, job) =
+        tried.expect("the harness never started before the limit in 4 tries");
     assert!(setup.job_dir(key).join("timeout").exists());
     assert_eq!(
         fs::read_to_string(setup.job_dir(key).join("exit")).unwrap(),
@@ -3893,7 +3963,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         Some(JobState::Failed)
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("ran past its timeout of 1 s"), "{log}");
+    assert!(log.contains("ran past its timeout of 10 s"), "{log}");
 }
 
 /// H2: the `no_block` retry resumes the first job's harness session with

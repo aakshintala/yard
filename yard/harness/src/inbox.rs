@@ -69,6 +69,13 @@ impl State {
         Ok(())
     }
 
+    /// Keep `message` to be given at a turn's end, in the order it was
+    /// accepted: a write can fail after a later message was held.
+    fn hold(&mut self, message: Message) {
+        let at = self.waiting.partition_point(|m| m.id < message.id);
+        self.waiting.insert(at, message);
+    }
+
     /// Queue what waits to the live channel, in order.
     fn flush(&mut self) {
         if self.queue.is_none() {
@@ -76,7 +83,7 @@ impl State {
         }
         for message in std::mem::take(&mut self.waiting) {
             if let Err(message) = self.write(message) {
-                self.waiting.push(message);
+                self.hold(message);
             }
         }
     }
@@ -105,7 +112,7 @@ impl Inbox {
         if let Err(mut message) = state.write(message) {
             // No channel: given at the turn's end.
             message.answer(Sent::Held);
-            state.waiting.push(message);
+            state.hold(message);
         }
         answer
     }
@@ -140,7 +147,7 @@ impl Inbox {
         if let Some(at) = state.written.iter().position(|m| m.id == id) {
             let mut message = state.written.remove(at);
             message.answer(Sent::Held);
-            state.waiting.push(message);
+            state.hold(message);
         }
     }
 
@@ -182,7 +189,7 @@ impl Inbox {
         let written = std::mem::take(&mut state.written);
         for mut message in written {
             message.answer(Sent::Held);
-            state.waiting.push(message);
+            state.hold(message);
         }
     }
 
@@ -194,10 +201,11 @@ impl Inbox {
             state.closed = true;
             return None;
         }
+        let mut messages = std::mem::take(&mut state.written);
+        messages.append(&mut state.waiting);
+        messages.sort_by_key(|m| m.id);
         let mut taken: Vec<String> = Vec::new();
-        let written = std::mem::take(&mut state.written);
-        let waiting = std::mem::take(&mut state.waiting);
-        for mut message in written.into_iter().chain(waiting) {
+        for mut message in messages {
             message.answer(Sent::Held);
             taken.push(message.text);
         }
@@ -317,6 +325,67 @@ mod tests {
             inbox.take_waiting(),
             Some(vec!["one".to_string(), "two".to_string()])
         );
+    }
+
+    /// A message written but not seen read, then one whose write failed:
+    /// the next turn is given them in the order they were sent.
+    #[test]
+    fn mixed_written_then_failed_keeps_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let inbox = Arc::new(Inbox::default());
+        let writes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&writes);
+        inbox.attach(Box::new(move |_| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }));
+        let _one = inbox.submit("one");
+        while writes.load(Ordering::SeqCst) < 1 {
+            std::thread::yield_now();
+        }
+        assert_eq!(inbox.submit("two").recv().unwrap(), Sent::Held);
+        inbox.detach();
+        assert_eq!(
+            inbox.take_waiting(),
+            Some(vec!["one".to_string(), "two".to_string()])
+        );
+    }
+
+    /// The same mixed outcome, but the retry attaches a new channel before
+    /// anything takes the waiting messages: they are written in the order
+    /// they were sent.
+    #[test]
+    fn mixed_written_then_failed_is_written_in_order_to_the_next_channel() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let inbox = Arc::new(Inbox::default());
+        let writes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&writes);
+        inbox.attach(Box::new(move |_| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }));
+        let _one = inbox.submit("one");
+        while writes.load(Ordering::SeqCst) < 1 {
+            std::thread::yield_now();
+        }
+        assert_eq!(inbox.submit("two").recv().unwrap(), Sent::Held);
+        inbox.detach();
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let kept = Arc::clone(&lines);
+        inbox.attach(Box::new(move |t| {
+            kept.lock().unwrap().push(t.to_string());
+            Ok(())
+        }));
+        while lines.lock().unwrap().len() < 2 {
+            std::thread::yield_now();
+        }
+        assert_eq!(*lines.lock().unwrap(), vec!["one", "two"]);
     }
 
     /// A turn that failed in a way the run resumes from leaves the inbox
