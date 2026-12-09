@@ -308,6 +308,11 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::RemoveWorktree { repo })
     }
 
+    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::ClearBuild { repo })
+    }
+
     fn delete_branch(
         &self,
         repo: &str,
