@@ -636,6 +636,34 @@ fn a_review_that_records_no_result_gets_one_more_turn_then_fails() {
     assert!(world.store.findings(ticket).unwrap().is_empty());
 }
 
+/// A review that recorded `approved` and was then killed by the idle
+/// watchdog while it wrote its closing text ended its work: its form decides,
+/// as an author's `done` does, and the review is neither failed nor retried.
+#[test]
+fn a_review_that_records_its_form_and_is_then_killed_is_not_failed() {
+    let world = World::new("review-killed");
+    let ticket = world.ticket();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Built.\n",
+    );
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
+    world.reviews_approve(ticket);
+    world.jobs.script_text(
+        JobKind::Review,
+        JobState::Failed,
+        JobOutput::None,
+        "Writing my closing text.\nyard: the harness gave no output for 300 s and was stopped\n",
+    );
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.started(JobKind::Review), 1);
+}
+
 /// A review that finds three findings, ids 1 to 3, through its form; the
 /// behaviour review approves and the verify after the fix closes what it
 /// was sent.

@@ -4787,6 +4787,14 @@ impl Conductor<'_> {
                 _ => reviewer_forms::review_findings(&handoff.form)
                     .map(|findings| JobOutput::Review { findings }),
             };
+            // The form decides, as an author's `done` does: a reviewer killed
+            // after recording it, while it wrote its closing text, ended its
+            // work, so the runner's failed state gives way to it.
+            let state = if output.is_ok() {
+                JobState::Succeeded
+            } else {
+                state
+            };
             result.output = match output {
                 Ok(JobOutput::Verify {
                     open,
