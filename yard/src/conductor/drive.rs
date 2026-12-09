@@ -1655,6 +1655,7 @@ impl Conductor<'_> {
                     .rev()
                     .find(|job| job.kind == JobKind::Build)
                     .filter(|job| job.state == Some(JobState::Succeeded))
+                    .filter(|job| !self.asked_question(job.id))
                     .filter(|job| Some(job.id.0) > last)
                     .filter(|job| !spent.contains(&job.log.as_deref().unwrap_or_default()));
                 let (job, log) = match done {
@@ -3057,7 +3058,9 @@ impl Conductor<'_> {
             .rev()
             .find(|job| job.kind == kind && job.id > after);
         let running = recovered.as_ref().is_some_and(|job| job.state.is_none());
-        let recovered = recovered.filter(|job| job.state == Some(JobState::Succeeded));
+        let recovered = recovered
+            .filter(|job| job.state == Some(JobState::Succeeded))
+            .filter(|job| !self.asked_question(job.id));
         if !running
             && recovered.is_none()
             && self.worktree_moved(ticket.id, worktree, &failure.commit)?
@@ -3212,7 +3215,9 @@ impl Conductor<'_> {
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
         let finished = match newest {
-            Some(job) if job.state.is_some() && !job.never_started() => {
+            Some(job)
+                if job.state.is_some() && !job.never_started() && !self.asked_question(job.id) =>
+            {
                 let events = self.events(ticket.id)?;
                 let retry_pending = events.iter().any(
                     |event| matches!(event, Event::JobRetried { job: id, .. } if *id == job.id),
@@ -4575,6 +4580,13 @@ impl Conductor<'_> {
         };
         self.store.quota_depleted(&provider, until)?;
         Ok(true)
+    }
+
+    /// Whether `job` ended with a question: it parked for an answer and did
+    /// no work to adopt, whatever state the runner read. An answer runs the
+    /// node again, so recovery never takes such a job as the node's result.
+    fn asked_question(&self, job: JobId) -> bool {
+        matches!(self.store.handoff(job), Ok(Some(handoff)) if handoff.outcome == "question")
     }
 
     /// How an author's job ends by the result it recorded with `yard job

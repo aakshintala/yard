@@ -721,6 +721,85 @@ fn a_question_parks_for_the_role_its_kind_names() {
     }
 }
 
+/// A build that asked a question while the runner read success is not
+/// adopted as the finished build after the answer: the build runs again.
+#[test]
+fn an_answered_question_build_is_not_adopted_as_done() {
+    let world = World::new("answer-not-adopted");
+    let ticket = world.ticket();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Asking.\n",
+    );
+    let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+    world.ends_with(JobKind::Build, ticket, "question", form.to_string());
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    let answered = Event::QuestionAnswered {
+        by: "surveyor".to_string(),
+        then: None,
+    };
+    let (name, payload) = answered.to_row().unwrap();
+    world.store.append_event(ticket, &name, &payload).unwrap();
+    world
+        .store
+        .append_event(ticket, "unparked", &json!({"by": "surveyor"}))
+        .unwrap();
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- Refuses."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.started(JobKind::Build), 2);
+}
+
+/// A check repair that asked a question while the runner read success is not
+/// adopted as the finished repair after the answer: the repair runs again.
+#[test]
+fn an_answered_question_check_repair_is_not_adopted_as_done() {
+    let world = World::new("answer-repair");
+    let ticket = world.ticket();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Built.\n",
+    );
+    let failed = JobOutput::Check {
+        failed: vec!["widgets::holds_three".to_string()],
+        failed_on_base: Vec::new(),
+        exit: "exit 101".to_string(),
+    };
+    world.jobs.script(JobKind::Check, JobState::Failed, failed);
+    // The build ends done, its repair asks, the repair again ends done.
+    let question = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
+    world.ends_with(JobKind::Build, ticket, "question", question.to_string());
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(park.reason, ParkReason::Question, "{}", park.seen);
+    let answered = Event::QuestionAnswered {
+        by: "surveyor".to_string(),
+        then: None,
+    };
+    let (name, payload) = answered.to_row().unwrap();
+    world.store.append_event(ticket, &name, &payload).unwrap();
+    world
+        .store
+        .append_event(ticket, "unparked", &json!({"by": "surveyor"}))
+        .unwrap();
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.started(JobKind::Build), 3);
+}
+
 /// P3: an answer runs the node that asked again; one that names an earlier
 /// node with `--then` runs that node first.
 #[test]
