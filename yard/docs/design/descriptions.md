@@ -151,3 +151,51 @@ Done when:
 A task for the filing roles, not a build. Blocked on D3. Done when:
 
 - [ ] Every open ticket with no claim has a title that states its outcome and a body that opens with the two parts.
+
+## 7. Amendment 1: the shapes are config, and a title fits a row
+
+Status: proposal, 2026-12-09.
+
+Sections 2 and 4 give a ticket's parts and a PR body's parts, and today both live in code: the conductor builds the PR body in Rust, and the ticket's parts are written into each role's charter and brief by hand. A repo that wants other parts, or other words, needs a code change. And nothing bounds a title: of 435 tickets, 41 have a title over 100 characters, 35 of them filed by yardd, which titles a pre-existing finding `Pre-existing: <the finding's first line>`, a whole sentence with a file and line range. In the Tickets list (console-api.md) one such title takes three lines.
+
+### The two templates
+
+| Item | Rule |
+|---|---|
+| Where | Two Markdown files, `ticket.md` and `pr.md`, in the directory `[jobs] templates` names (default `"templates"`), resolved as `briefs` is. A repo may name its own with `[repos."<owner>/<name>"] ticket_template` and `pr_template`, each a file path resolved the same way; a repo's key wins over the directory's file, per file. Both tables refuse unknown keys today, so each key is added to its table. Yard ships `ticket.md` and `pr.md` holding sections 2 and 4 as they stand, so nothing changes until someone edits them |
+| `ticket.md` | The parts a ticket's body opens with: each a `##` heading and, under it, one or two lines saying what goes there. The file is text for a writer, not a schema. `yard ticket template [--repo <owner>/<name>]` prints it: the repo's file with `--repo`, the directory's without it. No brief spells the parts out today; the roles' charters do, and they point at the command instead of copying the parts |
+| `pr.md` | The PR body, with one placeholder per part of section 4: `{link}`, `{problem}`, `{after}`, `{changed}`, `{check}`, `{left_out}`, `{weakened}`, `{done_when}`, `{decisions}`, `{evidence}`, `{note}`. The conductor fills it at every body write, in the file's order. A placeholder is `{name}`; a `{` not starting a known name is text. A part is empty when its text is empty or only whitespace. A line holding only one placeholder whose part is empty is removed, and so is the nearest non-blank line above it when that line is a Markdown heading (starts with `#`) and no other non-empty part sits between them; runs of blank lines left behind collapse to one. A placeholder inside other text is replaced by its text, empty or not. Text outside placeholders is sent as written, through the redaction of section 4 |
+| What stays code | Where each placeholder's text comes from, the 5-line cut, the redaction and the link line's keyword handling. Those are rules about safety and truth, not shape |
+| A bad template | Config load fails, naming the file: a missing file, a `pr.md` without `{link}` (the link line is the only thing that closes an issue), or an unknown placeholder |
+
+The question pass's check (section 3) reads meaning, not headings, and stays as written: a repo that renames the parts in `ticket.md` does not change what the check asks.
+
+### A title fits a row
+
+| Item | Rule |
+|---|---|
+| The limit | `[tickets] title_max` (default 80), counted in Unicode characters (scalar values); `…` counts as one |
+| `yard ticket create`, `yard ticket edit --title` | Refuse a longer title, saying the limit and the length. This is a length, not a judgement of the text, so section 3's reason for not refusing a body does not apply: no heading can pass it while saying nothing |
+| `yard import` | Does not refuse: the issue exists on GitHub already. A longer title is kept. When the question pass runs on such a ticket, the conductor, not the job, compares the title's length with the limit and sends the filer the note of section 3 naming the title as too long, in the same post when a part is also missing. The question pass's block does not change |
+| A finding yardd files | The `yard-verify` block gains `titles`, which its parser accepts: `{"<finding id>": "<title>"}` for each finding in `preexisting`, and `{"elsewhere:<index>": "<title>"}` for each `elsewhere` string, counted from 0 in the order given. Each title is at most `title_max`, the outcome as section 2 says. yardd files under that title, with the finding's text first in the body. A `titles` key naming no finding in `preexisting` and no `elsewhere` index is ignored and recorded as a warning on the job. A missing, empty or too-long title is not a failed job, and yardd falls back: when the text starts with `<path>:<line>` (a run of non-space characters without `:`, a colon, digits), `Review finding in <path>` if that fits; otherwise the text's first words, cut before the word that would pass `title_max - 1` and ended with `…` |
+| The Tickets list | Wraps a title in full and never cuts it. The limit is what keeps a row to one or two lines |
+
+Rejected: cutting long titles in the list. It hides the problem where it is made. Rejected: a model job that retitles yardd's tickets after filing. The verify job has just read the finding and the code, and naming the outcome there costs one line.
+
+### D5. Templates in config
+
+Done when:
+
+- [ ] `[jobs] templates`, `[repos."<owner>/<name>"] ticket_template` and `pr_template` load, a repo's key winning per file; the shipped `templates/ticket.md` and `templates/pr.md` reproduce sections 2 and 4, and a test finds a PR body built from them identical to today's for the same ticket and handoff.
+- [ ] The conductor builds every PR body from `pr.md` by the rule above. Tests: a template that reorders parts and renames a heading gives that body; an empty `{left_out}` removes its line and its heading; a whitespace-only part counts as empty; a placeholder inside a sentence is replaced in place; a heading with a non-empty part between it and the empty placeholder stays.
+- [ ] Config load fails on a missing template, an unknown placeholder, or a `pr.md` without `{link}`.
+- [ ] `yard ticket template` prints the repo's `ticket.md`, or the directory's when the repo names none.
+
+### D6. Titles fit
+
+Done when:
+
+- [ ] `[tickets] title_max` loads (default 80); `yard ticket create` and `yard ticket edit --title` refuse a longer title, naming the limit and the length. `yard import` keeps it.
+- [ ] `briefs/verify.md` asks for `titles` for every `preexisting` finding and every `elsewhere` string; the `yard-verify` parser accepts the key; yardd files under it. Tests: a given title is used for each kind; a missing, an empty and an over-long title each fall back, to `Review finding in <path>` for text with a `path:line` prefix and to the cut words otherwise, within the limit counted in characters, and the job is not failed.
+- [ ] On an imported ticket with an over-long title, the question pass sends the filer the note naming the title. Test with a fake job.
+- [ ] The filing roles retitle every open ticket over the limit that has no live claim, in one pass with `yard ticket edit`, as section 5 does for the parts; a claimed ticket is retitled when its claim ends.
