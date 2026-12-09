@@ -2497,7 +2497,6 @@ The page says what a thing is, in plain words. Railway words name the product, t
 | Needs you | the reader owes |
 | Done | closed, archived |
 | Reaction | reaction |
-| Workstream (Tickets only) | piece of work, the channel of the same name |
 | Ticket | ticket |
 | Parked | park |
 | System | lanes, slots, waits, main's state, quota |
@@ -2531,15 +2530,28 @@ One column at every width. In order:
 - Activity: one timeline, oldest first. Failed checks with their log, review findings inline, parks, a role's action with its reason, the merge, and threads about the ticket stand out. Each run of routine steps between them is one quiet line naming them, which opens to the steps.
 - Decisions, Spend and Blocks are drawn only when they hold something.
 
+### What a ticket carries
+
+Every fact on a ticket is one of three sorts, by who sets it and what reads it.
+
+| Sort | Facts | Rule |
+|---|---|---|
+| Kept by yard | State (queued, running, parked, waiting, done); what it waits on (a ticket, a hold's date, a park's role); who owes the next step; who filed it and when; jobs, rounds and spend; its issue, PR and thread | Never set by hand and never a label |
+| Set at filing, read by code | Repo; kind (bug, task); tier; goal, one or none; priority | Fields, checked on entry, one value each |
+| Added to find things | Labels: free text, any number. An area is a label, `area:<name>`, since it never finishes and a ticket can touch two | No code acts on a label |
+
+A goal is what the work is for and finishes when its last ticket merges: for Fiber a release (`v0.0.2`), for yard a goal such as an amendment's tickets or `health`. Work runs in goal order, and within a goal by priority, which puts what needs the owner's iteration ahead of internals. Today's `milestone` becomes the goal, the empty `labels` field holds labels, the series word in a title ("Console 62:") becomes an `area:` label and a goal, and the unused `works.kind = design` goes.
+
+Rejected: labels for everything, as GitHub does. GitHub has no state machine, so its labels carry state (`blocked`, `needs-plan`); yard's state is kept by yard, and a field read by the dispatcher cannot be misspelled. Rejected: goal order alone, with no priority. Within a goal, the owner's loop needs to run ahead of internals.
+
 ### The Tickets place
 
 | Item | Rule |
 |---|---|
-| Order | Newest first by ticket number, one row each, every ticket open or done, so any ticket is found here |
-| A row | State mark, `t-<n>`, the title on one line, then what it is doing or waiting on: a park's cause, for whom and for how long; a running ticket's step and host; a hold's date; "waits on t-<n>" |
-| Group | A menu over the list: None (the default), Workstream, State. Workstream groups by the piece of work the ticket was filed under, each heading with "<done> of <all> done" and a bar; tickets with none come last. State groups as Parked, Running, Queued, Waiting, each open by default and cut to 8 rows with "Show more" |
-| Filters | A text filter, and chips for state (any by default; Open, Parked, Running, Queued, Waiting, Done), repo, workstream and kind |
-| Workstream | The Tickets page's word for a piece of work: the same row in `works` as the channel of that name, named for what it groups here |
+| Order | Newest first by ticket number, every ticket open or done, so any ticket is found here. A sort menu also offers oldest, recently updated and goal order |
+| A row | GitHub's two lines. The first: a state mark, the title, then the ticket's labels and a `bug` mark for a bug. The second, quiet: `t-<n>`, "filed by <who> <age>", and the goal. At the right, what it is doing or waiting on: a park's cause and for whom; a running ticket's step and host; a hold's date; "waits on t-<n>" |
+| Above the list | A text filter; tabs with counts for Open, Running, Parked and Done; menus for Labels, Goal, Kind, Repo and sort. The Labels menu shows each label's open and done counts |
+| No grouping | A label or a goal is a filter, not a group |
 | A press | Opens the ticket page in the right pane |
 
 ### Fuel, in System
@@ -2622,7 +2634,7 @@ Anyone in a thread may react to a post: the owner and every role. A reaction is 
 
 Amendment 10's "A done entry is dimmed and reads 'Done' beside the name", its "Done" row's places and foot line, and "Opening a done thread"'s header. The ticket 38 criteria on the dimmed entry and the Done controls. Amendment 5's entry "cut at 600 bytes with 'Show more'", "the marks of up to three roles that replied, latest first" from 900px, and "One entry per open thread". The headline-first drawing of a role's post in "A thread" (Amendment 2) and Amendment 15's "in any open thread". The muted sort and "Muted" heading of Amendment 4. The "all threads" link, "Needs you first" and "Yours, nothing needed" of the three-column layout. Amendment 18's Between roles order, paging and entry, and "any other channel lists the owner's threads only". Every rule that sets a stream apart from a piece of work: a channel with a keeper keeps only what the table gives. Amendment 17's "Where the owner starts". Amendment 20's hover bar and its swipe-free iPhone post. Amendment 10's swipe left to Done and right to mute. Home from 900px.
 
-Rejected: keeping Done as an owner button that files threads away. Needs you already clears itself when nothing is owed, so a Done button mostly repeats it, and it carries the forum's filing habit into a chat. Rejected: removing done entirely. Roles would have no signal that a conversation is finished, and every card from `yardd` would stay open in every list. Rejected: a channel listing only the owner's threads. Following a piece of work then means two places, and Between roles fills with every channel's role threads. Rejected: keeping streams as a second kind of channel. The owner cannot tell them apart on screen, and what made them different, a keeper and one thread per key, works as options. Rejected: an entry led by the thread's title. Titles written by roles run to several lines and repeat the first post, so each entry said the same thing twice. Rejected: yard's notices as threads, in General, in a #yard channel or in their work's channel. Of 920 such threads, 8 were ever answered, so they were a work queue drawn as chat. Rejected: the ticket's facts in a right rail. The ticket opens in a pane often 520 to 700 px wide, where a rail squeezes the log. Rejected: railway words for states and actions (a ticket as a car, parked as on a siding, System as the signal box). Each needs translating, for the owner and for anyone after. Rejected: Tickets grouped by default, by state or by workstream. A list by number is the familiar scan, and state is System's question. Rejected: a Home page at Mac width. The left column is always in view and holds what a home page would, and a home page costs a press each time the app opens. Rejected: reactions that only the owner's wake. A role's text wakes another role, and a reaction is the same act made smaller. Rejected: a fixed set of reactions that act and others that only show: every emoji would need a meaning the owner has to remember. Rejected: 👍 for agreement. It reads as "go ahead", which is a different thing to say. Rejected: a link in Share. It opens only for the owner.
+Rejected: keeping Done as an owner button that files threads away. Needs you already clears itself when nothing is owed, so a Done button mostly repeats it, and it carries the forum's filing habit into a chat. Rejected: removing done entirely. Roles would have no signal that a conversation is finished, and every card from `yardd` would stay open in every list. Rejected: a channel listing only the owner's threads. Following a piece of work then means two places, and Between roles fills with every channel's role threads. Rejected: keeping streams as a second kind of channel. The owner cannot tell them apart on screen, and what made them different, a keeper and one thread per key, works as options. Rejected: an entry led by the thread's title. Titles written by roles run to several lines and repeat the first post, so each entry said the same thing twice. Rejected: yard's notices as threads, in General, in a #yard channel or in their work's channel. Of 920 such threads, 8 were ever answered, so they were a work queue drawn as chat. Rejected: the ticket's facts in a right rail. The ticket opens in a pane often 520 to 700 px wide, where a rail squeezes the log. Rejected: railway words for states and actions (a ticket as a car, parked as on a siding, System as the signal box). Each needs translating, for the owner and for anyone after. Rejected: grouping on Tickets, by state or by workstream. A list by number is the familiar scan, and a label or goal is a filter. Rejected: a Home page at Mac width. The left column is always in view and holds what a home page would, and a home page costs a press each time the app opens. Rejected: reactions that only the owner's wake. A role's text wakes another role, and a reaction is the same act made smaller. Rejected: a fixed set of reactions that act and others that only show: every emoji would need a meaning the owner has to remember. Rejected: 👍 for agreement. It reads as "go ahead", which is a different thing to say. Rejected: a link in Share. It opens only for the owner.
 
 ### Tickets
 
