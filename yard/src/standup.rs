@@ -67,10 +67,10 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
     let reads = matches!(
         command,
         Command::Events { .. }
-            | Command::Read { .. }
+            | Command::Read(crate::cli::ReadArgs { .. })
             | Command::Status { .. }
             | Command::Wait { .. }
-            | Command::Search { .. }
+            | Command::Search(crate::cli::SearchArgs { .. })
             | Command::Query { .. }
             | Command::Improve { .. }
             | Command::Ticket {
@@ -96,13 +96,13 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
         return None;
     }
     let allowed = match command {
-        Command::Post {
+        Command::Post(crate::cli::PostArgs {
             kind: PostKind::Reply,
             reply_to: Some(id),
             reach: None,
             ..
-        } => in_topic(*id),
-        Command::Post {
+        }) => in_topic(*id),
+        Command::Post(crate::cli::PostArgs {
             kind: PostKind::Report,
             to,
             reply_to: None,
@@ -110,7 +110,7 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             tags,
             cc,
             ..
-        } => chair && to.as_deref() == Some(OWNER) && tags.is_empty() && cc.is_empty(),
+        }) => chair && to.as_deref() == Some(OWNER) && tags.is_empty() && cc.is_empty(),
         Command::Close { id, .. } => chair && in_topic(*id),
         Command::Ledger { .. } => chair,
         _ => false,

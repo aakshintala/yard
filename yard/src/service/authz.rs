@@ -192,7 +192,7 @@ pub fn authorize(
             },
             // Any role edits any open ticket, whoever filed it: the event
             // keeps the text it replaced (descriptions.md D3, D-88-1).
-            TicketCommand::Edit { .. } => match who {
+            TicketCommand::Edit(crate::cli::EditArgs { .. }) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("edit a ticket: only a role or admin may"),
@@ -213,7 +213,7 @@ pub fn authorize(
             },
             // A role or admin marks a ticket for a host (identities.md
             // section 3).
-            TicketCommand::Mark { .. } => match who {
+            TicketCommand::Mark(crate::cli::MarkArgs { .. }) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("mark a ticket for a host"),
@@ -239,7 +239,7 @@ pub fn authorize(
             },
             // move.md section 3: a role can set a hold on any ticket that is
             // not running; switchyard is a role.
-            TicketCommand::Hold { .. } => match who {
+            TicketCommand::Hold(crate::cli::HoldArgs { .. }) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's holds"),
@@ -280,9 +280,9 @@ pub fn authorize(
         },
         // An override acts under a team decision two roles made: only a
         // role records one, never a lane, a worker or the owner's console.
-        Command::Unpark {
+        Command::Unpark(crate::cli::UnparkArgs {
             overrides: true, ..
-        } => match who {
+        }) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("override a refusal: only a role may"),
@@ -290,13 +290,13 @@ pub fn authorize(
         // A ruling is a role decision, which every later brief carries: only
         // what may `answer` may record one, so a lane's unpark takes none.
         // So is the CI job that proves a fix, or a waiver of that proof.
-        Command::Unpark {
+        Command::Unpark(crate::cli::UnparkArgs {
             ruling,
             ruling_file,
             ci_job,
             waive_proof,
             ..
-        } if ruling.is_some() || ruling_file.is_some() || ci_job.is_some() || *waive_proof => {
+        }) if ruling.is_some() || ruling_file.is_some() || ci_job.is_some() || *waive_proof => {
             match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
@@ -305,23 +305,25 @@ pub fn authorize(
         }
         // A recheck says the host, not the change, failed the check: a
         // role's claim, never a lane's about its own work.
-        Command::Unpark { recheck: true, .. } => match who {
+        Command::Unpark(crate::cli::UnparkArgs { recheck: true, .. }) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("rerun a failed check with --recheck: only a role may"),
         },
-        Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
-            Owner | Admin => Ok(()),
-            _ if role => Ok(()),
-            Lane(own) if own == *ticket => check(
-                facts
-                    .last_park(*ticket)
-                    .map(|reason| reason.is_some_and(|reason| LANE_UNPARKS.contains(&reason))),
-                "unpark its ticket: the last record is not a park a lane may lift",
-            ),
-            Lane(_) => refuse("unpark a ticket other than its own"),
-            _ => refuse("unpark a ticket"),
-        },
+        Command::Unpark(crate::cli::UnparkArgs { ticket, .. }) | Command::Adopt { ticket, .. } => {
+            match who {
+                Owner | Admin => Ok(()),
+                _ if role => Ok(()),
+                Lane(own) if own == *ticket => check(
+                    facts
+                        .last_park(*ticket)
+                        .map(|reason| reason.is_some_and(|reason| LANE_UNPARKS.contains(&reason))),
+                    "unpark its ticket: the last record is not a park a lane may lift",
+                ),
+                Lane(_) => refuse("unpark a ticket other than its own"),
+                _ => refuse("unpark a ticket"),
+            }
+        }
         // move.md section 3: the import files tickets as its role.
         Command::Import { .. } => match who {
             Admin => Ok(()),
@@ -364,10 +366,10 @@ pub fn authorize(
         // role, with its own token (section 4a). Admin is the owner over
         // SSH, but an owner answer needs the owner's own words heard in a
         // session, so it records none.
-        Command::Answer {
+        Command::Answer(crate::cli::AnswerArgs {
             owner_said: Some(_),
             ..
-        }
+        })
         | Command::Decision { .. } => match who {
             _ if role => Ok(()),
             _ => refuse(
@@ -375,7 +377,7 @@ pub fn authorize(
                  session",
             ),
         },
-        Command::Answer { .. } => match who {
+        Command::Answer(crate::cli::AnswerArgs { .. }) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("answer a ticket's questions"),
@@ -488,10 +490,10 @@ pub fn authorize(
         // A decision post reaches every later brief, a lane's Amendments
         // included, and may replace another: only what may `answer` may
         // post one, as for a note on an unpark.
-        Command::Post {
+        Command::Post(crate::cli::PostArgs {
             kind: PostKind::Decision,
             ..
-        } => match who {
+        }) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("post a decision: only a role, the owner or admin may"),
@@ -513,12 +515,12 @@ pub fn authorize(
         },
         // A lane reads and waits but posts nothing, and closes no thread:
         // it asks through its job's result, which parks (parks.md section 3).
-        Command::Read { .. } | Command::Wait { .. } => match who {
+        Command::Read(crate::cli::ReadArgs { .. }) | Command::Wait { .. } => match who {
             Owner | Admin | Lane(_) => Ok(()),
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post { .. } | Command::Close { .. } => match who {
+        Command::Post(crate::cli::PostArgs { .. }) | Command::Close { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(_) => {
@@ -599,7 +601,7 @@ pub fn authorize(
         },
         // Looking things up (roles.md, section 10): a role's or the owner's
         // token, never a lane's. The store holds a role to its own journal.
-        Command::Search { .. } | Command::Query { .. } => match who {
+        Command::Search(crate::cli::SearchArgs { .. }) | Command::Query { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("search or query the store: only a role, the owner or admin may"),
@@ -766,7 +768,7 @@ pub fn always_applied(command: &Command) -> bool {
     // A note to the lane reaches a running job as a message from yard
     // (`docs/design/harness.md` section 2): never a lane's, whatever
     // `enforce`.
-    if let Command::Post { to: Some(to), .. } = command
+    if let Command::Post(crate::cli::PostArgs { to: Some(to), .. }) = command
         && to == crate::store::LANE
     {
         return true;
@@ -785,14 +787,14 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Lane { .. }
             | Command::Caps { .. }
             | Command::Decision { .. }
-            | Command::Answer {
+            | Command::Answer(crate::cli::AnswerArgs {
                 owner_said: Some(_),
                 ..
-            }
+            })
             | Command::GhToken { .. }
             | Command::Credential { .. }
             | Command::Ticket {
-                command: TicketCommand::Edit { .. } | TicketCommand::Mark { .. }
+                command: TicketCommand::Edit(crate::cli::EditArgs { .. }) | TicketCommand::Mark(crate::cli::MarkArgs { .. })
             }
             | Command::Topic { .. }
             // move.md section 3: the import files tickets and holds as its
@@ -819,7 +821,7 @@ pub fn always_applied(command: &Command) -> bool {
             // New with the stand-up (roles.md, section 4).
             | Command::Ledger { .. }
             // New with search and query (roles.md, section 10): the same.
-            | Command::Search { .. }
+            | Command::Search(crate::cli::SearchArgs { .. })
             | Command::Query { .. }
             // New with sessions (roles.md, section 10, R15) and the session
             // log (harness.md section 3).

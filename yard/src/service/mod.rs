@@ -1604,23 +1604,7 @@ pub fn main() -> Result<(), ServiceError> {
     drop(store);
     let workers = shared.workers.clone();
     if config.tools.is_some() {
-        workers.set_pinning(true);
-        let (read_config, read_yard, read_tokens) =
-            (config.clone(), yard.clone(), shared.tokens.clone());
-        let deployer = tools::Deployer::new(config.clone(), workers.clone()).with_pr_text(
-            Box::new(move |repo, pr, sha| {
-                let live = live_ports(&read_config, &read_yard, Some(repo), &read_tokens).ok()?;
-                let text = crate::ports::github::GitHub::merged_pr(
-                    &live.github,
-                    repo,
-                    &crate::types::CommitSha(sha.to_string()),
-                    pr.map(crate::types::PrNumber),
-                )
-                .ok()??;
-                Some((text.title, text.body))
-            }),
-        );
-        std::thread::spawn(move || deployer.run());
+        start_deployer(&config, &yard, &shared);
     }
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
         config: config.clone(),
@@ -1633,31 +1617,7 @@ pub fn main() -> Result<(), ServiceError> {
         &config.service.socket,
         config.service.socket_group.as_deref(),
     )?;
-    if let Some(addr) = config.service.worker_listen {
-        let tcp = std::net::TcpListener::bind(addr)
-            .map_err(|source| ServiceError::WorkerListen { addr, source })?;
-        let workers = workers::Listener {
-            config: config.clone(),
-            yard,
-            shared: shared.clone(),
-
-            silence: workers::SILENCE,
-        };
-        std::thread::spawn(move || workers.serve(tcp));
-    }
-    if let Some(console) = &config.console {
-        let addr = console.listen;
-        console::relying_party(console).map_err(ServiceError::Passkey)?;
-        let tcp = console::bind(addr).map_err(|source| ServiceError::Console { addr, source })?;
-        let console = console::Console {
-            config: config.clone(),
-            clock: clock.clone(),
-            shared: shared.clone(),
-            lanes: lanes.clone(),
-            timeout: Duration::from_secs(5),
-        };
-        std::thread::spawn(move || console.serve(tcp));
-    }
+    start_listeners(&config, &yard, &clock, &shared, &lanes)?;
     // Decisions, notes and subject posts reach running sessions
     // (`docs/design/harness.md` section 2).
     let deliverer = crate::sends::Deliverer {
@@ -1678,6 +1638,65 @@ pub fn main() -> Result<(), ServiceError> {
         response_timeout: server::RESPONSE_TIMEOUT,
     };
     server.serve(listener);
+    Ok(())
+}
+
+/// Start the deployer, which pins worker builds and deploys tools: its own
+/// function so `main`'s frame stays small (t-470).
+fn start_deployer(config: &Config, yard: &Path, shared: &Arc<Shared>) {
+    shared.workers.set_pinning(true);
+    let (read_config, read_yard, read_tokens) =
+        (config.clone(), yard.to_path_buf(), shared.tokens.clone());
+    let deployer = tools::Deployer::new(config.clone(), shared.workers.clone()).with_pr_text(
+        Box::new(move |repo, pr, sha| {
+            let live = live_ports(&read_config, &read_yard, Some(repo), &read_tokens).ok()?;
+            let text = crate::ports::github::GitHub::merged_pr(
+                &live.github,
+                repo,
+                &crate::types::CommitSha(sha.to_string()),
+                pr.map(crate::types::PrNumber),
+            )
+            .ok()??;
+            Some((text.title, text.body))
+        }),
+    );
+    std::thread::spawn(move || deployer.run());
+}
+
+/// Start the worker listener and the console, when the config asks for
+/// them: their own function so `main`'s frame stays small (t-470).
+fn start_listeners(
+    config: &Config,
+    yard: &Path,
+    clock: &Arc<dyn Clock>,
+    shared: &Arc<Shared>,
+    lanes: &Arc<dyn Lanes>,
+) -> Result<(), ServiceError> {
+    if let Some(addr) = config.service.worker_listen {
+        let tcp = std::net::TcpListener::bind(addr)
+            .map_err(|source| ServiceError::WorkerListen { addr, source })?;
+        let workers = workers::Listener {
+            config: config.clone(),
+            yard: yard.to_path_buf(),
+            shared: shared.clone(),
+
+            silence: workers::SILENCE,
+        };
+        std::thread::spawn(move || workers.serve(tcp));
+    }
+    if let Some(console) = &config.console {
+        let addr = console.listen;
+        console::relying_party(console).map_err(ServiceError::Passkey)?;
+        let tcp = console::bind(addr).map_err(|source| ServiceError::Console { addr, source })?;
+        let console = console::Console {
+            config: config.clone(),
+            clock: clock.clone(),
+            shared: shared.clone(),
+            lanes: lanes.clone(),
+            timeout: Duration::from_secs(5),
+        };
+        std::thread::spawn(move || console.serve(tcp));
+    }
     Ok(())
 }
 

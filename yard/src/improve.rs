@@ -203,7 +203,7 @@ pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, Stri
 pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
     let allowed = match command {
         Command::Events { .. }
-        | Command::Read { .. }
+        | Command::Read(crate::cli::ReadArgs { .. })
         | Command::Status { .. }
         | Command::Wait { .. }
         | Command::Improve { .. }
@@ -245,7 +245,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
                 )),
             };
         }
-        Command::Post {
+        Command::Post(crate::cli::PostArgs {
             to,
             kind,
             reply_to: None,
@@ -253,7 +253,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
             tags,
             cc,
             ..
-        } => {
+        }) => {
             let to = to.as_deref().unwrap_or_default();
             let only_owner = |names: &[String]| names.iter().all(|name| name == OWNER);
             let report = *kind == PostKind::Report && to == role;
