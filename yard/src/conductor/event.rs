@@ -93,13 +93,17 @@ pub enum Event {
     },
     /// The local check on `commit` failed in a way the lane can repair: a
     /// failed test the base does not share, or no test named. `tests` are the
-    /// failed tests, `log` the check's full output. The job that made
-    /// `commit` runs again next, once, to repair it.
+    /// failed tests, `log` the check's full output. `running`: for a check
+    /// killed at `check_timeout_secs`, the tests still running at the kill;
+    /// absent for one that ended on its own. The job that made `commit` runs
+    /// again next, once, to repair it.
     #[serde(rename = "check.failed")]
     CheckFailed {
         job: JobId,
         commit: CommitSha,
         tests: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        running: Option<Vec<String>>,
         log: String,
     },
     /// The check `job` on `commit` was lost: its supervisor ended with no
@@ -358,6 +362,17 @@ pub enum Event {
         commit: CommitSha,
         message: String,
         count: u32,
+    },
+    /// The repo's `merge_check` failed at the merge step on `commit`, the
+    /// pushed head merged with the base branch's `base` (`None` when the
+    /// branch already held the base's head). `output` is the tail of its
+    /// log, as a failed check's repair is given. A failed check on the merge
+    /// with main: a `check.failed` or a park follows.
+    #[serde(rename = "merge_check.failed")]
+    MergeCheckFailed {
+        commit: CommitSha,
+        base: Option<CommitSha>,
+        output: String,
     },
     /// Close the ticket with no merge: won't-do, duplicate, split, a cause
     /// that changed, an abandoned lane. Appended by whoever decides it; the

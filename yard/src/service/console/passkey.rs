@@ -288,6 +288,7 @@ impl Console {
                 | Target::Reopen(_)
                 | Target::Note(_)
                 | Target::Retract(_)
+                | Target::End(_)
                 | Target::Open
                 | Target::Place(_)
                 | Target::Mute(_)
@@ -306,7 +307,9 @@ impl Console {
                 return Ok(serde_json::from_slice::<serde_json::Value>(body)
                     .is_ok_and(|works| works["stream"] == serde_json::Value::Bool(true)));
             }
-            Some(Target::Unpark(_) | Target::ParkMove(_)) => return Ok(true),
+            // Confirming a pending record approves a keep-list item: the
+            // tier of an answer to a keep-list question.
+            Some(Target::Unpark(_) | Target::ParkMove(_) | Target::Confirm(_)) => return Ok(true),
             Some(Target::Answer(id)) => id,
             None => return Ok(true),
         };

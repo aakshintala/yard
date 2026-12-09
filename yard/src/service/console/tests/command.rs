@@ -64,6 +64,7 @@ fn host_reports(world: &World) {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     // The worker's end stays open for the test.
     std::mem::forget(peer);
@@ -505,7 +506,7 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         // The role is still checked: it reaches the command's own answer,
         // not a refusal, and a lane and a worker are refused.
         row(&["restart", "role", "surveyor"], No, No, Blocked("has nothing running")),
-        row(&["decision", "record", "--owner-said", "yes", "--ticket", "t-1"], No, No, Writes("")),
+        row(&["decision", "record", "--owner-said", "yes", "--asked", "q", "--covers", "c", "--life", "once", "--ticket", "t-1"], No, No, Writes("")),
         // Last: stopping a lane revokes its lane token.
         row(&["lane", "stop", "t-1", "--why", "W"], No, No, Writes("Stopped t-1")),
     ];

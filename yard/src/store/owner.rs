@@ -679,6 +679,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            once_days: 7,
         };
         old.migrate_with(&before).unwrap();
         old.conn

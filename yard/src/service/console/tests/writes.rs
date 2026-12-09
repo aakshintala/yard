@@ -127,13 +127,19 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
             "404"
         );
     }
+    // A closed topic is not refused: the reply reopens it first
+    // (Amendment 2026-12-06 (10)).
     world.store.close_topic(note, "owner", None).unwrap();
     let path = format!("/api/topics/{note}/reply");
-    assert_eq!(
-        refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
-        "409"
-    );
-    assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
+    let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
+    assert_eq!(status, "200");
+    let kinds: Vec<PostKind> = topic(&world, note)
+        .replies
+        .iter()
+        .map(|post| post.kind)
+        .collect();
+    assert_eq!(kinds, [PostKind::Closed, PostKind::Event, PostKind::Reply]);
+    assert!(topic(&world, note).open);
     assert_eq!(
         topic(&world, between).replies.len(),
         1,
@@ -602,6 +608,217 @@ fn a_retraction_is_a_session_write() {
     );
 }
 
+/// `POST /api/decisions/{id}/confirm` is one-use, as an answer to a
+/// keep-list question is: without its challenge it writes nothing; with it
+/// the pending record holds and approves its item, once. A record that is
+/// not pending is 409, a name that is no decision 404.
+#[test]
+fn a_confirmation_is_a_one_use_write_that_makes_a_pending_record_approve() {
+    use crate::store::{AnswerSubject, KeepItem, LifeState, Terms};
+    let (world, phone) = enrolled_with("w-confirm", false);
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let decision = world
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Yes, push it.",
+                recorded_by: "surveyor",
+                said_at: world.store.now(),
+            },
+            &Terms {
+                asked: Some("May I push the workflow change?"),
+                covers: Some("the one push"),
+                keep_list: Some(KeepItem::Permissions),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let path = format!("/api/decisions/{}/confirm", decision.name());
+    let approves = || {
+        world
+            .store
+            .approves(AnswerSubject::Ticket(id), KeepItem::Permissions)
+            .unwrap()
+    };
+    let s = Some(phone.session.as_str());
+    let (code, value) = with_challenge(world.addr, s, &path, "{}", None);
+    assert_eq!(code, "401", "{value}");
+    assert_eq!(value["error"], "challenge_required", "{value}");
+    assert!(!approves());
+
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["state"], "holds", "{value}");
+    assert_eq!(
+        world.store.answer_state(&decision).unwrap(),
+        LifeState::Holds
+    );
+    assert!(approves());
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "409", "{value}");
+    let (code, value) = press(&world, &phone, "/api/decisions/D-9-9/confirm", "{}");
+    assert_eq!(code, "404", "{value}");
+}
+
+/// "Confirm" pressed twice confirms once: one `decision.confirmed`, one
+/// alert to the role the record is for, and the second press is 409.
+#[test]
+fn confirm_twice_confirms_once() {
+    use crate::store::{DECISION_CONFIRMED, FOR_HEADLINE, KeepItem, Terms};
+    let (world, phone) = enrolled_with("w-confirm-twice", false);
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let decision = world
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Yes, rotate it.",
+                recorded_by: "surveyor",
+                said_at: world.store.now(),
+            },
+            &Terms {
+                asked: Some("May the deploy key be rotated?"),
+                covers: Some("rotating the deploy key"),
+                keep_list: Some(KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let path = format!("/api/decisions/{}/confirm", decision.name());
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "200", "{value}");
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "409", "{value}");
+    let confirmed = world
+        .store
+        .events(id)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.name == DECISION_CONFIRMED)
+        .count();
+    assert_eq!(confirmed, 1);
+    let alerts = world
+        .store
+        .posts_since(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.headline.as_deref() == Some(FOR_HEADLINE))
+        .count();
+    assert_eq!(alerts, 1);
+}
+
+/// `POST /api/decisions/{id}/end` is a session write: without a session it
+/// writes nothing; with one it ends a record that holds, appending
+/// `decision.ended` with the owner as actor. A record that does not hold
+/// (ended, pending, used, replaced) is refused 409, a name that is no
+/// decision 404.
+#[test]
+fn end_is_a_session_write_refused_for_a_record_that_does_not_hold() {
+    use crate::store::{DECISION_ENDED, KeepItem, Life, LifeState, Terms};
+    let (world, phone) = enrolled("w-end");
+    let said = |ticket, text: &'static str| crate::store::OwnerSaid {
+        ticket: Some(ticket),
+        topic: None,
+        text,
+        recorded_by: "surveyor",
+        said_at: world.store.now(),
+    };
+    let rule = crate::store::testing::ticket(&world.store, "rule", &[]).id;
+    let standing = world
+        .store
+        .record_owner_said_with(
+            &said(rule, "From now on, yes."),
+            &Terms {
+                asked: Some("May docs merge on green?"),
+                covers: Some("merging docs-only tickets on green"),
+                life: Life::Standing,
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let path = format!("/api/decisions/{}/end", standing.name());
+    let answer = request(world.addr, None, "POST", &path, "{}", None);
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert_eq!(
+        world.store.answer_state(&standing).unwrap(),
+        LifeState::Holds
+    );
+
+    let (code, value) = post_json(world.addr, &phone, &path, "{}");
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["state"], "ended", "{value}");
+    assert_eq!(
+        world.store.answer_state(&standing).unwrap(),
+        LifeState::Ended
+    );
+    let ended: Vec<_> = world
+        .store
+        .events(rule)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.name == DECISION_ENDED)
+        .collect();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].payload["by"], "owner");
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
+
+    let wait = crate::store::testing::ticket(&world.store, "wait", &[]).id;
+    let pending = world
+        .store
+        .record_owner_said_with(
+            &said(wait, "Yes, rotate it."),
+            &Terms {
+                asked: Some("May I rotate the key?"),
+                covers: Some("rotating the deploy key"),
+                keep_list: Some(KeepItem::Credentials),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let path = format!("/api/decisions/{}/end", pending.name());
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
+
+    let once = crate::store::testing::ticket(&world.store, "once", &[]).id;
+    let used = world
+        .store
+        .record_owner_said_with(
+            &said(once, "Yes, rerun it."),
+            &Terms {
+                asked: Some("May I rerun it?"),
+                covers: Some("one rerun"),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    world
+        .store
+        .use_decision(&used.name(), "surveyor", "reran it")
+        .unwrap();
+    let path = format!("/api/decisions/{}/end", used.name());
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
+
+    // `yard decision end` takes a replaced record; the owner's "End" does not.
+    let replaced = world.store.record_owner_said(&said(once, "No.")).unwrap();
+    world
+        .store
+        .record_owner_said(&said(once, "Yes after all."))
+        .unwrap();
+    assert_eq!(
+        world.store.answer_state(&replaced).unwrap(),
+        LifeState::Replaced
+    );
+    let path = format!("/api/decisions/{}/end", replaced.name());
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
+    assert_eq!(
+        refused(world.addr, &phone, "/api/decisions/D-9-9/end", "{}"),
+        "404"
+    );
+}
+
 /// A one-use challenge for `path` and `body` in `phone`'s session, with
 /// `[console] signed_writes` off: its id.
 fn bare_challenge(world: &World, phone: &Authenticator, path: &str, body: &str) -> String {
@@ -934,6 +1151,61 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
         texts.contains(&&json!("You paused launching: box upgrade")),
         "{activity}"
     );
+}
+
+/// t-431: the owner's Stop whose report to flywheel cannot be posted still
+/// stops the lane, and the answer says the report was not posted.
+#[test]
+fn stop_lane_tells_the_owner_when_the_report_to_flywheel_was_not_posted() {
+    let (world, phone) = enrolled_with("w-action-stop-report-fails", false);
+    let running = world
+        .store
+        .new_ticket(&crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "running".to_string(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: crate::types::Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let mine = crate::service::holder(&world.config.service.host);
+    world
+        .store
+        .claim(running, &mine, Duration::from_secs(600))
+        .unwrap();
+    let run = world.store.start_run(running, "test-host").unwrap();
+    world
+        .store
+        .new_job(run, running, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    rusqlite::Connection::open(&world.config.database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_flywheel_post BEFORE INSERT ON posts
+             WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'report'
+             BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
+        )
+        .unwrap();
+
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/stop-lane",
+        &json!({"ticket": running.to_string(), "why": "wrong approach"}).to_string(),
+    );
+
+    assert_eq!(code, "200", "{value}");
+    let text = value["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!("Stopped {running}; it is parked")),
+        "{text}"
+    );
+    assert!(text.contains("report to flywheel was not posted"), "{text}");
+    assert_eq!(world.lanes.stopped(), [running]);
 }
 
 #[test]
@@ -1571,6 +1843,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
     let clock: Arc<dyn Clock> = world.clock.clone();
     let shared = world.shared.clone();
     let spec = move |kind| JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,

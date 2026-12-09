@@ -24,6 +24,7 @@ One page, one code path for data and rendering; the width picks the layout in CS
 - Under 900px, the phone layout: one column at most 480px wide, the tabs in a bottom bar, and a detail view that covers the screen with a Back button. Hit targets stay at least 44px.
 - From 900px, the laptop layout: the tabs in a left sidebar with labels and the needs-you count; the list in a middle pane; the open item's detail in a right pane. Both panes show at once and scroll on their own. Opening a row leaves the list in place and marks that row (`aria-current="true"`). With nothing open the right pane says so in one line.
 - Measure: in the right pane the detail is capped at 72 characters plus padding, so prose stays readable on a wide screen.
+- Width: the Yard screens (Tickets, a ticket, System, Reports) put their content in one column centred in the pane, at most 1000px for a list and 720px for reading; the title bar stays the pane's full width. A full-width list puts a row's state far from its title on a wide screen. Rejected: columns aligned to the sidebar's edge, which leave a growing empty band on the right.
 - Routing: the URL hash names the tab and the open item, `#<tab>` or `#<tab>/<kind>/<id>`, where kind is `t` (ticket), `r` (role), `topic` or `archive`: `#tickets/t/t-49`, `#needs/topic/1`. Every change of tab or open item goes through the hash, at both widths, so a reload or a pasted link restores the view and Back steps through what was opened. A hash naming no known tab shows Needs you.
 - Keys, read by one `keydown` handler on the document: `j` or Down and `k` or Up move focus through the list's rows (on the phone, only while no detail covers the list); `Enter` opens the focused row; `Esc` closes a sheet, or clears the open item; `g` then `n`, `t`, `r`, `a` or `s` switches to Needs you, Tickets, Roles, Activity or System; `r` focuses the open topic's reply box; Cmd-Enter or Ctrl-Enter in the reply box sends it, and in a note sheet sends the note; `?` lists the keys. While a text field has focus only `Esc` and the send chord do anything, so typing and dictation reach the field unchanged.
 - Drafts: a reply's draft is keyed by its topic, so switching to another topic and back keeps it (see Text entry above).
@@ -293,7 +294,7 @@ The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`
 
 ### GET /api/system
 
-Fixture: `fixtures/system.json`.
+Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` nothing wrong, `system-paused.json` paused, `system-trouble.json` every trouble System names, and `system-quota.json` a subscription under `quota_warn_pct` (Amendment 13).
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -337,19 +338,42 @@ Fixture: `fixtures/system.json`.
 | `passkeys[].kind` | `built_in`, `separate`, `unknown` | Built into the device it was made on, or a separate key or another device | the transports stored in owner_credentials.passkey at enrolment: `built_in` when they include `internal`, `separate` for any others (a phone used through the hybrid flow included), `unknown` when it holds none |
 | `passkeys[].created_at` | ms | When it was registered | owner_credentials.created_at |
 | `passkeys[].last_used_at` | ms or null | When it last signed | owner_credentials.last_used_at |
-| `recorded_answers[].decision` | string | The answer's decision, by its name, as the retract endpoint takes it (`D-<ticket>-<n>` or `D-P<topic>-<n>`). The list holds each answer a role recorded in the owner's name in the last 30 days by `recorded_at`, retracted ones included, newest recorded first, at most 200 (identities.md section 4a) | decisions |
+| `recorded_answers[].decision` | string | The answer's decision, by its name, as the retract endpoint takes it (`D-<ticket>-<n>` or `D-P<topic>-<n>`). The list holds every answer a role recorded in the owner's name that is `pending` or holds, whatever its age, and the others recorded in the last 30 days by `recorded_at`, retracted ones included; newest recorded first, with no cap (identities.md section 4a) | decisions |
 | `recorded_answers[].text` | string | The owner's words, quoted | decisions.text |
 | `recorded_answers[].role` | string | The role that recorded it | decisions.recorded_by |
 | `recorded_answers[].said_at` | ms | When the owner said it | decisions.said_at |
 | `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
 | `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
-| `recorded_answers[].holds` | bool | It holds on its subject: no later owner answer is there, console or in session, by when the owner said it, and it is not retracted. The same rule `yard read --decisions` marks `holds` or `replaced` by (identities.md section 4a) | decisions, posts |
+| `recorded_answers[].holds` | bool | `state` is `holds`: it is live (not `pending`, `used`, `expired`, `ended` or retracted) and no later owner answer is on its subject, console or in session, by when the owner said it. The same rule `yard read --decisions` marks by (identities.md section 4a) | decisions, decision_events, posts |
+| `recorded_answers[].asked` | string or null | What the owner was asked, in the words used (`--asked`, or filled from the question); null on a record written before records had lives | decisions.asked |
+| `recorded_answers[].covers` | string or null | The action, its target and any bound the answer covers; null on a record written before records had lives | decisions.covers |
+| `recorded_answers[].life` | string | `once`, `until` or `standing` | decisions.life |
+| `recorded_answers[].until` | ms or null | The time an `until` record holds to; null for any other life | decisions.until_at |
+| `recorded_answers[].ends_when` | string or null | The event that ends a `standing` record, in the owner's words | decisions.ends_when |
+| `recorded_answers[].keep_list` | string or null | The keep-list item it approves once confirmed | decisions.keep_list |
+| `recorded_answers[].state` | string | `pending`, `holds`, `used`, `expired`, `ended`, `replaced` or `retracted`, read now. A `pending` one counts in `GET /api/nav`'s `needs_you` and shows "Confirm" and "Not what I said"; one that holds shows "Not what I said" and "End"; any other shows no button | decisions, decision_events |
+| `recorded_answers[].for` | array of strings | The roles that must act on it (`--for`), each alerted | decisions.for_roles |
 | `trouble[].kind` | `unstarted`, `untriaged` | `unstarted`: a role's posts started nothing (ticket 21). `untriaged`: a thread the owner started with no `to` is still unplaced and no role is tagged in it an hour after it opened (ticket 16) | configuration, posts, triage_notes |
 | `trouble[].role` | string | `unstarted`: a role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing; a role with none is left out. `untriaged`: the triage role | configuration, posts |
 | `trouble[].count` | integer | `unstarted`: posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic. `untriaged`: 1 | posts |
 | `trouble[].since` | ms | `unstarted`: when the first of them was written. `untriaged`: when the thread opened | posts.at |
 | `trouble[].topic` | integer or null | `untriaged`: the thread, as its root post. `unstarted`: `null` | posts |
+| `running[].ticket` | string | A ticket with a job running or a lane held and not parked: each ticket taking a lane, on every host (Amendment 13) | the lane cap's own count, as `hosts[].lanes_busy` |
+| `running[].title` | string | Its title | tickets.title |
+| `running[].group` | string | Its group (Amendment 13, A group): the name of its piece of work, else the words of its title before its number when the title reads `<words> <n>: <rest>`, else its repo's name | tickets.work, works.name, tickets.title, tickets.repo |
+| `running[].step` | string | Where it is, in a few words, as `tickets[].position` says it for a ticket in flight | `position()` |
+| `running[].host` | string | The host it runs on | slots.host |
+| `running[].since` | ms | When its newest job still running started; else its newest run; else its last record | jobs.started_at, runs.started_at, events.at |
+| `roles_running[].role` | string | A role with an activation running: one entry per running activation, oldest first | activations |
+| `roles_running[].topic` | integer or null | The thread it works in, as its root post: its subject's topic, the topic of its subject post, or its park's thread; `null` for an activation no thread started | activations.subject |
+| `roles_running[].title` | string or null | That thread's title; `null` with no thread | posts |
+| `roles_running[].since` | ms | When it started | activations.started_at |
+| `merged_today.count` | integer | Tickets merged today, from midnight on yardd's clock (its local time zone) | `merge.done` events |
+| `merged_today.latest` | object or null | The latest of them; `null` with none | as above |
+| `merged_today.latest.ticket`, `merged_today.latest.title`, `merged_today.latest.at` | string, string, ms | Its id, its title and when it merged | `merge.done`, tickets.title |
+| `quota_warn_pct` | integer | `[console] quota_warn_pct` (1 to 100, default 20): under this percent left, System names the subscription that runs out first | configuration |
+| `version` | string | The version of `yardd` | the build |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 
@@ -413,6 +437,8 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/questions/{id}/answer` | `{"option": "A"}` | Answers a question with one of its options: writes an `answer` from `owner` to the asker whose text is the option's key and label, which closes the topic. The role records the decision (`yard answer`), which unparks the ticket. An answer in words is a reply, then a close |
 | `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `note` from `owner` to `{name}`, which opens a topic. Replies `{"ok": true, "text": ..., "topic": <id>}` |
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
+| `POST /api/decisions/{id}/confirm` | `{}` | A signed write, of the tier of an answer to a keep-list question (identities.md section 4). `{id}` names a `pending` owner answer a role recorded in session: `decision.confirmed` is appended, it approves its keep-list item from then, and each `--for` role gets its `alert` (identities.md section 4a). Replies `{"ok": true, "text": ..., "state": ...}`; 404 for no such decision, 409 for one that is not such a record or is not `pending` |
+| `POST /api/decisions/{id}/end` | `{}`, or `{"why": "..."}` | A session write. `{id}` names an owner answer a role recorded in session that holds: `decision.ended` is appended with the owner as actor and `why` (by default "the owner ended it on the console"), and it stops holding; nothing is parked (identities.md section 4a). Replies `{"ok": true, "text": ..., "state": "ended"}`; 404 for no such decision, 409 for one that is not such a record or does not hold (a `replaced` record included, which `yard decision end` takes) |
 | `POST /api/actions/pause` | `{}` or `{"reason": "..."}` | Pauses launching (memory), holding the reason when given: one line, at most 200 bytes, else 400 |
 | `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Cancels the role's running activation through the job runner; the next tag, note or commitment starts a fresh one. 404 for an unknown role, 409 `<role> has nothing running` otherwise. Until roles.md R5's runner no activation runs through yardd, so it answers 409. Confirm sheet: "Stops <role>'s current session. It starts again the next time something is addressed to it." |
@@ -711,6 +737,7 @@ The `park` rows give the reason's headline; a park topic's headline is "<Title> 
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | `report` to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
+| `report` to flywheel: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role thread, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a headline over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries none, as the owner's posts do |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 | `closed` | The closing text when it is one line of at most 140 bytes; else "{role} closed this", "You closed this" for the owner, and "This thread is closed" for `yardd`
 
@@ -760,7 +787,8 @@ The left column. Fixture: `fixtures/nav.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `needs_you` | integer | Open threads in which the owner owes | topics |
+| `needs_you` | integer | Open threads in which the owner owes, plus `pending_answers` | topics, decisions |
+| `pending_answers` | integer | Answers a role recorded in the owner's name that are `pending`: each waits for the owner to confirm it on System (identities.md section 4a), and Needs you links there | decisions, decision_events |
 | `merged_today` | integer | Tickets merged today | events |
 | `works[].slug`, `works[].name`, `works[].kind` | string | Open pieces of work, then streams | works |
 | `works[].scope` | string | The one line saying what belongs in it | works.scope |
@@ -1099,7 +1127,7 @@ The first conversation held in a thread, on a phone, found seven things. Two are
 
 | Item | Rule |
 |---|---|
-| Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait --for <role>`, printed by `yard read --for <role>`, printed by `yard read --id` or `--topic` to a call made with that role's own token, or put in the brief of the role's job (an entry that the brief renders, not text a post body holds). A `--for` read or wait made by anyone but that role records nothing. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
+| Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait --for <role>`, printed by `yard read --for <role>`, printed by `yard read --id` or `--topic` to a call made with that role's own token, or put in the brief of the role's job (an entry that the brief renders, not text a post body holds). A `--for` read made by anyone but that role records nothing. A `yard wait --for <role>` made by that role or by admin records the pick-up: until each role's session runs on the box with its own token (identities.md section 1), role sessions call `yard` as admin, and `wait` is the call a session makes to receive its posts. Once role sessions hold role tokens, an admin wait records nothing again. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
 | Whose pick-up counts | Each role that owes the next post in the thread once the owner's post is written: the roles it is addressed to or tags, and any role still owing from an earlier post, such as an unanswered question to it |
 | The tick | The owner's own post carries one tick: grey when `yardd` has stored it, blue when every role above has picked it up. One tick, not two. It is not told by colour alone: the read tick is filled and its label says "Picked up by <role>, <time>", one line per role |
 | What it does not say | That the role has read the message with understanding, or will act. A session that is running but busy picks a post up at its next wait |
@@ -1691,7 +1719,7 @@ A post was text only. A role that made a chart, a mock or a page of its own had 
 | An image | Drawn in the post under its text, at most 360px tall and the post's width, loaded when it nears the screen. A press opens it at full size. Several images sit in a row that wraps |
 | Any other file | A row under the text: a sign for its kind, its name and its size. A press opens the viewer in a new tab; for a PDF the viewer starts the download |
 | Served | `GET /api/files/{id}` to a signed-in session only, with the stored kind and never one taken from the upload, `X-Content-Type-Options: nosniff`, `Cache-Control: private, immutable` and a `Content-Disposition` that names the file. An image is `inline`. A PDF is an `attachment`. A text kind is served only into the viewer's frame, which the request shows by `Sec-Fetch-Dest: iframe` and `Sec-Fetch-Site: same-origin`; any other request for it is answered 303 to the viewer. It carries `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' <hosts>; style-src 'unsafe-inline' <hosts>; img-src data:; font-src data: <hosts>; report-uri /api/files/blocked`, where `<hosts>` is each host of `[console] file_script_hosts` as `https://<host>`. The media type is `text/html` for HTML, `image/svg+xml` for SVG and `text/plain; charset=utf-8` for every other text kind; SVG is a text kind, served only into the viewer's frame. An image or a PDF carries `Content-Security-Policy: default-src 'none'; sandbox` (D-318-1, 3). `other` is `application/octet-stream`, an `attachment`, under the same policy (D-318-3) |
-| The viewer | `GET /files/{id}`, to a signed-in session: a page from `yardd` that holds the file's name and, for a text kind, one frame, `sandbox="allow-scripts"`, showing the file. The viewer's own policy is `default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'`, so the frame can be sent to no other address. For a PDF it holds the name and starts the download. Without a session it shows the passkey sign-in and then does the same |
+| The viewer | `GET /files/{id}`, to a signed-in session: a page from `yardd` that holds the file's name and, for a text kind, one frame, `sandbox="allow-scripts"`, showing the file. The viewer's own policy is `default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'`, so the frame can be sent to no other address. The guarantee that a file reaches nothing rests on three rules yard sets, and a browser that changes how it reads one of them is checked against that rule: the viewer's header `frame-src 'self'`, the only rule that keeps the frame from navigating itself, by a link or its own address, to another host (a sandboxed frame may navigate itself, and `navigate-to` never shipped); the file's own header policy, `default-src 'none'` with only the listed hosts, which stops its loads, fetches and connections; and the frame's sandbox, `allow-scripts` alone, with no `allow-top-navigation*`, `allow-popups*`, `allow-forms` or `allow-same-origin`, which stops the top window's address, new windows and forms. The browser test runs in full Chrome and in chrome-headless-shell, and CI fails it if either is missing (t-402). For a PDF it holds the name and starts the download. Without a session it shows the passkey sign-in and then does the same |
 | What the seal does | The file runs in the frame with an origin of its own. Its script runs. It cannot read the console's cookies or storage, cannot read an answer from the console, and a write it sends carries no console `Origin` and is refused by the rule every write already follows. It cannot fetch or post, open a window, submit a form, or move its frame or the tab to another address. It may load scripts, styles and fonts from the listed hosts and nothing else. A page a role writes therefore holds its own data, and shows what was true when it was made |
 | What the seal does not do | A request to a listed host has an address the page chooses, so a page can put what it shows into that address and the listed host receives it. Nothing reaches a host that is not listed. Each host added to the list is one more place a page can send to; an empty list closes this |
 | The listed hosts | `[console] file_script_hosts`, a kept setting: a list of bare host names, matched exactly, `https` only. A bare host name is ASCII with two labels or more, each 1 to 63 characters of `a-z`, `0-9` and `-`, not starting or ending with `-`, at most 253 characters, with a last label that is not all digits; uppercase, a trailing dot, a single label, an IP address, non-ASCII, an empty entry, white space, a wildcard, a port, a scheme or a path stops `yardd` at start, with the reason (D-318-1, 4). It ships holding one public library host, `cdnjs.cloudflare.com`; an empty list lets a page load nothing. When a page is stopped from loading something, the browser tells `yardd`, which writes the event `file.blocked` with the host and the file, so the list is grown from what pages were found to need |
@@ -2466,3 +2494,266 @@ Done when:
 - [ ] System's tab reads "Paused" while the system is paused (test).
 - [ ] At 1280px every screen renders as before (existing tests pass unchanged).
 - [ ] `console/shots.sh` takes home at the top and scrolled, a channel and a thread at 390px in light and dark.
+
+## Amendment 2026-12-08 (22): Slack style throughout, reactions, and the Mac without a home page
+
+The console began as a forum: a list of threads, each a title with its headline, filed away when finished. Amendment 5 turned a channel into a chat, and Amendment 10 kept a done thread where it was, but rules from the forum stayed in force beside them. A done thread was dimmed and labelled, an entry was plain text cut at 600 bytes, a new thread's box arrived with `#<slug>` or `@<role>` typed in, muted threads sank to the foot of a list, and "All threads" and "Yours, nothing needed" survived from the three-column layout. A mock at Mac width settled what replaces them. Every rule below replaces a rule above where the two differ, at every width unless it names one.
+
+### Every place reads as a chat
+
+| Item | Rule |
+|---|---|
+| Order | A channel and a role's page are timelines: one entry per thread, open or done, by when the thread started, oldest at the top, with a line for each day. Each opens at the newest, and scrolling up loads older entries 30 at a time. Needs you and search results stay lists |
+| An entry | The mark and name of who started the thread, the time, and the root post drawn as Markdown, as a post is (console-cards.md, Markdown in the page), cut at three lines when the place is at least 560px wide and two below, with no "Show more" and no "…" drawn by the page. Pressing the entry opens the thread. Under it the reply line of Amendment 21, at every width: every member's mark in order of name, the reply count and the time of the last reply |
+| No title | An entry shows no title: the first post says what the thread is about. The title stays where a thread must be named in one line: the thread's bar, search results, Needs you, notifications and Forward's picker |
+| A done thread | Drawn exactly as an open one: not dimmed and with no "Done" beside the name. It is never unread and never carries the "needs you" tag. Inside, one quiet event line at the foot names who marked it done, and the box's empty text reads "Reply (reopens the thread)" |
+| A muted thread | Stays where it started, drawn as any other entry, with a small muted glyph after the name. Nothing sorts it last and no "Muted" heading is drawn. What mute stops is unchanged (Amendment 4, "Mute") |
+| A role's post | Drawn in full in every thread, open or done, with "Show more" past 2,000 bytes. The headline is what a notification and search show. A card from `yardd` keeps its own "Show the detail" |
+| Between roles, for the CLI | The page has no Between roles ("Every channel is one kind" below). `GET /api/topics?between=roles` stays for the CLI exactly as Amendment 16 gives it: latest post first, 50 to a page |
+| What goes | The "All threads" link and view, and `all=1` as a list the page draws: search finds any thread. The "Yours, nothing needed" subheading, and the "Needs you first" ordering of a place: a thread that needs the owner carries the tag where it is, and Needs you lists them all |
+
+### Words on the page
+
+The page says what a thing is, in plain words. Railway words name the product, the roles and the machines (yard, switchyard, surveyor, roundhouse), never a state or an action. Every word the page shows, and the store's word under it:
+
+| The page says | The store and this doc also say |
+|---|---|
+| Channel | piece of work, `works` row, place, stream |
+| Thread | topic |
+| Post | post |
+| Direct | Direct conversation, standing topic |
+| Needs you | the reader owes |
+| Done | closed, archived |
+| Reaction | reaction |
+| Ticket | ticket |
+| Parked | park |
+| System | lanes, slots, waits, main's state, quota |
+
+The page's places are Chat (Needs you, channels, Direct), Tickets, System and Reports. They are yard's, as an app; they are not what every app on Fiber has.
+
+### Every channel is one kind, and shows every thread
+
+| Item | Rule |
+|---|---|
+| What a channel lists | Every thread placed in it, the owner a member or not. A thread the owner is not in is drawn as any other entry; the owner's mark is absent from its reply line. It never makes the channel bold or adds to a count, and is never in Needs you unless the owner comes to owe in it. The owner's reply in it makes the owner a member |
+| No streams | A stream is a channel. `works.kind` goes; a keeper and keyed threads (`--key`, one thread per thing, as flaky tests use) are options any channel may have. `yard work open --stream` becomes `yard work open --keeper <role>`, and a channel with a keeper does not leave the list when quiet. The page never shows "stream" |
+| Between roles | Goes. Every channel lists every thread, so General already holds the role threads that have no channel of their own, and a role thread about a channel's subject is in that channel. `GET /api/topics?between=roles` stays for the CLI |
+| Bold and counts | A channel is bold while a thread the owner is in holds an unread post. Its count is the threads in it that need the owner |
+
+### Notices live on the ticket; chat is conversation
+
+| Item | Rule |
+|---|---|
+| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role as now. It opens no thread and is drawn in no channel |
+| A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`). It is stored as `ruling` on the event the command appends (`unparked`, `findings.settled`, `park.moved`; contracts.md) and drawn on that event's activity line. The command with no reason is refused: "a role's <command> needs --ruling: the reason, in one line" |
+| A notice to the owner | Is in Needs you and opens the ticket's page with its park at the top. One with no ticket (main red, CI queued, GitHub not answering) is a post from coordinator in its Direct conversation |
+| Existing notice threads | yardd's roots with no reply from a role or the owner are closed (done) by a migration; their lines stay in each ticket's log |
+
+### The ticket page
+
+One column at every width. In order:
+- The park, when parked: its reason, then Unpark, Move to a role and Reply in a thread when it is the owner's.
+- The title, then one line of facts, wrapping only when the column is too narrow: state, `t-<n>`, the pull request, Changes, the issue, review rounds, jobs with their cost, the goal with a flag mark, each label as a chip, and each thread that mentions the ticket as a speech mark and its place ("#flaky-tests", "Coordinator"). No fact carries a caption such as "Goal" or "Labels". The goal and each label open Tickets filtered to that goal or label; a thread mark opens the thread. A fact with no value is left out.
+- Problem as prose, then Done when as a checklist, ticked once the ticket merges.
+- Activity: one timeline, oldest first. Failed checks with their log, review findings inline, parks, a role's action with its reason, the merge, and threads about the ticket stand out. Routine steps are the rest: a claim, a job's start and end, a passed check, a push, passed CI and a review with no finding. Each run of them between two that stand out is one quiet line naming them, which opens to the steps.
+- Decisions, Spend and Blocks are drawn only when they hold something.
+
+### What a ticket carries
+
+Every fact on a ticket is one of three sorts, by who sets it and what reads it.
+
+| Sort | Facts | Rule |
+|---|---|---|
+| Kept by yard | State (queued, running, parked, waiting, done); what it waits on (a ticket, a hold's date, a park's role); who owes the next step; who filed it and when; jobs, rounds and spend; its issue, PR and thread | Never set by hand and never a label |
+| Set at filing, read by code | Repo; kind (bug, task); tier; goal, one or none; priority | Fields, checked on entry, one value each |
+| Added to find things | Labels: free text, any number. An area is a label, `area:<name>`, since it never finishes and a ticket can touch two | No code acts on a label |
+
+A goal is what the work is for and finishes when its last ticket merges. Goals are rows of `goals` (`name`, `rank`); `yard goal rank <name> <n>` sets the rank, lower first, and a goal first named on a ticket is created ranked last. The migration creates one goal per existing milestone, ranked in the order the milestones were first used; a ticket with no goal ranks after every goal. A goal is, for Fiber, a release (`v0.0.2`), for yard a goal such as an amendment's tickets or `health`. Work runs in goal order, and within a goal by priority, which puts what needs the owner's iteration ahead of internals. Today's `milestone` becomes the goal, the empty `labels` field holds labels, the series word in a title ("Console 62:") becomes an `area:` label (the goal comes from the milestone), and the unused `works.kind = design` goes.
+
+Rejected: labels for everything, as GitHub does. GitHub has no state machine, so its labels carry state (`blocked`, `needs-plan`); yard's state is kept by yard, and a field read by the dispatcher cannot be misspelled. Rejected: goal order alone, with no priority. Within a goal, the owner's loop needs to run ahead of internals.
+
+### Channels are not tied to tickets
+
+A channel is a place to talk, made when someone needs one. No channel follows a goal or a label, and a ticket names no channel. A thread with a post whose text names `t-<n>` is linked to that ticket: `GET /api/tickets/{id}` gives `threads[]`, `{topic, title, place}`, and the page lists them. A role continuing a ticket's conversation replies in the thread it is already in. With none, it starts one in the channel whose subject fits, and when no channel fits it opens a new one (`yard work open <name>`) rather than piling the thread into General. General is for what spans the whole factory.
+
+Rejected: a channel per label (`#console` for `area:console`) or per goal. A ticket with two areas has no single home, and every labelling decision would also decide where people talk. With notices on the ticket's log, a ticket has little conversation, and its page gathers what there is.
+
+### The Tickets place
+
+| Item | Rule |
+|---|---|
+| Order | Newest first by ticket number, every ticket open or done, so any ticket is found here. A sort menu also offers oldest, recently updated (the time of the ticket's latest event) and goal order (goal rank, then priority, then number) |
+| A row | GitHub's two lines. The first: a state mark, the title, then the ticket's labels and a `bug` mark for a bug. The second, quiet: `t-<n>`, "filed by <who> <age>", and the goal. At the right, what it is doing or waiting on, from the ticket read's `park`, `running`, `hold_until` and `blocked_by`: a park's cause and for whom; a running ticket's step and host; a hold's date; "waits on t-<n>" for the first open blocker |
+| Above the list | A text filter; tabs with counts for Open, Running, Parked and Done; menus for Labels, Goal, Kind, Repo and sort. The Labels menu shows each label's open and done counts |
+| No grouping | A label or a goal is a filter, not a group |
+| Long titles | A title wraps in full, never cut with an ellipsis. A title too long for a row is fixed where it is written, not hidden in the list |
+| A press | Opens the ticket page in the right pane |
+
+### Fuel, in System
+
+Amendment 13's subscription tiles become a fuel gauge. Quota is the fuel yard burns to do work; spend is what work cost, in dollars, and the two are reported apart.
+
+| Item | Rule |
+|---|---|
+| A row | One per subscription: its name, its window (weekly, monthly) and reset day; a bar of what is left; "<n>% left", the burn rate as "<n>% a day" over the last 24 hours, and either "<n>% left at reset" or "runs out in <time>" |
+| The projection | A tick on the bar at what will be left at reset at the current burn rate. A row whose projection is below empty is drawn in the warning colour with a mark and the words, never colour alone |
+| The sentence | System's third sentence names the first subscription to run out before its reset: "At this rate <name>'s <window> quota runs out <when>, <n> days before it resets." Amendment 13's `quota_warn_pct` sentence is replaced by it |
+| Needs you | Nothing. Yard checks fuel before it starts work; the gauge informs and asks nothing |
+| Readings | yardd records a reading per subscription from the quota source (models.md section 2) at most every 15 minutes in `quota_readings` (`provider`, `quota_key`, `at`, `percent_left`, `resets_at`), kept 30 days |
+| The burn rate | Over the readings of the last 24 hours, in order: the sum of each drop from one reading to the next, where a rise (a reset) counts as zero, divided by the hours the readings span and multiplied by 24. Projected at reset: `percent_left` minus the rate times the days to `resets_at`. Below zero, it runs out in `percent_left` divided by the rate, in days |
+| Too few readings | With fewer than two readings in the window the row shows "<n>% left" alone: no rate, no tick, and the row is not named in the sentence |
+
+Rejected: a gauge always drawn in the sidebar. Six subscriptions do not fit, the lowest alone hides the rest, and yard, not the owner, decides whether there is fuel to start work.
+
+### Reports
+
+| Item | Rule |
+|---|---|
+| Range | This week, 30 days, 90 days |
+| The sentences | Up to four, as System opens: merged against filed and what that did to the open list; the median and one-in-ten time from filed to merged; parks, parks per merge and the two largest causes; spend in dollars, saying how many jobs have no cost recorded when any lack one |
+| Charts | One per question, a bar per day: merged and filed side by side; parks stacked by cause, the four largest named and the rest as Other; spend in dollars. Each has a legend when it has two or more series, a value on each bar's total, and a hover with the day's numbers |
+| Findings | Review findings by cause over the range, as one line of counts |
+| Spend | Dollars from jobs' recorded cost. Quota is not here; it is fuel, in System |
+
+Rejected: spend as quota used. Quota windows reset at different times and cannot be summed; dollars are absolute.
+
+### Done is a state, not a button
+
+| Item | Rule |
+|---|---|
+| What done means | Unchanged: the board's close. Nobody owes in the thread and it leaves every role's open list and Needs you |
+| Who closes | Whoever finishes the work. A member role closes a thread once it owes nothing in it, the thread holds no unanswered question to the owner, and its piece of work, if any, is merged or closed; otherwise the close is refused naming the first that fails ("you owe a reply in it", "a question to the owner is open", "t-<n> is not merged or closed"); this now includes a thread the owner started. `yardd` closes its cards when they are handled, as today. This replaces "A topic the owner started is closed only by the owner or by `idle_close_days`" in "Closing" |
+| The owner's control | "Mark done", the last item of the thread's ⋯ menu, under a separator. One press, no confirm and no Undo bar. A done thread's ⋯ holds "Reopen" in its place |
+| Reopening | The owner's reply reopens and posts in one write, as Amendment 10 rules. A role reopens with `yard topic reopen --why` as today |
+| What goes | Done in the header, on rows, in a swipe and in the hover controls; the foot line with Undo; the dimmed entry; every remaining "Archive" and "archived" word, Amendment 19's ⋯ list included, which now ends with Mark done |
+
+### The box starts empty
+
+| Item | Rule |
+|---|---|
+| Every box | Starts empty. Nothing is typed into it for the owner. Typing `@<role>` or `#<slug>` picks as Amendment 17 rules |
+| Its empty text | Names where the message goes: "New thread in #<slug>" or "New thread in General" in a channel, "Message <Role>" on a role's page, "Reply" in a thread, "Reply (reopens the thread)" in a done one, and "New thread" from home, Needs you or System |
+| A role's page | Its box starts a new Direct thread with that role (Amendment 5, "Writing"), with no role control |
+| What it replaces | Amendment 17's "Where the owner starts". The empty texts in Amendment 17's "The role control" row. Amendment 5's "The role control of ticket 28 is in it". The standing-topic rule of "The Direct composer" |
+
+### The Mac has no home page
+
+| Item | Rule |
+|---|---|
+| From 900px | No home page. The console and the app open to the place the owner last had open, General on the first run. `#home` stays a known tab and opens that place too; a hash naming no known tab still shows Needs you. The left column is home: Needs you with its count, Channels, Direct, then a Yard section of Tickets (with the open count), System and Reports. Those three are yard's own places, as an app's screens: another app on the same primitives brings its own |
+| Under 900px | Home stands as Amendment 21 draws it |
+
+### A post's actions
+
+| Item | Rule |
+|---|---|
+| The hover bar, from 900px | Replaces Amendment 20's. While a post or a channel entry is hovered or has focus: "+1", 👍 and 👀, each reacting in one press; Add reaction, which opens a picker of every emoji with a search field; Reply in thread; Forward; and ⋮. Each has a tooltip and an accessible name |
+| Reply in thread | On a channel entry it opens the thread beside the channel with its box in focus. On a post in a thread it is Amendment 20's Reply, which quotes the post |
+| ⋮ and the right click | One menu, as Amendment 20's: Quote (only with text in the post selected), Reply, Copy text, Copy link, then a separator and Share… |
+| On iPhone | A swipe right on a post or an entry replies, as Reply in thread does. A swipe that starts inside a block that scrolls sideways (a wide table, a code line) scrolls it and does not reply, which answers Amendment 16's reason for rejecting the swipe; the system's back swipe from the screen's edge is unchanged. A long press on a post or an entry shows the reaction row ("+1", 👍, 👀, Add reaction) above the menu: Reply, Forward, Copy text, Copy link, Share…. Rows in lists have no swipe; a long press on one opens that thread's ⋯ menu |
+| Share… | Opens the system's share sheet (`navigator.share` in the page) with the selected text or the whole post as a quote, then "— <Name>, in <place>". No link: the address works only for the owner. With no share sheet, it copies the same text and says "Copied" |
+| Forward | Opens a picker of channels and roles. Choosing one opens a new thread there with the post quoted and "Forwarded from <Name> in <place>" linking the original, in the box, for the owner to add to and send |
+
+### Reactions
+
+Anyone in a thread may react to a post: the owner and every role. A reaction is delivered the way text is, so a role learns of it as it would of a reply, and yard gives no reaction a meaning of its own.
+
+| Item | Rule |
+|---|---|
+| What is stored | One row per post, reactor and emoji, in `reactions` (`post_id`, `by`, `emoji`, `at`; key `post_id, by, emoji`). Any single emoji, and yard's own "+1", which is drawn as a "+1" chip and means agreement. 👍 means "go ahead" or "OK" and is a separate reaction. Reacting twice with the same emoji does nothing; removing one that is not there does nothing |
+| Writes | `POST /api/posts/{id}/reactions` `{"emoji": "..."}` and `DELETE` with the same body, from the owner. `yard react <post> <emoji> --from <role>`, and `--remove`. A reactor must be a member of the thread, or the owner. A closed thread takes reactions and stays closed |
+| Reads | Every post in a thread read, and each entry's root, carries `reactions`: a list of `{"emoji", "by": [...]}` in the order each emoji was first used |
+| Drawn | Chips under the post: the emoji and its count, tinted when the owner is among them. Pressing a chip adds or removes the owner's reaction. Hovering it names who reacted |
+| Delivered | A reaction reaches the post's author as an inbox item that reads "<Name> reacted <emoji> to your post <id>: <its first line>", and wakes the author as a post addressed to it would. It is sent 5 seconds after the reaction; removed within those 5 seconds, it is not sent, and several reactions in them arrive as one item. A reaction to one's own post, and a removal after the item is sent, send nothing. A reaction to the owner's post marks the thread unread and sends no notification. In a muted thread nothing wakes the owner |
+| What a reaction is not | An answer to a question card, an approval of anything on the keep list, or a request. Nothing replies to a reaction. Roles' briefs gain one line: react "+1" to agree instead of posting agreement, and react as a person would, sparingly |
+
+### What it replaces
+
+Amendment 10's "A done entry is dimmed and reads 'Done' beside the name", its "Done" row's places and foot line, and "Opening a done thread"'s header. The ticket 38 criteria on the dimmed entry and the Done controls. Amendment 5's entry "cut at 600 bytes with 'Show more'", "the marks of up to three roles that replied, latest first" from 900px, and "One entry per open thread". The headline-first drawing of a role's post in "A thread" (Amendment 2) and Amendment 15's "in any open thread". The muted sort and "Muted" heading of Amendment 4. The "all threads" link, "Needs you first" and "Yours, nothing needed" of the three-column layout. Amendment 16's Between roles as a place in the page, and ticket 52's criteria for drawing it (the read and its paging stay for the CLI). Amendment 16's rejection of a swipe on a post for Reply. and "any other channel lists the owner's threads only". Every rule that sets a stream apart from a piece of work: a channel with a keeper keeps only what the table gives. Amendment 17's "Where the owner starts". Amendment 20's hover bar. Amendment 13's `quota_warn_pct` setting and its sentence in System. contracts.md's `milestone` field and `yard ticket milestone`, which become `goal` and `yard ticket goal`. `works.kind`, its `design` value included. Amendment 10's swipe left to Done and right to mute. Home from 900px.
+
+Rejected: keeping Done as an owner button that files threads away. Needs you already clears itself when nothing is owed, so a Done button mostly repeats it, and it carries the forum's filing habit into a chat. Rejected: removing done entirely. Roles would have no signal that a conversation is finished, and every card from `yardd` would stay open in every list. Rejected: a channel listing only the owner's threads. Following a piece of work then means two places, and Between roles fills with every channel's role threads. Rejected: keeping streams as a second kind of channel. The owner cannot tell them apart on screen, and what made them different, a keeper and one thread per key, works as options. Rejected: an entry led by the thread's title. Titles written by roles run to several lines and repeat the first post, so each entry said the same thing twice. Rejected: yard's notices as threads, in General, in a #yard channel or in their work's channel. Of 920 such threads, 8 were ever answered, so they were a work queue drawn as chat. Rejected: the ticket's facts in a right rail. The ticket opens in a pane often 520 to 700 px wide, where a rail squeezes the log. Rejected: railway words for states and actions (a ticket as a car, parked as on a siding, System as the signal box). Each needs translating, for the owner and for anyone after. Rejected: grouping on Tickets, by state or by workstream. A list by number is the familiar scan, and a label or goal is a filter. Rejected: a Home page at Mac width. The left column is always in view and holds what a home page would, and a home page costs a press each time the app opens. Rejected: reactions that only the owner's wake. A role's text wakes another role, and a reaction is the same act made smaller. Rejected: a fixed set of reactions that act and others that only show: every emoji would need a meaning the owner has to remember. Rejected: 👍 for agreement. It reads as "go ahead", which is a different thing to say. Rejected: a link in Share. It opens only for the owner.
+
+### Tickets
+
+### 63. Slack style in the page
+
+Depends on tickets 31, 38 and 52.
+
+Done when:
+- [ ] A channel and a role's page draw one entry per thread in started order with day lines, open at the newest, and load 30 older entries on scrolling up (tests of each with 45 threads).
+- [ ] An entry's root is drawn as Markdown and cut at three lines from 560px and two below, with no "Show more" (tests with a list, code and bold).
+- [ ] A done entry is drawn as an open one, with no dimming and no "Done"; a muted entry stays in started order with its glyph (test over a channel holding open, done and muted threads).
+- [ ] Every box starts empty with the empty text its place gives (tests in a channel, General, a role's page, a thread, a done thread and from home).
+- [ ] No "All threads", "Yours, nothing needed", "Muted" heading, "Archive" or "archived" is left in the page, and no store word from the right column of "Words on the page" is shown where its page word applies (test over the page's text, one case per row).
+- [ ] From 900px there is no home page: the page opens to the last place, General on the first run, and `#home` goes there (tests).
+- [ ] A yardd notice about a ticket opens no topic; it is a line in `GET /api/tickets/{id}`'s activity; a role's unpark, settle or park move without a reason is refused with the given text, and the reason is `ruling` on the event and on its activity line (store and CLI tests). A migration closes the existing notice threads no role or owner replied in (test).
+- [ ] The ticket page has the order above, draws no empty section, and folds routine steps (page test).
+- [ ] The page draws no Between roles and `between=roles` is unchanged for the CLI; a channel's read lists every thread in it, the owner a member or not, and only the owner's threads make it bold or count (store tests).
+- [ ] `works.kind` is gone; `yard work open --keeper` makes a channel with a keeper and keyed threads, existing streams migrate to it with their keeper and their keyed threads (each thread's key unchanged), and no "stream" is left in the page or the CLI's help (tests).
+
+### 64. Reactions in the store and the CLI
+
+Done when:
+- [ ] The `reactions` table; `yard react` and `--remove`, and the two console writes, store and remove reactions with the rules of "What is stored"; a non-member is refused (tests).
+- [ ] Thread reads and entries carry `reactions` (tests).
+- [ ] The author gets one inbox item 5 seconds after a reaction, which wakes it; a reaction removed in time sends none; several in the window send one; a reaction to one's own post sends none (tests with a fake clock).
+- [ ] A reaction to the owner's post marks the thread unread and sends no notification (test).
+- [ ] Role briefs carry the reaction line (test over the brief template).
+
+### 65. A post's actions in the page
+
+Depends on tickets 57 and 64.
+
+Done when:
+- [ ] From 900px the hover bar holds +1, 👍, 👀, Add reaction, Reply in thread, Forward and ⋮, with names and tooltips; ⋮ and a right click open Quote, Reply, Copy text, Copy link and Share… (rendered tests).
+- [ ] Reaction chips draw under posts and entries, toggle the owner's reaction and name the reactors on hover (tests).
+- [ ] Reply in thread on an entry opens the thread with its box in focus (test).
+- [ ] Share… calls `navigator.share` with the quote and attribution and no link, and copies it where there is none (tests of both).
+- [ ] Forward opens the picker, and choosing a place opens a new thread there with the quote and the line linking the original in its box (test).
+- [ ] At 390px a long press shows the reaction row above the menu, a swipe right on a post or entry replies, and rows have no swipe (tests).
+- [ ] Mark done is the last item of ⋯ and a done thread's ⋯ holds Reopen; the box of a done thread reads "Reply (reopens the thread)" (tests).
+
+### 66. Roles close the threads they finish
+
+Done when:
+- [ ] A member role may close a thread the owner started once it owes nothing, no question to the owner is open and its piece of work, if any, is merged or closed; otherwise it is refused with the reason (store tests of each case).
+- [ ] The close writes the event "<Role name> marked this thread done" (test).
+- [ ] Role briefs say where a role's thread goes: the thread it is in; else the channel whose subject fits; else a new channel with `yard work open`, not General (test over the brief template).
+
+### 67. What a ticket carries, in the store
+
+Done when:
+- [ ] Tickets carry `goal` (one or none) and `labels` (free text, any number); `milestone` becomes `goal` in a migration, and `yard ticket new` and `edit` take `--goal` and `--label` (repeatable), with `--milestone` refused naming `--goal`; `yard ticket goal <ticket> <name>` or `--clear` replaces `yard ticket milestone` (store and CLI tests).
+- [ ] The migration turns a title's series word ("Console 62:") into an `area:<word>` label, lowercased, and leaves the title as it is; a title with no series word gains no label (test over fixture titles).
+- [ ] The migration creates one goal per existing milestone, ranked in the order the milestones were first used (test with three milestones used out of name order).
+- [ ] `works.kind = design` goes, with its rows migrated to plain channels (test).
+- [ ] `yard goal rank <name> <n>` sets a goal's rank, a new goal ranks last, and the dispatcher orders work by goal rank (no goal last), then by priority within a goal; no code reads a label (tests of the order, and a grep test that no dispatcher path names `labels`).
+- [ ] `GET /api/tickets` and `GET /api/tickets/{id}` give `goal` and `labels`, and the ticket read gives `threads[]` for every thread with a post naming the ticket; contracts.md names the fields and replaces `milestone` (tests).
+
+### 68. The Tickets place, and the ticket page's facts line
+
+Depends on tickets 63 and 67.
+
+Done when:
+- [ ] Tickets lists every ticket, open and done, newest first by number; the sort menu offers oldest, recently updated and goal order (tests over a fixture of 200 tickets).
+- [ ] A row is GitHub's two lines as "The Tickets place" gives, with what it is doing or waiting on at the right; a title wraps in full and is never cut (rendered test with a 200-character title).
+- [ ] The text filter, the Open, Running, Parked and Done tabs with counts, and the Labels, Goal, Kind, Repo and sort menus filter the list; the Labels menu shows open and done counts; nothing groups the list (tests).
+- [ ] Pressing a row opens the ticket page in the right pane (test).
+- [ ] The ticket page's facts line shows the goal with its flag mark and each label as a chip, with no caption; each opens Tickets filtered to it; each thread that mentions the ticket is a speech mark with its place and opens the thread; a fact with no value is left out (tests).
+- [ ] Tickets, a ticket, System and Reports centre their content in a column of at most 1000px for a list and 720px for reading, with the title bar the pane's full width (rendered tests at 1440px and 1920px). `console/shots.sh` takes Tickets and a ticket at 1440px and 390px.
+
+### 69. Fuel, in System
+
+Done when:
+- [ ] `yardd` records a reading per subscription from the quota source (models.md section 2) at most every 15 minutes in `quota_readings`, and keeps 30 days (store test with a fake clock).
+- [ ] The burn rate and projection follow "The burn rate" exactly; with fewer than two readings the row has no rate and no tick and is not in the sentence (tests of each, a reset inside the window included).
+- [ ] System draws one row per subscription as "Fuel, in System" gives; a row projected below empty is drawn in the warning colour with a mark and the words (rendered test).
+- [ ] System's third sentence names the first subscription to run out before its reset, and `quota_warn_pct` and its sentence are gone from the config, the read and the page (tests).
+- [ ] Nothing about fuel reaches Needs you (test).
+
+### 70. Reports
+
+Done when:
+- [ ] `GET /api/reports?range=week|30d|90d` gives `{range, days: [{day, merged, filed, parks: {<cause>: n}, spend_usd}], lead_time: {median_hours, p90_hours}, findings: {<cause>: n}, jobs_without_cost}`, days in the owner's time zone; contracts.md lists the read (store tests over a fixture week).
+- [ ] The page draws up to four sentences, the three charts with a legend for two or more series, a total on each bar and a hover with the day's numbers, and the findings line (rendered tests).
+- [ ] Spend is in dollars only; no quota figure appears on Reports (test over the page's text).

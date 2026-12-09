@@ -365,11 +365,6 @@ function toast(msg) {
   const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
   clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 2600);
 }
-/* A line at the foot with one action, for 8 seconds: Done's Undo (Amendment 2026-12-06 (10)). */
-function toastUndo(msg, id) {
-  const t = $("#toast"); t.textContent = ""; t.innerHTML = `${esc(msg)} <button type="button" class="undo" data-undo="${esc(id)}">Undo</button>`;
-  clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 8000);
-}
 let footErr = false;
 function renderFoot() {
   const f = $("#foot");
@@ -496,21 +491,23 @@ function renderNav() {
 
 /* ---------- the thread list ---------- */
 const GLYPH = {
-  mute: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg>',
-  archive: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-8M8 11h4"/></svg>'
+  mute: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg>'
 };
 const muteButton = t => `<button type="button" class="ico${t.muted ? " un" : ""}" data-mute="${esc(t.id)}" data-muted="${t.muted}" aria-label="${t.muted ? "Unmute" : "Mute"}" title="${t.muted ? "Unmute" : "Mute: show nothing from this thread unless it asks you something"}">${GLYPH.mute}<span class="mt" aria-hidden="true">Muted</span></button>`;
 /* Whether anything is being done (Amendment 13, How activity is drawn): one indicator, then the roles' names in the list's order.
-   It moves while any role is working and is still when every one only holds the post. A single object is read as a list of one. */
+   It moves while any role is working and is still when every one only holds the post. A single object is read as a list of one.
+   Its accessible name says each role's state: "Design and Flywheel are working", "Flywheel is working and Surveyor has it". */
 function activityHtml(a) {
   const list = a == null ? [] : Array.isArray(a) ? a : [a];
   if (!list.length) return "";
   const names = list.map(x => x.role).join(", "), moving = list.some(x => x.state === "working");
-  const said = moving ? `${names} working` : `${names} ${list.length > 1 ? "have" : "has"} this`;
+  const working = list.filter(x => x.state === "working").map(x => nameOf(x.role));
+  const holding = list.filter(x => x.state !== "working").map(x => nameOf(x.role));
+  const said = [working.length ? `${andList(working)} ${working.length > 1 ? "are" : "is"} working` : "",
+    holding.length ? `${andList(holding)} ${holding.length > 1 ? "have" : "has"} it` : ""].filter(Boolean).join(" and ");
   return `<span class="activity${moving ? " moving" : ""}"><span class="ind" aria-hidden="true"></span><span aria-hidden="true">${esc(names)}</span>${SR(esc(said))}</span>`;
 }
 const activityFoot = a => { const h = activityHtml(a); return h ? `<p class="act" id="activity">${h}</p>` : ""; };
-const archiveButton = t => `<button type="button" class="ico" data-archive="${esc(t.id)}" aria-label="Archive" title="Archive">${GLYPH.archive}</button>`;
 function rowWhere(t, inWork) {
   const roleNames = t.members.filter(m => m !== "owner" && m !== "yardd");
   const parts = [];
@@ -518,22 +515,22 @@ function rowWhere(t, inWork) {
   if (t.sightings_7d != null) parts.push(t.sightings_7d === 1 ? "Seen once in 7 days" : `Seen ${t.sightings_7d} times in 7 days`);
   else if (roleNames.length > 1) parts.push(`${roleNames.length} roles in the thread`);
   if (state.view === "all" && !t.members.includes("owner")) parts.push("not you");
-  if (t.state === "closed") parts.push("archived");
+  if (t.state === "closed") parts.push("Done");
   return parts.join(". ");
 }
 function threadRow(t, inWork) {
   const ask = owed(t), cur = state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id);
   const who = nameOf(t.last_from), asks = ask && t.last_from !== "owner" && t.owes.includes("owner") && t.kind === "question" ? " asks" : "";
-  return `<div class="trow${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
+  return `<div class="trow${t.state === "closed" ? " is-done" : ""}${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
     <button type="button" class="t${ask ? " ask" : ""}${unread(t) ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>
       <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${when(t.last_at)}</time>
       <span class="last">${activityHtml(t.activity) || `${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${t.headline ? headHtml(t.headline) : esc(t.last)}`}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
-    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}` : ""}</div>`;
+    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}` : ""}</div>`;
 }
 /* Under 900px a row has no buttons of its own: a swipe uncovers these, and a long press offers both in a sheet, which
    is also how a screen reader reaches them (the "Actions" button, drawn only when it has focus). Hidden from 900px, where the row's hover controls stand. */
-const swipeActs = t => `<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button><button type="button" class="sw done" tabindex="-1" data-done="${esc(t.id)}"><span>✓</span> Done</button></span>`;
+const swipeActs = t => `<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button></span>`;
 /* Rows that need the owner first, then the rest, then muted ones under "Muted"; newest first in each. */
 function sortRows(ts) {
   const by = (a, b) => b.last_at - a.last_at;
@@ -557,8 +554,11 @@ function listHtml() {
   if (!d) return h + failed(name);
   const g = sortRows(listTopics(name, d)), inWork = !!w;
   if (v !== "needs" && g.needs.length) h += subhead("Needs you");
+  // An answer a role recorded in the owner's name that waits to be confirmed needs the owner too; it is confirmed on System.
+  const waiting = v === "needs" && data.nav ? Number(data.nav.pending_answers) || 0 : 0;
+  if (waiting) h += `<p class="scope"><a href="#system">${waiting === 1 ? "An answer a role recorded in your name waits" : `${waiting} answers roles recorded in your name wait`} for you to confirm.</a></p>`;
   h += g.needs.map(t => threadRow(t, inWork)).join("");
-  if (v === "needs" && !g.needs.length) h += `<p class="empty">Nothing needs you.</p>`;
+  if (v === "needs" && !g.needs.length && !waiting) h += `<p class="empty">Nothing needs you.</p>`;
   if (g.rest.length) h += (v === "needs" || g.needs.length ? subhead("Yours, nothing needed") : "") + g.rest.map(t => threadRow(t, inWork)).join("");
   if (!d.topics.length && v !== "needs") h += `<p class="empty">No threads here yet.${w ? ` Start one with New thread, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
   if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
@@ -701,7 +701,7 @@ function entryHtml(t) {
       <span class="eh"><b>${esc(nameOf(t.from))}</b> <time>${esc(when(t.at))}</time>${tag}${t.muted ? '<span class="mlabel">muted</span>' : ""}${alone}</span>
       <span class="etext">${esc(root.text)}${root.more ? "…" : ""}</span>${seen}${replies}${act ? `<span class="eact">${act}</span>` : ""}</span></button>
     ${root.more || wholeShown ? `<button type="button" class="showmore" data-whole="${esc(t.id)}" aria-expanded="${wholeShown}">${wholeShown ? "Show less" : "Show more"}</button>` : ""}
-    ${done ? "" : `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}`}</div>`;
+    ${done ? "" : `<span class="rowacts">${muteButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}`}</div>`;
 }
 /* The entries with their day lines, "Load older threads" above them while older ones remain. */
 function chatEntriesHtml(d) {
@@ -1137,8 +1137,9 @@ const rootId = t => t && t.id != null && !(Array.isArray(t.members) && isDirect(
 const isRoot = (p, t) => p.id === rootId(t);
 /* A post's actions (Amendment 2026-12-07 (20), "A post's actions"). From 900px a bar shows at the post's top right while it
    is hovered or has focus: Reply, Copy text, Copy link and ⋯, which opens the post's menu. Under 900px the bar is hidden;
-   a long press opens the same rows as a sheet. A post of an archived thread, and a Direct post of one, takes no reply. */
-const canReply = (p, t) => !!t && t.state !== "closed" && p.state !== "closed" && !isRoot(p, t);
+   a long press opens the same rows as a sheet. A post of a done thread takes a reply, which reopens it; a Direct post of a
+   done thread takes none. */
+const canReply = (p, t) => !!t && p.state !== "closed" && !isRoot(p, t);
 const ICON = {
   reply: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5 3 10l5 5M3.5 10H12a5 5 0 0 1 5 5v1"/></svg>`,
   copy: `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 4.5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h.5"/></svg>`,
@@ -1220,7 +1221,7 @@ const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender 
    2026-12-07 (16)). A post takes focus, so a keyboard reaches its menu at every width. */
 function postHtml(p, ctx, prev) {
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
-  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
+  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You marked this thread done" : `${esc(nameOf(p.sender))} marked this thread done`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
   const q = quotes(p, ctx), cont = inRun(p, prev), own = p.sender === "owner";
   const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
   const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
@@ -1550,7 +1551,7 @@ function composerFoot(c) {
 const sendLabel = () => state.pick ? "Send answer" : "Send";
 function composerHtml(c) {
   const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
-  const label = c.isNew ? "The first message" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : c.channel ? `Start a thread in ${chatTitle()}` : "Write in this thread";
+  const label = c.isNew ? "The first message" : c.thread && c.thread.state === "closed" ? "Write in this thread, which reopens it" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : c.channel ? `Start a thread in ${chatTitle()}` : "Write in this thread";
   return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
     <div class="row"><button type="button" class="attach" data-attach><span class="lbl">Attach</span></button><label hidden>Attach files<input type="file" id="attach-input" multiple></label>
     <textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Message, # a channel, or @ a role" : "Message, or @ a role"}">${esc(draft.get(c.id))}</textarea>
@@ -1596,10 +1597,10 @@ function threadIntro(t) {
 /* The first block, the summary when shown, the posts with their day lines, then the activity line after the last post. */
 const threadPosts = t => threadIntro(t) + summaryHtml(t) + postsHtml(threadCtx(t)) + activityFoot(t.activity);
 function topicView(t) {
+  if (t.state === "closed") state.pick = null;   // a done thread's question has no buttons, so a pick made before the close is not an answer to send
   const posts = threadPosts(t);
-  const foot = t.state === "open" ? composerHtml({ id: String(t.id), thread: t })
-    : `<div class="archbar">${newButton()}<p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
-  return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${foot}`;
+  // A done thread keeps its box: the owner's reply reopens it (Amendment 2026-12-06 (10)).
+  return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${composerHtml({ id: String(t.id), thread: t })}`;
 }
 function newThreadView() {
   const c = state.continues;
@@ -1748,6 +1749,26 @@ function missRows() {
     return { role: r.name, by_role: days.reduce((n, x) => n + x.misses_by_role, 0), by_others: days.reduce((n, x) => n + x.misses_by_others, 0) };
   });
 }
+/* One answer a role recorded in the owner's name (identities.md section 4a): the words, who recorded it and when it was
+   said; what was asked, what it covers and its life; and the buttons its state allows. One that is pending waits for
+   "Confirm"; one that holds can be retracted or ended; one that neither holds nor waits has no button. */
+const LIFE_STATE = { pending: "Waits for you to confirm it.", holds: "Holds.", used: "Used.", expired: "Expired.", ended: "Ended.", replaced: "A later answer replaced it.", retracted: "You said it was not what you said." };
+function lifeWords(a) {
+  if (a.life === "until") return `Until ${when(a.until)}`;
+  if (a.life === "standing") return a.ends_when ? `Standing, until ${a.ends_when}` : "Standing, until it is ended";
+  return "Once";
+}
+function answerRow(a) {
+  const state = a.state || (a.retracted ? "retracted" : a.holds ? "holds" : "replaced");
+  const terms = [a.asked != null ? `<dt>Asked</dt><dd>${esc(a.asked)}</dd>` : "", a.covers != null ? `<dt>Covers</dt><dd>${esc(a.covers)}</dd>` : "",
+    `<dt>Lasts</dt><dd>${esc(lifeWords(a))}</dd>`, a.keep_list ? `<dt>Keep-list</dt><dd>${esc(a.keep_list)}</dd>` : "",
+    (a.for || []).length ? `<dt>For</dt><dd>${esc(andList(a.for.map(nameOf)))}</dd>` : ""].join("");
+  const retract = `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`;
+  const buttons = state === "pending" ? `<button type="button" class="send" data-confirm-answer="${esc(a.decision)}" aria-label="Confirm: ${esc(a.text)}">Confirm</button>${retract}`
+    : state === "holds" ? `${retract}<button type="button" class="new" data-end-answer="${esc(a.decision)}" aria-label="End: ${esc(a.text)}">End</button>` : "";
+  return `<li data-state="${esc(state)}">${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${when(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}. ${LIFE_STATE[state] || ""}</p>
+      <dl>${terms}</dl>${buttons ? `<div class="linkrow">${buttons}</div>` : ""}</li>`;
+}
 function systemHtml(d) {
   const l = d.launching, on = l.on, held = d.hosts.reduce((n, h) => n + h.lanes_held_parked, 0), merged = data.nav ? data.nav.merged_today : null;
   const cards = [];
@@ -1769,9 +1790,9 @@ function systemHtml(d) {
   if (rounds) cards.push(parksCard(rounds));
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
-  cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name in the last 30 days. Nothing here needs you; press "Not what I said" if one is wrong.</p>
-    ${d.recorded_answers.length ? `<ul class="answers">${d.recorded_answers.map(a => `<li>${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${hm(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}.${a.retracted ? " You said it was not what you said." : ""}</p>
-      ${a.retracted ? "" : `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`}</li>`).join("")}</ul>` : "<p>None in the last 30 days.</p>"}</div>`);
+  const answers = d.recorded_answers || [], waiting = answers.filter(a => a.state === "pending").length;
+  cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. ${waiting ? `${waiting === 1 ? "One waits" : `${waiting} wait`} for you to confirm what was recorded.` : "Nothing here needs you."} Press "Not what I said" if one is wrong.</p>
+    ${answers.length ? `<ul class="answers">${answers.map(answerRow).join("")}</ul>` : "<p>None.</p>"}</div>`);
   cards.push(`<div><h3>Passkeys</h3>${(d.passkeys || []).length ? `<dl>${d.passkeys.map(k => `<dt>${esc(k.label)}<br><span class="note">${PASSKEY_KIND[k.kind] || PASSKEY_KIND.unknown}</span></dt><dd>${k.last_used_at ? `used ${hm(k.last_used_at)}` : "not used yet"}</dd>`).join("")}</dl>
     <a class="btn" href="enrol">Add another passkey</a>` : `<p>None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</p>`}</div>`);
   cards.push(`<div><h3>Your picture</h3><p class="picrow">${mark("owner")}<span>${ownPicture() ? "Shown beside your posts in place of your mark." : "None: your mark is shown."}</span></p>
@@ -1796,7 +1817,7 @@ function oldPostHtml(p) {
   const d = p.decision;
   return body + (d ? `<div class="by">Decided by ${esc(p.sender)} ${hm(p.at)}; ${d.ratified_by ? `ratified by ${esc(d.ratified_by)} ${hm(d.ratified_at)}` : "not yet ratified"}</div>` : "");
 }
-const topicLink = t => `<a class="row" href="#${esc(state.view)}/topic/${esc(t.id)}"><span class="title">${esc(t.title)}</span> <span class="meta">${t.state === "closed" ? "archived" : "open"}</span></a>`;
+const topicLink = t => `<a class="row" href="#${esc(state.view)}/topic/${esc(t.id)}"><span class="title">${esc(t.title)}</span> <span class="meta">${t.state === "closed" ? "done" : "open"}</span></a>`;
 const topicList = (ts, none) => `<div class="list">${ts.length ? ts.map(topicLink).join("") : `<div class="row meta">${none}</div>`}</div>`;
 /* "Reviewed by GPT-6.1 Terra (thorough): 3 findings, 2 fixed, 1 open. Round 2." */
 function reviewSentence(r) {
@@ -2168,7 +2189,7 @@ function moreSheet(id) {
   const lead = wide() ? "" : `<p class="where sheetplace">${placeLink(t)}</p><p class="where">${esc(andList(membersOf(t).map(nameOf)))}</p>`;
   actionSheet(t.title, t.state === "open"
     ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${muteLabel(t)}${doneButton(t.id)}${pic}`
-    : pic, lead);
+    : `<button type="button" class="new" data-continue="${esc(t.id)}">Continue in a new thread</button>${pic}`, lead);
 }
 /* Pressing the bar's marks: every member, by mark and name. */
 function peopleSheet(id) {
@@ -2177,11 +2198,11 @@ function peopleSheet(id) {
   const ms = membersOf(t);
   actionSheet(`${ms.length} ${ms.length === 1 ? "member" : "members"}`, `<ul class="peoplelist">${ms.map(m => `<li>${mark(m, true)}<span>${esc(nameOf(m))}</span></li>`).join("")}</ul>`);
 }
-/* A long press on a row: the two actions a swipe gives. */
+/* A long press on a row: the action a swipe gives. */
 function rowSheet(id) {
   const t = rowTopic(id);
   if (!t || t.state !== "open") return;
-  actionSheet(t.title, muteLabel(t) + doneButton(t.id));
+  actionSheet(t.title, muteLabel(t));
 }
 /* A post's menu (Amendment 2026-12-07 (20), "A post's actions"). From 900px it is a menu beside the post: at the pointer
    for a right click, under the bar's ⋯ for ⋯, the menu key or Shift+F10, kept inside the window. Under 900px a long press,
@@ -2348,7 +2369,7 @@ function renameSheet(id) {
 async function done(id) {
   if ($("#sheet").open) $("#sheet").close();
   const sent = await send(`topics/${id}/close`, {}, "Done");
-  if (sent) { draft.set(String(id), ""); toastUndo("Done", id); }
+  if (sent) draft.set(String(id), "");
 }
 function moveSheet(id) {
   const t = data[`topics/${id}`];
@@ -2403,12 +2424,21 @@ function retractSheet(id) {
     <p>The answer stops counting. A ticket it let go on that has not merged waits on you again, and ${a ? esc(nameOf(a.role)) : "the role"} is told.</p>`,
   () => send(`decisions/${encodeURIComponent(id)}/retract`, {}, "Retracted"), "Not what I said", true);
 }
-function archiveSheet(id) {
-  openSheet(`<h3 id="sheet-title">Archive this thread? It becomes read-only.</h3>`, async () => {
-    const sent = await send(`topics/${id}/close`, {}, "Archived");
-    if (sent) draft.set(String(id), "");
-    return sent;
-  }, "Archive", true);
+
+/* "Confirm": a pending record approves what it names from now on, and each role it is for is told. A one-use write,
+   of the tier of an answer to a keep-list question. */
+function confirmAnswerSheet(id) {
+  const a = ((data.system || {}).recorded_answers || []).find(x => x.decision === id);
+  openSheet(`<h3 id="sheet-title">Is this what you said?</h3>${a ? `${mdHtml(a.text, null, "said")}<p class="q">Recorded by ${esc(nameOf(a.role))}. Asked: ${esc(a.asked || "not recorded")}. It covers ${esc(a.covers || "what was asked")}. ${esc(lifeWords(a))}.</p>` : ""}
+    <p>Once confirmed it counts as your answer${a && a.keep_list ? `, the keep-list item ${esc(a.keep_list)} included` : ""}, and ${a && (a.for || []).length ? esc(andList(a.for.map(nameOf))) : "the roles it is for"} can act on it.</p>`,
+  () => send(`decisions/${encodeURIComponent(id)}/confirm`, {}, "Confirmed", true), "Confirm");
+}
+/* "End": the answer was right and is over. A session write. */
+function endAnswerSheet(id) {
+  const a = ((data.system || {}).recorded_answers || []).find(x => x.decision === id);
+  openSheet(`<h3 id="sheet-title">End this answer?</h3>${a ? `${mdHtml(a.text, null, "said")}<p class="q">Recorded by ${esc(nameOf(a.role))}. ${esc(lifeWords(a))}.</p>` : ""}
+    <p>It stops counting from now. What was done under it stands. Use "Not what I said" instead if it was never your answer.</p>`,
+  () => send(`decisions/${encodeURIComponent(id)}/end`, {}, "Ended"), "End", true);
 }
 
 /* g then t: a box that takes a ticket number and opens its page, or says in one line that there is no such ticket. */
@@ -2469,7 +2499,7 @@ function selectedQuote() {
   const pa = a && a.closest && a.closest("#posts .post"), pf = f && f.closest && f.closest("#posts .post");
   if (!pa || pa !== pf) return null;
   const o = postIn(pa.dataset.pid), ta = $("#reply-text");
-  if (!o || !o.p || o.t.state !== "open" || o.p.kind === "event" || o.p.kind === "closed") return null;
+  if (!o || !o.p || o.p.kind === "event" || o.p.kind === "closed") return null;
   if (!ta || !ta.dataset || ta.dataset.draft !== String(o.t.id)) return null;
   return { pid: o.p.id, text, rect: s.getRangeAt(0).getBoundingClientRect() };
 }
@@ -2688,11 +2718,9 @@ document.addEventListener("click", async e => {
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.done) { await done(d.done); return; }
-  if (d.undo) { $("#toast").textContent = ""; await send(`topics/${d.undo}/reopen`, {}, "Reopened"); return; }
   if (d.more) { moreSheet(d.more); return; }
   if (d.rowmenu) { rowSheet(d.rowmenu); return; }
   if (d.rename) { renameSheet(d.rename); return; }
-  if (d.archive) { archiveSheet(d.archive); return; }
   if (d.move) { moveSheet(d.move); return; }
   if (d.people) { peopleSheet(d.people); return; }
   if (d.place !== undefined) { if ($("#sheet").open) $("#sheet").close(); return; }   // the link goes on to the place
@@ -2722,6 +2750,7 @@ document.addEventListener("click", async e => {
     navigate(state.view, { kind: "new", id: "thread" }); return;
   }
   if (d.continue) {
+    if ($("#sheet").open) $("#sheet").close();
     const t = data[`topics/${d.continue}`];
     state.continues = t ? { id: t.id, title: t.title, work: t.work } : { id: Number(d.continue), title: "", work: null };
     navigate(state.view, { kind: "new", id: "thread" }); return;
@@ -2749,6 +2778,8 @@ document.addEventListener("click", async e => {
     return;
   }
   if (d.retract) { retractSheet(d.retract); return; }
+  if (d.confirmAnswer) { confirmAnswerSheet(d.confirmAnswer); return; }
+  if (d.endAnswer) { endAnswerSheet(d.endAnswer); return; }
   if (d.picture) { if (d.picture === "sheet") pictureSheet(); else await pictureWrite(d.picture); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.chatOlder) { if (!b.disabled) { b.disabled = true; await loadChatOlder(d.chatOlder); b.disabled = false; } return; }
@@ -2830,14 +2861,12 @@ document.addEventListener("click", async e => {
 });
 
 /* ---------- swipes and long presses on a row (under 900px) ----------
-   Left uncovers Done and a full swipe does it; right uncovers Mute or Unmute and a full swipe does it. A press held
+   Right uncovers Mute or Unmute and a full swipe does it. A press held
    still for half a second opens both as a sheet. A mostly vertical move is a scroll and does nothing here. */
 const SWIPE = { slop: 10, show: 60, full: 0.6, hold: 500, open: 96 };
 /* What a swipe of dx pixels on a row width px wide does when the finger lifts. */
 function swipeEnd(dx, width) {
-  if (dx <= -SWIPE.full * width) return "done";
   if (dx >= SWIPE.full * width) return "mute";
-  if (dx <= -SWIPE.show) return "show-done";
   if (dx >= SWIPE.show) return "show-mute";
   return null;
 }
@@ -2875,7 +2904,7 @@ document.addEventListener("touchmove", e => {
   const t = rowTopic(g.id);
   if (!t || t.state !== "open") return;
   e.preventDefault();
-  g.dx = dx + (g.row.dataset.swiped === "done" ? -SWIPE.open : g.row.dataset.swiped === "mute" ? SWIPE.open : 0);
+  g.dx = Math.max(0, dx + (g.row.dataset.swiped === "mute" ? SWIPE.open : 0));
   slide(g.row, g.dx);
 }, { passive: false });   // a sideways swipe must not also scroll the page
 document.addEventListener("touchend", e => {
@@ -2892,9 +2921,8 @@ document.addEventListener("touchend", e => {
   e.preventDefault();
   const t = rowTopic(g.id), act = t && t.state === "open" ? swipeEnd(g.dx, g.row.offsetWidth || 390) : null;
   delete g.row.dataset.swiped; slide(g.row, 0);
-  if (act === "done") done(g.id);
-  else if (act === "mute") send(`topics/${g.id}/mute`, { muted: !t.muted }, t.muted ? "Unmuted" : "Muted");
-  else if (act) { g.row.dataset.swiped = act.slice(5); slide(g.row, act === "show-done" ? -SWIPE.open : SWIPE.open); }
+  if (act === "mute") send(`topics/${g.id}/mute`, { muted: !t.muted }, t.muted ? "Unmuted" : "Muted");
+  else if (act) { g.row.dataset.swiped = act.slice(5); slide(g.row, SWIPE.open); }
 }, { passive: false });
 document.addEventListener("touchcancel", () => {   // an interrupted swipe leaves the row as it stood before it
   const g = gesture;
@@ -2903,7 +2931,7 @@ document.addEventListener("touchcancel", () => {   // an interrupted swipe leave
   clearTimeout(g.timer);
   if (g.post) return;
   const w = g.row.dataset.swiped;
-  slide(g.row, w === "done" ? -SWIPE.open : w === "mute" ? SWIPE.open : 0);
+  slide(g.row, w === "mute" ? SWIPE.open : 0);
 });
 
 /* ---------- keys ----------

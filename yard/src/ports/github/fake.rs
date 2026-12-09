@@ -44,6 +44,9 @@ pub struct FakeGitHub {
     base: Cell<BaseCi>,
     /// What [`GitHub::base_failed`] and [`GitHub::base_head`] answer.
     base_failed: RefCell<(Option<CommitSha>, Vec<Check>)>,
+    /// Heads [`GitHub::base_head`] answers first, one per call, before the
+    /// one `set_main_red` gave.
+    base_heads: RefCell<std::collections::VecDeque<Option<CommitSha>>>,
     opens_with: Cell<CheckState>,
     required: RefCell<Vec<String>>,
     issues: RefCell<Vec<Issue>>,
@@ -98,6 +101,7 @@ impl FakeGitHub {
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             base_failed: RefCell::new((None, Vec::new())),
+            base_heads: RefCell::new(Default::default()),
             opens_with: Cell::new(CheckState::Passed),
             required: RefCell::new(Vec::new()),
             issues: RefCell::new(Vec::new()),
@@ -450,6 +454,14 @@ impl FakeGitHub {
         self.base.set(ci);
     }
 
+    /// Make the next `base_head` calls answer `heads`, one each.
+    pub fn queue_base_heads(&self, heads: &[&str]) {
+        *self.base_heads.borrow_mut() = heads
+            .iter()
+            .map(|head| Some(CommitSha(head.to_string())))
+            .collect();
+    }
+
     /// Make main red at `head`, with the checks named failed on it, each on
     /// Actions run 9. [`FakeGitHub::set_base`] turns it green again.
     pub fn set_main_red(&self, head: &str, failed: &[&str]) {
@@ -760,6 +772,9 @@ impl GitHub for FakeGitHub {
 
     /// The head [`FakeGitHub::set_main_red`] gave.
     fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        if let Some(head) = self.base_heads.borrow_mut().pop_front() {
+            return Ok(head);
+        }
         Ok(self.base_failed.borrow().0.clone())
     }
 

@@ -11,6 +11,11 @@ pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
+mod decision_life;
+pub use decision_life::{
+    AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
+    KeepItem, Life, LifeEvent, LifeState, OLD_RECORDS_HEADLINE, ONCE_DAYS, SessionRecord, Terms,
+};
 mod decisions;
 mod descriptions;
 mod events;
@@ -23,6 +28,7 @@ mod guard;
 mod handoffs;
 mod import;
 mod improve;
+pub mod reviewer_forms;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod issue_sync;
 mod journal;
@@ -114,7 +120,8 @@ pub use files::{
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, validate,
+    AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, reviewer_claims,
+    validate,
 };
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
@@ -471,6 +478,9 @@ pub struct Store {
     /// what a lane's reads of the session log are held to (harness.md
     /// section 3).
     caller_job: Option<String>,
+    /// `[owner] once_days`: how long a topic's `once` record, or a pending
+    /// one, holds from when it was written.
+    once_days: i64,
 }
 
 impl Store {
@@ -522,6 +532,7 @@ impl Store {
             .with_environment_hints(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
+            .with_once_days(config.owner.once_days)
             // Until a caller that hears the workers says otherwise, a host
             // that runs through a worker is taken to take only marked
             // tickets, as `dispatcher::only_marked` takes one not heard from.
@@ -534,6 +545,7 @@ impl Store {
                     .collect(),
             );
         store.route_backfilled()?;
+        store.alert_old_records()?;
         Ok(store)
     }
 
@@ -583,6 +595,7 @@ impl Store {
             activation: None,
             caller: None,
             caller_job: None,
+            once_days: i64::from(decision_life::ONCE_DAYS),
         };
         store.migrate()?;
         Ok(store)
@@ -1170,6 +1183,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            once_days: 7,
         };
         store
             .conn
@@ -1498,6 +1512,7 @@ mod tests {
             activation: None,
             caller: None,
             caller_job: None,
+            once_days: 7,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

@@ -145,6 +145,10 @@ pub struct JobSpec {
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
     pub head: Option<crate::types::CommitSha>,
+    /// For a check run at the merge step: the repo's `merge_check`, run in
+    /// place of its check, with no base run. `None` for every other job,
+    /// the local check included.
+    pub command: Option<String>,
     /// The host's build cap in effect as the job starts, which the gate
     /// fills for a job that takes a build slot: a check's runner divides the
     /// host's cores by it for `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`
@@ -212,6 +216,9 @@ pub struct CheckFailure {
     /// The failed tests the check named; empty for a compile, format or lint
     /// error.
     pub tests: Vec<String>,
+    /// For a check killed at `check_timeout_secs`, the tests still running
+    /// at the kill; `None` for a check that ended on its own.
+    pub running: Option<Vec<String>>,
     /// Where the check's full output is.
     pub log: String,
 }
@@ -435,19 +442,34 @@ pub enum JobOutput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
-    /// A local check: the tests that failed, and of those the ones that fail
-    /// on the base commit too. Both empty when the log names none. `exit` is
-    /// how the check ended, as its supervisor recorded it (see
-    /// [`CheckEnd::of`]); empty from a worker that predates it.
+    /// A local check: the tests that failed, and of those and `running` the
+    /// ones that fail on the base commit too. Both empty when the log names
+    /// none. `exit` is how the check ended, as its supervisor recorded it
+    /// (see [`CheckEnd::of`]); empty from a worker that predates it.
+    /// `running`: for a check killed at its timeout, the tests its log says
+    /// were still running (`running_test_pattern`); empty otherwise.
+    /// `base_timed_out`: the base run was killed at `base_timeout_secs`, so
+    /// the tests it names as failed or still running fail on the base.
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
         #[serde(default)]
         exit: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        running: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        base_timed_out: bool,
     },
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
     Diagnosis(Diagnosis),
+    /// A verify that ended well, as the host that ran it read its memory,
+    /// swap and disk at the end. Its findings are in its `yard job end`
+    /// form, which the conductor reads; the reading goes with them when the
+    /// form keeps a finding open.
+    Reading {
+        reading: String,
+    },
     /// A job whose kind answers with a block, that ended done but whose last
     /// message holds no block, or one that does not parse: `error` says
     /// which. Its work may be done and only its delivery failed, so the

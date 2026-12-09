@@ -2936,6 +2936,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let build = world.store.new_job(here, a, JobKind::Build).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -3132,6 +3133,7 @@ impl World {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
         let build = self.store.new_job(run, ticket, JobKind::Build).unwrap();
         let spec = JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -4262,6 +4264,7 @@ pub fn fake_worker_jobs(
         only_marked,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(shared.workers.insert(connection));
     peer
@@ -4805,6 +4808,171 @@ fn a_job_stop_whose_worktree_cannot_be_read_stops_nothing() {
     let stopped = ask_as(&world, &args, role_uid(), Some(&token));
     assert!(matches!(stopped, Response::Ok(_)), "{stopped:?}");
     assert_eq!(world.last_event(a), "job.stopped");
+}
+
+/// t-431: `yard job stop` and `yard lane stop`, by admin and by a role,
+/// succeed once with a reason too long to be a headline and of more than one
+/// line: the report to flywheel carries the headline yard builds, "<ticket>
+/// was stopped by <actor>: <reason>" cut to 140 bytes, and the whole reason
+/// in its body.
+#[test]
+fn a_stop_by_admin_or_a_role_reports_to_flywheel_with_a_built_headline() {
+    use yard::store::{PostFilter, PostKind};
+
+    let world = enforcing_with("on-stop-headline", "\n[roles.coordinator]\n");
+    let token = role_token(&world, "coordinator");
+    let first = "the widget holds four items, which the spec forbids, and this branch \
+                 makes it worse with each round it runs; the plan is on the other ticket";
+    let why = format!("\n  {first}  \nand a second line for the body");
+    let cases = [
+        ("job", "admin", None),
+        ("job", "coordinator", Some(token.as_str())),
+        ("lane", "admin", None),
+        ("lane", "coordinator", Some(token.as_str())),
+    ];
+    for (n, (command, actor, token)) in cases.into_iter().enumerate() {
+        let ticket = world.ticket(&format!("t{n}"), TicketKind::Task);
+        world
+            .store
+            .claim(ticket, "run@lane-host", Duration::from_secs(3600))
+            .unwrap();
+        let run = world.store.start_run(ticket, "lane-host").unwrap();
+        world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        let id = ticket.to_string();
+        let args = [command, "stop", id.as_str(), "--why", why.as_str()];
+        let peer = if token.is_some() { role_uid() } else { own() };
+
+        let output = match ask_as(&world, &args, peer, token) {
+            Response::Ok(output) => output,
+            Response::Error(error) => panic!("{args:?}: {error}"),
+        };
+
+        let said = match command {
+            "job" => output.text.starts_with("stopped build job"),
+            _ => output.text == format!("Stopped {id}; it is parked"),
+        };
+        assert!(said, "{command}: {}", output.text);
+        assert!(output.notes.is_empty(), "{:?}", output.notes);
+        let stops: Vec<_> = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "job.stopped")
+            .collect();
+        assert_eq!(stops.len(), 1, "{command} by {actor}");
+        assert_eq!(stops[0].payload["by"], actor);
+        let reports: Vec<_> = world
+            .store
+            .read_posts(&PostFilter {
+                addressee: "flywheel",
+                after: 0,
+                kind: Some(PostKind::Report),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.ticket == Some(ticket))
+            .collect();
+        assert_eq!(reports.len(), 1, "{command} by {actor}: {reports:?}");
+        assert_eq!(reports[0].sender, actor);
+        let headline = reports[0].headline.as_deref().unwrap();
+        let reason = headline
+            .strip_prefix(&format!("{id} was stopped by {actor}: "))
+            .and_then(|rest| rest.strip_suffix('…'))
+            .unwrap_or_else(|| panic!("{headline}"));
+        assert!(reason.len() > 40 && first.starts_with(reason), "{headline}");
+        assert!(headline.len() <= 140, "{headline}");
+        assert!(reports[0].body.contains(first), "{}", reports[0].body);
+        assert!(reports[0].body.contains("and a second line for the body"));
+    }
+
+    // A reason that fits is the headline's whole tail.
+    assert_eq!(
+        yard::cli::stop_headline(
+            yard::types::TicketId(312),
+            "admin",
+            "duplicate of t-318\nmore"
+        ),
+        "t-312 was stopped by admin: duplicate of t-318"
+    );
+}
+
+/// t-431 (D-431-1): a flywheel report that cannot be posted once the stop is
+/// recorded is a warning beside the stop's confirmation, exit 0, never an
+/// error that invites a retry: `job.stopped` stands once.
+#[test]
+fn a_stop_whose_report_cannot_be_posted_warns_and_still_succeeds() {
+    use yard::store::{PostFilter, PostKind};
+
+    let world = enforcing_with("on-stop-report-fails", "\n[roles.coordinator]\n");
+    let token = role_token(&world, "coordinator");
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_flywheel_post BEFORE INSERT ON posts
+         WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'report'
+         BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
+    )
+    .unwrap();
+    let cases = [
+        ("job", "admin", None),
+        ("job", "coordinator", Some(token.as_str())),
+        ("lane", "admin", None),
+        ("lane", "coordinator", Some(token.as_str())),
+    ];
+    for (n, (command, actor, token)) in cases.into_iter().enumerate() {
+        let ticket = world.ticket(&format!("f{n}"), TicketKind::Task);
+        world
+            .store
+            .claim(ticket, "run@lane-host", Duration::from_secs(3600))
+            .unwrap();
+        let run = world.store.start_run(ticket, "lane-host").unwrap();
+        world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        let id = ticket.to_string();
+        let args = [command, "stop", id.as_str(), "--why", "duplicate of t-318"];
+        let peer = if token.is_some() { role_uid() } else { own() };
+
+        let output = match ask_as(&world, &args, peer, token) {
+            Response::Ok(output) => output,
+            Response::Error(error) => panic!("{command} by {actor}: {error}"),
+        };
+
+        assert_eq!(output.code, 0, "{command} by {actor}");
+        let said = match command {
+            "job" => output.text.starts_with("stopped build job"),
+            _ => output.text == format!("Stopped {id}; it is parked"),
+        };
+        assert!(said, "{command}: {}", output.text);
+        assert_eq!(
+            output.notes.len(),
+            1,
+            "{command} by {actor}: {:?}",
+            output.notes
+        );
+        assert!(
+            output.notes[0].contains("report to flywheel was not posted"),
+            "{:?}",
+            output.notes
+        );
+        let stops = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "job.stopped")
+            .count();
+        assert_eq!(stops, 1, "{command} by {actor}");
+    }
+    let reports = world
+        .store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Report),
+            open_questions: false,
+        })
+        .unwrap();
+    assert!(reports.is_empty(), "{reports:?}");
 }
 
 /// A role stops a lane and restarts the workers from the CLI, as the console's
@@ -7518,6 +7686,7 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert_eq!(
         caps(),
@@ -7546,6 +7715,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(world.shared.workers.insert(connection));
 
@@ -7641,6 +7811,7 @@ fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(world.shared.workers.insert(connection));
     let a = world.ticket("a", TicketKind::Task);
@@ -7750,6 +7921,7 @@ fn worker_with_ceiling(
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(shared.workers.insert(connection.clone()));
     (connection, peer)
@@ -7809,6 +7981,7 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
                 only_marked: false,
                 refuse_harness: Vec::new(),
                 check_env: Vec::new(),
+                test_threads: None,
             });
         },
     );
@@ -7929,6 +8102,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     };
     connection.receive(ceiling(Some(0), None));
     assert_eq!(
@@ -9807,6 +9981,54 @@ fn the_job_cap_falls_back_for_each_unset_source() {
     assert_eq!(entry["job_slots"], json!({"in_use": 0, "cap": 2}));
 }
 
+/// worker.md section 6c: `yard status` shows each host's `test_threads`
+/// beside its ceilings: the config's for a host in `yardd`, the worker's own
+/// as its `capacity` gave it for a remote one, and nothing until then.
+#[test]
+fn status_shows_each_hosts_test_threads() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let world = two_hosts("status-test-threads", |text| text);
+    let far = |world: &World| {
+        let status = world.ask(&["status"]);
+        let hosts = status.value["hosts"].as_array().unwrap().clone();
+        let entry = hosts.into_iter().find(|h| h["name"] == "far-host").unwrap();
+        (entry["test_threads"].clone(), status.text)
+    };
+    let (shown, text) = far(&world);
+    assert_eq!(shown, json!(null));
+    assert!(text.contains("test_threads unknown"), "{text}");
+
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: Some(2),
+    });
+    let (shown, text) = far(&world);
+    assert_eq!(shown, json!(2));
+    assert!(text.contains("test_threads 2"), "{text}");
+
+    // A host in `yardd` shows the config's value, 4 by default.
+    let status = world.ask(&["status"]).value;
+    let here = status["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "lane-host")
+        .unwrap()
+        .clone();
+    assert_eq!(here["test_threads"], json!(4));
+}
+
 /// worker.md section 6a (D-340-2): `yardd` keeps the waiting set in memory,
 /// so after a restart it is empty and a free job slot goes to the first
 /// ticket to ask, though an urgent one that has not asked yet ranks above it.
@@ -9879,6 +10101,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(2, "new").is_ok());
@@ -9892,6 +10115,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(3, "third").is_ok());
@@ -9921,6 +10145,7 @@ fn an_older_review_cap_reading_does_not_overwrite_a_newer_one() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     };
     let take = |ticket: i64, key: &str| {
         world.shared.slots(review).take_job(
@@ -10267,6 +10492,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
     jobs.start(
         &job.key,
         &JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -10340,4 +10566,107 @@ fn a_stop_outside_a_pass_frees_the_review_workers_job_slot() {
     let jobs = world.lanes.jobs.lock().unwrap();
     yard::service::stop_jobs(&world.store, "lane-host", &world.shared, &*jobs, a, None).unwrap();
     assert_eq!(slots.jobs_in_use(), 0);
+}
+
+/// `docs/design/pipeline.md`, P4: a reviewer job's token, minted at its
+/// launch, runs `yard job end` on that one job and nothing else, under every
+/// `enforce` value; it is refused another job's end, and dies once its job
+/// has ended.
+#[test]
+fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
+    use yard::ports::job_runner::{JobKind, JobState};
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("reviewer-token-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let holder = "run@lane-host";
+        world
+            .store
+            .claim(a, holder, Duration::from_secs(3600))
+            .unwrap();
+        let run = world.store.start_run(a, "lane-host").unwrap();
+        let review = world.store.new_job(run, a, JobKind::Review).unwrap();
+        let other = world.store.new_job(run, a, JobKind::Behaviour).unwrap();
+        let mint = |token: &str, key: &str| {
+            let hash = yard::service::actor::hash(token);
+            let row = world
+                .store
+                .issue_reviewer_token(a, holder, &hash, key)
+                .unwrap();
+            assert_eq!(row.identity, format!("reviewer:{a}"));
+            token.to_string()
+        };
+        let token = mint("yard_reviewer_own", &review.key);
+        mint("yard_reviewer_other", &other.key);
+        let ask = |args: &[&str], stdin: &str| {
+            let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+            let request = Request {
+                command: cli.command,
+                stdin: stdin.to_string(),
+                token: Some(token.clone()),
+            };
+            world.server().answer_from(&request, own() + 3)
+        };
+        let id = a.to_string();
+        let others: [&[&str]; 9] = [
+            &["ticket", "show", &id],
+            &["ticket", "list"],
+            &["status"],
+            &[
+                "post",
+                "--from",
+                "x",
+                "--to",
+                "owner",
+                "--kind",
+                "note",
+                "--text-file",
+                "-",
+            ],
+            &["unpark", &id, "--by", "x"],
+            &["gh-token", "--repo", "example/widgets", "--read-only"],
+            &["job", "stop", &id, "--by", "x", "--why", "x"],
+            &["run", &id],
+            &["lane", "stop", &id, "--why", "x"],
+        ];
+        for args in others {
+            let error = refusal(ask(args, "text"));
+            assert!(
+                error.contains("anything but `yard job end`"),
+                "{enforce} {args:?}: {error}"
+            );
+        }
+        let none = r#"{"findings": []}"#;
+        fn end(job: &str) -> [&str; 7] {
+            ["job", "end", "approved", "--form", "-", "--job", job]
+        }
+        // Another job's end: refused, nothing recorded.
+        let error = refusal(ask(&end(&other.key), none));
+        assert!(
+            error.contains("a job ends only itself"),
+            "{enforce}: {error}"
+        );
+        assert_eq!(world.store.handoff(other.id).unwrap(), None);
+        // Its own: recorded, with the findings in the form.
+        let recorded = ask(&end(&review.key), none);
+        assert!(
+            matches!(recorded, Response::Ok(_)),
+            "{enforce}: {recorded:?}"
+        );
+        assert!(world.store.handoff(review.id).unwrap().is_some());
+        // Once the job has ended, the token is dead.
+        world
+            .store
+            .finish_job(review.id, JobState::Succeeded, "log", None)
+            .unwrap();
+        let error = refusal(ask(&["status"], ""));
+        assert!(
+            error == "unauthorized" || error.contains("anything but `yard job end`"),
+            "{enforce}: {error}"
+        );
+        let error = refusal(ask(&end(&review.key), none));
+        assert!(
+            error == "unauthorized" || error.contains("already recorded"),
+            "{enforce}: {error}"
+        );
+    }
 }

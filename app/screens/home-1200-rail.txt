@@ -45,8 +45,19 @@ needs "" 300 0 460 800 bg=#e0e0e0 ink=#202020
 - "Flywheel in General" 350 178 323 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 683 167 61 12 bg=#e0e0e0 ink=#808080
 rail "" 760 0 440 800 bg=#e0e0e0 ink=#202020
-stub "" 760 0 440 800 bg=#e0e0e0 ink=#202020
+thread "" 760 0 440 800 bg=#e0e0e0 ink=#202020
+thread-bar "" 760 0 440 48 bg=#e0e0e0 ink=#202020
 back "" 776 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 788 14 31 20 bg=#e0e0e0 ink=#202020
-stub-name "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 839 14 345 21 bg=#e0e0e0 ink=#202020
-- "Not built yet" 776 56 408 20 bg=#e0e0e0 ink=#606060
+thread-title "Create the 22 eval repos now?" 839 14 345 21 bg=#e0e0e0 ink=#202020
+thread-posts "" 760 48 440 680 bg=#e0e0e0 ink=#202020
+thread-top "" 776 48 408 53 bg=#e0e0e0 ink=#202020
+thread-whole-title "Create the 22 eval repos now?" 776 60 408 21 bg=#e0e0e0 ink=#202020
+thread-members "Coordinator, You" 776 85 408 12 bg=#e0e0e0 ink=#606060
+- "Wed 2 Dec 2026" 936 113 88 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 814 141 74 20 bg=#e0e0e0 ink=#202020
+- "12:10" 894 145 26 12 bg=#e0e0e0 ink=#808080
+- "Create the 22 eval repos now?" 814 163 370 22 bg=#e0e0e0 ink=#202020
+reply "" 776 741 344 51 bg=#e0e0e0 ink=#808080
+send "" 1128 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
+- "Send" 1140 743 32 20 bg=#e0e0e0 ink=#808080

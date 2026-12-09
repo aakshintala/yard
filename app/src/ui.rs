@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rune::prefs::Prefs;
-use rune::{App, AppHandle, AppSpec, Cx, El, MenuItem, Tx, col, el, row, text};
+use rune::{
+    App, AppHandle, AppSpec, Cx, El, LocalTime, MenuItem, TextEdit, Tx, col, el, row, text,
+};
 use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
 use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState};
 
@@ -44,6 +46,7 @@ screens! {
     Picture: picture,
     Settings: settings,
     Stub: stub,
+    Thread: thread,
 }
 
 pub mod compose;
@@ -120,6 +123,12 @@ pub struct State {
     /// Pictures whose load has ended, drawn or not; lets a test wait for one.
     #[cfg(test)]
     pub tried: u32,
+    /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
+    opened: u64,
+    /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
+    thread_due: Option<f64>,
+    /// What an edit lands in when its thread has closed under it.
+    spare: TextEdit,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -164,6 +173,9 @@ impl State {
             next: 1,
             clock: 0.0,
             due: None,
+            opened: 0,
+            thread_due: None,
+            spare: TextEdit::default(),
         }
     }
 
@@ -247,7 +259,7 @@ pub fn reset(st: &mut State, screen: Screen) {
 
 /// Whether `screen` is a thread: on a wide window it opens in the rail.
 fn thread(screen: &Screen) -> bool {
-    matches!(screen, Screen::Stub(s) if s.thread.is_some())
+    matches!(screen, Screen::Thread(_))
 }
 
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
@@ -294,6 +306,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let held = st.screens.len();
     st.prune();
     changed |= st.screens.len() != held;
+    changed |= thread::reveal(st, tx);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -308,20 +321,59 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
     }
+    // An open thread reads on a quicker schedule than the lists (console-api.md, Refresh).
+    if st.open().any(thread) {
+        match st.thread_due {
+            Some(due) if now >= due => {
+                st.thread_due = Some(now + thread::EVERY);
+                changed |= thread::tick(st);
+            }
+            None => st.thread_due = Some(now + thread::EVERY),
+            Some(_) => {}
+        }
+        if let Some(due) = st.thread_due {
+            tx.wake_at(due);
+        }
+    } else {
+        st.thread_due = None;
+    }
     if let Some(due) = st.due {
         tx.wake_at(due);
     }
     changed
 }
 
-/// A row's time, "2 Dec 12:10", in the device's zone. Under test it is UTC, so a kept drawing
-/// is the same in every zone.
-pub(crate) fn when(at: i64) -> String {
+/// `at` on the device's clock. Under test it is UTC, so a kept drawing is the same in every
+/// zone.
+pub(crate) fn local(at: i64) -> LocalTime {
     if cfg!(test) {
-        crate::time::format_local(rune::LocalTime::at_offset(at, 0))
+        LocalTime::at_offset(at, 0)
     } else {
-        crate::time::stamp(at)
+        LocalTime::at(at)
     }
+}
+
+/// A row's time, "2 Dec 12:10", in the device's zone.
+pub(crate) fn when(at: i64) -> String {
+    crate::time::format_local(local(at))
+}
+
+/// Runs `work` off the UI thread and lands what it gives with `done`. Returns false when it
+/// could not start (a `--snap` run, or no thread to run on), and then nothing lands.
+fn run<T: Send + 'static>(
+    st: &mut State,
+    work: impl FnOnce(&dyn Fetch) -> T + Send + 'static,
+    done: impl FnOnce(&mut State, T, &mut Tx) + Send + 'static,
+) -> bool {
+    let Some(handle) = st.handle.clone() else {
+        return false;
+    };
+    let fetch = Arc::clone(&st.fetch);
+    rune::task::spawn("read", move || {
+        let answer = work(&*fetch);
+        handle.update(move |st, tx| done(st, answer, tx));
+    })
+    .is_ok()
 }
 
 /// Opens the About sheet: from the app's menu on the Mac, from Home's foot on the iPhone, and
@@ -397,13 +449,14 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         Screen::Home(home) if width >= WIDE => wide(st, home, width, &k),
         _ => narrow(st, &k),
     };
+    // On the iPhone the keyboard covers the foot of the window: what is drawn sits above it.
     let body = col()
         .key("screen")
         .w_full()
         .h_full()
         .pt(top)
         .pr(right)
-        .pb(bottom)
+        .pb(bottom.max(cx.keyboard_inset()))
         .pl(left)
         .fill(k.c.bg_base)
         .child(inner);

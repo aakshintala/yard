@@ -600,12 +600,18 @@ fetch("http://far.example/fetch").then(() => "reached", () => "refused").then(fa
     .into_bytes()
 }
 
-/// Headless Chrome and `node` for the browser test. A local check runs with
-/// a cleared environment, so `PATH` may miss where they are installed: each
-/// is looked for where its variable (`CHROME`, `NODE`) names it, then on
-/// `PATH`, then in the usual install places. The error names what is missing
-/// and where it was looked for.
-fn browser_tools() -> Result<(PathBuf, PathBuf), String> {
+/// Where a tool was found, or what was looked for.
+type Found = Result<PathBuf, String>;
+
+/// The browsers the viewer's containment is tested in, each with where it
+/// was found: full Chrome and chrome-headless-shell, which carry out the
+/// viewer's policy each in their own way (t-402), and `node`, which drives
+/// them. A local check runs with a cleared environment, so `PATH` may miss
+/// where they are installed: each is looked for where its variable
+/// (`CHROME`, `CHROME_HEADLESS_SHELL`, `NODE`) names it, then on `PATH`,
+/// then in the usual install places. An error names what is missing and
+/// where it was looked for.
+fn browser_tools() -> ([(&'static str, Found); 2], Found) {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let chrome = find_tool(
         "CHROME",
@@ -626,6 +632,33 @@ fn browser_tools() -> Result<(PathBuf, PathBuf), String> {
         ],
         home.as_deref(),
     );
+    // Puppeteer keeps each shell it installs under
+    // `~/.cache/puppeteer/chrome-headless-shell/<platform>-<version>/<dir>/`.
+    let cache = home
+        .as_deref()
+        .map(|home| home.join(".cache/puppeteer/chrome-headless-shell"));
+    let cached: Vec<String> = cache
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
+        .flat_map(|version| {
+            std::fs::read_dir(version.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .filter_map(|dir| {
+            dir.path()
+                .join("chrome-headless-shell")
+                .to_str()
+                .map(str::to_string)
+        })
+        .collect();
+    let shell = find_tool(
+        "CHROME_HEADLESS_SHELL",
+        &["chrome-headless-shell"],
+        &cached.iter().map(String::as_str).collect::<Vec<_>>(),
+        home.as_deref(),
+    );
     let node = find_tool(
         "NODE",
         &["node"],
@@ -636,14 +669,7 @@ fn browser_tools() -> Result<(PathBuf, PathBuf), String> {
         ],
         home.as_deref(),
     );
-    match (chrome, node) {
-        (Ok(chrome), Ok(node)) => Ok((chrome, node)),
-        (chrome, node) => Err([chrome.err(), node.err()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("; ")),
-    }
+    ([("Chrome", chrome), ("chrome-headless-shell", shell)], node)
 }
 
 /// Whether `path` is a regular file the process may run.
@@ -680,10 +706,13 @@ fn find_tool(
         // The path goes to node as an argument, which only carries UTF-8.
         .find(|candidate| candidate.to_str().is_some() && is_executable(candidate))
         .ok_or_else(|| {
+            let usual = match places {
+                [] => String::new(),
+                _ => format!(" or in {}", places.join(", ")),
+            };
             format!(
-                "no {} (set {var}, or put it on PATH or in {})",
+                "no {} (set {var}, or put it on PATH{usual})",
                 names.first().unwrap_or(&var),
-                places.join(", ")
             )
         })
 }
@@ -693,25 +722,43 @@ fn find_tool(
 /// writes nothing, loads a script from a listed host, and reaches no
 /// unlisted host by script, fetch, image, form, new window, link, or the
 /// frame's or the top window's address; its blocked loads are reported.
-/// Needs headless Chrome and `node`, each found by [`browser_tools`];
-/// without them it fails, and only `YARD_SKIP_BROWSER_TEST=1` skips it, with
-/// a line saying so.
+/// It runs in each browser [`browser_tools`] finds, full Chrome and
+/// chrome-headless-shell (t-402). A browser or `node` that is missing is
+/// skipped with a line naming it; `YARD_REQUIRE_BROWSERS=1`, which CI sets,
+/// makes a missing one fail the test instead.
 #[test]
 fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
-    let (chrome, node) = match browser_tools() {
-        Ok(tools) => tools,
-        Err(missing) => {
-            let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
-            assert!(
-                std::env::var("YARD_SKIP_BROWSER_TEST").is_ok_and(|skip| skip == "1"),
-                "{name} needs headless Chrome and node: {missing}; \
-                 YARD_SKIP_BROWSER_TEST=1 skips it"
-            );
-            eprintln!("{name}: {missing}, skipped on request");
-            return;
+    use std::io::Write;
+    let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
+    let required = std::env::var("YARD_REQUIRE_BROWSERS").is_ok_and(|v| v == "1");
+    let (browsers, node) = browser_tools();
+    for (browser, chrome) in browsers {
+        match (chrome, &node) {
+            (Ok(chrome), Ok(node)) => {
+                eprintln!("{name}: in {browser}, {}", chrome.display());
+                reaches_nothing_in(browser, &chrome, node);
+            }
+            (chrome, node) => {
+                let missing = [chrome.err(), node.clone().err()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                assert!(
+                    !required,
+                    "{name} needs {browser} and node: {missing}; YARD_REQUIRE_BROWSERS=1 is set"
+                );
+                // Straight to stderr: `eprintln!` is captured, and a passing test's capture is dropped.
+                let _ = writeln!(std::io::stderr(), "{name}: {browser} skipped: {missing}");
+            }
         }
-    };
-    let (world, phone) = enrolled_with("files-browser", false);
+    }
+}
+
+/// [`an_html_file_runs_in_the_viewer_and_reaches_nothing`] in one browser,
+/// `browser` (its name) at `chrome`, driven by `node`.
+fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
+    let (world, phone) = enrolled_with(&format!("files-browser-{browser}"), false);
     let session = phone.session.clone();
     let ways = [
         (
@@ -744,19 +791,23 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     )
     .unwrap();
     let base = format!("http://{}", world.addr);
-    let out = std::process::Command::new(&node)
+    let out = std::process::Command::new(node)
         .arg(&script)
-        .arg(&chrome)
+        .arg(chrome)
         .args([&base, &session, &files.join(",")])
         .arg(&work)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
+    assert!(out.status.success(), "{browser}: {stderr}");
     let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
 
     let reports = seen["reports"].as_array().unwrap();
-    assert_eq!(reports.len(), 3, "each file ran and reported: {seen}");
+    assert_eq!(
+        reports.len(),
+        3,
+        "{browser}: each file ran and reported: {seen}"
+    );
     for report in reports {
         assert_eq!(report["ran"], json!(true), "{report}");
         assert_eq!(
@@ -782,7 +833,11 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
         assert_eq!(report["far"], json!("refused"), "{report}");
         assert_eq!(report["open"], json!("refused"), "{report}");
     }
-    assert_eq!(seen["far"], json!([]), "nothing reached the unlisted host");
+    assert_eq!(
+        seen["far"],
+        json!([]),
+        "{browser}: nothing reached the unlisted host: {seen}"
+    );
     // A blocked frame navigation (by link or the frame's address) still
     // opens a speculative connection that carries no byte: Chrome's, before
     // the viewer's frame-src stops it. Only those may appear.

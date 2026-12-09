@@ -124,6 +124,12 @@ pub enum GitCall {
     Worktree {
         repo: String,
     },
+    /// [`crate::ports::git::Git::fresh_worktree`]: as `worktree`, never
+    /// restoring the wip ref. A yardd before it refuses the call rather
+    /// than restore work given up.
+    FreshWorktree {
+        repo: String,
+    },
     /// [`crate::ports::git::Git::locate`]: whether the worktree the record
     /// names is usable here, else one made from what the remote holds.
     Locate {
@@ -307,6 +313,7 @@ impl GitCall {
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
+            | GitCall::FreshWorktree { .. }
             | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
@@ -412,6 +419,9 @@ pub struct Scope {
     pub review: bool,
 }
 
+/// One lives per line read or written, briefly, so the size of `Launch`
+/// costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
@@ -462,6 +472,10 @@ pub enum Message {
         /// check receipt's command (pipeline.md section 5).
         #[serde(default)]
         check_env: Vec<String>,
+        /// The `RUST_TEST_THREADS` each model job on the host gets
+        /// (worker.md section 6c), 0 for none; absent from an older worker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_threads: Option<u32>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -774,6 +788,8 @@ mod tests {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
                 exit: "exit 1".to_string(),
+                running: Vec::new(),
+                base_timed_out: false,
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),
@@ -896,6 +912,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                running_test_pattern: None,
             }),
             job_timeout_ms: None,
             resume: None,
@@ -1141,6 +1158,7 @@ mod tests {
             only_marked: true,
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
+            test_threads: Some(4),
         };
         round_trip(message, "capacity");
     }

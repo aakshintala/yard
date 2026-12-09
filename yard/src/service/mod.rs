@@ -657,6 +657,14 @@ pub fn run_pass(
             docs,
             merge,
             receipt_days: config.repos.get(&repo).map_or(0, |repo| repo.receipt_days),
+            merge_check: config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.merge_check.clone()),
+            check_timeout: config.repos.get(&repo).map_or_else(
+                || config.check_timeout(),
+                |repo| config.repo_check_timeout(repo),
+            ),
         },
     };
     conductor.run(ticket)
@@ -900,7 +908,8 @@ impl Lanes for LiveLanes {
         known(&self.config, host)?;
         live.jobs = live
             .jobs
-            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host));
+            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host))
+            .with_test_threads(crate::config::Host::test_threads_of(&self.config, host));
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
@@ -1082,6 +1091,7 @@ impl Lanes for LiveLanes {
         };
         let jobs = &routed as &dyn JobRunner;
         let spec = crate::ports::job_runner::JobSpec {
+            command: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
             kind,
@@ -1341,7 +1351,8 @@ impl LiveLanes {
                 send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
             }),
             false => Box::new(
-                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host)),
+                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host))
+                    .with_test_threads(crate::config::Host::test_threads_of(&self.config, host)),
             ),
         })
     }

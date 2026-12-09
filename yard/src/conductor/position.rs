@@ -291,6 +291,7 @@ impl Facts {
                     job: JobId(0),
                     commit: self.head.clone()?,
                     tests: Vec::new(),
+                    running: None,
                     log: report.logs.first()?.clone(),
                 })
             }
@@ -307,6 +308,8 @@ pub struct CheckFailed {
     pub job: JobId,
     pub commit: CommitSha,
     pub tests: Vec<String>,
+    /// For a check killed at its timeout, the tests still running then.
+    pub running: Option<Vec<String>>,
     pub log: String,
 }
 
@@ -630,6 +633,7 @@ impl Facts {
                     job,
                     commit,
                     tests,
+                    running,
                     log,
                 } => {
                     // A ruled check that failed goes to the repair the
@@ -648,6 +652,7 @@ impl Facts {
                         job: *job,
                         commit: commit.clone(),
                         tests: tests.clone(),
+                        running: running.clone(),
                         log: log.clone(),
                     });
                 }
@@ -1208,7 +1213,9 @@ impl Facts {
                         _ => {}
                     }
                 }
-                Event::FlakeSeen { .. }
+                // The `check.failed` or park that follows it decides.
+                Event::MergeCheckFailed { .. }
+                | Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
@@ -1838,6 +1845,7 @@ mod tests {
             commit: sha("c1"),
             tests: Vec::new(),
             log: String::new(),
+            running: None,
         };
         for between in [main_red, failed] {
             let events = [built("c1"), lost("c1"), lost("c1"), between, lost("c1")];
@@ -3689,6 +3697,7 @@ mod tests {
                 commit: sha("c1"),
                 tests: vec!["t".to_string()],
                 log: "log-1".to_string(),
+                running: None,
             },
             Event::Parked(ParkReport {
                 step: Step::Check,
@@ -3900,6 +3909,7 @@ mod tests {
             commit: sha("m1"),
             tests: Vec::new(),
             log: "logs/check.log".to_string(),
+            running: None,
         });
         events.push(Event::CheckRepaired {
             job: JobId(8),

@@ -235,7 +235,7 @@ impl Console {
                                     format!("{id} is already parked"),
                                 ));
                             }
-                            crate::cli::record_lane_stop(
+                            let (_, warning) = crate::cli::record_lane_stop(
                                 &store,
                                 id,
                                 OWNER,
@@ -251,7 +251,10 @@ impl Console {
                             let post =
                                 store.action_post(OWNER, Some(id), &format!("Stopped {id}"))?;
                             effect = Some(Effect::Stop(id));
-                            let text = format!("Stopped {id}; it is parked");
+                            let mut text = format!("Stopped {id}; it is parked");
+                            if let Some(warning) = warning {
+                                text = format!("{text}\n{warning}");
+                            }
                             Ok((json!({ "ok": true, "text": text }), Some(post.id)))
                         }
                         "restart-role" => {

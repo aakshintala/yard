@@ -63,9 +63,10 @@ pub struct Config {
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
-    /// How long, and how many, permission requests wait on the owner
-    /// (`docs/design/harness.md`, Amendment 2026-12-05). Kept settings: read
-    /// from this file only.
+    /// `[owner]`: how long an owner answer recorded in session holds
+    /// (`docs/design/identities.md`, section 4a), and how long, and how many,
+    /// permission requests wait on the owner (`docs/design/harness.md`,
+    /// Amendment 2026-12-05). Kept settings: read from this file only.
     #[serde(default)]
     pub owner: OwnerSettings,
     /// How long the store keeps what it records.
@@ -163,6 +164,10 @@ pub struct OwnerSettings {
     /// The most permission requests waiting at once, across every session.
     #[serde(default = "default_permission_open")]
     pub permission_open: u32,
+    /// Days a topic's `once` record holds, and a pending record waits for
+    /// the owner's confirmation, from when it was written: at least 1.
+    #[serde(default = "default_once_days")]
+    pub once_days: u32,
 }
 
 fn default_permission_wait_secs() -> u64 {
@@ -178,6 +183,7 @@ impl Default for OwnerSettings {
         OwnerSettings {
             permission_wait_secs: default_permission_wait_secs(),
             permission_open: default_permission_open(),
+            once_days: default_once_days(),
         }
     }
 }
@@ -242,6 +248,10 @@ impl Default for StoreSettings {
             wait_days: default_wait_days(),
         }
     }
+}
+
+fn default_once_days() -> u32 {
+    crate::store::ONCE_DAYS
 }
 
 impl SessionLog {
@@ -968,7 +978,7 @@ pub struct Console {
     pub session_days: u32,
     /// Days with no post after which `yardd` closes a topic the owner
     /// started, or its own alert to the owner, that holds no unanswered
-    /// question.
+    /// question. 0, the default, is off.
     #[serde(default = "idle_close_days")]
     pub idle_close_days: u32,
     /// Whether a keep-list answer, `pause`, `resume` and each action button
@@ -989,6 +999,10 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// Under this percent left, System names the subscription that runs out
+    /// first (console-api.md Amendment 13). 1 to 100; default 20.
+    #[serde(default = "quota_warn_pct")]
+    pub quota_warn_pct: u32,
     /// The largest file a post may carry, in bytes (console-api.md,
     /// Amendment 2026-12-06 (12)). Default 10 MB.
     #[serde(default = "file_max_bytes")]
@@ -1117,6 +1131,13 @@ fn workflow_diff_max_lines() -> usize {
     DEFAULT_WORKFLOW_DIFF_MAX_LINES
 }
 
+/// `[console] quota_warn_pct` when none is given.
+pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
+
+fn quota_warn_pct() -> u32 {
+    DEFAULT_QUOTA_WARN_PCT
+}
+
 /// `[console] triage` when none is given.
 pub const DEFAULT_TRIAGE: &str = "surveyor";
 
@@ -1124,8 +1145,10 @@ fn triage() -> String {
     DEFAULT_TRIAGE.to_string()
 }
 
+/// Off: Done closes a thread, so nothing is closed for being idle
+/// (console-api.md, Amendment 2026-12-06 (10)).
 fn idle_close_days() -> u32 {
-    14
+    0
 }
 
 fn session_days() -> u32 {
@@ -1317,6 +1340,20 @@ pub struct Repo {
     /// `test <name> ... FAILED`. Checked to compile, with a group, at load.
     #[serde(default)]
     pub failed_test_pattern: Option<String>,
+    /// Optional: a shell command run at the merge step, before the merge
+    /// call, on the pushed head merged with the base branch as fetched then,
+    /// as a check is: under a build slot, with `check_env` and the check
+    /// timeout. A failure is a failed check on the merge with main
+    /// (contracts.md). Unset, the merge step runs none.
+    #[serde(default)]
+    pub merge_check: Option<String>,
+    /// A regex with one group, the test's name, matched against each line
+    /// of a check's log once it is killed at its timeout: the tests still
+    /// running then. Unset: libtest's
+    /// `test <name> has been running for over 60 seconds`. Checked as
+    /// `failed_test_pattern` is.
+    #[serde(default)]
+    pub running_test_pattern: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -1913,9 +1950,29 @@ pub struct Host {
     /// Default true.
     #[serde(default = "yes")]
     pub send_mid_run: bool,
+    /// For a host that runs in `yardd`, the `RUST_TEST_THREADS` each model
+    /// job it launches gets (worker.md section 6c); 0 sets nothing. A
+    /// worker's host takes `worker.toml`'s. Default 4.
+    #[serde(default = "default_test_threads")]
+    pub test_threads: u32,
+}
+
+/// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none
+/// (worker.md section 6c).
+pub fn default_test_threads() -> u32 {
+    4
 }
 
 impl Host {
+    /// `host`'s `test_threads`; the default for a host the config does not
+    /// list.
+    pub fn test_threads_of(config: &Config, host: &str) -> u32 {
+        config
+            .hosts
+            .get(host)
+            .map_or_else(default_test_threads, |h| h.test_threads)
+    }
+
     /// `host`'s `send_mid_run`; true for a host the config does not list,
     /// such as the review worker's.
     pub fn sends_mid_run(config: &Config, host: &str) -> bool {
@@ -2655,6 +2712,13 @@ impl Config {
             .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
     }
 
+    /// `[console] quota_warn_pct`, or its default with no console.
+    pub fn quota_warn_pct(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
+    }
+
     /// `[console] idle_close_days`, or its default with no console.
     pub fn idle_close_days(&self) -> u32 {
         self.console
@@ -2743,6 +2807,12 @@ impl Config {
                 crate::ports::github::FailedTestPattern::new(pattern).map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                 })?;
+            }
+            if let Some(pattern) = &repo.running_test_pattern {
+                crate::ports::github::FailedTestPattern::for_key("running_test_pattern", pattern)
+                    .map_err(|error| {
+                        serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                    })?;
             }
         }
         config.role_order = table_order(text, "roles")?;
@@ -2880,6 +2950,11 @@ impl Config {
                 config.store.wait_days
             )));
         }
+        if config.owner.once_days == 0 {
+            return Err(serde::de::Error::custom(
+                "[owner] once_days is 0: it is at least 1",
+            ));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -2995,6 +3070,12 @@ impl Config {
                 return Err(serde::de::Error::custom(format!(
                     "[console] workflow_diff_max_lines is {}: it is at least 20",
                     console.workflow_diff_max_lines
+                )));
+            }
+            if !(1..=100).contains(&console.quota_warn_pct) {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] quota_warn_pct is {}: it is 1 to 100",
+                    console.quota_warn_pct
                 )));
             }
         }
@@ -3435,6 +3516,7 @@ mod tests {
                 max_mem_pressure: None,
                 clear_below_gb: 30,
                 send_mid_run: true,
+                test_threads: 4,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -3763,6 +3845,16 @@ mod tests {
         let repo = &config.repos["example/widgets"];
         assert_eq!(config.repo_base_timeout(repo), Duration::from_secs(600));
 
+        // `merge_check` is unset unless a repo names one.
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].merge_check, None);
+        let set = with("merge_check = \"sh yard/scripts/merge-check.sh\"");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].merge_check.as_deref(),
+            Some("sh yard/scripts/merge-check.sh")
+        );
+
         for bad in [
             "failed_test_pattern = '('",
             "failed_test_pattern = 'FAIL .*'",
@@ -3770,11 +3862,22 @@ mod tests {
             let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
             assert!(error.to_string().contains("failed_test_pattern"), "{error}");
         }
+        for bad in [
+            "running_test_pattern = '('",
+            "running_test_pattern = 'running .*'",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("running_test_pattern"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
+            merge_check: None,
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,
@@ -3782,6 +3885,7 @@ mod tests {
             base_timeout_secs: None,
             check_env: None,
             failed_test_pattern: None,
+            running_test_pattern: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
@@ -4419,6 +4523,23 @@ mod tests {
     }
 
     #[test]
+    fn owner_once_days_defaults_to_7_and_is_at_least_1() {
+        let full = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&full, Path::new("")).unwrap().owner.once_days,
+            7
+        );
+        let set = format!("{full}\n[owner]\nonce_days = 3\n");
+        assert_eq!(
+            Config::parse(&set, Path::new("")).unwrap().owner.once_days,
+            3
+        );
+        let zero = format!("{full}\n[owner]\nonce_days = 0\n");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("once_days"), "{error}");
+    }
+
+    #[test]
     fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
         let full = testing::text("yard.db");
         let text = full
@@ -4591,6 +4712,19 @@ mod tests {
     }
 
     #[test]
+    fn the_idle_sweep_is_off_unless_idle_close_days_is_set() {
+        let text = testing::text("yard.db");
+        let none = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(none.idle_close_days(), 0, "no console section");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let omitted = Config::parse(&on, Path::new("")).unwrap();
+        assert_eq!(omitted.idle_close_days(), 0, "console without the key");
+        let set = format!("{on}idle_close_days = 14\n");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
+    }
+
+    #[test]
     fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
         let text = testing::text("yard.db");
         let alerts = Config::parse(&text, Path::new(""))
@@ -4657,6 +4791,42 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn quota_warn_pct_defaults_to_20_and_is_set_from_1_to_100() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        for pct in [1, 35, 100] {
+            let set = console(&format!("quota_warn_pct = {pct}\n"));
+            assert_eq!(
+                Config::parse(&set, Path::new("")).unwrap().quota_warn_pct(),
+                pct
+            );
+        }
+        for pct in [0, 101] {
+            let error = Config::parse(
+                &console(&format!("quota_warn_pct = {pct}\n")),
+                Path::new(""),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("[console] quota_warn_pct is"), "{error}");
+            assert!(error.contains("1 to 100"), "{error}");
+        }
     }
 
     #[test]
@@ -4736,6 +4906,25 @@ mod tests {
         config.hosts.insert("a-service".into(), service);
         config.hosts.insert("z-worker".into(), worker);
         assert_eq!(config.file_limits().floor_bytes, 20_000_000_000);
+    }
+
+    /// Each host that runs in `yardd` gives its own `test_threads`, 4 when
+    /// it sets none; a host the config does not list has the default
+    /// (worker.md section 6c).
+    #[test]
+    fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 4);
+        assert_eq!(Host::test_threads_of(&config, "unlisted"), 4);
+        let set = text.replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\ntest_threads = 0\n",
+            1,
+        );
+        assert_ne!(set, text);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(Host::test_threads_of(&config, "lane-host"), 0);
     }
 
     #[test]

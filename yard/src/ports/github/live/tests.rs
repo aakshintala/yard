@@ -1395,6 +1395,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
         jobs: &jobs,
         git: &git,
         config: Config {
+            merge_check: None,
             quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
@@ -1409,6 +1410,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             docs: Default::default(),
             merge: Default::default(),
             receipt_days: 0,
+            check_timeout: std::time::Duration::from_secs(1800),
         },
     };
 

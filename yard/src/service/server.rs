@@ -292,6 +292,7 @@ impl Server {
                         if !matches!(request.command, Command::Token { .. })
                             && !token.starts_with("yard_role_")
                             && !token.starts_with("yard_lane_")
+                            && !token.starts_with("yard_reviewer_")
                             && self.config.identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -346,6 +347,14 @@ impl Server {
             {
                 return Err(CliError::Service(refusal));
             }
+        }
+        // A reviewer job's token ends its own job and does nothing else,
+        // under every `enforce` value (`docs/design/pipeline.md`, section 2).
+        if name.starts_with("reviewer:") && !authz::ends_a_job(command) {
+            return Err(CliError::Service(format!(
+                "{name} may not run anything but `yard job end`: a reviewer job's token \
+                 ends its own job only"
+            )));
         }
         // A lane sets no priority, whatever `--by` it types, under every
         // `enforce` value.
@@ -659,7 +668,12 @@ impl Server {
                 command: JobCommand::End { outcome, job, .. },
             } => {
                 let name = caller.actor.name();
-                let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
+                // A lane, or a reviewer job by the token minted for it.
+                let Some(lane) = name
+                    .strip_prefix("lane:")
+                    .or_else(|| name.strip_prefix("reviewer:"))
+                    .and_then(|t| t.parse().ok())
+                else {
                     return Err(CliError::Service(format!(
                         "{name} may not end a job: only the lane running it does"
                     )));
@@ -1164,7 +1178,7 @@ impl Server {
                 "{id}'s worktree could not be read, so nothing was stopped: {error}"
             ))
         })?;
-        record_lane_stop(&store, id, by, why, state.as_ref())?;
+        let (_, warning) = record_lane_stop(&store, id, by, why, state.as_ref())?;
         dispatcher::park_stopped(
             &store,
             id,
@@ -1188,7 +1202,7 @@ impl Server {
             text,
             code: 0,
             raw: false,
-            notes: Vec::new(),
+            notes: warning.into_iter().collect(),
         })
     }
 
@@ -1288,6 +1302,21 @@ fn issue_gh_token(
         .map_err(|error| github_error(CliError::Service(error.to_string())))
 }
 
+/// The `RUST_TEST_THREADS` each model job on `name` gets (worker.md section
+/// 6c; 0 is none): the config's for a host in this process, the worker's as
+/// its `capacity` gave it for any other, `None` before that or from an
+/// older worker.
+fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> Option<u32> {
+    if name != crate::store::REVIEW_WORKER && !config.remote(name) {
+        return Some(crate::config::Host::test_threads_of(config, name));
+    }
+    shared
+        .workers
+        .get(name)
+        .and_then(|connection| connection.capacity())
+        .and_then(|capacity| capacity.test_threads)
+}
+
 /// The `yard status` payload and its text: launching, red mains, running
 /// tickets, `parked` (the ids this host holds that are stopped), `parks`
 /// (every parked ticket with its reason, taker and since when), builds and
@@ -1344,6 +1373,7 @@ pub fn status(
         let down_since = super::hosts::down_since(&store, config, shared, name)?;
         let now = crate::ports::job_runner::remote::now_ms();
         let alert = super::hosts::alerting(config, down_since, now);
+        let test_threads = test_threads_of(config, shared, name);
         hosts.push(json!({
             "name": name,
             "connected": connected,
@@ -1353,6 +1383,7 @@ pub fn status(
             "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
             "job_slots": {"in_use": host_slots.jobs_in_use(), "cap": job_cap_here},
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
+            "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
         }));
         let standing = match (connected, down_since) {
@@ -1373,11 +1404,12 @@ pub fn status(
             })
             .collect();
         host_lines.push(format!(
-            "\nhost {name}: {standing}; lanes {in_use} of {}; waiting {waiting_here}; jobs {}; builds {} of {}{}",
+            "\nhost {name}: {standing}; lanes {in_use} of {}; waiting {waiting_here}; jobs {}; builds {} of {}; test_threads {}{}",
             caps.lanes,
             jobs_text(&host_slots, job_cap_here),
             host_slots.in_use(),
             caps.builds,
+            test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
     }
@@ -1392,10 +1424,13 @@ pub fn status(
             "connected": true,
             "in_process": false,
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
+            "test_threads": test_threads_of(config, shared, review),
         }));
         host_lines.push(format!(
-            "\nhost {review}: connected; jobs {}",
-            jobs_text(&review_slots, cap)
+            "\nhost {review}: connected; jobs {}; test_threads {}",
+            jobs_text(&review_slots, cap),
+            test_threads_of(config, shared, review)
+                .map_or("unknown".to_string(), |n| n.to_string())
         ));
     }
     let unplaced: Vec<_> = state
@@ -1756,7 +1791,10 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
-            command: DecisionCommand::Record { by, .. },
+            command:
+                DecisionCommand::Record { by, .. }
+                | DecisionCommand::Use { by, .. }
+                | DecisionCommand::End { by, .. },
         }
         | Command::Pause { by, .. }
         | Command::Job {

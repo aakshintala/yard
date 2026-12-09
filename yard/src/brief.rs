@@ -1384,7 +1384,7 @@ fn decision_entry(
     decision: &Decision,
     ticket: TicketId,
     (recorded, row): (Timestamp, i64),
-    holds: Option<bool>,
+    answer: Option<&crate::store::SessionAnswer>,
 ) -> Entry {
     let (said, by) = match decision.kind {
         DecisionKind::OwnerSession => (
@@ -1404,17 +1404,28 @@ fn decision_entry(
         .as_deref()
         .map(|doc| format!(" ({doc})"))
         .unwrap_or_default();
-    let held = holds.map(|holds| format!(" ({})", mark(holds)));
+    // A reader's list gives a record's state, what was asked, what it
+    // covers and its life.
+    let held = answer.map(|answer| format!(" ({})", answer.state.word()));
+    let life = answer.map(|answer| {
+        format!(
+            " [asked: {}; covers: {}; life: {}]",
+            answer.record.asked_line(),
+            answer.record.covers_line(),
+            answer.record.life_line()
+        )
+    });
     Entry {
         at: recorded,
         rank: (1, row),
         ticket,
         text: format!(
-            "- {} by {by}, {}{}: {}{doc}",
+            "- {} by {by}, {}{}: {}{doc}{}",
             decision.name(),
             when(said),
             held.unwrap_or_default(),
-            decision.text
+            decision.text,
+            life.unwrap_or_default()
         ),
     }
 }
@@ -1489,7 +1500,7 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
                 &answer.decision,
                 ticket,
                 recorded(&answer.decision),
-                Some(answer.holds),
+                Some(answer),
             )
         }));
         for decision in store.decisions(ticket)? {
@@ -1588,7 +1599,7 @@ pub fn topic_decision_lines(store: &Store, post: i64) -> Result<Vec<String>, Sto
         .collect();
     entries.extend(session.iter().map(|(answer, recorded)| {
         let ticket = answer.decision.ticket.unwrap_or(none);
-        decision_entry(&answer.decision, ticket, *recorded, Some(answer.holds))
+        decision_entry(&answer.decision, ticket, *recorded, Some(answer))
     }));
     Entry::newest_first(&mut entries);
     Ok(entries.into_iter().map(|entry| entry.text).collect())
@@ -4141,6 +4152,13 @@ mod tests {
     /// item, a long `seen` in the park report and 50 events before the park,
     /// so 40 are candidates: the subject, the park's seq and the ticket.
     fn long_park(budget: usize) -> (String, i64, TicketId) {
+        let (store, seq, t1) = long_park_store();
+        (long_park_subject(&store, seq, budget), seq, t1)
+    }
+
+    /// The store `long_park` briefs: the ticket, its events and the park,
+    /// with the park's seq and the ticket.
+    fn long_park_store() -> (Store, i64, TicketId) {
         let (store, _) = store();
         let new = NewTicket {
             body: format!("Body.\n\nDone when:\n- [ ] {}\n", "d".repeat(2_000)),
@@ -4159,12 +4177,17 @@ mod tests {
                 &json!({"reason": "questions", "seen": "s".repeat(3_000)}),
             )
             .unwrap();
+        (store, park.seq, t1)
+    }
+
+    /// The subject part of the brief for the park at `seq` at `budget`.
+    fn long_park_subject(store: &Store, seq: i64, budget: usize) -> String {
         let role = Role {
             subject_max_bytes: budget,
             ..Role::default()
         };
-        let built = brief_with(&store, &role, &format!("park:{}", park.seq));
-        (part(&built, "Subject").to_string(), park.seq, t1)
+        let built = brief_with(store, &role, &format!("park:{seq}"));
+        part(&built, "Subject").to_string()
     }
 
     /// The event lines shown, and the footer's whole line, which must count
@@ -4200,8 +4223,11 @@ mod tests {
 
     #[test]
     fn a_budget_too_tight_for_the_newest_event_cuts_it_and_keeps_the_footer_whole() {
+        // One store for every budget: a brief reads it and writes nothing
+        // the next brief reads.
+        let (store, newest, t1) = long_park_store();
         for budget in 70..crate::config::MIN_PART_BYTES {
-            let (subject, newest, t1) = long_park(budget);
+            let subject = long_park_subject(&store, newest, budget);
             let shown = park_footer(&subject, budget, t1);
             let last = shown
                 .last()

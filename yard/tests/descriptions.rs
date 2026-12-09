@@ -88,6 +88,7 @@ impl World {
             jobs: &self.jobs,
             git: &self.git,
             config: Config {
+                merge_check: None,
                 quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
@@ -102,6 +103,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                check_timeout: std::time::Duration::from_secs(1800),
             },
         };
         conductor.run(ticket).unwrap()
