@@ -25,9 +25,12 @@ const CLOSES: [&str; 2] = ["after_merge.done", "close.requested"];
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Midnight on yardd's own clock (its local time zone) of the day `now` is
-/// in: "today" starts here.
+/// in: "today" starts here. Under test it is UTC, whatever the host's zone:
+/// the console fixtures count "today" from 00:00 UTC, and a test cannot set
+/// the process's zone without breaking the tests that run beside it.
 pub fn start_of_day(now: Timestamp) -> Timestamp {
-    start_of_day_at(now, local_offset_ms(now))
+    let offset = if cfg!(test) { 0 } else { local_offset_ms(now) };
+    start_of_day_at(now, offset)
 }
 
 /// Midnight of the day `now` is in, in a zone `offset_ms` east of UTC.
