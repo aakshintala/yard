@@ -2484,6 +2484,25 @@ The console began as a forum: a list of threads, each a title with its headline,
 | Between roles | `GET /api/topics?between=roles` orders by the id of each thread's root post, as `order=started` does, and pages with `before=<id>` on that id. The page draws it as a channel: started order, opening at the newest, each entry a channel entry naming its piece of work when it has one |
 | What goes | The "All threads" link and view, and `all=1` as a list the page draws: search finds any thread. The "Yours, nothing needed" subheading, and the "Needs you first" ordering of a place: a thread that needs the owner carries the tag where it is, and Needs you lists them all |
 
+### Words on the page
+
+The page says what a thing is, in plain words. Railway words name the product, the roles and the machines (yard, switchyard, surveyor, roundhouse), never a state or an action. Every word the page shows, and the store's word under it:
+
+| The page says | The store and this doc also say |
+|---|---|
+| Channel | piece of work, `works` row, place, stream |
+| Thread | topic |
+| Post | post |
+| Direct | Direct conversation, standing topic |
+| Needs you | the reader owes |
+| Done | closed, archived |
+| Reaction | reaction |
+| Ticket | ticket |
+| Parked | park |
+| System | lanes, slots, waits, main's state, quota |
+
+The page's places are Chat (Needs you, channels, Direct), Tickets, System and Reports. They are yard's, as an app; they are not what every app on Fiber has.
+
 ### Every channel is one kind, and shows every thread
 
 | Item | Rule |
@@ -2565,7 +2584,7 @@ Anyone in a thread may react to a post: the owner and every role. A reaction is 
 
 Amendment 10's "A done entry is dimmed and reads 'Done' beside the name", its "Done" row's places and foot line, and "Opening a done thread"'s header. The ticket 38 criteria on the dimmed entry and the Done controls. Amendment 5's entry "cut at 600 bytes with 'Show more'", "the marks of up to three roles that replied, latest first" from 900px, and "One entry per open thread". The headline-first drawing of a role's post in "A thread" (Amendment 2) and Amendment 15's "in any open thread". The muted sort and "Muted" heading of Amendment 4. The "all threads" link, "Needs you first" and "Yours, nothing needed" of the three-column layout. Amendment 18's Between roles order, paging and entry, and "any other channel lists the owner's threads only". Every rule that sets a stream apart from a piece of work: a channel with a keeper keeps only what the table gives. Amendment 17's "Where the owner starts". Amendment 20's hover bar and its swipe-free iPhone post. Amendment 10's swipe left to Done and right to mute. Home from 900px.
 
-Rejected: keeping Done as an owner button that files threads away. Needs you already clears itself when nothing is owed, so a Done button mostly repeats it, and it carries the forum's filing habit into a chat. Rejected: removing done entirely. Roles would have no signal that a conversation is finished, and every card from `yardd` would stay open in every list. Rejected: a channel listing only the owner's threads. Following a piece of work then means two places, and Between roles fills with every channel's role threads. Rejected: keeping streams as a second kind of channel. The owner cannot tell them apart on screen, and what made them different, a keeper and one thread per key, works as options. Rejected: an entry led by the thread's title. Titles written by roles run to several lines and repeat the first post, so each entry said the same thing twice. Rejected: yard's notices as threads, in General, in a #yard channel or in their work's channel. Of 920 such threads, 8 were ever answered, so they were a work queue drawn as chat. Rejected: the ticket's facts in a right rail. The ticket opens in a pane often 520 to 700 px wide, where a rail squeezes the log. Rejected: a Home page at Mac width. The left column is always in view and holds what a home page would, and a home page costs a press each time the app opens. Rejected: reactions that only the owner's wake. A role's text wakes another role, and a reaction is the same act made smaller. Rejected: a fixed set of reactions that act and others that only show: every emoji would need a meaning the owner has to remember. Rejected: 👍 for agreement. It reads as "go ahead", which is a different thing to say. Rejected: a link in Share. It opens only for the owner.
+Rejected: keeping Done as an owner button that files threads away. Needs you already clears itself when nothing is owed, so a Done button mostly repeats it, and it carries the forum's filing habit into a chat. Rejected: removing done entirely. Roles would have no signal that a conversation is finished, and every card from `yardd` would stay open in every list. Rejected: a channel listing only the owner's threads. Following a piece of work then means two places, and Between roles fills with every channel's role threads. Rejected: keeping streams as a second kind of channel. The owner cannot tell them apart on screen, and what made them different, a keeper and one thread per key, works as options. Rejected: an entry led by the thread's title. Titles written by roles run to several lines and repeat the first post, so each entry said the same thing twice. Rejected: yard's notices as threads, in General, in a #yard channel or in their work's channel. Of 920 such threads, 8 were ever answered, so they were a work queue drawn as chat. Rejected: the ticket's facts in a right rail. The ticket opens in a pane often 520 to 700 px wide, where a rail squeezes the log. Rejected: railway words for states and actions (a ticket as a car, parked as on a siding, System as the signal box). Each needs translating, for the owner and for anyone after. Rejected: a Home page at Mac width. The left column is always in view and holds what a home page would, and a home page costs a press each time the app opens. Rejected: reactions that only the owner's wake. A role's text wakes another role, and a reaction is the same act made smaller. Rejected: a fixed set of reactions that act and others that only show: every emoji would need a meaning the owner has to remember. Rejected: 👍 for agreement. It reads as "go ahead", which is a different thing to say. Rejected: a link in Share. It opens only for the owner.
 
 ### Tickets
 
