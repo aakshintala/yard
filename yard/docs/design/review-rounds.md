@@ -252,13 +252,9 @@ How the conductor reads it: `JobOutput::Diagnosis` parses the block as `review` 
 
 How it is recorded: `diagnose.done` gains `verdict` (`confirmed` or `not_found`), `file`, `line`, `test`, `command`, `local`, `ci_job` and `ruled_out`, each absent where the verdict has none. A `diagnose.done` with no `verdict` (records from before this design) is read as `confirmed`, so nothing in flight parks. The build brief's diagnosis section (`with_diagnosis` in `drive.rs`) quotes the file, line and reproduction ahead of the report path, and the build brief adds: "The reproduction above must pass when you are done; keep it as a test."
 
-A cause with no reproduction. A diagnosis can find the cause by reading and still have nothing that fails today: no test covers the code, and the diagnose job writes no file (`briefs/diagnose.md`), so it cannot add one. Its block then fails the parse and the ticket parks `job_failed`. That is the intended end, not a defect in the parse: a `bug` builds only against a reproduction that already fails.
+A cause with no reproduction. A diagnosis can find the cause by reading and still have nothing that fails today, because no test covers the code. Section 2e lets the diagnose job write that test. A confirmed verdict still needs a reproduction that fails on this branch now; the job may now make one.
 
-What the taker does with it:
-- Close the ticket and file the work as a `task`, with the cause in its body and "a test that fails on main for this cause" as its first done-when item. A `task` has no diagnosis step, so the build writes the test first.
-- The same goes for a defect whose cause a role has already confirmed before filing: it is filed as a `task` with the cause and the failing test as the first item, not as a `bug`. `bug` means the cause is not yet known.
-
-Rejected for now: a third verdict that names a test to be written, or a `--cause-file` on `yard ticket new`. Each is a second path into the build with a cause no run has checked. It has come up once (t-242). The self-improvement run counts `job_failed` parks at the diagnose step whose error is the missing reproduction; three in a week reopens this.
+A defect whose cause a role has already confirmed before filing is filed as a `task`, with the cause and a failing test as the first done-when item, not as a `bug`. `bug` means the cause is not yet known.
 
 ### 2b. `CAUSE NOT FOUND` parks
 
@@ -325,6 +321,29 @@ A new file `briefs/questions-task.md`, appended by `prepare` to the question bri
 > - The ticket fixes a defect and also changes the check that would prove the fix: a test helper, a fake, the CI workflow or a lint rule. Ask whether to split them.
 
 The model reads both files, so the cap that matters is the assembled brief's. For a `task` ticket it becomes 200 words around the ticket, up from 120; for a `bug` or `sweep` ticket it stays 120. Why 200: today's 119 words plus the section's 73, with a few words of room. The question pass runs on every ticket, so every word is paid on every claim; 80 more words is about 105 tokens, less than the cost of one fix round it is meant to save. The test `the_question_brief_is_short` changes to build the brief as `prepare` does for each kind and count the words around the ticket: under 120 for `bug` and `sweep`, under 200 for `task`. Each hit is an ordinary question: it parks with `questions` and is settled with `yard answer`, so no new park reason.
+
+### 2e. A diagnosis that writes its reproduction
+
+The evidence. Section 2a let a diagnosis name only a test or command that already exists, and left a cause found by reading to be refiled as a `task` by hand. It set a trigger to reopen that: three `job_failed` parks at the diagnose step in a week whose error is the missing reproduction. There were five in three days. Each was a restart window, a GC race or a fallback path that no test covered. Refiling by hand cost a role each time, and twice a role's unpark told the job to write a test the brief forbade.
+
+The change. The diagnose job may add one test, and only a test: a new test function, in a test file or a test module, and no change to any other code. It runs the test, sees it fail on this branch, and names it in `reproduce.test`. It commits nothing.
+
+`briefs/diagnose.md`: "Do not edit any file and do not commit." is replaced by:
+
+> Do not commit. Edit no file, with one exception: when you found the cause and no existing test or command fails because of it, you may add one test that does, and change nothing else. Run it and see it fail before you report it. Name it in `reproduce.test`, and set `reproduce.written` to `true`.
+
+The form gains `reproduce.written`, `true` or absent. With `written`, `test` is required and `command` must be `null`.
+
+What the conductor does with it. After a `confirmed` verdict with `written`, the conductor reads the worktree's diff against the branch head:
+- An empty diff fails the parse: the job said it wrote a test and did not.
+- A diff of more than 200 lines fails the parse. One test is never that long.
+- Otherwise the diff is recorded on `diagnose.done` as `test_patch`, and the job's wip save (parks.md section 3, `save_wip`) pushes it to `refs/yard/wip/<branch>`, so a worktree made later on another host starts with the test. If the diagnose step does not save today, this adds it.
+
+The build brief's diagnosis section quotes `test_patch` and says: "The diagnosis wrote this test and saw it fail. Keep it and make it pass; do not weaken it." The build commits it with the fix.
+
+What it does not check. The conductor does not check that the diff touches only tests: in a repo whose tests sit beside the code (Rust's `#[cfg(test)]` modules), a path rule cannot tell them apart. The review reads the test with the fix, as it reads any test, and the brief's rule stands.
+
+Rejected: a third verdict that names a test to be written, with the build writing it first. That is a second path into the build with a cause no run has checked. Here the diagnosis runs the test and sees it fail before the build starts.
 
 ## 3. A fix job's evidence (#144)
 
@@ -412,6 +431,7 @@ Each choice this design left open, what was chosen and what was rejected.
 3. A fix round sent findings of several causes. Chosen: split it, 1/`n` of the round to each finding's cause (section 1e). Rejected: one `mixed` row. It compares with the Evidence's ten tickets, but when most rounds carry several findings it becomes the largest row and names nothing to fix.
 4. Who takes a `no_ci_job` park by default. Chosen: surveyor. Rejected: switchyard. Adding a CI job is tooling work, but waiving the proof is a judgement about the ticket, and surveyor can hand the job's addition to the tooling role with `yard park move` (parks.md section 3).
 5. The window for `GET /api/rounds`. Chosen: the last 7 days. Rejected: the last 50 merged tickets. At about 30 merges a day that is under two days.
+6. A cause found by reading with no test that covers it. Chosen: the diagnose job writes one test and sees it fail (section 2e). Rejected: a `CAUSE LIKELY` verdict that leaves the test to the build, because no run checks the cause before the build; and accepting a confirmed verdict with no reproduction, because the build would have nothing that shows the fix works.
 
 ## Tickets
 
@@ -519,3 +539,12 @@ Done when:
 - [ ] A verify may give a finding the cause `environment`; the position parks with `environment` before a fix job starts, and a plain `yard unpark` runs the verify again. The park's `seen` holds one line per finding in `spec_gap`'s form and what parks.md section 2 adds. A verify that leaves both a `spec_gap` and an `environment` finding open parks `environment` first, and parks `spec_gap` only if the verify after the unpark leaves one standing (D-157-1).
 - [ ] `yard unpark --ruling <text> --body <file>` replaces the body and appends `ticket.body_changed` in the ruling's transaction; `--body` without `--ruling` is refused; later briefs are built from the new body.
 - [ ] Tests on `position`: an `environment` finding parks and starts no fix; after `unparked` the verify runs. CLI: after a ruling with `--body`, the next review brief holds the new done-when lines and not the old ones.
+
+### RR11. A diagnosis may write its reproduction
+
+Section 2e.
+- [ ] `briefs/diagnose.md` carries section 2e's text; the form accepts `reproduce.written`, which requires `test` and a `null` `command`.
+- [ ] After a confirmed verdict with `written`, the conductor reads the worktree's diff: an empty diff or one over 200 lines fails the parse; otherwise `diagnose.done` records `test_patch`, and a `wip.saved` follows the diagnose job.
+- [ ] The build brief quotes `test_patch` with the keep-it line of section 2e.
+- [ ] `contracts.md` lists `written` and `test_patch` on `diagnose.done`.
+- [ ] Tests: written with a one-test diff records the patch and saves the wip; written with an empty diff fails; written with a 201-line diff fails; written with a non-null `command` fails; a verdict without `written` behaves as before.
