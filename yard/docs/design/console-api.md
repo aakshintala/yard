@@ -2136,8 +2136,9 @@ The text decides, by its picks, in this order:
 |---|---|
 | A piece of work | `work` is its slug; tagged roles go in `tags` and copied roles in `cc`; no `to`, as today. The pick, not the text, gives the piece of work, so one whose slug is `general` is still that piece of work |
 | General, or no channel, and no tagged role | No `work` and no `to`; copied roles go in `cc`. The triage role is the addressee and places the thread, as today, so copying the triage role adds nothing. A thread whose only roles are the owner and the triage role reads as Direct with the triage role today, and this amendment leaves that as it is |
-| General, or no channel, and one tagged role, nothing copied | `to` is that role: the Direct conversation with it, as the role chip made it. Picking General does not change this |
-| General, or no channel, one tagged role and one or more copied | `to` is that role and the copies go in `cc`: a thread addressed to that role, not Direct, because Direct has only the owner and one role |
+| General and one tagged role | No `work` and no `to`; the role goes in `tags` and copied roles in `cc`. The triage role is the addressee, as for any General thread, and the tagged role is a member, so the thread shows in General, where it was started (D-408-1) |
+| No channel and one tagged role, nothing copied | `to` is that role: the Direct conversation with it, as the role chip made it |
+| No channel, one tagged role and one or more copied | `to` is that role and the copies go in `cc`: a thread addressed to that role, not Direct, because Direct has only the owner and one role |
 | General, or no channel, several tagged roles | Follows "Several roles on a new thread" (Amendment 10) |
 
 `POST /api/topics` is unchanged: the page turns the picks into `work`, `to`, `tags` and `cc`.

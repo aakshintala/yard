@@ -3218,8 +3218,10 @@ test("each row of Where a new thread goes sends its work, to, tags and cc", asyn
     ["no channel and no tag, a copy only", [["cc", "flywheel"]], { work: null, to: null, tags: [], cc: ["flywheel"] }],
     ["General, a copy of the triage role only", [["chan", ""], ["cc", "surveyor"]], { work: null, to: null, tags: [], cc: ["surveyor"] }],
     ["no channel, one tag, nothing copied", [["tag", "design"]], { work: null, to: "design", tags: [], cc: [] }],
-    ["General, one tag, nothing copied", [["chan", ""], ["tag", "design"]], { work: null, to: "design", tags: [], cc: [] }],
+    ["General, one tag, nothing copied", [["chan", ""], ["tag", "design"]], { work: null, to: null, tags: ["design"], cc: [] }],
+    ["General, one tag and copies", [["chan", ""], ["tag", "design"], ["cc", "flywheel"], ["cc", "switchyard"]], { work: null, to: null, tags: ["design"], cc: ["flywheel", "switchyard"] }],
     ["no channel, one tag and copies", [["tag", "design"], ["cc", "flywheel"], ["cc", "switchyard"]], { work: null, to: "design", tags: [], cc: ["flywheel", "switchyard"] }],
+    ["General, several tags", [["chan", ""], ["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [], cc: [] }],
     ["no channel, several tags", [["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [], cc: [] }],
   ];
   for (const [what, picks, want] of rows) {
