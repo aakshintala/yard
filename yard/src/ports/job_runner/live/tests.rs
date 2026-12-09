@@ -25,8 +25,8 @@ use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 /// writes beside itself its argv (`claude-<n>.argv`), its
 /// `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN` (`claude-<n>.env`), its first
 /// stdin line (`claude-<n>.stdin`), its `YARD_ACTIVATION`, `YARD_TOKEN`,
-/// `YARD_URL` and `YARD_CONFIG` (`run-<n>.activation`, `.token`, `.url`,
-/// `.config`; `unset` when unset) and its directory (`run-<n>.cwd`). It
+/// `YARD_URL`, `YARD_CONFIG` and `RUST_TEST_THREADS` (`run-<n>.activation`,
+/// `.token`, `.url`, `.config`, `.threads`; `unset` when unset) and its directory (`run-<n>.cwd`). It
 /// runs `claude.pre` when there is one. While a `hold` file exists it writes
 /// its pid to `run-started` and waits for a `release` file. It prints
 /// `claude.stdout` when there is one, else a result line of session
@@ -43,6 +43,7 @@ echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
 printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
 printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
 printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
+printf '%s' "${RUST_TEST_THREADS-unset}" > "$dir/run-$n.threads"
 pwd > "$dir/run-$n.cwd"
 head -n 1 > "$dir/claude-$n.stdin"
 [ -f "$dir/claude.pre" ] && . "$dir/claude.pre"
@@ -139,6 +140,7 @@ impl Setup {
             api_url: None,
             own_uid_sends: false,
             send_dir: None,
+            test_threads: 4,
         }
     }
 
@@ -4514,6 +4516,74 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
             }
         }
     }
+}
+
+/// A lane's model job runs with the host's `test_threads` as
+/// `RUST_TEST_THREADS`, over a value its order brings; a check run by the
+/// same runner gets none, so it keeps full parallelism (worker.md section
+/// 6c).
+#[test]
+fn a_model_job_gets_the_hosts_test_threads_and_a_check_does_not() {
+    let setup = Setup::new("test-threads");
+    let mut config = setup.config();
+    config.test_threads = 4;
+    config.check = "printf 'threads=%s' \"${RUST_TEST_THREADS-unset}\"".to_string();
+    let runner = LiveJobRunner::new(config.clone());
+    setup.record("DONE", "Built it.");
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order
+        .env
+        .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
+    let job = runner.launch("t-3-build-1-1", &order).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(fs::read_to_string(setup.bin("run-1.threads")).unwrap(), "4");
+
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("threads=unset"), "{log}");
+
+    // 0 sets nothing: the order's own value reaches the job.
+    config.test_threads = 0;
+    let runner = LiveJobRunner::new(config);
+    let job = runner.launch("t-3-build-1-2", &order).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-2.threads")).unwrap(),
+        "11"
+    );
+}
+
+/// A role's activation is not a lane's job: the host's `test_threads` is
+/// not set for it.
+#[test]
+fn an_activation_does_not_get_the_hosts_test_threads() {
+    let setup = Setup::new("test-threads-activation");
+    let mut config = setup.config();
+    // A value no environment this test runs in sets.
+    config.test_threads = 37;
+    let runner = LiveJobRunner::new(config);
+    setup.record("DONE", "Closed the topic.");
+    let spec = JobSpec {
+        head: None,
+        kind: JobKind::Activation,
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let job = runner.start("t-0-activation-1000-9", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let threads = fs::read_to_string(setup.bin("run-1.threads")).unwrap();
+    assert_ne!(threads, "37");
 }
 
 /// A check runs with a cleared environment, and its lane token is put back

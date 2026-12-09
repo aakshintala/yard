@@ -238,6 +238,21 @@ Rejected:
 - Keeping the closed conditions. A condition is shared by many tickets and names no cap: it cannot say a ticket waited for a lane.
 - Counting parked, held and blocked time here. Those are decisions, not limits, and parks.md already reports them.
 
+## 6c. Test threads per job (amendment, 2026-12-08)
+
+The problem. A host's `builds` cap counts yard's own checks. A builder or fix agent can still run the full `cargo test` from its lane's shell, and nothing counts that. Rust's test harness starts one thread per core, so one full run of yard's suite holds four or five of the Mac's eleven cores for about ten minutes. Two such runs beside a capped check put the Mac at load 37, the load behind most test timeouts filed as flakes.
+
+The rule: every model job a worker launches runs with `RUST_TEST_THREADS` set to its host's `test_threads`, so one `cargo test` in a lane uses about that many cores.
+
+| Piece | Rule |
+|---|---|
+| Where it is set | `worker.toml` `test_threads` for a worker's host, the review worker's included; `[hosts.<name>] test_threads` in `yard.toml` for a host that runs inside `yardd`. Default 4. There is no fleet-wide key: each host is given its own number. A change takes a restart of the worker, or a restart of `yardd` for a host in process |
+| 0 | Unset: yard passes nothing, and the job gets what its environment would have given it |
+| Which jobs | Every model job: build, fix, questions, review, behaviour review, verify, and the rest. Not a role's activation, which is not a lane's job, and not yard's own check or base run, which start from a cleared environment and keep full parallelism under the build-slot cap |
+| An existing value | Yard sets its value last, over the order's environment and the host's own: it is the host's limit, not a default. An agent that sets the variable on its own command line is out of reach; its brief covers that |
+
+Rejected: 2 threads. A targeted run barely slows at 4, and a full run still finishes in reasonable time (owner, 2026-12-08). Rejected: counting an agent's own `cargo test` against the build slots. Yard does not see a command an agent runs in its shell.
+
 ## 7. Linux pieces
 
 Four units, all system units, so they start at boot with nobody logged in. `yardd` runs as `yard`. The worker is two processes, as identities.md section 3 requires:
@@ -547,6 +562,15 @@ Done when:
 - [ ] `GET /api/rounds` returns `held[]` with the fields of section 6b, an open row counted to now (test with rows that cross the window's start).
 - [ ] The System tab shows the table, largest total first, and an empty window says so.
 - [ ] `yard ticket show`, `GET /api/tickets/<id>` and `yard waits` print what section 6b gives; contracts.md carries the table, the reasons, `held[]`, `waiting` and the command.
+
+### W11. Test threads per job
+
+Section 6c.
+
+Done when:
+- [ ] `worker.toml` `test_threads` and `[hosts.<name>] test_threads` exist, default 4, and 0 sets nothing (tests).
+- [ ] A lane's model job runs with `RUST_TEST_THREADS` at its host's value, over a value its order brings; a check run by the same runner has none; an activation does not get it (tests).
+- [ ] `yard settings` shows each host's `test_threads` beside its ceilings, once `yard settings` exists (settings.md).
 
 ## Owner's steps
 

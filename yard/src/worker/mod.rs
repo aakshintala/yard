@@ -92,8 +92,8 @@ fn epoch_ms(at: SystemTime) -> u128 {
 
 /// `worker.toml`. The keys `url`, `lanes`, `builds`, `only_marked`,
 /// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`,
-/// `max_mem_pressure`, `check_env`, `refuse_harness`, `review`, `socket`,
-/// `remote` and `[skills]` are optional, each with the default its field
+/// `max_mem_pressure`, `check_env`, `test_threads`, `refuse_harness`,
+/// `review`, `socket`, `remote` and `[skills]` are optional, each with the default its field
 /// names; every other key is required and an unknown key is an error. A
 /// relative path is read against the file's directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -170,6 +170,12 @@ pub struct WorkerConfig {
     /// `NAME=value`, which sets it and so overrides the repo's.
     #[serde(default)]
     pub check_env: Vec<String>,
+    /// Optional: the `RUST_TEST_THREADS` each model job this worker
+    /// launches gets, over any the order or the worker's own environment
+    /// gives (worker.md section 6c). A check gets none. 0 sets nothing.
+    /// Default 4.
+    #[serde(default = "crate::config::default_test_threads")]
+    pub test_threads: u32,
     /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
     /// a loopback address. Set on a host other than `yardd`'s: each job and
     /// each git command runs with it as `YARD_URL`, the lane's token as
@@ -348,6 +354,7 @@ impl WorkerConfig {
             api_url: None,
             own_uid_sends: false,
             send_dir: Some(self.send_dir()),
+            test_threads: self.test_threads,
         }
     }
 

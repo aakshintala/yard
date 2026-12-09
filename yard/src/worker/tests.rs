@@ -104,6 +104,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
         check_env: Vec::new(),
+        test_threads: 4,
         review: false,
         socket: None,
         remote: None,
@@ -385,6 +386,12 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
             .unwrap()
             .only_marked
     );
+    // Each model job's RUST_TEST_THREADS (worker.md section 6c): 4 unless
+    // the file sets it.
+    assert_eq!(config.test_threads, 4);
+    let threads = format!("{example}\ntest_threads = 2\n");
+    let config = WorkerConfig::parse(&threads, Path::new("")).unwrap();
+    assert_eq!((config.test_threads, config.live().test_threads), (2, 2));
     let unknown = format!("{example}\nlane_cap = 2\n");
     let error = WorkerConfig::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");

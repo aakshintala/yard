@@ -1,8 +1,8 @@
 # An example `yard worker` config (worker.toml), read from
 # $YARD_WORKER_CONFIG or `yard worker --config <file>`, and by `yard runner`.
 # Every key but url, lanes, builds, jobs, only_marked, runner, lease, tools, bare,
-# disks, min_avail_mem_pct, max_mem_pressure, check_env, refuse_harness and
-# [skills] is required; an unknown key is an error. A relative path is read
+# disks, min_avail_mem_pct, max_mem_pressure, check_env, test_threads,
+# refuse_harness and [skills] is required; an unknown key is an error. A relative path is read
 # against this file's directory. See
 # docs/design/worker.md.
 
@@ -82,6 +82,11 @@ worktrees = "worktrees"
 # order's own. A name passes on the worker's own value; NAME=value sets it,
 # so a small host can lower a build's threads for itself.
 # check_env = ["CARGO_BUILD_JOBS=2"]
+# Optional: RUST_TEST_THREADS for each model job this worker launches (build,
+# fix, questions, review, verify), over any value the job would otherwise
+# get, so one `cargo test` in a lane takes about this many cores. A check gets
+# none. 0 sets nothing. Default 4 (docs/design/worker.md section 6c).
+# test_threads = 4
 # Optional: true makes this the review worker (deploy/INSTALL.md section 12):
 # it registers with the review scope and takes only review, behaviour review
 # and verify jobs, each fetched into a checkout of the runner's own.

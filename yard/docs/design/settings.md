@@ -124,6 +124,10 @@ A check's `PATH` and environment are settings too, and today part of them is nob
 
 A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is, its paths, its ceilings, its guards, its `check_env`. They are kept settings of that host. The worker rereads its two ceilings on a signal (worker.md); every other key takes a restart of the worker, which running jobs outlive. `yard settings` prints, per connected host, the worker's version and ceilings as it registered them, so what a host runs with is read in one place.
 
+| Key | Where it is described |
+|---|---|
+| `test_threads` | worker.md section 6c: the `RUST_TEST_THREADS` each model job on the host gets, default 4, 0 for none. A host in `yardd` sets it in `[hosts.<name>]`. `yard settings` shows it per host beside the ceilings |
+
 ## Pause outlives a restart
 
 `yard pause` is held in memory, so a restarted `yardd` launches again with no one having said so. The pause, its reason, who and since are stored, and a start reads them. This is a fault found by the same read of the source, fixed here because a restart is what this page makes rarer and never impossible.
