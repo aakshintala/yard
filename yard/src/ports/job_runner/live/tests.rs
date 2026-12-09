@@ -1360,6 +1360,62 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
     }
 }
 
+/// t-382's review (job 3734) put its `STATUS:` line on the closing fence's
+/// own line. Every kind that ends in a block reads a status line there or on
+/// the next line as if the block ended the message, whether or not the fence
+/// is indented; any other text after the block is still no output.
+#[test]
+fn every_block_kind_reads_a_status_line_on_or_after_the_closing_fence() {
+    let sent = [FindingId(7)];
+    let review = "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\", \"cause\": \"test_gap\"}]}\n";
+    let found = JobOutput::Review {
+        findings: vec![("a.rs:1: wrong".to_string(), Cause::TestGap)],
+    };
+    for (kind, open, output) in [
+        (JobKind::Review, review, found.clone()),
+        (JobKind::Behaviour, review, found),
+        (
+            JobKind::Verify,
+            "```yard-verify\n{\"open\": [7]}\n",
+            JobOutput::Verify {
+                quotes: Vec::new(),
+                reading: None,
+                open: vec![FindingId(7)],
+                new: vec![],
+                surveyor: vec![],
+                preexisting: vec![],
+                causes: Vec::new(),
+                elsewhere: Vec::new(),
+            },
+        ),
+    ] {
+        for end in [
+            "```  STATUS: DONE_WITH_CONCERNS",
+            "``` STATUS: DONE\n",
+            "```\nSTATUS: DONE_WITH_CONCERNS\n",
+            "  ```  STATUS: DONE",
+            "  ```\nSTATUS: DONE_WITH_CONCERNS\n",
+        ] {
+            let text = format!("Read it.\n\n{open}{end}");
+            assert_eq!(
+                parse_output(kind, &text, &sent),
+                Some(output.clone()),
+                "{kind}: {end:?}"
+            );
+        }
+        for end in [
+            "```  STATUS: DONE and more",
+            "```  done. STATUS: DONE",
+            "```STATUS: DONE",
+            "```\nAll done.\nSTATUS: DONE",
+            "```  STATUS: DONE\nSTATUS: DONE",
+        ] {
+            let text = format!("Read it.\n\n{open}{end}");
+            assert_eq!(parse_output(kind, &text, &sent), None, "{kind}: {end:?}");
+        }
+    }
+}
+
 /// Both question briefs carry the description check of
 /// `docs/design/descriptions.md` section 3 word for word, and the brief
 /// asks for it in the form's `description`.
