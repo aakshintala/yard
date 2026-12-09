@@ -461,6 +461,9 @@ pub struct Store {
     branch_heads: Option<workflow_edits::BranchHeads>,
     /// The tools repo (`[tools] repo`): a merge into it asks for a deploy.
     tools_repo: Option<String>,
+    /// The config in force as of the last read of the stored settings that
+    /// succeeded, kept for a read that fails after it (settings.md).
+    pub(crate) last_settings: std::cell::RefCell<Option<Box<crate::config::Config>>>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -594,6 +597,7 @@ impl Store {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -892,6 +896,11 @@ pub(crate) mod testing {
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
 
+    /// Makes every later read of the stored settings fail.
+    pub(crate) fn break_settings(store: &Store) {
+        store.conn.execute_batch("DROP TABLE settings").unwrap();
+    }
+
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         let store = Store::in_memory(clock.clone()).unwrap();
@@ -1189,6 +1198,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,
@@ -1518,6 +1528,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             tools_repo: None,
+            last_settings: Default::default(),
             activation: None,
             caller: None,
             caller_job: None,

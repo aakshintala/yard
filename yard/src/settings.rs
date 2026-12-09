@@ -375,21 +375,62 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
 }
 
 /// The config in force: `file` with every stored value start did not
-/// ignore. A stored value that no longer applies (which a set's check and
-/// start keep from happening) is logged, and the file's config is used.
+/// ignore. A read of the stored values that fails keeps the config of the
+/// last read that succeeded and says so on stderr; with none yet, the error
+/// goes to the caller. A stored value that no longer applies (which a set's
+/// check and start keep from happening) is logged and the last good config,
+/// or the file's, is used.
+#[inline(never)]
 pub fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
-    let rows = store.settings()?;
-    let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
-    if used.is_empty() {
-        return Ok(file.clone());
-    }
-    Ok(match merged(file, &used) {
-        Ok(config) => config,
-        Err((_, why)) => {
-            eprintln!("yardd: the set values do not apply: {why}; the file's are in force");
-            file.clone()
+    let rows = match store.settings() {
+        Ok(rows) => rows,
+        Err(error) => {
+            return match store.last_settings.borrow().clone() {
+                Some(last) => {
+                    eprintln!(
+                        "yardd: reading the set values: {error}; the last read's are in force"
+                    );
+                    Ok(*last)
+                }
+                None => Err(error),
+            };
         }
-    })
+    };
+    let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
+    let config = match used.is_empty() {
+        true => file.clone(),
+        false => match merged(file, &used) {
+            Ok(config) => config,
+            Err((_, why)) => {
+                eprintln!("yardd: the set values do not apply: {why}; the file's are in force");
+                file.clone()
+            }
+        },
+    };
+    remember(store, &config);
+    Ok(config)
+}
+
+#[inline(never)]
+fn remember(store: &Store, config: &Config) {
+    *store.last_settings.borrow_mut() = Some(Box::new(config.clone()));
+}
+
+/// A launch's runner source for [`crate::ports::job_runner::FreshJobs`]:
+/// each call reads the values in force now ([`in_force`]) and runs `build`
+/// with them; `false`, `build` not run, when no read has ever succeeded.
+pub fn fresh<'a>(
+    file: &'a Config,
+    store: &'a Store,
+    build: impl Fn(&Config, &mut dyn FnMut(&dyn crate::ports::job_runner::JobRunner)) -> bool + 'a,
+) -> impl Fn(&mut dyn FnMut(&dyn crate::ports::job_runner::JobRunner)) -> bool + 'a {
+    move |launch| match in_force(file, store) {
+        Ok(now) => build(&now, launch),
+        Err(error) => {
+            eprintln!("yardd: reading the set values for a launch: {error}");
+            false
+        }
+    }
 }
 
 /// At start: check each stored value alone against the file, then those
@@ -1054,7 +1095,7 @@ mod tests {
     /// from and records the model each launch took.
     struct Picking {
         config: Config,
-        launched: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        launched: std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>>,
     }
 
     fn fix_spec() -> crate::ports::job_runner::JobSpec {
@@ -1097,7 +1138,9 @@ mod tests {
             spec: &crate::ports::job_runner::JobSpec,
         ) -> Result<crate::ports::job_runner::JobHandle, crate::ports::PortError> {
             let chosen = self.pick(spec).and_then(|pick| pick.chosen).unwrap();
-            self.launched.borrow_mut().push(chosen.model);
+            self.launched
+                .borrow_mut()
+                .push((chosen.model, self.config.jobs.job_timeout_secs));
             Ok(crate::ports::job_runner::JobHandle(key.to_string()))
         }
         fn find(
@@ -1134,16 +1177,14 @@ mod tests {
             config: in_force(&file, &store).unwrap(),
             launched: launched.clone(),
         };
-        let fresh = |launch: &mut dyn FnMut(&dyn crate::ports::job_runner::JobRunner)| {
-            let Ok(config) = in_force(&file, &store) else {
-                return false;
-            };
+        // The same source a live pass builds its launches from.
+        let fresh = fresh(&file, &store, |config, launch| {
             launch(&Picking {
-                config,
+                config: config.clone(),
                 launched: launched.clone(),
             });
             true
-        };
+        });
         let jobs = crate::ports::job_runner::FreshJobs {
             held: &held,
             fresh: &fresh,
@@ -1160,13 +1201,71 @@ mod tests {
         )
         .unwrap();
         // The job started before the set ran on its own model.
-        assert_eq!(*launched.borrow(), ["model-a"]);
+        assert_eq!(launched.borrow()[0].0, "model-a");
         jobs.start("fix-2", &fix_spec()).unwrap();
-        assert_eq!(*launched.borrow(), ["model-a", "model-a-large"]);
+        assert_eq!(launched.borrow()[1].0, "model-a-large");
         assert_eq!(
             jobs.pick(&fix_spec()).unwrap().chosen.unwrap().model,
             "model-a-large"
         );
+    }
+
+    /// A read of the stored settings that fails after a good one leaves the
+    /// stored model and timeout in force for the next launch; with no good
+    /// read yet, the launch is not built and the error goes to the caller.
+    #[test]
+    fn a_failed_read_of_the_settings_keeps_the_last_read_for_the_next_launch() {
+        let (store, _) = store();
+        let file = file(POOL);
+        set(
+            &file,
+            &store,
+            "models.fix",
+            Some("[\"model-a-large\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        set(
+            &file,
+            &store,
+            "jobs.job_timeout_secs",
+            Some("7200"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let held = Picking {
+            config: file.clone(),
+            launched: launched.clone(),
+        };
+        let fresh = fresh(&file, &store, |config, launch| {
+            launch(&Picking {
+                config: config.clone(),
+                launched: launched.clone(),
+            });
+            true
+        });
+        let jobs = crate::ports::job_runner::FreshJobs {
+            held: &held,
+            fresh: &fresh,
+        };
+        use crate::ports::job_runner::JobRunner;
+        jobs.start("fix-1", &fix_spec()).unwrap();
+        crate::store::testing::break_settings(&store);
+        assert!(store.settings().is_err());
+        jobs.start("fix-2", &fix_spec()).unwrap();
+        let want = ("model-a-large".to_string(), 7200);
+        assert_eq!(*launched.borrow(), [want.clone(), want]);
+    }
+
+    #[test]
+    fn a_failed_read_with_no_read_before_it_reaches_the_caller() {
+        let (store, _) = store();
+        let file = file(POOL);
+        crate::store::testing::break_settings(&store);
+        assert!(in_force(&file, &store).is_err());
     }
 
     #[test]

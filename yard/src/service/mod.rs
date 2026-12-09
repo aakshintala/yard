@@ -910,13 +910,10 @@ impl Lanes for LiveLanes {
         let github = live.github;
         let git = self.pass_git(&store, config, host, ticket, live.git)?;
         self.routed_jobs(&store, shared, ticket, &repo, config, |held| {
-            let fresh = |launch: &mut dyn FnMut(&dyn JobRunner)| -> bool {
-                let Ok(now) = crate::settings::in_force(&self.config, &store) else {
-                    return false;
-                };
-                self.routed_jobs(&store, shared, ticket, &repo, &now, |runner| launch(runner))
+            let fresh = crate::settings::fresh(&self.config, &store, |now, launch| {
+                self.routed_jobs(&store, shared, ticket, &repo, now, |runner| launch(runner))
                     .is_ok()
-            };
+            });
             let jobs = FreshJobs {
                 held,
                 fresh: &fresh,
