@@ -41,8 +41,8 @@ use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::live::{
-    BASE_SUFFIX, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, ReviewOrder, TOOLS_LINK,
-    Tokens, check_key, lock_held,
+    BASE_SUFFIX, BASE_WAIT, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, ReviewOrder,
+    TOOLS_LINK, Tokens, check_key, lock_held,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
@@ -247,12 +247,7 @@ impl Runner {
                 token,
             } => (id, self.launch(peer, &key, &order, token, arrived)),
             Message::Find { id, key } => (id, self.find(&key)),
-            Message::ToolsOf { id, key } => (
-                id,
-                serde_json::to_value(self.job_tools(&key))
-                    .map(Answer::Value)
-                    .map_err(|e| failed(e.to_string())),
-            ),
+            Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
             Message::Fetch {
@@ -289,7 +284,9 @@ impl Runner {
                 github_token,
             } => (id, self.tools_tree(&repo, &sha, github_token)),
             Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
-            Message::Retool { id, key, to } => (id, self.retool(&key, to.as_deref())),
+            Message::Retool { id, key, to } => {
+                (id, self.retool_if(&key, to.as_deref(), || peer.open()))
+            }
             Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
@@ -328,13 +325,17 @@ impl Runner {
                 let dir = entry.path();
                 let mut state = dir_state(&dir);
                 // A check that has ended is still the runner's to finish
-                // while a thread waits on it: that wait is what starts its
+                // until the wait on it ends: that wait is what starts its
                 // base run, which runs through the check's link. Between the
                 // check's shell ending and the base run's dir existing,
-                // neither entry would keep the version for the GC.
+                // neither entry would keep the version for the GC. The
+                // check's `base-wait` file says so on disk, so a runner
+                // restarted in that window keeps the version and waits on
+                // the check again; a thread waiting on it says so too, for
+                // a check launched before that file was written.
                 if state == JobDirState::Ended
                     && key_kind(&key) == Some(JobKind::Check)
-                    && watching.contains(&key)
+                    && (dir.join(BASE_WAIT).exists() || watching.contains(&key))
                 {
                     state = JobDirState::Running;
                 }
@@ -705,23 +706,49 @@ impl Runner {
             // so the reason is in whichever the failure is read from.
             let log = if model { "stderr" } else { "stdout" };
             supervise::append(&dir.join(log), &line).map_err(|e| failed(format!("{key}: {e}")))?;
-            self.live(key).stop(key)?;
-            // After the stop, so a wait that reads the marker finds the lock
-            // the stop took. It makes the job failed whatever its harness
-            // did before it was stopped, and its note is in the text.
+            // Before the stop: the stop lets the job's own watcher see its
+            // end and send `ended` at once, and the worker keeps the result
+            // that carries. The marker makes the job failed whatever its
+            // harness did before it was stopped, and puts its note in the
+            // text, so it must be there before the end can be read.
             if model {
                 supervise::write_atomic(&dir.join(supervise::TIMED_OUT), note)
                     .map_err(|e| failed(format!("{key}: {e}")))?;
             }
+            self.live(key).stop(key)?;
             Ok(())
         })??;
         Ok(Answer::Value(serde_json::Value::Null))
     }
 
-    /// Under the ticket's lock, point the job under `key` at the installed
-    /// version `to`: its link is replaced in one rename, so the job finds
-    /// one version or the other at every moment. Answers `{from, to}`.
-    fn retool(&self, key: &str, to: Option<&str>) -> Result<Answer, PortError> {
+    /// `tools_of`: the tools the job under `key` runs with, read under the
+    /// ticket's lock. A `retool` moves the link under that lock, so this
+    /// read comes before a move still queued on it, which then finds its
+    /// connection dropped and refuses, or after the move.
+    pub(crate) fn tools_of(&self, key: &str) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        let tools = self.locked(ticket, || self.job_tools(key))?;
+        serde_json::to_value(tools)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Under the ticket's lock, unless by then the connection that carried
+    /// it has dropped, point the job under `key` at the installed version
+    /// `to`: its link is replaced in one rename, so the job finds one
+    /// version or the other at every moment. Answers `{from, to}`.
+    ///
+    /// A retool whose connection dropped is one whose `yardd` may already
+    /// have read the link with `tools_of` on a new connection and settled
+    /// the written move as not made; moving the link after that would leave
+    /// the job's record naming a version it does not run.
+    pub(crate) fn retool_if(
+        &self,
+        key: &str,
+        to: Option<&str>,
+        open: impl FnOnce() -> bool,
+    ) -> Result<Answer, PortError> {
         check_key(key)?;
         let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
         let root = self
@@ -742,6 +769,11 @@ impl Runner {
         }
         let dir = self.config.state.join(key);
         let from = self.locked(ticket, || {
+            if !open() {
+                return Err(failed(format!(
+                    "retool {key}: the connection that sent it has dropped"
+                )));
+            }
             let from = link_version(&dir)
                 .ok_or_else(|| failed(format!("job {key} is not pinned to a tools version")))?;
             tools::replace_link(&tools.dir(&to), &dir.join(TOOLS_LINK))

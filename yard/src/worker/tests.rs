@@ -6114,6 +6114,73 @@ fn retool_moves_a_running_job_to_the_current_version() {
     yardd.drop_connection();
 }
 
+/// A `retool` queued on the ticket's lock when its connection drops never
+/// moves the link: `yardd` may read the link on its next connection, find it
+/// unmoved and settle the written move as not made, and a move after that
+/// would leave the job's record naming a version it does not run. The read
+/// of the link waits on the same lock, so it never sees the link before a
+/// move that is under way.
+#[test]
+fn a_retool_held_on_the_ticket_lock_across_a_reconnect_never_moves_the_link() {
+    let dir = temp_dir("tools-retool-held");
+    let shas = tools_repo(&dir, &[("one", "skill one"), ("two", "skill two")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, listener, mut yardd, thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let key = "t-1-check-1000-1";
+    launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
+    wait_until("the job to start", || lane.join("a.ready").exists());
+    let v2 = version_of(&deploy(&mut yardd, &shas[1], 2));
+    let link = worker.config.state.join(key).join("tools");
+    let runner = runner_for(&worker.config);
+    let served = runner.served.load(Ordering::SeqCst);
+
+    let lock = ticket_lock(&worker.config.state, "t-1").unwrap();
+    lock.lock().unwrap();
+    let queued = runner.queued.load(Ordering::SeqCst);
+    yardd.send(&Message::Retool {
+        id: 2,
+        key: key.to_string(),
+        to: Some(v2.clone()),
+    });
+    wait_until("the retool to queue on the ticket lock", || {
+        runner.queued.load(Ordering::SeqCst) == queued + 1
+    });
+    yardd.drop_connection();
+    thread.join().unwrap();
+    let serving = worker.clone();
+    let _again = std::thread::spawn(move || serving.connect_once().unwrap());
+    let mut yardd = FakeYardd::accept(&listener);
+    wait_until("the new connection", || {
+        worker.live.load(Ordering::SeqCst) == 2
+    });
+    // yardd's recovery reads the link on the new connection.
+    yardd.send(&Message::ToolsOf {
+        id: 3,
+        key: key.to_string(),
+    });
+    wait_until("the read to queue on the ticket lock", || {
+        runner.queued.load(Ordering::SeqCst) == queued + 2
+    });
+    lock.unlock().unwrap();
+    let read = yardd.until("the read's reply", |line| match line {
+        Message::Reply { id: 3, ok } => Some(ok),
+        _ => None,
+    });
+    wait_until("the queued retool to be handled", || {
+        runner.served.load(Ordering::SeqCst) == served + 2
+    });
+    assert_eq!(read["version"], serde_json::json!(v1));
+    assert_eq!(
+        runner::link_version(link.parent().unwrap()).as_deref(),
+        Some(v1.as_str()),
+        "a retool from a dropped connection moved the link after yardd read it"
+    );
+    fs::write(lane.join("a.go"), "").unwrap();
+    yardd.drop_connection();
+}
+
 /// A resume whose version GC or a person removed gets it installed again;
 /// one whose version cannot be made again fails, naming it.
 #[test]
@@ -6698,15 +6765,70 @@ fn a_model_job_with_its_exit_written_has_ended_and_fail_leaves_it() {
     assert!(!at.join("stderr").exists());
 }
 
+/// A running model job the worker fails, because its tools version is gone,
+/// has the reason in the log its result is read from as soon as its end can
+/// be seen: the stop lets the job's own watcher read the end and send
+/// `ended`, and the worker keeps that first result.
+#[test]
+fn a_failed_model_job_names_its_reason_before_its_stop_lets_its_end_be_read() {
+    use crate::ports::job_runner::live::process_start;
+    use std::io::{BufRead, Write};
+    let dir = temp_dir("tools-fail-model-order");
+    let runner = Arc::new(runner::Runner::new(worker_config(
+        &dir,
+        "127.0.0.1:1",
+        RIGHT,
+    )));
+    let key = "t-1-build-1000-1";
+    let at = runner.config.state.join(key);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("kind"), "build").unwrap();
+    fs::write(at.join("findings"), "[]").unwrap();
+    let me = std::process::id();
+    fs::write(
+        at.join("lock"),
+        format!("{me} {}", process_start(me).unwrap()),
+    )
+    .unwrap();
+    // The job's supervisor: asked to stop, it stops its harness and writes
+    // `exit`, and the watcher reads the end before the stop returns.
+    let ctl =
+        std::os::unix::net::UnixListener::bind(at.join(crate::ports::job_runner::builtin::CTL))
+            .unwrap();
+    let supervisor = std::thread::spawn({
+        let (runner, at) = (runner.clone(), at.clone());
+        move || {
+            let (stream, _) = ctl.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "stop");
+            fs::write(at.join("exit"), "0").unwrap();
+            let ended = runner.ended(key).unwrap().expect("the job has ended");
+            let log = fs::read_to_string(at.join(&ended.log)).unwrap_or_default();
+            writeln!(&stream, "stopping").unwrap();
+            log
+        }
+    });
+    let note = "tools version v1 is gone and could not be installed again";
+    runner.fail(key, note).unwrap();
+    let log = supervisor.join().unwrap();
+    assert!(
+        log.contains(note),
+        "the end was read without the reason: {log:?}"
+    );
+}
+
 /// A check whose shell has ended is still being waited on: that wait starts
 /// its base run, which runs through the check's link. Between the shell's
 /// `exit` and the base run's dir, no entry names the version, so the GC would
-/// take it.
+/// take it. The check's `base-wait` file holds it on disk, so a runner that
+/// restarts in that window, with no thread waiting yet, still counts it, and
+/// its `watch_unfinished` waits on the check again.
 #[test]
 fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run() {
     let dir = temp_dir("tools-check-base-window");
-    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
-    let state = &runner.config.state;
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let state = &config.state;
     let key = "t-1-check-1000-1";
     let check = state.join(key);
     fs::create_dir_all(&check).unwrap();
@@ -6714,6 +6836,7 @@ fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run()
     std::os::unix::fs::symlink(dir.join("tools/v1"), check.join("tools")).unwrap();
     fs::write(check.join("exit"), "1").unwrap();
     fs::write(check.join("lock"), "1").unwrap();
+    fs::write(check.join(crate::ports::job_runner::live::BASE_WAIT), "").unwrap();
     let entry = |runner: &runner::Runner| {
         runner
             .jobs()
@@ -6721,15 +6844,20 @@ fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run()
             .find(|job| job.key == key)
             .unwrap()
     };
-    // Waited on, no base run yet: it still counts.
-    runner.lock_watching().insert(key.to_string());
-    let waiting = entry(&runner);
+    // A runner started after the check's shell ended: nothing waits on the
+    // check in memory, and it still counts, on its version.
+    let restarted = runner::Runner::new(config.clone());
+    assert!(restarted.lock_watching().is_empty());
+    let waiting = entry(&restarted);
     assert_eq!(waiting.state, JobDirState::Running);
     assert_eq!(waiting.tools.as_deref(), Some("v1"));
     // The wait is over (the base run started and ended, or none was due):
     // the check has ended, and so does its claim on the version.
-    runner.lock_watching().remove(key);
-    assert_eq!(entry(&runner).state, JobDirState::Ended);
+    fs::remove_file(check.join(crate::ports::job_runner::live::BASE_WAIT)).unwrap();
+    assert_eq!(entry(&restarted).state, JobDirState::Ended);
+    // A check from before the file, waited on in memory, still counts.
+    restarted.lock_watching().insert(key.to_string());
+    assert_eq!(entry(&restarted).state, JobDirState::Running);
 }
 
 /// A host set to pin that has no `current` (removed after the worker
