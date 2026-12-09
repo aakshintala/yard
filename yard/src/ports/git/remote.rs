@@ -108,6 +108,11 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::Worktree { repo })
     }
 
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::FreshWorktree { repo })
+    }
+
     fn worktree_on(
         &self,
         repo: &str,

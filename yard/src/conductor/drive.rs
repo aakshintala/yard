@@ -2667,7 +2667,9 @@ impl Conductor<'_> {
             .locate(&ticket.repo, ticket.id, recorded, branch, &start)?;
         let nothing_saved = moved.is_some_and(|event| event.payload["saved"] == "none");
         if located == Located::Missing && nothing_saved && ticket.branch.is_none() {
-            let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
+            // Never from the wip ref: a save that failed or went unrecorded
+            // may have moved it, and that work was given up.
+            let worktree = self.git.fresh_worktree(&ticket.repo, ticket.id)?;
             let commit = self.git.current_head(&worktree)?;
             return Ok(Located::Rerooted { worktree, commit });
         }
@@ -3438,33 +3440,10 @@ impl Conductor<'_> {
         facts: &Facts,
         brief: String,
     ) -> Result<String, StoreError> {
-        let Some(ruling) = &facts.answering else {
-            return Ok(brief);
-        };
-        let rows = self.store.events(ticket)?;
-        let unparked = rows
-            .iter()
-            .rposition(|row| row.name == "unparked" && row.payload["ruling"] == **ruling);
-        let park = unparked.and_then(|at| rows[..at].iter().rev().find(|row| row.name == "parked"));
-        let Some(park) = park else {
-            return Ok(brief);
-        };
-        let field = |name: &str| park.payload[name].as_str().unwrap_or_default().to_string();
-        let text = self
-            .store
-            .decisions(ticket)?
-            .into_iter()
-            .find(|decision| &decision.name() == ruling)
-            .map_or_else(String::new, |decision| decision.text);
-        Ok(format!(
-            "{brief}\n\n## The park this job answers\n\nPark {seq}: the ticket parked `{reason}` at \
-             the {step} step: {seen}\n\nIt was released with ruling {ruling}: {text}\n\nThis job \
-             answers that park: act on the ruling.\n",
-            seq = park.seq,
-            reason = field("reason"),
-            step = field("step"),
-            seen = field("seen"),
-        ))
+        match &facts.answering {
+            Some(ruling) => answered_park(self.store, ticket, ruling, brief),
+            None => Ok(brief),
+        }
     }
 
     /// Put the worktree back at `head`, but only once what the job left in it
@@ -6104,6 +6083,59 @@ fn tools_halt(step: Step, error: PortError) -> Halt {
     })
 }
 
+/// `brief` with the park that `ruling` released, by its `seq`, and the
+/// ruling's text while it holds: an owner answer recorded in session that
+/// was ended, used, expired or replaced since the unpark leaves its words
+/// out.
+fn answered_park(
+    store: &Store,
+    ticket: TicketId,
+    ruling: &str,
+    brief: String,
+) -> Result<String, StoreError> {
+    let rows = store.events(ticket)?;
+    let unparked = rows
+        .iter()
+        .rposition(|row| row.name == "unparked" && row.payload["ruling"] == ruling);
+    let park = unparked.and_then(|at| rows[..at].iter().rev().find(|row| row.name == "parked"));
+    let Some(park) = park else {
+        return Ok(brief);
+    };
+    let field = |name: &str| park.payload[name].as_str().unwrap_or_default().to_string();
+    let ruled = store
+        .decisions(ticket)?
+        .into_iter()
+        .find(|decision| decision.name() == ruling);
+    let holds = match &ruled {
+        Some(decision) if decision.kind == crate::store::DecisionKind::OwnerSession => store
+            .holding_decisions(ticket)?
+            .0
+            .iter()
+            .any(|held| held.name() == decision.name()),
+        _ => true,
+    };
+    let head = format!(
+        "{brief}\n\n## The park this job answers\n\nPark {seq}: the ticket parked `{reason}` at \
+         the {step} step: {seen}\n\n",
+        seq = park.seq,
+        reason = field("reason"),
+        step = field("step"),
+        seen = field("seen"),
+    );
+    if !holds {
+        return Ok(format!(
+            "{head}It was released with ruling {ruling}, which no longer holds, so its words are \
+             not given here. Read `yard read --decisions --ticket {ticket}` and act only on an \
+             answer that holds.\n"
+        ));
+    }
+    let text = ruled.map_or_else(String::new, |decision| decision.text);
+    Ok(format!(
+        "{head}It was released with ruling {ruling}: {text}\n\nThis job answers that park: act on \
+         the ruling.\n"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6652,5 +6684,60 @@ mod tests {
 
         assert_eq!(runner(true).send(&job, &line).unwrap(), harness::Sent::Sent);
         assert_eq!(*seen.lock().unwrap(), [line]);
+    }
+
+    /// A repair a ruling started is told the ruling's words only while they
+    /// hold: an owner record ended before the repair starts is left out of
+    /// the brief.
+    #[test]
+    fn a_repair_brief_leaves_out_a_ruling_that_stopped_holding() {
+        use crate::store::OwnerSaid;
+        use crate::store::Terms;
+        use crate::store::testing::{store, ticket};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = serde_json::json!({
+            "step": "check", "reason": "job_failed", "seen": "the check failed", "logs": [],
+        });
+        store.append_event(id, "parked", &park).unwrap();
+        let decision = store
+            .record_owner_said_with(
+                &OwnerSaid {
+                    ticket: Some(id),
+                    topic: None,
+                    text: "Retry the check on the other host.",
+                    recorded_by: "surveyor",
+                    said_at: store.now(),
+                },
+                &Terms {
+                    asked: Some("What now?"),
+                    covers: Some("one retry"),
+                    life: crate::store::Life::Standing,
+                    ..Terms::default()
+                },
+            )
+            .unwrap();
+        let ruling = decision.name();
+        store
+            .append_event(id, "unparked", &serde_json::json!({"ruling": ruling}))
+            .unwrap();
+        let brief = answered_park(&store, id, &ruling, "BRIEF".to_string()).unwrap();
+        assert!(
+            brief.contains("Retry the check on the other host."),
+            "{brief}"
+        );
+        assert!(brief.contains("act on the ruling"), "{brief}");
+
+        store
+            .end_decision(&ruling, "flywheel", "the owner changed course")
+            .unwrap();
+        let brief = answered_park(&store, id, &ruling, "BRIEF".to_string()).unwrap();
+        assert!(brief.contains("the check failed"), "{brief}");
+        assert!(
+            !brief.contains("Retry the check on the other host."),
+            "{brief}"
+        );
+        assert!(!brief.contains("act on the ruling"), "{brief}");
+        assert!(brief.contains("no longer holds"), "{brief}");
     }
 }

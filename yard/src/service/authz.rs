@@ -965,6 +965,12 @@ mod tests {
         let record = [
             "decision",
             "record",
+            "--asked",
+            "May I?",
+            "--covers",
+            "the ship",
+            "--life",
+            "once",
             "--owner-said",
             "No.",
             "--ticket",

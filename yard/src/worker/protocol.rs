@@ -124,6 +124,12 @@ pub enum GitCall {
     Worktree {
         repo: String,
     },
+    /// [`crate::ports::git::Git::fresh_worktree`]: as `worktree`, never
+    /// restoring the wip ref. A yardd before it refuses the call rather
+    /// than restore work given up.
+    FreshWorktree {
+        repo: String,
+    },
     /// [`crate::ports::git::Git::locate`]: whether the worktree the record
     /// names is usable here, else one made from what the remote holds.
     Locate {
@@ -307,6 +313,7 @@ impl GitCall {
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
+            | GitCall::FreshWorktree { .. }
             | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
