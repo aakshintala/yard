@@ -49,6 +49,7 @@ use crate::store::{
 };
 use crate::types::{TicketId, Timestamp};
 
+pub mod builds;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
 
@@ -237,6 +238,7 @@ impl Dispatcher {
         if let Err(error) = self.store.yardd_ticked() {
             eprintln!("yardd: recording the tick: {error}");
         }
+        self.clear_builds(now);
         let launched = self.launch();
         self.read_guards();
         backup?;
@@ -929,7 +931,7 @@ impl Dispatcher {
             .running
             .iter()
             .copied()
-            .chain(self.running_jobs())
+            .chain(running_jobs(&self.config, &self.shared))
             .collect();
         // Per host, the last ticket in lane order this tick let in to a lane:
         // one refused a lane on that host after it was outranked by it.
@@ -1141,18 +1143,6 @@ impl Dispatcher {
         }
         state.unplaced = unplaced;
         Ok(launched)
-    }
-
-    /// The tickets with a model job holding a job slot on any host, the
-    /// review worker's included.
-    fn running_jobs(&self) -> BTreeSet<TicketId> {
-        self.config
-            .hosts
-            .keys()
-            .map(String::as_str)
-            .chain([crate::store::REVIEW_WORKER])
-            .flat_map(|host| self.shared.slots(host).job_tickets())
-            .collect()
     }
 
     /// The row for a ticket admission refused with `why`: `None` ends its
@@ -1484,6 +1474,18 @@ pub fn apply_review_job_cap(shared: &Shared) {
 /// host not in `[hosts]` never can.
 pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
     config.hosts.contains_key(host) && (!config.remote(host) || shared.workers.get(host).is_some())
+}
+
+/// The tickets with a model job holding a job slot on any host, the review
+/// worker's included.
+pub fn running_jobs(config: &Config, shared: &Shared) -> BTreeSet<TicketId> {
+    config
+        .hosts
+        .keys()
+        .map(String::as_str)
+        .chain([crate::store::REVIEW_WORKER])
+        .flat_map(|host| shared.slots(host).job_tickets())
+        .collect()
 }
 
 /// Whether `host` serves `repo`: a host in this process serves every repo
@@ -2834,6 +2836,7 @@ fn median(spends: &[BrakeSpend]) -> Option<BrakeSpend> {
 mod tests {
     use std::sync::Mutex;
 
+    mod builds;
     mod wait_rows;
 
     use super::*;
