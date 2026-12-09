@@ -1643,7 +1643,13 @@ impl Worker {
         };
         let counting: Vec<&JobEntry> = jobs
             .iter()
-            .filter(|job| matches!(job.state, JobDirState::Pending | JobDirState::Running))
+            // A lost job's session may still run until its wait stops it.
+            .filter(|job| {
+                matches!(
+                    job.state,
+                    JobDirState::Pending | JobDirState::Running | JobDirState::Lost
+                )
+            })
             .filter(|job| Some(job.key.as_str()) != ended)
             .collect();
         let in_use: std::collections::HashSet<String> = counting

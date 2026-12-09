@@ -107,6 +107,12 @@ pub enum Event {
     /// checked.
     #[serde(rename = "check.repaired")]
     CheckRepaired { job: JobId, commit: CommitSha },
+    /// The repair job `job` sent back to repair the failed local check on
+    /// `commit` left the head where it was. The check runs again on
+    /// `commit` before anything parks: a pass goes on, and a failure parks
+    /// `job_failed` with no second repair (parks.md section 3a).
+    #[serde(rename = "check.unchanged")]
+    CheckUnchanged { job: JobId, commit: CommitSha },
     /// The job sent back to repair the failed local check on `commit` ended
     /// `STATUS: BLOCKED main_red: <what>` while main was red: the failure is
     /// main's. The repair is not spent and no round counts; once main is
@@ -481,6 +487,12 @@ pub enum Event {
         /// merge with no CI job proving it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         waive_proof: bool,
+        /// `yard unpark --recheck` on a `job_failed` park at the check step:
+        /// the host, not the change, failed the check, so it runs again
+        /// before any repair. A pass goes on; a failure goes to the repair
+        /// (parks.md section 3a).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        recheck: bool,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -792,6 +804,7 @@ mod tests {
                 causes: Causes::new(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
@@ -805,6 +818,7 @@ mod tests {
                 causes: Causes::new(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }
         );
     }

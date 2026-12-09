@@ -745,6 +745,7 @@ fn step_text(event: &Event) -> Option<String> {
         },
         Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
+        Event::CheckUnchanged { .. } => "Check repair changed nothing: checking again".to_string(),
         Event::CheckMainRed { .. } => {
             "Local check fails as main does: waiting for main".to_string()
         }

@@ -222,6 +222,15 @@ pub struct Facts {
     /// The failure a plain unpark dropped to rerun the check; the rerun's
     /// failure parks with its log, so a later ruling can start the repair.
     pub rerun_failure: Option<CheckFailed>,
+    /// `yard unpark --recheck` released a check-step `job_failed` park and
+    /// no check has ended since: the check runs again, and a failure goes to
+    /// the repair, as a first failure does (parks.md section 3a).
+    pub recheck: bool,
+    /// The repair job sent back to repair the failed check left the head
+    /// where it was (`check.unchanged`), and no check has ended since: the
+    /// check runs again, and a failure parks `job_failed` saying the repair
+    /// changed nothing, with no second repair.
+    pub repair_unchanged: Option<JobKind>,
     /// With `merge_owed`: the failed check on the head the ruled park
     /// reported. Main already in the branch sends it to the check repair.
     pub owed_failure: Option<CheckFailed>,
@@ -561,6 +570,8 @@ impl Facts {
                 Event::Built { commit, .. } => {
                     facts.answering = None;
                     facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
@@ -575,6 +586,8 @@ impl Facts {
                     }
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.checked = Some(commit.clone());
                     facts.check_failed = None;
                 }
@@ -595,6 +608,8 @@ impl Facts {
                     facts.merge_owed = false;
                     facts.owed_failure = None;
                     facts.check_main_red = None;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.check_failed = Some(CheckFailed {
                         job: *job,
                         commit: commit.clone(),
@@ -613,12 +628,23 @@ impl Facts {
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                 }
+                // A repair that left the head as it was: the check runs
+                // again on it, and a failure parks with no second repair.
+                // The ruling, if one started it, was the repair's.
+                Event::CheckUnchanged { .. } => {
+                    facts.answering = None;
+                    facts.settle_owed();
+                    facts.repair_unchanged = Some(facts.head_job.unwrap_or(JobKind::Fix));
+                    facts.rerun_failure = facts.check_failed.take();
+                    facts.repaired = true;
+                }
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
                 Event::CheckRepaired { commit, .. } => {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired = true;
                     facts.check_failed = None;
@@ -632,6 +658,8 @@ impl Facts {
                 Event::WorktreeMoved { commit } => {
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
@@ -675,6 +703,8 @@ impl Facts {
                 Event::MainMerged { commit } => {
                     facts.answering = None;
                     facts.settle_owed();
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
@@ -761,6 +791,8 @@ impl Facts {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.merge_grant = true;
@@ -988,6 +1020,7 @@ impl Facts {
                     causes,
                     ci_job,
                     waive_proof,
+                    recheck,
                     ..
                 } => {
                     facts.lost.clear();
@@ -1055,7 +1088,21 @@ impl Facts {
                         .then(|| facts.answering.take())
                         .flatten();
                     facts.answering = None;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
+                    // `--recheck`: the host failed the check, not the
+                    // change. The check runs again first; a failure goes to
+                    // the repair, with the ruling when one was given.
+                    let recheck = *recheck
+                        && step == Some(Step::Check)
+                        && last_park == Some(ParkReason::JobFailed);
                     match (ruling, check_park) {
+                        _ if recheck => {
+                            facts.check_failed = None;
+                            facts.rerun_unchanged = false;
+                            facts.recheck = true;
+                            facts.answering = ruling.clone();
+                        }
                         (None, true) => {
                             facts.check_failed = None;
                             facts.repaired = true;
@@ -2028,6 +2075,7 @@ mod tests {
             causes: crate::store::Causes::new(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(bug(&ruled), Position::Run(Step::Build));
 
@@ -2043,6 +2091,7 @@ mod tests {
             causes: crate::store::Causes::new(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(bug(&events), Position::Run(Step::Diagnose));
         assert!(Facts::fold(&events).diagnosed_again);
@@ -2143,6 +2192,7 @@ mod tests {
             causes: crate::store::Causes::new(),
             ci_job: ci_job.map(str::to_string),
             waive_proof,
+            recheck: false,
         }
     }
 
@@ -2527,6 +2577,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         }
     }
 
@@ -2709,6 +2760,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         events.extend(round_open(3, &[1], &[]));
@@ -2889,6 +2941,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         }
     }
 
@@ -3303,6 +3356,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
@@ -3541,6 +3595,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(
             at(&events, Some(&conflicting())),
@@ -3977,6 +4032,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         let facts = Facts::fold(&events);
@@ -4170,6 +4226,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
     }
@@ -4201,6 +4258,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Push));
         // A fourth push after the unpark starts a new run of one.

@@ -30,6 +30,14 @@ pub const WIP_FAILED: &str = "wip.failed";
 /// (repos.md section 3): `{bytes, why}`.
 pub const BUILD_CLEARED: &str = "build.cleared";
 
+/// Whether the record shows the ticket's branch pushed: a push step's
+/// success, or a head pushed by hand that a role adopted.
+fn pushed(events: &[EventRow]) -> bool {
+    events
+        .iter()
+        .any(|event| event.name == "push.done" || event.name == "head.adopted")
+}
+
 /// Whether `name` is a wip save's event.
 pub fn is_wip(name: &str) -> bool {
     name == WIP_SAVED || name == WIP_FAILED
@@ -812,7 +820,9 @@ impl Store {
     /// holds a commit on the old host (`workflow_edit`), and unless a
     /// `wip.saved` follows the last job's end or `from_branch` gives the
     /// unsaved work up. `saved` is the saved commit, `none` when no job has
-    /// ended, or `branch` when `from_branch` gave it up.
+    /// ended, or, with `from_branch`, what the record shows saved: `branch`
+    /// when the branch was pushed, else the newest `wip.saved` commit, else
+    /// `none` (D-396-1). A move that gave work up carries `after_job`.
     pub fn move_placement(
         &self,
         ticket: TicketId,
@@ -871,15 +881,37 @@ impl Store {
             None => "none".to_string(),
             Some(_) if given_up => "branch".to_string(),
             Some(job) => {
-                let last_wip = events.iter().rev().find(|event| is_wip(&event.name));
-                let commit = last_wip
-                    .filter(|event| {
-                        event.name == WIP_SAVED && event.payload["after_job"].as_i64() == Some(job)
-                    })
-                    .and_then(|event| event.payload["commit"].as_str());
-                match (commit, from_branch) {
-                    (_, true) => "branch".to_string(),
-                    (Some(commit), false) => commit.to_string(),
+                // The newest record of where the work stands: a wip save's
+                // event, or a move that gave the unsaved work up and named
+                // its own start point (a stale save, or `none`).
+                let last_wip = events.iter().rev().find(|event| {
+                    is_wip(&event.name)
+                        || (event.name == crate::dispatcher::PLACEMENT_MOVED
+                            && event.payload["after_job"].is_i64()
+                            && event.payload["saved"] != "branch")
+                });
+                let current = last_wip
+                    .filter(|event| event.payload["after_job"].as_i64() == Some(job))
+                    .and_then(|event| match event.name.as_str() {
+                        WIP_SAVED => event.payload["commit"].as_str(),
+                        WIP_FAILED => None,
+                        _ => event.payload["saved"].as_str(),
+                    });
+                match (current, from_branch) {
+                    (Some(saved), false) => saved.to_string(),
+                    // `--from-branch` gives up the unsaved work, not work the
+                    // record shows saved: the pushed branch, else the newest
+                    // save, else nothing.
+                    (_, true) if self.ticket(ticket)?.branch.is_some() || pushed(&events) => {
+                        "branch".to_string()
+                    }
+                    (_, true) => events
+                        .iter()
+                        .rev()
+                        .find(|event| event.name == WIP_SAVED)
+                        .and_then(|event| event.payload["commit"].as_str())
+                        .unwrap_or("none")
+                        .to_string(),
                     (None, false) => {
                         let why = match last_wip {
                             Some(event) if event.name == WIP_FAILED => format!(
@@ -891,7 +923,8 @@ impl Store {
                         };
                         return Err(refuse(format!(
                             "{why}, so the saved work may be stale; give --from-branch to \
-                             give it up and start from the branch's head"
+                             give it up and start from the branch's head, or from the newest \
+                             save when nothing is pushed"
                         )));
                     }
                 }
@@ -901,8 +934,17 @@ impl Store {
         self.conn
             .execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
         let mut payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
-        if saved == "branch" {
-            // The last job whose work this move gave up.
+        let saved_after_last = events
+            .iter()
+            .rev()
+            .find(|event| event.name == WIP_SAVED)
+            .is_some_and(|event| {
+                event.payload["commit"].as_str() == Some(saved.as_str())
+                    && event.payload["after_job"].as_i64() == last_job
+            });
+        if last_job.is_some() && !saved_after_last {
+            // The last job whose work this move gave up: a later move needs
+            // a save after a job that ends after it, or `--from-branch`.
             payload["after_job"] = serde_json::json!(last_job);
         }
         let row = self.append_event(ticket, crate::dispatcher::PLACEMENT_MOVED, &payload)?;
