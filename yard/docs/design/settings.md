@@ -199,5 +199,5 @@ Depends on nothing. Done when:
 Depends on nothing. Done when:
 - [ ] A job and a check started by `yardd` or by a worker get `PATH` from `[jobs] path` (the worker's file on a worker host) and nothing from the starting process's `PATH`; test: `yardd` started with an empty `PATH` runs a check that finds its program.
 - [ ] `yard doctor` names a repo's check program that is not found on that `PATH`.
-- [ ] `yard settings` prints each connected host's worker version and ceilings. INSTALL.md says each lane host needs the `delegate` wrapper until harness.md H10.
+- [ ] `yard settings` prints each connected host's worker version, ceilings and `test_threads` (worker.md section 6c; `yard status` shows the last until this command exists). INSTALL.md says each lane host needs the `delegate` wrapper until harness.md H10.
 
