@@ -858,9 +858,9 @@ fn a_tool_path_that_is_not_utf8_is_passed_over() {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("yard-find-tool-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    // Never created: macOS refuses a non-UTF-8 file name, and find_tool
+    // must pass the candidate over before it asks the filesystem anything.
     let bad = dir.join(std::ffi::OsStr::from_bytes(b"tool\xff"));
-    std::fs::write(&bad, "").unwrap();
-    std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
     let good = dir.join("tool");
     std::fs::write(&good, "").unwrap();
     std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o755)).unwrap();
