@@ -57,6 +57,11 @@ pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
+mod standup;
+pub use standup::{
+    ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
+    ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
+};
 mod tickets;
 mod tokens;
 mod tools;

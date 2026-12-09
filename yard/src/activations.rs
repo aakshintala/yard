@@ -26,6 +26,8 @@ use crate::types::{TicketId, Tier};
 pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
+    // The stand-up: opened when its runs have ended, then its chair.
+    store.standup_tick()?;
     for row in store.running_activations()? {
         if let Err(error) = end_if_over(store, config, jobs, &row) {
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
@@ -184,7 +186,7 @@ fn start(
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
-    let brief = match subject.kind {
+    let mut brief = match subject.kind {
         // The self-improvement run has its own brief (section 4).
         SubjectKind::Improve => {
             let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
@@ -199,6 +201,15 @@ fn start(
             .map_err(|error| error.to_string())?
         }
     };
+    // A stand-up activation ends on the stand-up's text and ask (section 4).
+    if let Some(standup) = row.standup
+        && subject.kind == SubjectKind::Topic
+    {
+        let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
+        let chair = row.role == store.standup_chair();
+        let part = crate::standup::part(&text, standup, subject.id.unwrap_or_default(), chair)?;
+        crate::standup::into_brief(&mut brief, part);
+    }
     let text = brief.text();
     let name = model.recorded();
     let key = row.job_key();
@@ -367,6 +378,8 @@ fn start(
 
 #[cfg(test)]
 mod tests {
+    mod standup;
+
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;
@@ -492,6 +505,9 @@ mod tests {
         let dir = crate::testing::TempDir::new("activation-charter", "build");
         let charter = dir.join("charter.md");
         std::fs::write(&charter, "# Flywheel\n\nLand tickets.\n").unwrap();
+        // Another role's table may name the same charter.
+        let role = role.replace("{CHARTER}", &format!("{:?}", charter.display().to_string()));
+        let role = role.as_str();
         let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         let text = crate::config::testing::text("yard.db").replacen(
             "briefs = \"briefs\"",
