@@ -419,6 +419,12 @@ pub struct Scope {
     pub review: bool,
 }
 
+/// An `end_delegated` that does not say stops the jobs, as it did before it
+/// could say not to.
+fn stop_by_default() -> bool {
+    true
+}
+
 /// One lives per line read or written, briefly, so the size of `Launch`
 /// costs nothing worth a box.
 #[allow(clippy::large_enum_variant)]
@@ -529,11 +535,15 @@ pub enum Message {
     /// (`docs/design/roles.md` section 3): cancel each still running that
     /// carries `tag`, then sum the usage of all that do, leaving out the
     /// jobs under the keys in `own`. The reply is a
-    /// [`Delegated`](crate::store::Delegated).
+    /// [`Delegated`](crate::store::Delegated). Without `stop` (a running
+    /// activation's usage so far) nothing is cancelled, and the jobs still
+    /// running are not counted.
     EndDelegated {
         id: u64,
         tag: String,
         own: Vec<String>,
+        #[serde(default = "stop_by_default")]
+        stop: bool,
     },
     /// yardd: give the running session of the job under `key` the message
     /// `text` (`docs/design/harness.md` section 2). The worker writes it to
@@ -1031,7 +1041,15 @@ mod tests {
     fn end_delegated_round_trips() {
         let own = vec!["t-0-activation-1-1".to_string()];
         let tag = "activation:1".to_string();
-        round_trip(Message::EndDelegated { id: 8, tag, own }, "end_delegated");
+        round_trip(
+            Message::EndDelegated {
+                id: 8,
+                tag,
+                own,
+                stop: true,
+            },
+            "end_delegated",
+        );
     }
 
     #[test]

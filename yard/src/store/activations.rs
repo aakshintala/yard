@@ -1143,6 +1143,17 @@ impl Store {
         Ok(())
     }
 
+    /// Keep the tokens the ended helpers of a running activation have
+    /// reported so far, so the day's cap counts them before the activation
+    /// ends. The end replaces it with the final count.
+    pub fn record_running_delegated(&self, id: i64, tokens: u64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE activations SET delegated_counted = ?2 WHERE id = ?1 AND state = 'running'",
+            params![id, i64::try_from(tokens).unwrap_or(i64::MAX)],
+        )?;
+        Ok(())
+    }
+
     pub fn set_activation_handle(&self, id: i64, handle: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET handle = ?2 WHERE id = ?1",

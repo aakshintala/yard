@@ -1026,6 +1026,35 @@ fn a_delegated_jobs_yard_refuses_a_write_with_a_valid_token_file_and_reads() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    // F-1929: a job the shim started has no config and no `YARD_TOKEN`, only
+    // `YARD_URL` and the activation's token as `YARD_READ_TOKEN`: it reads,
+    // and the token alone is not taken without `YARD_DELEGATED`.
+    let by_url = |delegated: Option<&str>, args: &[&str]| {
+        let mut command = std::process::Command::new(crate::worker::tests::yard_binary());
+        command
+            .args(args)
+            .env_remove("YARD_CONFIG")
+            .env_remove("YARD_TOKEN")
+            .env_remove("YARD_DELEGATED")
+            .env("YARD_URL", url(&world))
+            .env("YARD_READ_TOKEN", token);
+        if let Some(delegated) = delegated {
+            command.env("YARD_DELEGATED", delegated);
+        }
+        command.output().unwrap()
+    };
+    let out = by_url(Some("1"), &["status"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = by_url(Some("1"), &post);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("YARD_DELEGATED is set"));
+    let out = by_url(None, &["status"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("needs a token"));
     // The token file is what the read used: without YARD_DELEGATED the same
     // call writes.
     let out = yard(None, &post);

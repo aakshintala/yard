@@ -255,7 +255,9 @@ impl Runner {
             ),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
-            Message::EndDelegated { id, tag, own } => (id, self.end_delegated(&tag, &own)),
+            Message::EndDelegated { id, tag, own, stop } => {
+                (id, self.end_delegated(&tag, &own, stop))
+            }
             Message::Fetch {
                 id,
                 key,
@@ -911,13 +913,18 @@ impl Runner {
 
     /// Cancel and sum the `delegate` jobs tagged `tag`, as this host's
     /// `delegate` records them, the jobs under the keys `own` left out.
-    pub(crate) fn end_delegated(&self, tag: &str, own: &[String]) -> Result<Answer, PortError> {
+    pub(crate) fn end_delegated(
+        &self,
+        tag: &str,
+        own: &[String],
+        stop: bool,
+    ) -> Result<Answer, PortError> {
         for key in own {
             crate::ports::job_runner::live::check_key(key)?;
         }
         let own: Vec<JobHandle> = own.iter().cloned().map(JobHandle).collect();
         let live = LiveJobRunner::new(self.config.live()).with_tokens(self.tokens.clone());
-        let delegated = live.end_delegated(tag, &own)?;
+        let delegated = live.end_delegated(tag, &own, stop)?;
         serde_json::to_value(delegated)
             .map(Answer::Value)
             .map_err(|e| failed(e.to_string()))

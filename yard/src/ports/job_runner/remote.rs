@@ -1031,13 +1031,14 @@ impl JobRunner for RemoteJobRunner {
         &self,
         tag: &str,
         own: &[JobHandle],
+        stop: bool,
     ) -> Result<Option<crate::store::Delegated>, PortError> {
         let connection = self.connection()?;
         let (tag, own) = (
             tag.to_string(),
             own.iter().map(|job| job.0.clone()).collect(),
         );
-        match connection.call(|id| Message::EndDelegated { id, tag, own })? {
+        match connection.call(|id| Message::EndDelegated { id, tag, own, stop })? {
             Message::Reply { ok, .. } => serde_json::from_value(ok)
                 .map(Some)
                 .map_err(|error| failed(format!("unexpected reply to end_delegated: {error}"))),

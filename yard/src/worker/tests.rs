@@ -2160,14 +2160,16 @@ fn a_remote_runner_has_the_worker_end_and_sum_an_activations_delegated_jobs() {
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     fs::set_permissions(bin.join("delegate"), mode).unwrap();
     let own = "t-0-activation-1000-1";
-    // The worker finds `delegate` on its own `PATH`. Only this test's `bin`,
-    // which holds nothing else, is put first on the process's.
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
-    // SAFETY: as `store::cards` sets `TZ` in a test: a test that reads the
-    // environment at the same moment is the risk, and a leading directory
-    // with one script in it changes nothing it looks for.
-    unsafe { std::env::set_var("PATH", path.unwrap()) };
+    // The worker finds the `delegate` its activation's shim was made for, in
+    // the activation's job dir, and not on the test process's `PATH`, which
+    // other tests share (F-1932).
+    let shim = dir.join("worker-jobs").join(own).join("delegated");
+    fs::create_dir_all(&shim).unwrap();
+    fs::write(
+        shim.join("real"),
+        bin.join("delegate").to_string_lossy().as_ref(),
+    )
+    .unwrap();
     let worker = Arc::new(runner::Runner::new(worker_config(
         &dir,
         "127.0.0.1:1",
@@ -2188,8 +2190,8 @@ fn a_remote_runner_has_the_worker_end_and_sum_an_activations_delegated_jobs() {
     let mut replies = server.try_clone().unwrap();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(server);
-        while let Ok(Some(Message::EndDelegated { id, tag, own })) = read(&mut reader) {
-            let reply = match worker.end_delegated(&tag, &own) {
+        while let Ok(Some(Message::EndDelegated { id, tag, own, stop })) = read(&mut reader) {
+            let reply = match worker.end_delegated(&tag, &own, stop) {
                 Ok(runner::Answer::Value(ok)) => Message::Reply { id, ok },
                 _ => panic!("the worker could not end the delegated jobs"),
             };
@@ -2207,7 +2209,7 @@ fn a_remote_runner_has_the_worker_end_and_sum_an_activations_delegated_jobs() {
         send_mid_run: true,
     };
     let ended = remote
-        .end_delegated("activation:1", &[JobHandle(own.to_string())])
+        .end_delegated("activation:1", &[JobHandle(own.to_string())], true)
         .unwrap();
     assert_eq!(
         ended,

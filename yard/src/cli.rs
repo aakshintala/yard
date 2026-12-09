@@ -2500,10 +2500,29 @@ fn reads_only(command: &Command) -> bool {
     matches!(
         command,
         Command::Ticket {
-            command: TicketCommand::Show { .. } | TicketCommand::List { .. },
+            command: TicketCommand::Show { .. }
+                | TicketCommand::List { .. }
+                | TicketCommand::Ready,
         } | Command::Events { .. }
-            | Command::Read { .. }
+            // `read --decisions` moves the reading activation's `seen_at`,
+            // which clears the guard for the activation without its having
+            // read what is new; only the activation does that for itself.
+            | Command::Read {
+                decisions: false,
+                ..
+            }
             | Command::Wait { .. }
+            | Command::Waits { .. }
+            | Command::Search { .. }
+            | Command::Query { .. }
+            | Command::Session {
+                command: SessionCommand::List { .. }
+                    | SessionCommand::Show { .. }
+                    | SessionCommand::Search { .. },
+            }
+            | Command::File {
+                command: FileCommand::Get { .. } | FileCommand::Read { .. },
+            }
             | Command::Status { role: None, .. }
             | Command::Commitment {
                 command: CommitmentCommand::List { .. },
@@ -2684,10 +2703,22 @@ fn env_git_token() -> Option<String> {
     std::env::var("YARD_GIT_TOKEN").ok()
 }
 
-/// `YARD_TOKEN` from the environment, if set. Passed as a function so the
+/// `YARD_TOKEN` from the environment, if set. In a job an activation
+/// delegated (`YARD_DELEGATED` set), which has no `YARD_TOKEN`, the
+/// activation's token its `delegate` shim passed as `YARD_READ_TOKEN`: the
+/// job reads as the role, and [`refuse_delegated_write`] has already
+/// refused every write (roles.md section 3). Passed as a function so the
 /// environment is read only when a token is needed.
 fn env_token() -> Option<String> {
-    std::env::var("YARD_TOKEN").ok()
+    let own = std::env::var("YARD_TOKEN").ok();
+    if own.as_deref().is_some_and(|token| !token.is_empty()) {
+        return own;
+    }
+    let delegated = std::env::var_os("YARD_DELEGATED").is_some_and(|value| !value.is_empty());
+    match delegated {
+        true => std::env::var("YARD_READ_TOKEN").ok().or(own),
+        false => own,
+    }
 }
 
 /// The caller's token: `env_token()` (`YARD_TOKEN`) if non-empty, else the
@@ -13978,12 +14009,37 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             &["archive", "show", "owner/repo#1"],
             &["role", "mark", "--list"],
             &["role", "mark", "--role", "surveyor"],
+            // F-1930, F-1938: the other reads.
+            &["search", "delegation"],
+            &["query", "--schema"],
+            &["query", "SELECT 1"],
+            &["session", "list"],
+            &["session", "show", "1"],
+            &["session", "search", "delegation"],
+            &["ticket", "ready"],
+            &["waits"],
+            &["file", "get", "1", "--out", "/tmp/x"],
+            &["file", "read", "1", "--offset", "0", "--length", "8"],
+            &["read", "--for", "surveyor"],
         ] {
             refuse_delegated_write(&parse(read), set.clone()).unwrap();
         }
         // Setting a mark is a write.
         let set_mark = parse(&["role", "mark", "--glyph", "star"]);
         refuse_delegated_write(&set_mark, set.clone()).unwrap_err();
+        // F-1937: reading decisions moves the activation's `seen_at`, in
+        // every form; F-1930: the write counterparts of the reads stay refused.
+        for write in [
+            &["read", "--decisions", "--for", "surveyor"][..],
+            &["read", "--decisions", "--repo", "owner/repo"],
+            &["read", "--decisions", "--by", "surveyor"],
+            &["read", "--decisions", "--topic", "3"],
+            &["session", "reset", "S-1", "--by", "surveyor", "--why", "x"],
+            &["file", "rm", "1"],
+            &["ticket", "close", "t-1", "--note", "x"],
+        ] {
+            refuse_delegated_write(&parse(write), set.clone()).unwrap_err();
+        }
         refuse_delegated_write(&write, None).unwrap();
         refuse_delegated_write(&write, Some(std::ffi::OsString::new())).unwrap();
     }

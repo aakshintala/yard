@@ -637,13 +637,16 @@ pub trait JobRunner {
     /// one (D-196-5): they are ended and read with the rest. `None` from a
     /// runner that cannot list jobs by tag. A job whose usage cannot be read
     /// is an error, so the caller tries again; one whose record gives none
-    /// is counted `unknown`.
+    /// is counted `unknown`. Without `stop` nothing is cancelled and the
+    /// jobs still running are left out of the count: what a running
+    /// activation's day cap reads of its helpers so far.
     fn end_delegated(
         &self,
         tag: &str,
         own: &[JobHandle],
+        stop: bool,
     ) -> Result<Option<crate::store::Delegated>, PortError> {
-        let _ = (tag, own);
+        let _ = (tag, own, stop);
         Ok(None)
     }
 

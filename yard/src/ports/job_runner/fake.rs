@@ -567,23 +567,33 @@ impl JobRunner for FakeJobRunner {
     }
 
     /// Cancels the running jobs carrying `tag` or resumed by the activation
-    /// of that tag, then sums them all, `own` left out.
+    /// of that tag, then sums them all, `own` left out: a job another
+    /// activation resumed is not counted by this one. Without `stop` nothing
+    /// is cancelled, and the jobs still running are left out.
     fn end_delegated(
         &self,
         tag: &str,
         own: &[JobHandle],
+        stop: bool,
     ) -> Result<Option<crate::store::Delegated>, PortError> {
         let mut ended = crate::store::Delegated::default();
         let mut delegated = self.delegated.borrow_mut();
         let shimmed = self.shimmed.borrow();
         let ours = |job: &FakeDelegated| {
-            job.tag == tag || shimmed.iter().any(|(by, id)| by == tag && *id == job.id)
+            let by = shimmed.iter().find(|(_, id)| *id == job.id);
+            match by {
+                Some((by, _)) => by == tag,
+                None => job.tag == tag,
+            }
         };
         for job in delegated
             .iter_mut()
             .filter(|job| ours(job) && !own.iter().any(|own| own.0 == job.id))
         {
             if job.running {
+                if !stop {
+                    continue;
+                }
                 job.running = false;
                 job.cancelled = true;
             }

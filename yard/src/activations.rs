@@ -114,6 +114,20 @@ fn end_if_over(
                 Ok(None) => {}
                 Err(error) => eprintln!("yardd: usage of activation A-{}: {error}", row.id),
             }
+            // What its helpers that ended have used counts toward the day's
+            // cap now, and not only once it ends, so another activation does
+            // not start past the cap meanwhile. Nothing is stopped here.
+            let tag = crate::ports::job_runner::activation_tag(row.id);
+            match jobs.end_delegated(&tag, std::slice::from_ref(handle), false) {
+                Ok(Some(delegated)) => store
+                    .record_running_delegated(row.id, delegated.tokens)
+                    .map_err(|error| error.to_string())?,
+                Ok(None) => {}
+                Err(error) => eprintln!(
+                    "yardd: usage of the jobs activation A-{} delegated: {error}",
+                    row.id
+                ),
+            }
             return Ok(());
         }
     };
@@ -149,7 +163,7 @@ fn end_delegated(
     handle: Option<&JobHandle>,
 ) -> Result<Option<Delegated>, String> {
     let tag = crate::ports::job_runner::activation_tag(row.id);
-    jobs.end_delegated(&tag, &handle.cloned().into_iter().collect::<Vec<_>>())
+    jobs.end_delegated(&tag, &handle.cloned().into_iter().collect::<Vec<_>>(), true)
         .map_err(|error| error.to_string())
 }
 
@@ -2422,6 +2436,27 @@ mod tests {
         assert_eq!((today.tokens_in, today.wall_ms), (Some(8), Some(22_811)));
         // The run that gave no cost is counted, not read as zero.
         assert_eq!((today.cost_usd, today.cost_missing), (Some(0.25), 1));
+    }
+
+    /// F-1931, F-1939: the helpers of an activation that ended count toward
+    /// its role's day while the activation still runs, and the ones still
+    /// running are neither stopped nor counted.
+    #[test]
+    fn a_running_activations_ended_helpers_count_toward_the_day_before_it_ends() {
+        let h = harness("");
+        h.post("owner", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        let tag = format!("activation:{id}");
+        h.jobs.delegate(&tag, Some(40), false);
+        h.jobs.delegate(&tag, Some(2), false);
+        h.jobs.delegate(&tag, Some(1_000), true);
+        h.tick();
+        assert_eq!(h.row(id).state, ActivationState::Running);
+        // The activation's own 100, and 42 from its two ended helpers.
+        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 142);
+        assert!(h.jobs.cancelled_delegated().is_empty());
+        assert_eq!(h.row(id).delegated_jobs, None);
     }
 
     /// R11: at its end an activation's delegated jobs still running are
