@@ -983,12 +983,17 @@ impl Runner {
                     recorded,
                     branch,
                     given_up,
+                    start,
                 } => json(serde_json::to_value(git.locate(
                     &repo,
                     ticket,
                     &recorded,
                     branch.as_deref(),
-                    !given_up,
+                    &start.unwrap_or(if given_up {
+                        crate::ports::git::Start::Branch
+                    } else {
+                        crate::ports::git::Start::Wip
+                    }),
                 )?)),
                 GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
                     git.worktree_on(&repo, ticket, &branch)?,

@@ -14,7 +14,7 @@ use yard::ports::PortError;
 use yard::ports::clock::Clock;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::{FakeGit, FakeRepair};
-use yard::ports::git::{Git, Located, MergeMain, Remerged, Undone, Worktree};
+use yard::ports::git::{Git, Located, MergeMain, Remerged, Start, Undone, Worktree};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
     BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun,
@@ -13964,6 +13964,34 @@ fn a_move_after_every_save_failed_starts_a_fresh_worktree() {
         world
             .record(ticket)
             .contains(&"worktree.rerooted".to_string())
+    );
+    // A local ticket branch this host kept is dropped, not reused.
+    assert_eq!(world.git.located_starts().last(), Some(&Start::Base));
+}
+
+/// D-396-1: a move that gave later jobs' work up names its start, and the
+/// new host starts from that commit, not the mutable wip ref, and resets a
+/// local ticket branch it kept to it.
+#[test]
+fn a_move_that_gave_work_up_starts_from_the_commit_it_recorded() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let events = world.store.events(ticket).unwrap();
+    let placed = events.iter().find(|event| event.name == "placed").unwrap();
+    let host = placed.payload["host"].as_str().unwrap();
+    let payload = serde_json::json!({
+        "from": "gone", "to": host, "by": "flywheel", "saved": "abc123", "after_job": 1
+    });
+    world
+        .store
+        .append_event(ticket, "placement.moved", &payload)
+        .unwrap();
+
+    assert_eq!(world.run(ticket), done());
+    let starts = world.git.located_starts();
+    assert_eq!(
+        starts.iter().find(|start| **start != Start::Wip),
+        Some(&Start::Commit(CommitSha("abc123".into())))
     );
 }
 

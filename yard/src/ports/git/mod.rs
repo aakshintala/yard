@@ -135,6 +135,25 @@ pub struct WorktreeState {
     pub uncommitted: Vec<String>,
 }
 
+/// Where [`Git::locate`] starts a worktree from (parks.md section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "from", content = "commit")]
+pub enum Start {
+    /// The newer of the branch's head and the ticket's [`wip_ref`]; a local
+    /// ticket branch that already holds it is kept.
+    Wip,
+    /// The branch's head: a move gave the saved work up (`--from-branch`).
+    Branch,
+    /// This commit, which a move recorded as the newest save while giving the
+    /// later jobs' work up. The wip ref may have moved past it, so it is read
+    /// by name; the local ticket branch is reset to it.
+    Commit(CommitSha),
+    /// The branch's head, else nothing: a move gave up everything and found
+    /// no save. A local ticket branch is reset to the head, or dropped when
+    /// nothing is pushed, so the caller starts fresh from the base.
+    Base,
+}
+
 /// Where a ticket's work is on this host, against the worktree its record
 /// names (worker.md section 7: a runner uses no path outside its roots).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,18 +225,19 @@ pub trait Git {
     /// Whether `recorded`, the worktree the ticket's record names, can be
     /// used here, and if not, a worktree made for it under this host's root
     /// from what the remote holds: the ticket's remote branch (`branch`, the
-    /// one a moved ticket's work is on, else its own) or, when `from_saved`,
-    /// its [`wip_ref`]. `from_saved` is false after a move that gave the
-    /// saved work up (`--from-branch`, parks.md section 3): the worktree then
-    /// starts from the branch's head. Never starts from main. A worktree a
-    /// call before made is found again.
+    /// one a moved ticket's work is on, else its own) or its [`wip_ref`], as
+    /// `start` says. After a move that gave work up (`--from-branch`,
+    /// parks.md section 3) `start` is not [`Start::Wip`], and a local ticket
+    /// branch this host kept from an earlier stay is reset to it, so the
+    /// work given up does not come back. Never starts from main. A worktree
+    /// a call before made is found again.
     fn locate(
         &self,
         repo: &str,
         ticket: TicketId,
         recorded: &Worktree,
         branch: Option<&str>,
-        from_saved: bool,
+        start: &Start,
     ) -> Result<Located, PortError>;
 
     /// Whether the worktree has any change to commit: a changed, new or

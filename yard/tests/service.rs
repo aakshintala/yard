@@ -6994,16 +6994,18 @@ fn a_move_from_the_branch_with_only_an_older_save_starts_from_that_save() {
     let moved = last_event(&world, a, "placement.moved");
     assert_eq!(moved["saved"], format!("saved{first}"));
     assert_eq!(moved["after_job"], json!(second));
-    // The new host reads the wip ref, which holds job 1's save.
+    // The new host starts from job 1's commit, which the move names: the
+    // conductor locates with `Start::Commit` and resets a kept local branch.
     assert!(!yard::dispatcher::saved_given_up(
         &world.store.events(a).unwrap()
     ));
 
     world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
-    assert_eq!(
-        last_event(&world, a, "placement.moved")["saved"],
-        format!("saved{first}")
-    );
+    // Moving back records the same start, still carrying the job given up,
+    // so the conductor resets the local branch this host kept.
+    let back = last_event(&world, a, "placement.moved");
+    assert_eq!(back["saved"], format!("saved{first}"));
+    assert_eq!(back["after_job"], json!(second));
 
     // A job that ends after the move needs its own save.
     let third = ended_job(&world, a);
