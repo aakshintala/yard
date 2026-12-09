@@ -12279,6 +12279,30 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
     }
 
     #[test]
+    fn a_stop_report_goes_to_the_taker_an_open_stopped_park_keeps_not_the_routed_one() {
+        let (store, _) = crate::store::testing::store();
+        let mut roles: Vec<String> = crate::config::DEFAULT_ROLES.map(String::from).to_vec();
+        roles.push("coordinator".to_string());
+        let store = store.with_routing(crate::store::ParkRouting {
+            roles: roles.clone(),
+            ..Default::default()
+        });
+        let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
+        // An open `stopped` park, filed while it routed to flywheel.
+        let payload =
+            serde_json::json!({"step": "build", "reason": "stopped", "seen": "s", "logs": []});
+        store.append_event(ticket, "parked", &payload).unwrap();
+        assert_eq!(store.stopped_taker(ticket).unwrap(), "flywheel");
+        // `stopped` is routed to another role since; the open park keeps flywheel.
+        let store = store.with_routing(crate::store::ParkRouting {
+            roles,
+            parks: [("stopped".to_string(), "coordinator".to_string())].into(),
+            ..Default::default()
+        });
+        assert_eq!(store.stopped_taker(ticket).unwrap(), "flywheel");
+    }
+
+    #[test]
     fn an_owner_reply_to_yardd_goes_to_the_parks_taker_else_the_unknown_filer() {
         let (store, _) = crate::store::testing::store();
         // No park and no setting: the role `unknown_filer` names.
