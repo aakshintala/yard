@@ -3218,6 +3218,39 @@ fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
     assert_eq!(failed, ["widgets::b"]);
 }
 
+/// A test whose name only begins or ends another test's name in the rerun's
+/// log is not shown to have run.
+#[test]
+fn a_rerun_log_naming_a_longer_test_does_not_show_a_shorter_one_ran() {
+    let setup = Setup::new("check-rerun-prefix");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test widgets::b ... FAILED'; echo 'test widgets::bc ... FAILED'; exit 101; fi\n\
+         echo 'test widgets::bc ... FAILED'; exit 101\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert!(flaky.is_empty(), "{flaky:?}");
+    assert_eq!(failed, ["widgets::b", "widgets::bc"]);
+}
+
 /// A check whose first run and rerun both fail with no test named fails as
 /// it did, with its whole rerun on disk.
 #[test]

@@ -1158,7 +1158,7 @@ impl LiveJobRunner {
         let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
         let (flaky, still): (Vec<String>, Vec<String>) = first
             .into_iter()
-            .partition(|test| !named.contains(test) && log.contains(test.as_str()));
+            .partition(|test| !named.contains(test) && names_in(&log, test));
         if still.is_empty() {
             return Ok((named, flaky));
         }
@@ -1796,6 +1796,16 @@ fn base_key(key: &str) -> String {
 }
 
 /// The key of a failed check's rerun.
+/// Whether `log` names `test` whole: not as the head or tail of a longer
+/// test name (`widgets::b` in `widgets::bc`).
+fn names_in(log: &str, test: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':' | '-');
+    log.match_indices(test).any(|(at, _)| {
+        !log[..at].chars().next_back().is_some_and(word)
+            && !log[at + test.len()..].chars().next().is_some_and(word)
+    })
+}
+
 fn rerun_key(key: &str) -> String {
     format!("{key}{RERUN_SUFFIX}")
 }
