@@ -4530,7 +4530,8 @@ pub fn stop_headline(ticket: TicketId, by: &str, why: &str) -> String {
 }
 
 /// Tell the role that takes `ticket`'s `stopped` park (flywheel unless a
-/// role's `parks` list holds `stopped`) that `by` stopped `jobs` of it and
+/// role's `parks` list holds `stopped`; an open `stopped` park keeps its
+/// own taker) that `by` stopped `jobs` of it and
 /// why; nothing when no job was stopped or that role is the stopper.
 /// The post's headline is [`stop_headline`] (the owner's posts carry none);
 /// its body holds the whole of `why`.
@@ -4544,7 +4545,7 @@ pub fn report_stop(
     if jobs.is_empty() {
         return Ok(());
     }
-    let taker = store.park_taker("stopped", ticket)?;
+    let taker = store.stopped_taker(ticket)?;
     if by == taker {
         return Ok(());
     }

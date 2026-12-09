@@ -340,6 +340,23 @@ impl Store {
             .taker(reason, self.filed_by(ticket)?.as_deref()))
     }
 
+    /// Who a `stopped` park of `ticket` would go to if parked now: the
+    /// addressee of its open `stopped` park, which a repeat keeps (see
+    /// `before_append`), else the routed taker.
+    pub fn stopped_taker(&self, ticket: TicketId) -> Result<String, StoreError> {
+        if let Some(root) = self.open_park(ticket)? {
+            let last = self
+                .events(ticket)?
+                .iter()
+                .rev()
+                .find_map(|event| stop_reason(&event.name, &event.payload));
+            if last.as_deref() == Some("stopped") {
+                return Ok(root.addressee.clone());
+            }
+        }
+        self.park_taker("stopped", ticket)
+    }
+
     /// The ticket's filer, when one was recorded.
     pub(super) fn filed_by(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
