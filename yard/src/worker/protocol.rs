@@ -876,6 +876,7 @@ mod tests {
             prompt: None,
             model: None,
             check: Some(CheckOrder {
+                builds: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),
