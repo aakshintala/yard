@@ -693,6 +693,30 @@ mod tests {
 
     const TOKEN: &str = "a-worker-token-of-thirty-two-byt";
 
+    /// How long a test waits for yardd's reply. Under a full test load a
+    /// reply has taken more than 10 seconds; a reply that never comes still
+    /// fails the test, through [`reply`].
+    const REPLY_WAIT: Duration = Duration::from_secs(120);
+
+    /// A connection to the listener at `addr` whose reads give up after
+    /// [`REPLY_WAIT`].
+    fn connect(addr: &str) -> TcpStream {
+        let stream = TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(REPLY_WAIT)).unwrap();
+        stream
+    }
+
+    /// The next line yardd sends on `reader`: `what` names it in the panic
+    /// when it does not arrive.
+    fn reply(reader: &mut impl BufRead, what: &str) -> String {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => panic!("yardd closed the connection before the {what}"),
+            Ok(_) => line,
+            Err(error) => panic!("no {what} from yardd within {REPLY_WAIT:?}: {error}"),
+        }
+    }
+
     /// A listener on a fresh loopback port whose lane-host token file holds
     /// `token`, and its address.
     fn listening(name: &str, token: &str) -> (PathBuf, String) {
@@ -734,10 +758,7 @@ mod tests {
     /// Send a `register` for `host` with `token` and return yardd's answer
     /// line.
     fn register(addr: &str, host: &str, token: &str) -> String {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(addr);
         let message = Message::Register {
             host: host.to_string(),
             token: token.to_string(),
@@ -750,9 +771,7 @@ mod tests {
             scope: Default::default(),
         };
         stream.write_all(message.line().as_bytes()).unwrap();
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).unwrap();
-        line
+        reply(&mut BufReader::new(stream), "answer to the register")
     }
 
     /// A register that lists `keys` as running jobs: the keys the answer
@@ -777,13 +796,9 @@ mod tests {
             tools: None,
             scope: Default::default(),
         };
-        let mut stream = TcpStream::connect(&addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(&addr);
         stream.write_all(message.line().as_bytes()).unwrap();
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).unwrap();
+        let line = reply(&mut BufReader::new(stream), "answer to the register");
         let _ = std::fs::remove_dir_all(&dir);
         match serde_json::from_str::<Message>(&line).unwrap() {
             Message::Registered { stop, .. } => stop,
@@ -794,10 +809,7 @@ mod tests {
     /// Send the review worker's `register`, with `scope.review`, and return
     /// yardd's answer line.
     fn register_review(addr: &str, token: &str) -> String {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(addr);
         let message = Message::Register {
             host: "review".to_string(),
             token: token.to_string(),
@@ -810,9 +822,7 @@ mod tests {
             scope: crate::worker::protocol::Scope { review: true },
         };
         stream.write_all(message.line().as_bytes()).unwrap();
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).unwrap();
-        line
+        reply(&mut BufReader::new(stream), "answer to the register")
     }
 
     /// A `worker:review` token in the store of the listener in `dir`.
@@ -922,15 +932,12 @@ mod tests {
             tools: None,
             scope: crate::worker::protocol::Scope { review: true },
         };
-        let mut stream = TcpStream::connect(&addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(&addr);
         stream.write_all(register.line().as_bytes()).unwrap();
-        let mut line = String::new();
-        BufReader::new(stream.try_clone().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        let line = reply(
+            &mut BufReader::new(stream.try_clone().unwrap()),
+            "answer to the register",
+        );
         assert!(line.contains("registered"), "{line}");
         // The connection is inserted after the slots are held.
         let until = Instant::now() + Duration::from_secs(10);
@@ -968,10 +975,7 @@ mod tests {
             Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();
         store.trust_reviews("admin").unwrap();
         let token = review_token(&dir, &addr);
-        let mut stream = TcpStream::connect(&addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let mut stream = connect(&addr);
         let register = Message::Register {
             host: "review".to_string(),
             token,
@@ -985,8 +989,7 @@ mod tests {
         };
         stream.write_all(register.line().as_bytes()).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
+        let line = reply(&mut reader, "answer to the register");
         assert!(line.contains("registered"), "{line}");
         let beat = |seq| Message::Heartbeat {
             seq,
@@ -995,8 +998,7 @@ mod tests {
         };
         // Live: acked.
         stream.write_all(beat(1).line().as_bytes()).unwrap();
-        line.clear();
-        reader.read_line(&mut line).unwrap();
+        let line = reply(&mut reader, "heartbeat_ack to the live heartbeat");
         assert!(line.contains("heartbeat_ack"), "{line}");
         assert!(shared.workers.get(REVIEW_WORKER).is_some());
 
@@ -1004,8 +1006,7 @@ mod tests {
             .revoke_tokens(&crate::store::Revoke::Identity(REVIEW_WORKER), "admin")
             .unwrap();
         stream.write_all(beat(2).line().as_bytes()).unwrap();
-        line.clear();
-        reader.read_line(&mut line).unwrap();
+        let mut line = reply(&mut reader, "refusal of the revoked token's heartbeat");
         assert!(line.contains("refused"), "{line}");
         assert!(!line.contains("heartbeat_ack"), "{line}");
         line.clear();

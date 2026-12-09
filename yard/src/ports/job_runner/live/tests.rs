@@ -322,17 +322,10 @@ impl Drop for Setup {
     }
 }
 
-/// The `yard` binary, which runs the supervisor. `cargo test` builds it
-/// beside the test binary's `deps` dir.
+/// The `yard` binary, which runs the supervisor, built if a filtered test
+/// run left it out.
 fn yard_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let yard = exe.parent().unwrap().parent().unwrap().join("yard");
-    assert!(
-        yard.exists(),
-        "{} is not built: run `cargo test`",
-        yard.display()
-    );
-    yard
+    crate::testing::yard_binary()
 }
 
 /// A watch on a directory, taken before the caller looks, so an entry made
@@ -461,7 +454,9 @@ fn nearest_dir(path: &Path) -> PathBuf {
 /// Wait for `path` to appear, failing the test after a deadline. It blocks
 /// on a watch of the nearest directory above it, taken before each look.
 fn wait_for_file(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // The wait wakes on the file itself, so a long limit costs a passing
+    // test nothing and holds on a host under a full lane load.
+    let deadline = Instant::now() + 2 * MINUTE;
     loop {
         let watch = DirWatch::new(&nearest_dir(path));
         if path.exists() {
@@ -3939,20 +3934,30 @@ fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen
 /// at all, as while the conductor is down.
 #[test]
 fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
-    let setup = Setup::new("job-timeout-unwatched");
-    setup.record("DONE", "Done.");
-    fs::write(setup.bin("claude.hold"), "").unwrap();
-    let mut config = setup.config();
-    // Long enough for the stub to start under a loaded host: a limit the
-    // job passes before the harness runs kills it before it writes its stdin.
-    config.job_timeout = Some(Duration::from_secs(10));
-    let runner = LiveJobRunner::new(config);
+    // Nobody waits: the supervisor stops the held harness at the limit. The
+    // limit counts from before the harness runs, so on a loaded host it can
+    // pass before the stub writes its stdin, and that job proves nothing
+    // about stopping a running harness. Such a job is tried again in a fresh
+    // setup (so a late write of the first cannot count for the next), up to a
+    // few times; the checks below run only on a job whose harness started.
     let key = "t-3-build-1-1";
-    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-    wait_for_file(&setup.bin("claude-1.stdin"));
-
-    // Nobody waits: the supervisor stops the harness at the limit.
-    wait_for_file(&setup.job_dir(key).join("exit"));
+    let mut tried = None;
+    for _ in 0..4 {
+        let setup = Setup::new("job-timeout-unwatched");
+        setup.record("DONE", "Done.");
+        fs::write(setup.bin("claude.hold"), "").unwrap();
+        let mut config = setup.config();
+        config.job_timeout = Some(Duration::from_secs(10));
+        let runner = LiveJobRunner::new(config);
+        let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+        wait_for_file(&setup.job_dir(key).join("exit"));
+        if setup.bin("claude-1.stdin").exists() {
+            tried = Some((setup, runner, job));
+            break;
+        }
+    }
+    let (setup, runner, job) =
+        tried.expect("the harness never started before the limit in 4 tries");
     assert!(setup.job_dir(key).join("timeout").exists());
     assert_eq!(
         fs::read_to_string(setup.job_dir(key).join("exit")).unwrap(),
