@@ -12646,14 +12646,18 @@ mod workflow_edit {
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
     }
 
-    /// A holding owner answer recorded in a role's session on the question
-    /// counts as the owner's approval (identities.md, section 4a); a role's
-    /// or team's decision does not, and a "B" answer does not.
+    /// A confirmed owner answer recorded in a role's session on the ticket,
+    /// that holds and names `permissions`, counts as the owner's approval
+    /// (identities.md, section 4a, D-269-1). A pending one does not, nor one
+    /// naming `spend`, one on another ticket, one naming no keep-list item
+    /// (whatever its words), or one the owner retracted.
     #[test]
     fn an_owner_answer_recorded_in_session_lifts_the_permissions_hold() {
+        use yard::store::{KeepItem, Terms};
         let remote = Arc::new(Mutex::new(Some(sha("c1"))));
         let world = world(remote);
         let ticket = world.ticket(TicketKind::Task, &[]);
+        let other = world.ticket(TicketKind::Task, &[]);
         let job = CI.replace(
             "    runs-on: ubuntu-latest\n",
             "    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n",
@@ -12661,35 +12665,51 @@ mod workflow_edit {
         world.git.set_workflow_files(&[file(&job, None)]);
         world.run(ticket);
         let question = held(&world, ticket)["question"].as_i64().unwrap();
-        let said = |text: &'static str| yard::store::OwnerSaid {
-            ticket: None,
-            topic: Some(question),
-            text,
-            recorded_by: "switchyard",
-            said_at: world.store.now(),
+        let record = |on: Option<TicketId>, topic: Option<i64>, item: Option<KeepItem>| {
+            world.clock.advance(std::time::Duration::from_millis(5));
+            world
+                .store
+                .record_owner_said_with(
+                    &yard::store::OwnerSaid {
+                        ticket: on,
+                        topic,
+                        text: "A. Approve the push",
+                        recorded_by: "switchyard",
+                        said_at: world.store.now(),
+                    },
+                    &Terms {
+                        asked: Some("May the workflow change be pushed?"),
+                        covers: Some("the held push"),
+                        keep_list: item,
+                        ..Terms::default()
+                    },
+                )
+                .unwrap()
+                .name()
         };
+        let confirm = |name: &str| world.store.confirm_decision(name, "owner").unwrap();
+        let waits = |world: &World| refused(world, ticket).contains("owner's approving answer");
 
-        world
-            .store
-            .record_owner_said(&said("B. Do not approve"))
-            .unwrap();
-        assert!(refused(&world, ticket).contains("owner's approving answer"));
-        world.clock.advance(std::time::Duration::from_millis(5));
-        let approval = world
-            .store
-            .record_owner_said(&said("A. Approve the push"))
-            .unwrap();
+        // On the question, with no keep-list item: pending, and confirmed it
+        // still approves nothing.
+        let words = record(None, Some(question), None);
+        assert!(waits(&world));
+        confirm(&words);
+        assert!(waits(&world));
+        for (on, item) in [(ticket, KeepItem::Spend), (other, KeepItem::Permissions)] {
+            let name = record(Some(on), None, Some(item));
+            confirm(&name);
+            assert!(waits(&world), "{name}");
+        }
+        let approval = record(Some(ticket), None, Some(KeepItem::Permissions));
+        assert!(waits(&world), "pending approves nothing");
+        confirm(&approval);
         // The owner takes it back: it no longer counts.
-        world
-            .store
-            .retract_decision(&approval.name(), "owner")
-            .unwrap();
-        assert!(refused(&world, ticket).contains("owner's approving answer"));
-        world.clock.advance(std::time::Duration::from_millis(5));
-        world
-            .store
-            .record_owner_said(&said("A. Approve the push"))
-            .unwrap();
+        world.store.retract_decision(&approval, "owner").unwrap();
+        assert!(waits(&world));
+        let approval = record(Some(ticket), None, Some(KeepItem::Permissions));
+        assert!(waits(&world));
+        confirm(&approval);
         world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
