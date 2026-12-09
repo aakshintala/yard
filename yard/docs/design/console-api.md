@@ -727,6 +727,7 @@ The `park` rows give the reason's headline; a park topic's headline is "<Title> 
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | `report` to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
+| `report` to flywheel: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role thread, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a headline over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries none, as the owner's posts do |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 | `closed` | The closing text when it is one line of at most 140 bytes; else "{role} closed this", "You closed this" for the owner, and "This thread is closed" for `yardd`
 
