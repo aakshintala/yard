@@ -3076,6 +3076,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -3347,6 +3348,7 @@ impl ScriptedWorker {
             only_marked: false,
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
+            test_threads: None,
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }
@@ -3743,6 +3745,28 @@ fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capac
     let worker = Arc::new(Worker::new(config).unwrap());
     std::thread::spawn(move || worker.connect_once());
     wait_until("the slot cap", || shared.slots("lane-host").cap() == 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// worker.md section 6c: the worker tells yardd its `test_threads` in its
+/// `capacity`, so `yard status` can show it beside the host's ceilings.
+#[test]
+fn the_workers_capacity_carries_its_test_threads() {
+    let dir = temp_dir("capacity-test-threads");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut config = worker_config(&dir, &addr, RIGHT);
+    config.test_threads = 2;
+    let worker = Arc::new(Worker::new(config).unwrap());
+    let serving = worker.clone();
+    std::thread::spawn(move || drop(serving.connect_once()));
+    let (mut yardd, _) = accept_with(&listener, 7200, Vec::new());
+    let sent = yardd.until("the worker's capacity", |line| match line {
+        Message::Capacity { test_threads, .. } => Some(test_threads),
+        _ => None,
+    });
+    assert_eq!(sent, Some(2));
+    yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -6929,6 +6953,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     let (pinned, orders) = mpsc::channel();
     let mut replies = server.try_clone().unwrap();
@@ -7068,6 +7093,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: vec!["A=1".to_string()],
+        test_threads: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -7626,6 +7652,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(router.review.workers.insert(connection));
     router
@@ -7702,6 +7729,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         only_marked: false,
         refuse_harness: vec!["claude".to_string()],
         check_env: Vec::new(),
+        test_threads: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));

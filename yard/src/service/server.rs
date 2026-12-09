@@ -1279,6 +1279,21 @@ fn issue_gh_token(
         .map_err(|error| github_error(CliError::Service(error.to_string())))
 }
 
+/// The `RUST_TEST_THREADS` each model job on `name` gets (worker.md section
+/// 6c; 0 is none): the config's for a host in this process, the worker's as
+/// its `capacity` gave it for any other, `None` before that or from an
+/// older worker.
+fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> Option<u32> {
+    if name != crate::store::REVIEW_WORKER && !config.remote(name) {
+        return Some(crate::config::Host::test_threads_of(config, name));
+    }
+    shared
+        .workers
+        .get(name)
+        .and_then(|connection| connection.capacity())
+        .and_then(|capacity| capacity.test_threads)
+}
+
 /// The `yard status` payload and its text: launching, red mains, running
 /// tickets, `parked` (the ids this host holds that are stopped), `parks`
 /// (every parked ticket with its reason, taker and since when), builds and
@@ -1335,6 +1350,7 @@ pub fn status(
         let down_since = super::hosts::down_since(&store, config, shared, name)?;
         let now = crate::ports::job_runner::remote::now_ms();
         let alert = super::hosts::alerting(config, down_since, now);
+        let test_threads = test_threads_of(config, shared, name);
         hosts.push(json!({
             "name": name,
             "connected": connected,
@@ -1344,6 +1360,7 @@ pub fn status(
             "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
             "job_slots": {"in_use": host_slots.jobs_in_use(), "cap": job_cap_here},
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
+            "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
         }));
         let standing = match (connected, down_since) {
@@ -1364,11 +1381,12 @@ pub fn status(
             })
             .collect();
         host_lines.push(format!(
-            "\nhost {name}: {standing}; lanes {in_use} of {}; waiting {waiting_here}; jobs {}; builds {} of {}{}",
+            "\nhost {name}: {standing}; lanes {in_use} of {}; waiting {waiting_here}; jobs {}; builds {} of {}; test_threads {}{}",
             caps.lanes,
             jobs_text(&host_slots, job_cap_here),
             host_slots.in_use(),
             caps.builds,
+            test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
     }
@@ -1383,10 +1401,13 @@ pub fn status(
             "connected": true,
             "in_process": false,
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
+            "test_threads": test_threads_of(config, shared, review),
         }));
         host_lines.push(format!(
-            "\nhost {review}: connected; jobs {}",
-            jobs_text(&review_slots, cap)
+            "\nhost {review}: connected; jobs {}; test_threads {}",
+            jobs_text(&review_slots, cap),
+            test_threads_of(config, shared, review)
+                .map_or("unknown".to_string(), |n| n.to_string())
         ));
     }
     let unplaced: Vec<_> = state

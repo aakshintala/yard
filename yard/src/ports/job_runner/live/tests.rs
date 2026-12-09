@@ -4557,12 +4557,12 @@ fn a_model_job_gets_the_hosts_test_threads_and_a_check_does_not() {
 }
 
 /// A role's activation is not a lane's job: the host's `test_threads` is
-/// not set for it.
+/// not set for it, so the value its order carries (which stands in for
+/// whatever the environment gave it) reaches it as it is.
 #[test]
 fn an_activation_does_not_get_the_hosts_test_threads() {
     let setup = Setup::new("test-threads-activation");
     let mut config = setup.config();
-    // A value no environment this test runs in sets.
     config.test_threads = 37;
     let runner = LiveJobRunner::new(config);
     setup.record("DONE", "Closed the topic.");
@@ -4577,13 +4577,19 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
         }),
         ..setup.spec(JobKind::Activation)
     };
-    let job = runner.start("t-0-activation-1000-9", &spec).unwrap();
+    let mut order = runner.prepare(&spec).unwrap();
+    order
+        .env
+        .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
+    let job = runner.launch("t-0-activation-1000-9", &order).unwrap();
     assert_eq!(
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Succeeded)
     );
-    let threads = fs::read_to_string(setup.bin("run-1.threads")).unwrap();
-    assert_ne!(threads, "37");
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-1.threads")).unwrap(),
+        "11"
+    );
 }
 
 /// A check runs with a cleared environment, and its lane token is put back

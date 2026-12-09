@@ -126,7 +126,7 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 
 | Key | Where it is described |
 |---|---|
-| `test_threads` | worker.md section 6c: the `RUST_TEST_THREADS` each model job on the host gets, default 4, 0 for none. A host in `yardd` sets it in `[hosts.<name>]`. `yard settings` shows it per host beside the ceilings |
+| `test_threads` | worker.md section 6c: the `RUST_TEST_THREADS` each model job on the host gets, default 4, 0 for none. A host in `yardd` sets it in `[hosts.<name>]`. `yard settings` shows it per host beside the ceilings; until that command exists, `yard status` does |
 
 ## Pause outlives a restart
 

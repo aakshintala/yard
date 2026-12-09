@@ -1127,6 +1127,7 @@ impl Worker {
             only_marked,
             refuse_harness: self.config.refuse_harness.clone(),
             check_env: self.config.check_env.clone(),
+            test_threads: Some(self.config.test_threads),
         });
     }
 

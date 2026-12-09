@@ -250,6 +250,8 @@ The rule: every model job a worker launches runs with `RUST_TEST_THREADS` set to
 | 0 | Unset: yard passes nothing, and the job gets what its environment would have given it |
 | Which jobs | Every model job: build, fix, questions, review, behaviour review, verify, and the rest. Not a role's activation, which is not a lane's job, and not yard's own check or base run, which start from a cleared environment and keep full parallelism under the build-slot cap |
 | An existing value | Yard sets its value last, over the order's environment and the host's own: it is the host's limit, not a default. An agent that sets the variable on its own command line is out of reach; its brief covers that |
+| A Fiber job | Fiber's hub builds every session's environment and takes none from the job, so the variable cannot be set in the session. The Fiber driver adds one line to each prompt it sends, naming the value and telling the agent to run `RUST_TEST_THREADS=<n> cargo test`. This is an instruction, not an environment: the same reach as the row above. An operator who needs more exports the variable in the hub host's login shell, which the hub captures (Fiber's `docs/invocation.md`, "A session's environment") |
+| Where it is shown | The worker sends its `test_threads` in its `capacity`, and `yard status` prints each host's value beside its ceilings (`test_threads <n>`, or `unknown` for a worker that has not sent it). `yard settings` prints it from the same place once that command exists (settings.md) |
 
 Rejected: 2 threads. A targeted run barely slows at 4, and a full run still finishes in reasonable time (owner, 2026-12-08). Rejected: counting an agent's own `cargo test` against the build slots. Yard does not see a command an agent runs in its shell.
 
@@ -570,7 +572,8 @@ Section 6c.
 Done when:
 - [ ] `worker.toml` `test_threads` and `[hosts.<name>] test_threads` exist, default 4, and 0 sets nothing (tests).
 - [ ] A lane's model job runs with `RUST_TEST_THREADS` at its host's value, over a value its order brings; a check run by the same runner has none; an activation does not get it (tests).
-- [ ] `yard settings` shows each host's `test_threads` beside its ceilings, once `yard settings` exists (settings.md).
+- [ ] `yard status` shows each host's `test_threads` beside its ceilings, from the config for a host in `yardd` and from the worker's `capacity` for a remote one (tests); `yard settings` shows it too once that command exists (settings.md).
+- [ ] A Fiber job's prompt names the host's `RUST_TEST_THREADS` and a job with none names none (tests).
 
 ## Owner's steps
 
