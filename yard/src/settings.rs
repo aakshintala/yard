@@ -1107,6 +1107,7 @@ mod tests {
             not_harness: Vec::new(),
             head: None,
             builds: None,
+            command: None,
             token: None,
             ticket: crate::types::TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,
