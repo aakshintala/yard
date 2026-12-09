@@ -1205,9 +1205,17 @@ fn a_launch_held_on_the_ticket_lock_is_refused_as_soon_as_yardd_drops() {
     });
 
     yardd.drop_connection();
-    wait_until("the runner to let go of the dropped connection", || {
-        runner.peer_count() == 0
-    });
+    // This test measures time, so it keeps an explicit bound and not the
+    // shared wait: the reload thread's sleep is up to a second, and a link
+    // that closes only after joining it must fail here, not pass.
+    let dropped = Instant::now();
+    while runner.peer_count() > 0 {
+        assert!(
+            dropped.elapsed() < Duration::from_millis(500),
+            "the runner still holds the dropped connection"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // The lock frees while the worker is still winding the connection down.
     lock.unlock().unwrap();
     wait_until("the queued launch to be handled", || {
@@ -1233,7 +1241,7 @@ fn a_confined_runner_refuses_a_connection_from_its_own_user() {
         let mut stream = UnixStream::connect(&config.runner).unwrap();
         // macOS refuses this with EINVAL once the peer has closed, as a
         // refusing runner does at once; the read then ends without waiting.
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_read_timeout(Some(wait::bound()));
         // The write may find the peer gone already.
         let _ = stream.write_all(Message::Jobs { id: 1 }.line().as_bytes());
         let answer = read(&mut BufReader::new(stream));
@@ -1282,17 +1290,14 @@ fn a_restarted_worker_sends_finished_for_a_job_it_did_not_launch() {
     let serving = restarted.clone();
     let _again = std::thread::spawn(move || serving.connect_once());
     let mut yardd = FakeYardd::accept(&listener);
-    yardd
-        .stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    yardd.stream.set_read_timeout(Some(wait::bound())).unwrap();
     wait_until("the restarted worker to wait on the job", || {
         runner_for(&restarted.config).lock_watching().contains(&key)
     });
     fs::write(lane.join("go"), "").unwrap();
 
     loop {
-        match read(&mut yardd.reader).expect("no finished within 5 s") {
+        match read(&mut yardd.reader).expect("no finished within the wait bound") {
             Some(Message::Finished { key: got, .. }) => {
                 assert_eq!(got, key);
                 break;
@@ -1319,10 +1324,7 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
     let serving = worker.clone();
     let _serving = std::thread::spawn(move || serving.connect_once());
     let mut yardd = FakeYardd::accept(&listener);
-    yardd
-        .stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    yardd.stream.set_read_timeout(Some(wait::bound())).unwrap();
     wait_until("the worker to wait on the job", || {
         runner_for(&worker.config).lock_watching().contains(key)
     });
@@ -1350,15 +1352,12 @@ fn a_restarted_worker_also_waits_on_a_job_whose_supervisor_has_not_locked_yet() 
             "finished before the supervisor ended: {message:?}"
         );
     }
-    yardd
-        .stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    yardd.stream.set_read_timeout(Some(wait::bound())).unwrap();
     // The supervisor ends: `exit` whole, as it writes it.
     fs::write(job.join("exit.tmp"), "0").unwrap();
     fs::rename(job.join("exit.tmp"), job.join("exit")).unwrap();
     loop {
-        match read(&mut yardd.reader).expect("no finished within 5 s") {
+        match read(&mut yardd.reader).expect("no finished within the wait bound") {
             Some(Message::Finished { key: got, ended }) => {
                 assert_eq!(got, key);
                 assert_eq!(ended.exit, "0");
@@ -4486,10 +4485,6 @@ impl Drop for Gate {
     }
 }
 
-/// How long a pass these tests run on its own thread may take, even on a
-/// loaded host: past it the test fails rather than hangs.
-const PASS_BOUND: Duration = Duration::from_secs(180);
-
 /// A result being made on another thread.
 struct Bounded<T>(std::sync::mpsc::Receiver<T>);
 
@@ -4504,12 +4499,13 @@ fn in_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Bound
 }
 
 impl<T> Bounded<T> {
-    /// Wait at most [`PASS_BOUND`] for the result of `what`.
+    /// Wait at most the shared wait bound for the result of `what`.
     fn end(self, what: &str) -> T {
-        match self.0.recv_timeout(PASS_BOUND) {
+        let bound = wait::bound();
+        match self.0.recv_timeout(bound) {
             Ok(value) => value,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                panic!("timed out after {PASS_BOUND:?} waiting for {what}")
+                panic!("timed out after {bound:?} waiting for {what}")
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("{what} panicked"),
         }

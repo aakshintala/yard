@@ -143,8 +143,13 @@ impl Listener {
     /// Accept workers until the listener fails, one thread each. A
     /// connection over [`MAX_UNREGISTERED`] is closed unanswered.
     pub fn serve(self, listener: TcpListener) {
+        self.serve_counting(listener, Arc::new(AtomicUsize::new(0)));
+    }
+
+    /// [`Listener::serve`], with the count of places taken in `unregistered`
+    /// where a test can watch it.
+    fn serve_counting(self, listener: TcpListener, unregistered: Arc<AtomicUsize>) {
         let me = Arc::new(self);
-        let unregistered = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
@@ -717,6 +722,12 @@ mod tests {
     /// A listener on a fresh loopback port whose lane-host token file holds
     /// `token`, and its address.
     fn listening(name: &str, token: &str) -> (PathBuf, String) {
+        let (dir, addr, _) = listening_counted(name, token);
+        (dir, addr)
+    }
+
+    /// [`listening`], and the count of unregistered places the listener holds.
+    fn listening_counted(name: &str, token: &str) -> (PathBuf, String, Arc<AtomicUsize>) {
         let dir = std::env::temp_dir().join(format!("yard-listen-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -731,8 +742,10 @@ mod tests {
 
             silence: SILENCE,
         };
-        std::thread::spawn(move || listener.serve(tcp));
-        (dir, addr)
+        let open = Arc::new(AtomicUsize::new(0));
+        let counting = open.clone();
+        std::thread::spawn(move || listener.serve_counting(tcp, counting));
+        (dir, addr, open)
     }
 
     fn config(dir: &Path, listen: &str, token: &str) -> Config {
@@ -1100,7 +1113,9 @@ mod tests {
 
             silence: SILENCE,
         };
-        std::thread::spawn(move || listener.serve(tcp));
+        let open = Arc::new(AtomicUsize::new(0));
+        let counting = open.clone();
+        std::thread::spawn(move || listener.serve_counting(tcp, counting));
         let message = Message::Register {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
@@ -1119,7 +1134,10 @@ mod tests {
                 stream
             })
             .collect();
-        std::thread::sleep(Duration::from_millis(500));
+        wait_until(
+            "the listener to take a place for every checked peer",
+            || open.load(Ordering::SeqCst) == MAX_UNREGISTERED,
+        );
         let started = Instant::now();
         let mut over = TcpStream::connect(&addr).unwrap();
         over.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -1154,12 +1172,14 @@ mod tests {
 
     #[test]
     fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
-        let (dir, addr) = listening("idle", TOKEN);
+        let (dir, addr, open) = listening_counted("idle", TOKEN);
         let idle: Vec<TcpStream> = (0..MAX_UNREGISTERED)
             .map(|_| TcpStream::connect(&addr).unwrap())
             .collect();
         // Let the listener take every idle one before the next arrives.
-        std::thread::sleep(Duration::from_millis(200));
+        wait_until("the listener to take a place for every idle peer", || {
+            open.load(Ordering::SeqCst) == MAX_UNREGISTERED
+        });
         let started = Instant::now();
         let mut over = TcpStream::connect(&addr).unwrap();
         over.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
