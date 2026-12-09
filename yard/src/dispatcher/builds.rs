@@ -2,19 +2,25 @@
 //! "Keeping the directories small", and section 5, `clear_below_gb`).
 //!
 //! A worktree with no job running is idle. Its build output goes at once
-//! when its ticket is closing, and a day after the ticket parked. Before a
-//! launch, a host whose lanes disk is under `clear_below_gb` clears idle
-//! worktrees, closing first, then parked, then waiting, each oldest first,
-//! until it is back above; the disk guard then decides as before.
+//! when its ticket is closing or closed, and a day after the ticket parked.
+//! Before a build takes its slot, a host whose lanes disk is under
+//! `clear_below_gb` clears idle worktrees, closing first, then parked, then
+//! waiting, each oldest first, until it is back above; the disk guard then
+//! decides as before.
+//!
+//! A clear holds the ticket's start fence ([`Shared::starts`]) and looks at
+//! the ticket again under it, so a job that starts meanwhile either is seen
+//! or waits for the clear to end.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::json;
 
-use super::{Dispatcher, RELEASES, STOPS, connected, forgotten, pinned};
+use super::{Dispatcher, PLACED, RELEASES, STOPS, connected, forgotten, pinned, running_jobs};
 use crate::config::Config;
-use crate::store::{BUILD_CLEARED, EventRow, Store, StoreError, TicketState};
+use crate::service::Shared;
+use crate::store::{BUILD_CLEARED, EventRow, Store, StoreError, Ticket, TicketState};
 use crate::types::{TicketId, Timestamp};
 
 /// How long a parked ticket keeps its build output (D-435-1): fixed.
@@ -24,7 +30,7 @@ pub const PARK_KEEPS_BUILD: Duration = Duration::from_secs(24 * 60 * 60);
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Idle {
-    /// Closed or merged, its worktree not yet removed.
+    /// Closed, closing or merged, its worktree not yet removed.
     Closing,
     Parked,
     /// Waiting on CI, a review or its next step.
@@ -56,7 +62,7 @@ impl IdleWorktree {
     }
 }
 
-/// The open tickets with a worktree, no pass at work (`busy`), no job
+/// The tickets with a worktree, no pass at work (`busy`), no job
 /// unfinished, and no clear since their last job ended.
 pub(super) fn idle_worktrees(
     store: &Store,
@@ -65,65 +71,83 @@ pub(super) fn idle_worktrees(
 ) -> Result<Vec<IdleWorktree>, StoreError> {
     let mut idle = Vec::new();
     for ticket in store.list_tickets()? {
-        if ticket.state != TicketState::Open || busy.contains(&ticket.id) {
-            continue;
-        }
-        let events = store.events(ticket.id)?;
-        let Some(made) = events
-            .iter()
-            .rposition(|event| ["claim.done", "worktree.rerooted"].contains(&event.name.as_str()))
-        else {
-            continue;
-        };
-        if events[made..]
-            .iter()
-            .any(|event| event.name == "after_merge.worktree_removed")
-            || forgotten(&events).is_some()
-        {
-            continue;
-        }
-        let Some(host) = pinned(&events, config) else {
-            continue;
-        };
-        let jobs = store.jobs(ticket.id)?;
-        if jobs.iter().any(|job| job.ended_at.is_none()) {
-            continue;
-        }
-        let last_end = jobs
-            .iter()
-            .filter_map(|job| job.ended_at)
-            .max()
-            .unwrap_or(events[made].at)
-            .max(events[made].at);
-        let cleared = events
-            .iter()
-            .any(|event| event.name == BUILD_CLEARED && event.at >= last_end);
-        if cleared {
-            continue;
-        }
-        let (idle_as, since) = standing(&events, last_end);
-        idle.push(IdleWorktree {
-            ticket: ticket.id,
-            host,
-            idle: idle_as,
-            since,
-            last_end,
-        });
+        idle.extend(idle_worktree(store, config, &ticket, busy)?);
     }
     Ok(idle)
 }
 
-/// Whether the ticket is closing, parked or waiting, and since when.
-fn standing(events: &[EventRow], last_end: Timestamp) -> (Idle, Timestamp) {
+/// `ticket` as an idle worktree, if it is one. A closed ticket counts: a
+/// return closes it and keeps its worktree. A ticket placed on a host may
+/// have made its worktree before its claim was done.
+fn idle_worktree(
+    store: &Store,
+    config: &Config,
+    ticket: &Ticket,
+    busy: &BTreeSet<TicketId>,
+) -> Result<Option<IdleWorktree>, StoreError> {
+    if busy.contains(&ticket.id) {
+        return Ok(None);
+    }
+    let events = store.events(ticket.id)?;
+    let Some(made) = events.iter().rposition(|event| {
+        [PLACED, "claim.done", "worktree.rerooted"].contains(&event.name.as_str())
+    }) else {
+        return Ok(None);
+    };
+    if events[made..]
+        .iter()
+        .any(|event| event.name == "after_merge.worktree_removed")
+        || forgotten(&events).is_some()
+    {
+        return Ok(None);
+    }
+    let Some(host) = pinned(&events, config) else {
+        return Ok(None);
+    };
+    let jobs = store.jobs(ticket.id)?;
+    if jobs.iter().any(|job| job.ended_at.is_none()) {
+        return Ok(None);
+    }
+    let last_end = jobs
+        .iter()
+        .filter_map(|job| job.ended_at)
+        .max()
+        .unwrap_or(events[made].at)
+        .max(events[made].at);
+    if events
+        .iter()
+        .any(|event| event.name == BUILD_CLEARED && event.at >= last_end)
+    {
+        return Ok(None);
+    }
+    let (idle, since) = standing(&events, last_end, ticket.state == TicketState::Closed);
+    Ok(Some(IdleWorktree {
+        ticket: ticket.id,
+        host,
+        idle,
+        since,
+        last_end,
+    }))
+}
+
+/// Whether the ticket is closing, parked or waiting, and since when. A close
+/// request ends when the close parks, as [`Store::close_requested`] reads it:
+/// an unpark after that is ordinary work again.
+fn standing(events: &[EventRow], last_end: Timestamp, closed: bool) -> (Idle, Timestamp) {
     let reopened = events
         .iter()
         .rposition(|event| event.name == "ticket.reopened");
-    let closing = events
-        .iter()
-        .rposition(|event| ["close.requested", "merge.done"].contains(&event.name.as_str()))
-        .filter(|at| reopened.is_none_or(|reopened| *at > reopened));
-    if let Some(at) = closing {
-        return (Idle::Closing, events[at].at);
+    let last = |name: &str| {
+        events
+            .iter()
+            .rposition(|event| event.name == name)
+            .filter(|at| reopened.is_none_or(|reopened| *at > reopened))
+    };
+    let request = last("close.requested")
+        .filter(|at| !events[at + 1..].iter().any(|event| event.name == "parked"));
+    let closing = request.into_iter().chain(last("merge.done")).max();
+    if closed || closing.is_some() {
+        return (Idle::Closing, closing.map_or(last_end, |at| events[at].at));
     }
     if super::stopped(events).is_some() {
         // The first stop since the last release: a park the next pass
@@ -141,78 +165,117 @@ fn standing(events: &[EventRow], last_end: Timestamp) -> (Idle, Timestamp) {
     (Idle::Waiting, last_end)
 }
 
-impl Dispatcher {
-    /// Clear the build output the timed rule says is due, then, on each
-    /// host whose lanes disk is under `clear_below_gb`, clear idle worktrees
-    /// until it is back above. Runs before the launch, which the disk guard
-    /// then decides on the reading the clears left.
-    pub(super) fn clear_builds(&self, now: Timestamp) {
-        let busy: BTreeSet<TicketId> = self
-            .shared
-            .lock()
-            .running
-            .iter()
-            .copied()
-            .chain(self.running_jobs())
-            .collect();
-        let idle = match idle_worktrees(&self.store, &self.config, &busy) {
+/// Deletes idle worktrees' build output, through `clear` (the bytes freed),
+/// and records each clear.
+pub struct Clearing<'a> {
+    pub store: &'a Store,
+    pub config: &'a Config,
+    pub shared: &'a Shared,
+    pub clear: &'a dyn Fn(TicketId) -> Result<u64, String>,
+}
+
+impl Clearing<'_> {
+    /// The tickets with a pass or a model job at work.
+    fn busy(&self) -> BTreeSet<TicketId> {
+        let running = self.shared.lock().running.clone();
+        running
+            .into_iter()
+            .chain(running_jobs(self.config, self.shared))
+            .collect()
+    }
+
+    /// Clear what the timed rule says is due at `now`.
+    pub fn timed(&self, now: Timestamp) {
+        let idle = match idle_worktrees(self.store, self.config, &self.busy()) {
             Ok(idle) => idle,
             Err(error) => {
                 eprintln!("yardd: reading idle worktrees: {error}");
                 return;
             }
         };
-        let reachable = |host: &str| connected(&self.config, &self.shared, host);
-        let mut left = Vec::new();
         for worktree in idle {
-            match worktree.due(now) {
-                Some(why) if reachable(&worktree.host) => {
-                    self.clear_build(worktree.ticket, why);
-                }
-                _ => left.push(worktree),
+            if connected(self.config, self.shared, &worktree.host) {
+                self.clear_one(worktree.ticket, |now_idle| now_idle.due(now));
             }
-        }
-        left.sort_by_key(|worktree| (worktree.idle, worktree.last_end));
-        for host in self.config.hosts.keys() {
-            let slots = self.shared.slots(host);
-            let Some(mut gauges) = slots.gauges().filter(|gauges| gauges.below_clear()) else {
-                continue;
-            };
-            if !reachable(host) {
-                continue;
-            }
-            for worktree in left.iter().filter(|worktree| &worktree.host == host) {
-                if let Some(bytes) = self.clear_build(worktree.ticket, "low disk") {
-                    gauges.freed(bytes);
-                }
-                if !gauges.below_clear() {
-                    break;
-                }
-            }
-            slots.set_gauges(Some(gauges));
         }
     }
 
-    /// Clear one ticket's build output and record it; the bytes freed, or
-    /// `None` when it failed, which is logged and tried again next tick.
-    fn clear_build(&self, ticket: TicketId, why: &str) -> Option<u64> {
-        let cleared = self
-            .lanes
-            .clear_build(ticket)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| {
-                let payload = json!({ "bytes": bytes, "why": why });
-                self.store
-                    .append_event(ticket, BUILD_CLEARED, &payload)
-                    .map(|_| bytes)
-                    .map_err(|error| error.to_string())
-            });
-        match cleared {
-            Ok(bytes) => Some(bytes),
-            Err(error) => {
-                eprintln!("yardd: clearing {ticket}'s build output: {error}");
-                None
-            }
+    /// While `host`'s lanes disk is under `clear_below_gb`, clear its idle
+    /// worktrees, closing first, then parked, then waiting, each oldest
+    /// first. Each clear counts its bytes in the host's reading, which a
+    /// heartbeat replaces, so it stops as soon as the disk is back above.
+    pub fn low_disk(&self, host: &str) {
+        let slots = self.shared.slots(host);
+        let low = || slots.gauges().is_some_and(|gauges| gauges.below_clear());
+        if !low() || !connected(self.config, self.shared, host) {
+            return;
         }
+        let mut idle = match idle_worktrees(self.store, self.config, &self.busy()) {
+            Ok(idle) => idle,
+            Err(error) => {
+                eprintln!("yardd: reading idle worktrees: {error}");
+                return;
+            }
+        };
+        idle.retain(|worktree| worktree.host == host);
+        idle.sort_by_key(|worktree| (worktree.idle, worktree.last_end));
+        for worktree in idle {
+            if !low() {
+                break;
+            }
+            self.clear_one(worktree.ticket, |_| Some("low disk"));
+        }
+    }
+
+    /// Clear one ticket's build output, once `why` says it is due of the
+    /// ticket as it is under the ticket's start fence, and record it. A
+    /// failure is logged and tried again next time.
+    fn clear_one(&self, ticket: TicketId, why: impl Fn(&IdleWorktree) -> Option<&'static str>) {
+        let _fence = self.shared.starts.stop(ticket);
+        let now = self
+            .store
+            .ticket(ticket)
+            .and_then(|row| idle_worktree(self.store, self.config, &row, &self.busy()));
+        let (worktree, why) = match now {
+            Ok(Some(worktree)) => match why(&worktree) {
+                Some(why) => (worktree, why),
+                None => return,
+            },
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("yardd: reading {ticket}'s worktree: {error}");
+                return;
+            }
+        };
+        let cleared = (self.clear)(ticket).and_then(|bytes| {
+            let payload = json!({ "bytes": bytes, "why": why });
+            self.store
+                .append_event(ticket, BUILD_CLEARED, &payload)
+                .map(|_| bytes)
+                .map_err(|error| error.to_string())
+        });
+        match cleared {
+            Ok(bytes) => self.shared.slots(&worktree.host).freed(bytes),
+            Err(error) => eprintln!("yardd: clearing {ticket}'s build output: {error}"),
+        }
+    }
+}
+
+impl Dispatcher {
+    /// Clear the build output the timed rule says is due. The low-disk
+    /// clear runs before each build takes its slot ([`Clearing::low_disk`]).
+    pub(super) fn clear_builds(&self, now: Timestamp) {
+        let clear = |ticket| {
+            self.lanes
+                .clear_build(ticket)
+                .map_err(|error| error.to_string())
+        };
+        Clearing {
+            store: &self.store,
+            config: &self.config,
+            shared: &self.shared,
+            clear: &clear,
+        }
+        .timed(now);
     }
 }

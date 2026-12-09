@@ -568,12 +568,29 @@ pub fn run_pass(
     };
     let repo = ports.store.ticket(ticket)?.repo;
     let need = |id: TicketId| gate::Need::of(config, &repo, id);
+    let clear_one = |ticket: TicketId| {
+        let repo = ports.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+        ports
+            .git
+            .clear_build(&repo, ticket)
+            .map_err(|e| e.to_string())
+    };
+    let clear = || {
+        dispatcher::builds::Clearing {
+            store: ports.store,
+            config,
+            shared,
+            clear: &clear_one,
+        }
+        .low_disk(host);
+    };
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
         review_slots: Some(&review_slots),
         starts: &shared.starts,
         apply_caps: &apply_caps,
+        clear: &clear,
         need: &need,
         store: ports.store,
         holder: &held_by,

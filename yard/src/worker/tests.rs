@@ -3462,6 +3462,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             review_slots: None,
             starts: &crate::service::gate::Starts::default(),
             apply_caps: &apply_caps,
+            clear: &|| {},
             need: &|_| crate::service::gate::Need::default(),
             store: &store,
             holder: "run@h",

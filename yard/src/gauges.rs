@@ -145,11 +145,11 @@ impl Gauges {
             .is_some_and(|disk| !disk.unreadable && disk.free_gb < self.clear_below_gb)
     }
 
-    /// Count `bytes` more free on the lanes disk, as after a clear, until
-    /// the host's next reading.
-    pub fn freed(&mut self, bytes: u64) {
+    /// Count `gb` more free on the lanes disk, as after a clear, until the
+    /// host's next reading.
+    pub fn freed_gb(&mut self, gb: u64) {
         if let Some(disk) = self.disks.iter_mut().find(|disk| disk.lanes) {
-            disk.free_gb = disk.free_gb.saturating_add(bytes / 1_000_000_000);
+            disk.free_gb = disk.free_gb.saturating_add(gb);
         }
     }
 

@@ -8,12 +8,12 @@ use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::{JobKind, JobState};
 
 /// Notes each ticket whose build output it clears, and frees `bytes` each.
-struct Clearing {
+struct FakeLanes {
     bytes: u64,
     cleared: Mutex<Vec<TicketId>>,
 }
 
-impl Lanes for Clearing {
+impl Lanes for FakeLanes {
     fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
         unreachable!("no pass in this test")
     }
@@ -42,7 +42,7 @@ struct Rig {
     store: Store,
     clock: Arc<FakeClock>,
     shared: Arc<Shared>,
-    lanes: Arc<Clearing>,
+    lanes: Arc<FakeLanes>,
     _dir: TempDir,
 }
 
@@ -52,7 +52,7 @@ fn rig(name: &str, bytes: u64) -> Rig {
     let (config, dir) = config(name);
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
-    let lanes = Arc::new(Clearing {
+    let lanes = Arc::new(FakeLanes {
         bytes,
         cleared: Mutex::new(Vec::new()),
     });
@@ -73,9 +73,29 @@ impl Rig {
         self.clock.advance(Duration::from_secs(secs));
     }
 
+    /// The timed rule, as a dispatcher tick runs it.
     fn clear(&self) -> Vec<TicketId> {
         self.dispatcher.clear_builds(self.clock.now());
         std::mem::take(&mut *self.lanes.cleared.lock().unwrap())
+    }
+
+    /// The low-disk rule, as a build about to take its slot runs it.
+    fn clear_low(&self) -> Vec<TicketId> {
+        self.clearing(&|ticket| self.lanes.clear_build(ticket).map_err(|e| e.to_string()))
+            .low_disk("lane-host");
+        std::mem::take(&mut *self.lanes.cleared.lock().unwrap())
+    }
+
+    fn clearing<'a>(
+        &'a self,
+        clear: &'a dyn Fn(TicketId) -> Result<u64, String>,
+    ) -> crate::dispatcher::builds::Clearing<'a> {
+        crate::dispatcher::builds::Clearing {
+            store: &self.store,
+            config: &self.dispatcher.config,
+            shared: &self.shared,
+            clear,
+        }
     }
 
     /// A ticket with a worktree on lane-host and one job that ended now.
@@ -191,11 +211,136 @@ fn a_low_disk_clears_parked_before_waiting_until_back_above() {
     rig.park(newer);
     rig.park(older);
     rig.disk(35);
-    assert_eq!(rig.clear(), Vec::<TicketId>::new());
+    assert_eq!(rig.clear_low(), Vec::<TicketId>::new());
     rig.disk(10);
-    assert_eq!(rig.clear(), vec![older, newer]);
+    assert_eq!(rig.clear_low(), vec![older, newer]);
     assert_eq!(rig.free_gb(), 40);
     rig.disk(10);
-    assert_eq!(rig.clear(), vec![waiting]);
+    assert_eq!(rig.clear_low(), vec![waiting]);
     assert_eq!(rig.free_gb(), 25);
+}
+
+/// A closed ticket keeps its worktree when it was returned, not merged: it
+/// loses its build output at once, and only once.
+#[test]
+fn a_closed_ticket_with_its_worktree_loses_its_build_once() {
+    let rig = rig("builds-closed", 0);
+    let returned = rig.worktree("returned");
+    rig.worktree("waiting");
+    rig.store.close_ticket(returned).unwrap();
+    assert_eq!(rig.clear(), vec![returned]);
+    assert_eq!(rig.clear(), Vec::<TicketId>::new());
+    // A closed ticket whose worktree is gone has nothing to clear.
+    let removed = rig.worktree("removed");
+    rig.event(removed, "after_merge.worktree_removed", json!({}));
+    rig.store.close_ticket(removed).unwrap();
+    assert_eq!(rig.clear(), Vec::<TicketId>::new());
+}
+
+/// A claim that made the worktree and was interrupted before `claim.done`
+/// has a `placed` record and no job: its park clears a day on.
+#[test]
+fn a_worktree_made_before_its_claim_was_done_is_cleared_too() {
+    let rig = rig("builds-placed", 0);
+    let id = ticket(&rig.store, "interrupted", &[]).id;
+    rig.event(id, "placed", json!({ "host": "lane-host" }));
+    rig.park(id);
+    rig.advance(25 * HOUR);
+    assert_eq!(rig.clear(), vec![id]);
+}
+
+/// A close request that parked and was cancelled by an unpark is ordinary
+/// work again: the next build's output stays.
+#[test]
+fn a_cancelled_close_request_does_not_keep_a_ticket_closing() {
+    let rig = rig("builds-cancelled", 0);
+    let id = rig.worktree("cancelled close");
+    rig.event(id, "close.requested", json!({}));
+    rig.park(id);
+    rig.event(id, "unparked", json!({}));
+    assert_eq!(rig.clear(), Vec::<TicketId>::new());
+    let reopened = rig.worktree("reopened");
+    rig.event(reopened, "close.requested", json!({}));
+    assert_eq!(rig.clear(), vec![reopened]);
+}
+
+/// A clear of a day-old park counts its bytes in the host's reading, so the
+/// low-disk rule that follows sees the room and keeps the waiting lane.
+#[test]
+fn a_timed_clear_counts_its_bytes_in_the_reading() {
+    let rig = rig("builds-credit", 20_000_000_000);
+    let parked = rig.worktree("parked");
+    let waiting = rig.worktree("waiting");
+    rig.park(parked);
+    rig.advance(25 * HOUR);
+    rig.disk(15);
+    assert_eq!(rig.clear(), vec![parked]);
+    assert_eq!(rig.free_gb(), 35);
+    assert_eq!(rig.clear_low(), Vec::<TicketId>::new());
+    let events = rig.store.events(waiting).unwrap();
+    assert!(events.iter().all(|e| e.name != crate::store::BUILD_CLEARED));
+}
+
+/// Clears of less than a GB each add up: from 29 GB, two of 600 MB are
+/// enough for 30, and the third worktree keeps its build.
+#[test]
+fn clears_of_part_of_a_gb_are_counted_together() {
+    let rig = rig("builds-fractions", 600_000_000);
+    for title in ["a", "b", "c"] {
+        rig.worktree(title);
+        rig.advance(HOUR);
+    }
+    rig.disk(29);
+    assert_eq!(rig.clear_low().len(), 2);
+    assert_eq!(rig.free_gb(), 30);
+}
+
+/// A heartbeat that arrives while a clear runs is the reading the clear's
+/// bytes are added to, not one it is written back over.
+#[test]
+fn a_heartbeat_during_a_clear_is_not_overwritten() {
+    let rig = rig("builds-heartbeat", 0);
+    rig.worktree("waiting");
+    rig.disk(15);
+    let clear = |_: TicketId| {
+        rig.disk(5);
+        Ok(3_000_000_000)
+    };
+    rig.clearing(&clear).low_disk("lane-host");
+    assert_eq!(rig.free_gb(), 8);
+}
+
+/// A job that starts after the idle list was read, before its ticket's
+/// clear, is seen under the ticket's fence: its build output stays.
+#[test]
+fn a_job_started_while_the_clear_waits_for_the_fence_keeps_its_build() {
+    let rig = rig("builds-fence", 0);
+    let id = rig.worktree("starting");
+    rig.park(id);
+    rig.advance(25 * HOUR);
+    let stop = rig.shared.starts.stop(id);
+    let (config, shared, clock, lanes) = (
+        rig.dispatcher.config.clone(),
+        rig.shared.clone(),
+        rig.clock.clone(),
+        rig.lanes.clone(),
+    );
+    let clearing = std::thread::spawn(move || {
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let clear = |ticket| lanes.clear_build(ticket).map_err(|error| error.to_string());
+        crate::dispatcher::builds::Clearing {
+            store: &store,
+            config: &config,
+            shared: &shared,
+            clear: &clear,
+        }
+        .timed(clock.now());
+        std::mem::take(&mut *lanes.cleared.lock().unwrap())
+    });
+    // The clear has read its idle list and waits for the fence.
+    rig.shared.starts.until_a_stop_waits(id, || false);
+    let run = rig.store.start_run(id, "lane-host").unwrap();
+    rig.store.new_job(run, id, JobKind::Build).unwrap();
+    drop(stop);
+    assert_eq!(clearing.join().unwrap(), Vec::<TicketId>::new());
 }
