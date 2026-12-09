@@ -1,0 +1,162 @@
+//! The stand-up's brief and token (`docs/design/roles.md`, section 4;
+//! ticket R20). A `standup` activation's subject is the stand-up's topic;
+//! its brief is the activation brief with `briefs/standup.md` and the
+//! stand-up's ask in place of the ask. Its token, under identities
+//! enforcement, permits a reply in the topic and reads; the chair's also
+//! the ledger commands, the summary and the close.
+
+use crate::brief::{Brief, Part, whole};
+use crate::cli::{
+    ActivationCommand, Command, JournalCommand, LedgerCommand, LessonCommand, TicketCommand,
+};
+use crate::store::{OWNER, PostKind, Store, standup_name};
+
+/// The stand-up's text, in the briefs dir.
+pub const BRIEF_FILE: &str = "standup.md";
+/// The budget of the part it fills, which replaces the ask's 1,000 bytes:
+/// the brief's parts still sum within `brief_max_bytes`.
+pub const PART_MAX_BYTES: usize = 3000;
+
+/// The part that ends a `standup` activation's brief: `briefs/standup.md`,
+/// then what this activation is for.
+pub fn part(text: &str, standup: i64, root: i64, chair: bool) -> Result<Part, String> {
+    let ask = match chair {
+        true => format!(
+            "You chair stand-up {} (topic P-{root}). Do the chair's five steps above, then stop.",
+            standup_name(standup)
+        ),
+        false => format!(
+            "Read stand-up {} (topic P-{root}). Reply only when you have something, then stop. \
+             When the topic holds an objection to your change, or an answer to yours, this \
+             is your one turn on it.",
+            standup_name(standup)
+        ),
+    };
+    let body = format!("{}\n\n{ask}\n", text.trim_end());
+    let part = whole("The stand-up", &body, PART_MAX_BYTES);
+    if part.text.len() > PART_MAX_BYTES {
+        return Err(format!(
+            "briefs/{BRIEF_FILE} is {} bytes with its heading and ask, more than {PART_MAX_BYTES}",
+            part.text.len()
+        ));
+    }
+    Ok(part)
+}
+
+/// Put the stand-up's part in place of `brief`'s ask, its last part.
+pub fn into_brief(brief: &mut Brief, part: Part) {
+    match brief.parts.last_mut() {
+        Some(last) => *last = part,
+        None => brief.parts.push(part),
+    }
+}
+
+/// Why `role`'s `standup` activation in stand-up `standup` may not run
+/// `command`, if it may not (section 4): reads, and a reply in the
+/// stand-up's topic; for the chair also `yard ledger`, the summary (a
+/// report to `owner`) and the close of the topic.
+pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Option<String> {
+    let topic = store.standup_topic(standup).ok().flatten();
+    let in_topic = |id: i64| {
+        topic.is_some()
+            && store
+                .topic(id)
+                .is_ok_and(|found| Some(found.root.id) == topic)
+    };
+    let chair = role == store.standup_chair();
+    let reads = matches!(
+        command,
+        Command::Events { .. }
+            | Command::Read { .. }
+            | Command::Status { .. }
+            | Command::Wait { .. }
+            | Command::Search { .. }
+            | Command::Query { .. }
+            | Command::Improve { .. }
+            | Command::Ticket {
+                command: TicketCommand::Show { .. } | TicketCommand::List { .. },
+            }
+            | Command::Lesson {
+                command: LessonCommand::List { .. },
+            }
+            | Command::Journal {
+                command: JournalCommand::List { .. } | JournalCommand::Show { .. },
+            }
+            | Command::Activation {
+                command: ActivationCommand::List { .. }
+                    | ActivationCommand::Show { .. }
+                    | ActivationCommand::Brief { .. }
+                    | ActivationCommand::Cost { .. },
+            }
+            | Command::Ledger {
+                command: LedgerCommand::List { .. },
+            }
+    );
+    if reads {
+        return None;
+    }
+    let allowed = match command {
+        Command::Post {
+            kind: PostKind::Reply,
+            reply_to: Some(id),
+            reach: None,
+            ..
+        } => in_topic(*id),
+        Command::Post {
+            kind: PostKind::Report,
+            to,
+            reply_to: None,
+            reach: None,
+            tags,
+            cc,
+            ..
+        } => chair && to.as_deref() == Some(OWNER) && tags.is_empty() && cc.is_empty(),
+        Command::Close { id, .. } => chair && in_topic(*id),
+        Command::Ledger { .. } => chair,
+        _ => false,
+    };
+    (!allowed).then(|| {
+        let more = match chair {
+            true => ", and as its chair the ledger commands, the summary to owner and the close",
+            false => "",
+        };
+        format!(
+            "a stand-up activation may read and reply in its topic{more}, nothing else \
+             (roles.md section 4)"
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("briefs")
+            .join(BRIEF_FILE);
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn the_brief_says_ending_with_no_write_is_the_usual_end_and_fits_its_part() {
+        let text = text();
+        // Section 4, step 3, in its words.
+        assert!(
+            text.contains("Ending with no write is the usual end and is not `unsettled`"),
+            "{text}"
+        );
+        for needed in [
+            "OBJECTION LC-<n>",
+            "WITHDRAWN LC-<n>",
+            "yard ledger measure",
+            "600 bytes",
+        ] {
+            assert!(text.contains(needed), "{needed}");
+        }
+        for chair in [true, false] {
+            let part = part(&text, 1, 2, chair).unwrap();
+            assert!(part.text.len() <= PART_MAX_BYTES, "{}", part.text.len());
+        }
+    }
+}

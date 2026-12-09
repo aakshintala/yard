@@ -4578,14 +4578,15 @@ impl Conductor<'_> {
     }
 
     /// How an author's job ends by the result it recorded with `yard job
-    /// end` (`docs/design/pipeline.md`, section 2). `done` leaves the
-    /// runner's state, which a timeout or a harness failure makes a
-    /// failure, and gives a diagnosis or a question pass its output from
-    /// the form. `question` parks with reason `question` for the role its
-    /// kind names. `blocked` raises today's parks: `environment` and
-    /// `denied` are a blocked job, `main_red` is a check repair's red main,
-    /// and any other parks as a failed job. A job with no recorded result
-    /// ends as the runner read it.
+    /// end` (`docs/design/pipeline.md`, sections 2 and 3). `done`
+    /// succeeds, whatever the runner read, so a job killed after it
+    /// recorded `done` (idle watchdog, timeout) is not a failure; a
+    /// diagnosis or a question pass gets its output from the form.
+    /// `question` parks with reason `question` for the role its kind
+    /// names. `blocked` raises today's parks: `environment` and `denied`
+    /// are a blocked job, `main_red` is a check repair's red main, and any
+    /// other parks as a failed job. A job with no recorded result ends as
+    /// the runner read it.
     fn by_handoff(
         &self,
         step: Step,
@@ -4611,9 +4612,11 @@ impl Conductor<'_> {
             Ok((state, result, Some(report)))
         };
         match handoff.outcome.as_str() {
-            // The runner's state stands: a job that recorded `done` and then
-            // ran past its timeout, or whose harness failed, fails as any
-            // job does.
+            // The handoff decides: a job that recorded `done` and was then
+            // killed, by the idle watchdog or at its timeout, while it wrote
+            // its closing text, ended its work. The kill ended the process,
+            // not the job, so the runner's failed state and whatever it read
+            // from the cut-off text give way to the handoff.
             "done" => {
                 match kind {
                     JobKind::Diagnose => match diagnosis_of(&handoff.form) {
@@ -4630,7 +4633,7 @@ impl Conductor<'_> {
                     }
                     _ => result.output = JobOutput::None,
                 }
-                Ok((state, result, None))
+                Ok((JobState::Succeeded, result, None))
             }
             "question" => {
                 let seen = format!(
