@@ -5167,11 +5167,13 @@ fn a_base_rerun_gets_the_share_its_checks_order_recorded() {
     let env = fs::read_to_string(&seen).unwrap();
     let cores = std::thread::available_parallelism().unwrap().get();
     assert!(
-        env.lines().any(|l| l == format!("RUST_TEST_THREADS={cores}")),
+        env.lines()
+            .any(|l| l == format!("RUST_TEST_THREADS={cores}")),
         "{env}"
     );
     assert!(
-        env.lines().any(|l| l == format!("CARGO_BUILD_JOBS={cores}")),
+        env.lines()
+            .any(|l| l == format!("CARGO_BUILD_JOBS={cores}")),
         "{env}"
     );
 }
