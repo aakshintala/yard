@@ -12504,19 +12504,31 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     let distinct: std::collections::HashSet<&String> = tokens.iter().collect();
     assert_eq!(distinct.len(), tokens.len());
     let mut gens = std::collections::HashSet::new();
-    for token in &tokens {
-        assert!(token.starts_with("yard_lane_"), "{token}");
+    for (spec, token) in started.iter().zip(&tokens) {
+        // A review or verify gets a reviewer job's token, good only for its
+        // own `yard job end` (`docs/design/pipeline.md`, P4).
+        let reviewer = matches!(
+            spec.kind,
+            JobKind::Review | JobKind::Behaviour | JobKind::Verify
+        );
+        let (prefix, identity) = match reviewer {
+            true => ("yard_reviewer_", "reviewer:t-1"),
+            false => ("yard_lane_", "lane:t-1"),
+        };
+        assert!(token.starts_with(prefix), "{token}");
         let row = world
             .store
             .token_by_hash(&yard::service::actor::hash(token))
             .unwrap()
             .expect("the token's row");
-        assert_eq!(row.identity, "lane:t-1");
+        assert_eq!(row.identity, identity);
+        assert!(row.scope.get("job").is_some(), "{:?}", row.scope);
         assert_eq!(row.ticket, Some(ticket));
         gens.insert(row.claim_gen.expect("a gen"));
         assert!(!world.store.token_used(row.id, "socket:1").unwrap());
     }
     assert_eq!(gens.len(), 1);
+    assert!(started.iter().any(|spec| spec.kind == JobKind::Review));
     assert!(world.store.live_tokens().unwrap().is_empty());
 }
 

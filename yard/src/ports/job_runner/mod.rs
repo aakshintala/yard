@@ -465,6 +465,13 @@ pub enum JobOutput {
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
     Diagnosis(Diagnosis),
+    /// A verify that ended well, as the host that ran it read its memory,
+    /// swap and disk at the end. Its findings are in its `yard job end`
+    /// form, which the conductor reads; the reading goes with them when the
+    /// form keeps a finding open.
+    Reading {
+        reading: String,
+    },
     /// A job whose kind answers with a block, that ended done but whose last
     /// message holds no block, or one that does not parse: `error` says
     /// which. Its work may be done and only its delivery failed, so the

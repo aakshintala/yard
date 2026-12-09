@@ -1,0 +1,456 @@
+//! The findings a review or a verify gives in its `yard job end` form
+//! (`docs/design/pipeline.md`, sections 2 and 3), in place of the
+//! `yard-review` and `yard-verify` blocks: checked when the job ends, so a
+//! fault is corrected in the same session, and read back by the conductor.
+//!
+//! A review's form: `{"findings": [{"text": "...", "cause": "..."}, ...]}`,
+//! with outcome `approved` when the list is empty and `findings` when not.
+//!
+//! A verify's form names each finding it was sent as closed or open:
+//! `{"findings": {"7": "open", "8": "closed"}}`, and optionally `new`
+//! (findings on lines the fix diff changed), `surveyor` (of the open ones,
+//! those held for surveyor), `preexisting` (closed ones the change did not
+//! introduce, filed as tickets of their own), `causes` (a cause changed, by
+//! finding), `elsewhere` (defects in code the fix did not touch) and
+//! `quotes` (for each finding kept open, `{"file", "line", "why"}`). Its
+//! outcome is `approved` when nothing is open and nothing new, and
+//! `findings` otherwise.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::Cause;
+use crate::ports::job_runner::{JobOutput, Quote};
+use crate::types::FindingId;
+
+/// One finding of a review.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewItem {
+    text: String,
+    cause: Cause,
+}
+
+/// A verify's word on one finding it was sent.
+#[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Word {
+    Open,
+    Closed,
+}
+
+#[derive(Deserialize)]
+struct VerifyForm {
+    findings: BTreeMap<String, Word>,
+    #[serde(default)]
+    new: Vec<String>,
+    #[serde(default)]
+    surveyor: Vec<i64>,
+    #[serde(default)]
+    preexisting: Vec<i64>,
+    #[serde(default)]
+    causes: BTreeMap<String, Cause>,
+    #[serde(default)]
+    elsewhere: Vec<String>,
+    #[serde(default)]
+    quotes: BTreeMap<String, Quote>,
+}
+
+/// The fault of a field that does not decode.
+fn shape(field: &str, error: serde_json::Error) -> Vec<String> {
+    vec![format!("`{field}`: {error}")]
+}
+
+/// Each value of `form` named in `fields`, decoded alone, so a fault names
+/// its field.
+fn decode_fields(form: &Value, fields: &[&str]) -> Vec<String> {
+    let probe = |field: &str, value: &Value| -> Result<(), serde_json::Error> {
+        match field {
+            "findings" => serde_json::from_value::<BTreeMap<String, Word>>(value.clone()).map(drop),
+            "new" | "elsewhere" => serde_json::from_value::<Vec<String>>(value.clone()).map(drop),
+            "surveyor" | "preexisting" => {
+                serde_json::from_value::<Vec<i64>>(value.clone()).map(drop)
+            }
+            "causes" => serde_json::from_value::<BTreeMap<String, Cause>>(value.clone()).map(drop),
+            "quotes" => serde_json::from_value::<BTreeMap<String, Quote>>(value.clone()).map(drop),
+            _ => Ok(()),
+        }
+    };
+    fields
+        .iter()
+        .filter_map(|field| {
+            let value = form.get(*field)?;
+            probe(field, value)
+                .err()
+                .map(|error| format!("`{field}`: {error}"))
+        })
+        .collect()
+}
+
+/// The findings of a review's form, or one line per fault.
+pub fn review_findings(form: &Value) -> Result<Vec<(String, Cause)>, Vec<String>> {
+    let findings = form.get("findings").cloned().unwrap_or(Value::Null);
+    let items: Vec<ReviewItem> = serde_json::from_value(findings).map_err(|error| {
+        shape(
+            "findings",
+            serde::de::Error::custom(format!(
+                "must be a list of {{\"text\", \"cause\"}}: {error}"
+            )),
+        )
+    })?;
+    let mut faults = Vec::new();
+    for (n, item) in items.iter().enumerate() {
+        if item.text.trim().is_empty() {
+            faults.push(format!("`findings[{n}].text`: empty"));
+        }
+        if !Cause::REVIEW.contains(&item.cause) {
+            faults.push(format!(
+                "`findings[{n}].cause`: a review gives implementation, spec_gap or test_gap, \
+                 not {}",
+                item.cause
+            ));
+        }
+    }
+    match faults.is_empty() {
+        true => Ok(items
+            .into_iter()
+            .map(|item| (item.text, item.cause))
+            .collect()),
+        false => Err(faults),
+    }
+}
+
+/// A finding id as a form names it, as a key or a number.
+fn id_of(key: &str) -> Option<FindingId> {
+    key.trim().parse().ok().map(FindingId)
+}
+
+/// The verdict of a verify's form on the findings it was `sent`, as the
+/// conductor records it, or one line per fault: a finding sent and not
+/// named, one named that was not sent, a finding held for surveyor that is
+/// not open, a pre-existing one that is not closed or is given a cause too.
+/// `reading` is left for the host that ran the job.
+pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec<String>> {
+    let faults = decode_fields(
+        form,
+        &[
+            "findings",
+            "new",
+            "surveyor",
+            "preexisting",
+            "causes",
+            "elsewhere",
+            "quotes",
+        ],
+    );
+    if !faults.is_empty() {
+        return Err(faults);
+    }
+    let parsed: VerifyForm = serde_json::from_value(form.clone()).map_err(|error| {
+        shape(
+            "findings",
+            serde::de::Error::custom(format!(
+                "must name each finding sent as \"open\" or \"closed\": {error}"
+            )),
+        )
+    })?;
+    let mut faults = Vec::new();
+    let mut words: BTreeMap<FindingId, Word> = BTreeMap::new();
+    for (key, word) in &parsed.findings {
+        match id_of(key) {
+            Some(id) if sent.contains(&id) => {
+                if words.insert(id, *word).is_some() {
+                    faults.push(format!("`findings`: finding {id} is named twice"));
+                }
+            }
+            Some(id) => faults.push(format!(
+                "`findings`: finding {id} was not sent to this verify"
+            )),
+            None => faults.push(format!("`findings`: {key:?} is not a finding id")),
+        }
+    }
+    for id in sent {
+        if !words.contains_key(id) {
+            faults.push(format!(
+                "`findings`: finding {id} was sent and is not named open or closed"
+            ));
+        }
+    }
+    let open: Vec<FindingId> = sent
+        .iter()
+        .copied()
+        .filter(|id| words.get(id) == Some(&Word::Open))
+        .collect();
+    let ids = |field: &str, list: &[i64], faults: &mut Vec<String>| -> Vec<FindingId> {
+        let mut seen = Vec::new();
+        for id in list.iter().copied().map(FindingId) {
+            if !sent.contains(&id) {
+                faults.push(format!(
+                    "`{field}`: finding {id} was not sent to this verify"
+                ));
+            } else if seen.contains(&id) {
+                faults.push(format!("`{field}`: finding {id} is named twice"));
+            } else {
+                seen.push(id);
+            }
+        }
+        seen
+    };
+    let surveyor = ids("surveyor", &parsed.surveyor, &mut faults);
+    let preexisting = ids("preexisting", &parsed.preexisting, &mut faults);
+    for id in &surveyor {
+        if !open.contains(id) {
+            faults.push(format!(
+                "`surveyor`: finding {id} is not open: a finding held for surveyor stays open"
+            ));
+        }
+    }
+    for id in &preexisting {
+        if open.contains(id) {
+            faults.push(format!(
+                "`preexisting`: finding {id} is open: a pre-existing finding closes here"
+            ));
+        }
+    }
+    let mut causes = Vec::new();
+    for (key, cause) in &parsed.causes {
+        match id_of(key) {
+            Some(id) if !sent.contains(&id) => {
+                faults.push(format!(
+                    "`causes`: finding {id} was not sent to this verify"
+                ));
+            }
+            Some(id) if preexisting.contains(&id) => faults.push(format!(
+                "`causes`: finding {id} is pre-existing, whose cause is `older`"
+            )),
+            Some(_) if !Cause::VERIFY.contains(cause) => faults.push(format!(
+                "`causes`: a verify gives implementation, spec_gap, test_gap or environment, \
+                 not {cause}"
+            )),
+            Some(id) => causes.push((id, *cause)),
+            None => faults.push(format!("`causes`: {key:?} is not a finding id")),
+        }
+    }
+    let mut quotes = Vec::new();
+    for (key, quote) in parsed.quotes {
+        match id_of(&key) {
+            Some(id) if sent.contains(&id) => quotes.push((id, quote)),
+            Some(id) => faults.push(format!(
+                "`quotes`: finding {id} was not sent to this verify"
+            )),
+            None => faults.push(format!("`quotes`: {key:?} is not a finding id")),
+        }
+    }
+    match faults.is_empty() {
+        true => Ok(JobOutput::Verify {
+            open,
+            new: parsed.new,
+            surveyor,
+            preexisting,
+            causes,
+            elsewhere: parsed.elsewhere,
+            reading: None,
+            quotes,
+        }),
+        false => Err(faults),
+    }
+}
+
+/// What is wrong with a reviewer's `form` for `outcome` beyond its fields'
+/// presence: the findings themselves, and an outcome that does not match
+/// them. `sent` is what a verify was sent.
+pub fn faults(node: &str, outcome: &str, form: &Value, sent: &[FindingId]) -> Vec<String> {
+    let (any, faults) = match node {
+        "review" => match review_findings(form) {
+            Ok(findings) => (!findings.is_empty(), Vec::new()),
+            Err(faults) => return faults,
+        },
+        "verify" => match verify_verdict(form, sent) {
+            Ok(JobOutput::Verify { open, new, .. }) => {
+                (!open.is_empty() || !new.is_empty(), Vec::new())
+            }
+            Ok(_) => (false, Vec::new()),
+            Err(faults) => return faults,
+        },
+        _ => return Vec::new(),
+    };
+    let mut faults = faults;
+    match (outcome, any) {
+        ("approved", true) => faults.push(
+            "outcome `approved`: the form leaves findings open; end with `findings`".to_string(),
+        ),
+        ("findings", false) => faults.push(
+            "outcome `findings`: the form leaves no finding open; end with `approved`".to_string(),
+        ),
+        _ => {}
+    }
+    faults
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sent() -> Vec<FindingId> {
+        vec![FindingId(7), FindingId(8)]
+    }
+
+    #[test]
+    fn a_review_gives_each_finding_with_its_cause() {
+        let form = json!({"findings": [{"text": "a.rs:1: wrong", "cause": "test_gap"}]});
+        assert_eq!(
+            review_findings(&form).unwrap(),
+            vec![("a.rs:1: wrong".to_string(), Cause::TestGap)]
+        );
+        assert!(faults("review", "findings", &form, &[]).is_empty());
+        assert_eq!(
+            faults("review", "approved", &form, &[]),
+            vec!["outcome `approved`: the form leaves findings open; end with `findings`"]
+        );
+        let none = json!({"findings": []});
+        assert!(faults("review", "approved", &none, &[]).is_empty());
+        assert_eq!(
+            faults("review", "findings", &none, &[]),
+            vec!["outcome `findings`: the form leaves no finding open; end with `approved`"]
+        );
+    }
+
+    /// What the `yard-review` block refused, the form refuses, naming its
+    /// field: a bare string, a missing cause, a cause a review may not give,
+    /// a field that is not one.
+    #[test]
+    fn a_review_form_that_does_not_stand_is_refused_by_field() {
+        for form in [
+            json!({"findings": "none"}),
+            json!({"findings": ["a.rs:1: wrong"]}),
+            json!({"findings": [{"text": "a.rs:1: wrong"}]}),
+            json!({"findings": [{"text": "a.rs:1", "cause": "nonsense"}]}),
+            json!({"findings": [{"text": "a.rs:1", "cause": "implementation", "x": 1}]}),
+        ] {
+            let faults = review_findings(&form).unwrap_err();
+            assert!(faults[0].starts_with("`findings`"), "{form}: {faults:?}");
+        }
+        for (cause, field) in [
+            ("older", "findings[0].cause"),
+            ("environment", "findings[0].cause"),
+        ] {
+            let form = json!({"findings": [{"text": "a.rs:1", "cause": cause}]});
+            let faults = review_findings(&form).unwrap_err();
+            assert!(faults[0].starts_with(&format!("`{field}`")), "{faults:?}");
+        }
+    }
+
+    #[test]
+    fn a_verify_names_each_finding_sent_open_or_closed() {
+        let form = json!({
+            "findings": {"7": "open", "8": "closed"},
+            "new": ["a.rs:3: leaks"],
+            "surveyor": [7],
+            "causes": {"7": "spec_gap"},
+            "quotes": {"7": {"file": "src/a.rs", "line": "x()", "why": "untested"}},
+            "elsewhere": ["b.rs:9: old bug"]
+        });
+        let JobOutput::Verify {
+            open,
+            new,
+            surveyor,
+            causes,
+            quotes,
+            elsewhere,
+            preexisting,
+            reading,
+        } = verify_verdict(&form, &sent()).unwrap()
+        else {
+            panic!("not a verify");
+        };
+        assert_eq!(open, vec![FindingId(7)]);
+        assert_eq!(new, vec!["a.rs:3: leaks"]);
+        assert_eq!(surveyor, vec![FindingId(7)]);
+        assert_eq!(causes, vec![(FindingId(7), Cause::SpecGap)]);
+        assert_eq!(quotes[0].0, FindingId(7));
+        assert_eq!(elsewhere, vec!["b.rs:9: old bug"]);
+        assert!(preexisting.is_empty());
+        assert_eq!(reading, None);
+        assert!(faults("verify", "findings", &form, &sent()).is_empty());
+        let closed = json!({"findings": {"7": "closed", "8": "closed"}});
+        assert!(faults("verify", "approved", &closed, &sent()).is_empty());
+        assert!(!faults("verify", "findings", &closed, &sent()).is_empty());
+    }
+
+    /// The checks the `yard-verify` block had, on the form: a finding not
+    /// sent, one sent and not named, a surveyor hold on a closed finding, a
+    /// pre-existing one kept open or given a cause, a cause a verify may not
+    /// give.
+    #[test]
+    fn a_verify_form_that_does_not_stand_is_refused_by_field() {
+        let cases = [
+            (
+                json!({"findings": {"7": "open", "8": "open", "999": "open"}}),
+                "`findings`: finding 999",
+            ),
+            (
+                json!({"findings": {"7": "open"}}),
+                "`findings`: finding 8 was sent",
+            ),
+            (
+                json!({"findings": {"7": "maybe", "8": "open"}}),
+                "`findings`",
+            ),
+            (
+                json!({"findings": {"7": "closed", "8": "open"}, "surveyor": [7]}),
+                "`surveyor`: finding 7 is not open",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"}, "preexisting": [7]}),
+                "`preexisting`: finding 7 is open",
+            ),
+            (
+                json!({"findings": {"7": "closed", "8": "open"}, "preexisting": [7],
+                       "causes": {"7": "test_gap"}}),
+                "`causes`: finding 7 is pre-existing",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"}, "causes": {"7": "regression"}}),
+                "`causes`: a verify gives",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"}, "quotes": {"9": {"file": "a", "line": "b"}}}),
+                "`quotes`: finding 9",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"}, "new": "x"}),
+                "`new`",
+            ),
+            (
+                json!({"findings": {"7": "closed", "8": "closed"}, "preexisting": [9]}),
+                "`preexisting`: finding 9 was not sent",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"}, "causes": {"9": "test_gap"}}),
+                "`causes`: finding 9 was not sent",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"}, "causes": {"7": "older"}}),
+                "`causes`: a verify gives",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"}, "causes": {"7": "mixed"}}),
+                "`causes`",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"}, "quotes": {"7": {"file": "a"}}}),
+                "`quotes`",
+            ),
+        ];
+        for (form, fault) in cases {
+            let faults = verify_verdict(&form, &sent()).unwrap_err();
+            assert!(
+                faults.iter().any(|line| line.starts_with(fault)),
+                "{form}: {faults:?}"
+            );
+        }
+    }
+}
