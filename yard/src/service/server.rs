@@ -292,6 +292,7 @@ impl Server {
                         if !matches!(request.command, Command::Token { .. })
                             && !token.starts_with("yard_role_")
                             && !token.starts_with("yard_lane_")
+                            && !token.starts_with("yard_reviewer_")
                             && self.config.identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -346,6 +347,14 @@ impl Server {
             {
                 return Err(CliError::Service(refusal));
             }
+        }
+        // A reviewer job's token ends its own job and does nothing else,
+        // under every `enforce` value (`docs/design/pipeline.md`, section 2).
+        if name.starts_with("reviewer:") && !authz::ends_a_job(command) {
+            return Err(CliError::Service(format!(
+                "{name} may not run anything but `yard job end`: a reviewer job's token \
+                 ends its own job only"
+            )));
         }
         // A lane sets no priority, whatever `--by` it types, under every
         // `enforce` value.
@@ -669,7 +678,12 @@ impl Server {
                 command: JobCommand::End { outcome, job, .. },
             } => {
                 let name = caller.actor.name();
-                let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
+                // A lane, or a reviewer job by the token minted for it.
+                let Some(lane) = name
+                    .strip_prefix("lane:")
+                    .or_else(|| name.strip_prefix("reviewer:"))
+                    .and_then(|t| t.parse().ok())
+                else {
                     return Err(CliError::Service(format!(
                         "{name} may not end a job: only the lane running it does"
                     )));

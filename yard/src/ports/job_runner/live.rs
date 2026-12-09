@@ -52,14 +52,14 @@ use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, Pick, QuotaView, Quote, Usage,
+    JobState, LaneToken, Pick, QuotaView, Usage,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::{FailedTestPattern, RUNNING_TEST_PATTERN, failed_tests};
-use crate::store::{Cause, Finding, TicketKind};
-use crate::types::{FindingId, TicketId, Tier};
+use crate::store::{Finding, TicketKind};
+use crate::types::{TicketId, Tier};
 
 const STATUS: &str = "/status";
 const TEXT: &str = "/result/text";
@@ -198,14 +198,6 @@ pub const RECORD_FIELDS: [&str; 8] = [
     COST_ESTIMATED,
 ];
 
-/// The fenced block a review job ends with:
-/// `{"findings": [{"text": "...", "cause": "implementation"}, ...]}`.
-pub const REVIEW_BLOCK: &str = "yard-review";
-/// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`,
-/// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]`,
-/// `"preexisting": [<finding id>, ...]`, `"causes": {"<finding id>": "<cause>"}`
-/// and `"elsewhere": ["..."]`.
-pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The model a kind of job runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -1121,15 +1113,6 @@ impl LiveJobRunner {
         id.ok_or_else(|| failed(format!("job {key} has no harness session to resume")))
     }
 
-    /// The ids of the findings the job `key` was sent.
-    fn sent(&self, key: &str) -> Result<Vec<FindingId>, PortError> {
-        let path = self.dir(key).join("findings");
-        let text = fs::read_to_string(&path).map_err(io_failed(&path))?;
-        let ids: Vec<i64> = serde_json::from_str(&text)
-            .map_err(|error| failed(format!("{}: {error}", path.display())))?;
-        Ok(ids.into_iter().map(FindingId).collect())
-    }
-
     /// The model job's record once it has ended, waiting at most `timeout`:
     /// `None` while it runs, `Err(state)` when it is decided without one.
     /// The record is the one its supervisor kept.
@@ -1145,14 +1128,6 @@ impl LiveJobRunner {
             return Ok(Some(Err(JobState::Failed)));
         }
         Ok(Some(Ok(builtin::read_record(&self.dir(key)))))
-    }
-
-    /// The findings a verify job was sent; nothing is needed for other kinds.
-    fn sent_for(&self, kind: JobKind, key: &str) -> Result<Vec<FindingId>, PortError> {
-        match kind {
-            JobKind::Verify => self.sent(key),
-            _ => Ok(Vec::new()),
-        }
     }
 
     /// The lane worktree a check ran in, as its inputs recorded it.
@@ -2190,214 +2165,6 @@ fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
     filled
 }
 
-/// The JSON in the fenced block tagged `tag`, when the text holds exactly one
-/// such block and nothing follows it but blank lines and at most one
-/// `STATUS: <WORD>` line, which the harness layer tells every model to end with.
-/// The status line may sit on the closing fence's own line, after spaces, as
-/// some models write it. An example block before a different conclusion, two
-/// blocks, or anything else after the block, is no output.
-fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let text = text.trim_end();
-    let text = match text.rsplit_once('\n') {
-        Some((before, last)) if status_line(last) => before.trim_end(),
-        Some((before, last)) => {
-            // The fence and the status line on one line: keep the fence,
-            // indented or not, as a fence alone on its line is kept.
-            let indent = last.len() - last.trim_start().len();
-            match last[indent..].strip_prefix("```") {
-                Some(rest) if rest.starts_with([' ', '\t']) && status_line(rest.trim_start()) => {
-                    &text[..before.len() + 1 + indent + "```".len()]
-                }
-                _ => text,
-            }
-        }
-        None => text,
-    };
-    let open = format!("```{tag}\n");
-    if text.matches(&open).count() != 1 {
-        return None;
-    }
-    let start = text.find(&open)? + open.len();
-    let body = text[start..].strip_suffix("```")?;
-    (!body.contains("```")).then_some(body)
-}
-
-/// Whether `line` is a `STATUS: <WORD>` line: one word of capitals and
-/// underscores, such as `DONE` or `DONE_WITH_CONCERNS`.
-fn status_line(line: &str) -> bool {
-    let word = line.strip_prefix("STATUS: ").unwrap_or("");
-    !word.is_empty() && word.chars().all(|c| c.is_ascii_uppercase() || c == '_')
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewBlock {
-    findings: Vec<ReviewItem>,
-}
-
-/// One finding of a review: a bare string, a missing cause or a cause a
-/// review may not give fails the parse.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewItem {
-    text: String,
-    cause: Cause,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VerifyBlock {
-    open: Vec<i64>,
-    #[serde(default)]
-    new: Vec<String>,
-    #[serde(default)]
-    surveyor: Vec<i64>,
-    #[serde(default)]
-    preexisting: Vec<i64>,
-    #[serde(default)]
-    causes: std::collections::BTreeMap<i64, Cause>,
-    #[serde(default)]
-    elsewhere: Vec<String>,
-    #[serde(default)]
-    quotes: std::collections::BTreeMap<i64, Quote>,
-}
-
-/// Why a job's text gave no output.
-#[derive(Debug, PartialEq, Eq)]
-enum Unparsed {
-    /// No block, or a block that does not parse: what was wrong.
-    NoBlock(String),
-    /// A block that parses but cannot be used: a finding the job was not
-    /// sent, or one named twice.
-    Invalid,
-}
-
-/// The output a kind of job ends with, or `None` when its text does not hold
-/// one that parses. A verify job may only name findings it was `sent`.
-fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutput> {
-    parse(kind, text, sent).ok()
-}
-
-/// The JSON of the block tagged `tag` in `text`, decoded, or why not.
-fn decode<T: serde::de::DeserializeOwned>(text: &str, tag: &str) -> Result<T, Unparsed> {
-    let body = block(text, tag).ok_or_else(|| {
-        Unparsed::NoBlock(format!(
-            "the last message does not end with one `{tag}` block"
-        ))
-    })?;
-    serde_json::from_str(body)
-        .map_err(|error| Unparsed::NoBlock(format!("the `{tag}` block does not parse: {error}")))
-}
-
-/// Whether `ids` names no finding twice.
-fn distinct(ids: &[FindingId]) -> bool {
-    let set: std::collections::HashSet<_> = ids.iter().collect();
-    set.len() == ids.len()
-}
-
-/// [`parse_output`], saying why there is no output.
-fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unparsed> {
-    match kind {
-        JobKind::Review | JobKind::Behaviour => {
-            let parsed: ReviewBlock = decode(text, REVIEW_BLOCK)?;
-            let findings: Vec<(String, Cause)> = parsed
-                .findings
-                .into_iter()
-                .map(|item| (item.text, item.cause))
-                .collect();
-            let given = findings
-                .iter()
-                .find(|(_, cause)| !Cause::REVIEW.contains(cause));
-            match given {
-                None => Ok(JobOutput::Review { findings }),
-                Some((_, cause)) => Err(Unparsed::NoBlock(format!(
-                    "the `{REVIEW_BLOCK}` block gives a cause a review may not give: {cause}"
-                ))),
-            }
-        }
-        JobKind::Verify => {
-            let parsed: VerifyBlock = decode(text, VERIFY_BLOCK)?;
-            let open: Vec<FindingId> = parsed.open.into_iter().map(FindingId).collect();
-            let surveyor: Vec<FindingId> = parsed.surveyor.into_iter().map(FindingId).collect();
-            let preexisting: Vec<FindingId> =
-                parsed.preexisting.into_iter().map(FindingId).collect();
-            let causes: Vec<(FindingId, Cause)> = parsed
-                .causes
-                .into_iter()
-                .map(|(id, cause)| (FindingId(id), cause))
-                .collect();
-            if let Some((_, cause)) = causes
-                .iter()
-                .find(|(_, cause)| !Cause::VERIFY.contains(cause))
-            {
-                return Err(Unparsed::NoBlock(format!(
-                    "the `{VERIFY_BLOCK}` block gives a cause a verify may not give: {cause}"
-                )));
-            }
-            let quotes: Vec<(FindingId, Quote)> = parsed
-                .quotes
-                .into_iter()
-                .map(|(id, quote)| (FindingId(id), quote))
-                .collect();
-            let known = open
-                .iter()
-                .chain(&preexisting)
-                .chain(causes.iter().map(|(id, _)| id))
-                .chain(quotes.iter().map(|(id, _)| id))
-                .all(|id| sent.contains(id));
-            let once = distinct(&open) && distinct(&surveyor) && distinct(&preexisting);
-            // A finding held for surveyor stays open until surveyor settles it.
-            let held = surveyor.iter().all(|id| open.contains(id));
-            // A pre-existing finding closes here, so it cannot stay open too,
-            // and its cause is `older`, so it takes no other.
-            let apart = !preexisting
-                .iter()
-                .any(|id| open.contains(id) || causes.iter().any(|(named, _)| named == id));
-            match known && once && held && apart {
-                true => Ok(JobOutput::Verify {
-                    reading: None,
-                    open,
-                    new: parsed.new,
-                    surveyor,
-                    preexisting,
-                    causes,
-                    elsewhere: parsed.elsewhere,
-                    quotes,
-                }),
-                false => Err(Unparsed::Invalid),
-            }
-        }
-        // An author's job gives its result through `yard job end`, which
-        // the conductor reads: nothing is parsed from its text.
-        _ => Ok(JobOutput::None),
-    }
-}
-
-/// Whether a job of `kind` answers with a block: a review or a verify. An
-/// author's job ends through `yard job end`.
-fn answers_with_block(kind: JobKind) -> bool {
-    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
-}
-
-/// Why a job of `kind` that ended with `record` failed only in delivering
-/// its block: it says `DONE` (not `DONE_WITH_CONCERNS`, which parks at once)
-/// and its token count is well formed, but its final text is missing, holds no block, or holds one
-/// that does not parse. `None` for anything else.
-fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option<String> {
-    let record = record?;
-    let done_clean = record.pointer(STATUS).and_then(Value::as_str) == Some("DONE");
-    if !answers_with_block(kind) || !done_clean || tokens(record).is_err() {
-        return None;
-    }
-    match text(record) {
-        None => Some("the job has no last message".to_string()),
-        Some(text) => match parse(kind, text, sent) {
-            Err(Unparsed::NoBlock(error)) => Some(error),
-            _ => None,
-        },
-    }
-}
-
 /// Whether the record says `DONE` or `DONE_WITH_CONCERNS`.
 fn done(record: &Value) -> bool {
     matches!(
@@ -2472,14 +2239,13 @@ fn usage(record: &Value) -> Usage {
 /// says only whether its turn ended well, and what it recorded decides the
 /// rest. A questions job or a diagnosis that ends `NEEDS_CONTEXT` ended its
 /// turn well, as one that asked a question through the tool does.
-fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> JobState {
+fn record_state(kind: JobKind, record: Option<&Value>) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
-    let output = text(record).and_then(|text| parse_output(kind, text, sent));
     let asked = matches!(kind, JobKind::Questions | JobKind::Diagnose)
         && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT");
-    match (done(record) || asked) && output.is_some() && tokens(record).is_ok() {
+    match (done(record) || asked) && text(record).is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,
     }
@@ -2795,8 +2561,7 @@ impl JobRunner for LiveJobRunner {
         if self.dir(key).join(TIMED_OUT).exists() {
             return self.time_out(key).map(Some);
         }
-        let sent = self.sent_for(kind, key)?;
-        Ok(Some(record_state(kind, record.as_ref(), &sent)))
+        Ok(Some(record_state(kind, record.as_ref())))
     }
 
     /// A model job's supervisor is reached on its `ctl`; a check takes no
@@ -2909,26 +2674,15 @@ impl JobRunner for LiveJobRunner {
         fs::write(&temp, &kept).map_err(io_failed(&temp))?;
         let log = dir.join("text");
         fs::rename(&temp, &log).map_err(io_failed(&log))?;
-        let sent = self.sent_for(kind, key)?;
-        let output = match record_state(kind, record, &sent) {
-            JobState::Succeeded if timed_out.is_none() => record
-                .and_then(text)
-                .and_then(|t| parse_output(kind, t, &sent))
-                .map(|mut output| {
-                    // Read here, on the host that ran the verify, as for a
-                    // blocked job: the `environment` park it leads to shows it.
-                    // A finding the verify leaves open may keep a cause an
-                    // earlier verify gave it (the verify omits it from
-                    // `causes`), so any open finding takes the reading.
-                    if let JobOutput::Verify { open, reading, .. } = &mut output
-                        && !open.is_empty()
-                    {
-                        *reading = Some(host_reading(&self.config.worktrees));
-                    }
-                    output
-                }),
-            JobState::Failed if timed_out.is_none() => {
-                no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
+        let output = match record_state(kind, record) {
+            // Read here, on the host that ran the verify, as for a blocked
+            // job: the `environment` park it leads to shows it. Its findings
+            // are in its form, which yardd holds, so any verify that ended
+            // well takes the reading.
+            JobState::Succeeded if timed_out.is_none() && kind == JobKind::Verify => {
+                Some(JobOutput::Reading {
+                    reading: host_reading(&self.config.worktrees),
+                })
             }
             _ => None,
         };
