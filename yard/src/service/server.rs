@@ -23,11 +23,11 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    ActivationCommand, CacheCommand, CliError, Command, CommitmentCommand, DecisionCommand,
-    DiagnoseCommand, HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output,
-    Pace, ParkCommand, RestartCommand, ReviewCommand, SessionCommand, SlotCommand, TicketCommand,
-    ToolsCommand, TopicCommand, WorkCommand, adopted, execute_store_on, named, outcome,
-    record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    ActivationCommand, BuildCommand, CacheCommand, CliError, Command, CommitmentCommand,
+    DecisionCommand, DiagnoseCommand, HostCommand, ImportCommand, JobCommand, LaneCommand,
+    LessonCommand, Output, Pace, ParkCommand, RestartCommand, ReviewCommand, SessionCommand,
+    SlotCommand, TicketCommand, ToolsCommand, TopicCommand, WorkCommand, adopted, execute_store_on,
+    named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -687,7 +687,7 @@ impl Server {
                     notes: Vec::new(),
                 })
             }
-            Command::Slot { command } => {
+            Command::Build(BuildCommand::Slot { command }) => {
                 let name = caller.actor.name();
                 let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
                     return Err(CliError::Service(format!(
@@ -712,9 +712,9 @@ impl Server {
                     )),
                 }
             }
-            Command::Cache {
+            Command::Build(BuildCommand::Cache {
                 command: CacheCommand::Clear { repo, host },
-            } => super::slot::clear_cache(&self.config, &self.shared, repo, host.as_deref()),
+            }) => super::slot::clear_cache(&self.config, &self.shared, repo, host.as_deref()),
             Command::Job {
                 command: JobCommand::Stop { ticket, by, why },
             } => {
@@ -1723,8 +1723,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Improve { .. }
         | Command::Ledger { .. }
         | Command::Job { .. }
-        | Command::Slot { .. }
-        | Command::Cache { .. }
+        | Command::Build(_)
         | Command::Tools { .. }
         | Command::Host { .. }
         | Command::Alert { .. }

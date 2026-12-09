@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{CliError, Command, Output, SlotCommand};
+use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::slots::{SlotPaths, fill_check_env};
 
 /// The exit code when the command was killed at the timeout, as
@@ -36,11 +36,11 @@ pub fn run(
     config: Option<&Path>,
     ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
 ) -> Result<Output, CliError> {
-    let take = Command::Slot {
+    let take = Command::Build(BuildCommand::Slot {
         command: SlotCommand::Take {
             job: job.to_string(),
         },
-    };
+    });
     let mut said = None;
     let taken = loop {
         let answer = ask(take.clone(), String::new())?.value;
@@ -63,11 +63,11 @@ pub fn run(
     };
     let key = field("key")?;
     let free = |key: &str, ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>| {
-        let command = Command::Slot {
+        let command = Command::Build(BuildCommand::Slot {
             command: SlotCommand::Free {
                 key: key.to_string(),
             },
-        };
+        });
         ask(command, String::new()).map(|_| ())
     };
     let env = match slot_env(&taken) {

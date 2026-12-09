@@ -697,16 +697,12 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
-    /// Run a build in one of the host's build slots (repos.md section 3).
-    Slot {
-        #[command(subcommand)]
-        command: SlotCommand,
-    },
-    /// A repo's build cache on a host. yardd only.
-    Cache {
-        #[command(subcommand)]
-        command: CacheCommand,
-    },
+    /// `slot` and `cache`, in an enum of their own: clap builds each
+    /// subcommand of this one inside a single function, and a debug build
+    /// gives it a stack frame for every variant, which a test thread's 2 MiB
+    /// stack has little room left for.
+    #[command(flatten)]
+    Build(BuildCommand),
     /// Deploy the tools repo to every worker. yardd only.
     Tools {
         #[command(subcommand)]
@@ -1006,6 +1002,21 @@ pub enum JobCommand {
         /// which yard sets in every model job's environment.
         #[arg(long, env = "YARD_JOB")]
         job: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildCommand {
+    /// Run a build in one of the host's build slots (repos.md section 3).
+    Slot {
+        #[command(subcommand)]
+        command: SlotCommand,
+    },
+    /// A repo's build cache on a host. yardd only.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
     },
 }
 
@@ -2434,9 +2445,9 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // A file goes in chunks and comes back in parts (D-318-1 part 1): the
     // client reads and writes the local file, never yardd.
     match &cli.command {
-        Command::Slot {
+        Command::Build(BuildCommand::Slot {
             command: SlotCommand::Run { job, command },
-        } => return slot_run::run(job, command, cli.config.as_deref(), &mut ask),
+        }) => return slot_run::run(job, command, cli.config.as_deref(), &mut ask),
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
@@ -3278,8 +3289,8 @@ pub fn execute_store_on(
             command: JobCommand::End { .. },
         } => Err(CliError::NeedsService("job end")),
         Command::Job { .. } => Err(CliError::NeedsService("job")),
-        Command::Slot { .. } => Err(CliError::NeedsService("slot")),
-        Command::Cache { .. } => Err(CliError::NeedsService("cache clear")),
+        Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
+        Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),

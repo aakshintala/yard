@@ -3,8 +3,8 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, FileCommand, JobCommand, JournalCommand,
-    LessonCommand, RoleCommand, TicketCommand, TokenCommand, WorkCommand,
+    ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
+    JournalCommand, LessonCommand, RoleCommand, TicketCommand, TokenCommand, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -400,11 +400,11 @@ pub fn authorize(
         },
         // A lane takes and frees a build slot for its own ticket's job;
         // yardd checks the job is the lane's.
-        Command::Slot { .. } => match who {
+        Command::Build(BuildCommand::Slot { .. }) => match who {
             Lane(_) => Ok(()),
             _ => refuse("take a build slot: only a lane does, for its own job"),
         },
-        Command::Cache { .. } => match who {
+        Command::Build(BuildCommand::Cache { .. }) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("clear a repo's build cache"),
