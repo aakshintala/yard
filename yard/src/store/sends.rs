@@ -339,7 +339,8 @@ impl Store {
     }
 
     /// The notes to the lane on `ticket` that no job has read yet, oldest
-    /// first: none delivered and none put in a brief. A note whose send was
+    /// first: none delivered, none put in a brief and none being sent right now (its
+    /// answer decides: `ended` makes it wait again). A note whose send was
     /// pending when its job ended, or was answered `ended`, is one.
     pub fn lane_notes_waiting(&self, ticket: TicketId) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
@@ -347,7 +348,8 @@ impl Store {
              WHERE kind = 'note' AND addressee = ?2 AND ticket = ?1 AND lane = 0
                AND NOT EXISTS (SELECT 1 FROM sends s
                                WHERE s.item = 'P-' || p.id AND s.kind = 'note'
-                                 AND s.state IN ('sent', 'held', 'briefed'))
+                                 AND (s.state IN ('sent', 'held', 'briefed')
+                                      OR (s.state = 'pending' AND s.sending = 1)))
              ORDER BY id"
         ))?;
         let rows = statement.query_map(params![ticket.0, LANE], row_post)?;

@@ -544,6 +544,25 @@ mod tests {
         );
     }
 
+    /// A note whose send is in flight is not waiting: a brief launched
+    /// before the supervisor answers does not carry it as well.
+    #[test]
+    fn a_note_in_flight_is_not_waiting_for_a_brief() {
+        let (store, clock) = store();
+        let t = ticket(&store, "one", &[]).id;
+        let build = running(&store, t, JobKind::Build);
+        clock.advance(Duration::from_secs(1));
+        store.new_post(&note(t, "Merge main first.")).unwrap();
+        queue_ticket_sends(&store).unwrap();
+        assert_eq!(store.lane_notes_waiting(t).unwrap().len(), 1);
+        let id = store.sends_for(&build.key).unwrap()[0].id;
+        store.mark_sending(id, true).unwrap();
+        assert!(store.lane_notes_waiting(t).unwrap().is_empty());
+        store.answer_send(id, harness::Sent::Ended).unwrap();
+        store.mark_sending(id, false).unwrap();
+        assert_eq!(store.lane_notes_waiting(t).unwrap().len(), 1);
+    }
+
     /// The pass to a job stops at a host that is not connected and sends
     /// the rest when it is again; a job that ended is answered `ended`.
     #[test]

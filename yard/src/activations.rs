@@ -3696,6 +3696,51 @@ mod tests {
         assert!(listed.len() >= n, "{at}: {}", listed.len());
     }
 
+    /// A correction delivered to the session mid-run is not repeated under
+    /// "Corrections to your decisions" in the next boundary prompt.
+    #[test]
+    fn a_correction_delivered_mid_run_is_not_repeated_in_the_boundary_prompt() {
+        let mut h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [a1] = h.tick().try_into().unwrap();
+        h.writing(Some(a1));
+        let mine = h.decide(t1, "Read at: none.\nKeep the old flag.");
+        h.writing(None);
+        h.end_all(&[t1]);
+        let new = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("switchyard".to_string()),
+            kind: PostKind::Decision,
+            ticket: Some(t1),
+            reply_to: None,
+            body: "Read at: none.\nDrop the old flag.".to_string(),
+        };
+        let asked = crate::store::NewReach {
+            replaces: Some(mine),
+            ..crate::store::NewReach::default()
+        };
+        let fix = h
+            .store
+            .new_post_with(&new, &[], &[], Some("A fix"), (None, None), Some(&asked))
+            .unwrap()
+            .id;
+        let item = format!("P-{fix}");
+        let id = h
+            .store
+            .queue_send("k", Some(t1), Some(a1), &item, "decision", "text")
+            .unwrap()
+            .unwrap();
+        h.store.answer_send(id, harness::Sent::Sent).unwrap();
+        let prompt = h.resumed_park(t1);
+        assert!(
+            !prompt.contains("## Corrections to your decisions"),
+            "{prompt}"
+        );
+    }
+
     #[test]
     fn a_correction_comes_ahead_of_the_headlines_and_is_never_cut() {
         let mut h = harness("headlines_max_bytes = 600");

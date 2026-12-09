@@ -384,6 +384,11 @@ pub fn resume_prompt(
         .iter()
         .map(|correction| format!("P-{}", correction.post))
         .collect();
+    // One delivered mid-run was shown already: not repeated.
+    let corrections: Vec<_> = corrections
+        .into_iter()
+        .filter(|correction| !is_delivered(correction.post))
+        .collect();
     if !corrections.is_empty() {
         text += &heading("Corrections to your decisions");
         for correction in &corrections {
