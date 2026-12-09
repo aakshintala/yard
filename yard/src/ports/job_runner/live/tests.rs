@@ -321,17 +321,10 @@ impl Drop for Setup {
     }
 }
 
-/// The `yard` binary, which runs the supervisor. `cargo test` builds it
-/// beside the test binary's `deps` dir.
+/// The `yard` binary, which runs the supervisor, built if a filtered test
+/// run left it out.
 fn yard_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let yard = exe.parent().unwrap().parent().unwrap().join("yard");
-    assert!(
-        yard.exists(),
-        "{} is not built: run `cargo test`",
-        yard.display()
-    );
-    yard
+    crate::testing::yard_binary()
 }
 
 /// A watch on a directory, taken before the caller looks, so an entry made
@@ -460,7 +453,9 @@ fn nearest_dir(path: &Path) -> PathBuf {
 /// Wait for `path` to appear, failing the test after a deadline. It blocks
 /// on a watch of the nearest directory above it, taken before each look.
 fn wait_for_file(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // The wait wakes on the file itself, so a long limit costs a passing
+    // test nothing and holds on a host under a full lane load.
+    let deadline = Instant::now() + 2 * MINUTE;
     loop {
         let watch = DirWatch::new(&nearest_dir(path));
         if path.exists() {
@@ -3934,21 +3929,30 @@ fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen
 /// at all, as while the conductor is down.
 #[test]
 fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
-    let setup = Setup::new("job-timeout-unwatched");
-    setup.record("DONE", "Done.");
-    fs::write(setup.bin("claude.hold"), "").unwrap();
-    let mut config = setup.config();
-    // The supervisor counts the limit on its own clock from its start, so the
-    // stub harness must write its stdin within it: 1 s is too short for a
-    // process start in a suite run under load.
-    config.job_timeout = Some(Duration::from_secs(5));
-    let runner = LiveJobRunner::new(config);
+    // Nobody waits: the supervisor stops the held harness at the limit. The
+    // limit counts from before the harness runs, so on a loaded host it can
+    // pass before the stub writes its stdin, and that job proves nothing
+    // about stopping a running harness. Such a job is tried again in a fresh
+    // setup (so a late write of the first cannot count for the next), up to a
+    // few times; the checks below run only on a job whose harness started.
     let key = "t-3-build-1-1";
-    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-    wait_for_file(&setup.bin("claude-1.stdin"));
-
-    // Nobody waits: the supervisor stops the harness at the limit.
-    wait_for_file(&setup.job_dir(key).join("exit"));
+    let mut tried = None;
+    for _ in 0..4 {
+        let setup = Setup::new("job-timeout-unwatched");
+        setup.record("DONE", "Done.");
+        fs::write(setup.bin("claude.hold"), "").unwrap();
+        let mut config = setup.config();
+        config.job_timeout = Some(Duration::from_secs(10));
+        let runner = LiveJobRunner::new(config);
+        let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+        wait_for_file(&setup.job_dir(key).join("exit"));
+        if setup.bin("claude-1.stdin").exists() {
+            tried = Some((setup, runner, job));
+            break;
+        }
+    }
+    let (setup, runner, job) =
+        tried.expect("the harness never started before the limit in 4 tries");
     assert!(setup.job_dir(key).join("timeout").exists());
     assert_eq!(
         fs::read_to_string(setup.job_dir(key).join("exit")).unwrap(),
@@ -3959,7 +3963,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         Some(JobState::Failed)
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("ran past its timeout of 5 s"), "{log}");
+    assert!(log.contains("ran past its timeout of 10 s"), "{log}");
 }
 
 /// H2: the `no_block` retry resumes the first job's harness session with
@@ -4140,6 +4144,37 @@ fn the_build_brief_ends_through_the_tool() {
         assert!(brief.contains(field), "{field}");
     }
     assert!(!brief.contains("STATUS:"));
+}
+
+/// `docs/design/pipeline.md` section 5: the build and fix briefs ask for only
+/// the tests of the changed code and leave the whole suite to the local check
+/// and CI.
+#[test]
+fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
+    for name in ["build", "fix"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
+        let brief = fs::read_to_string(path).unwrap();
+        assert!(
+            brief.contains("Run only the tests for the code you changed"),
+            "{name}"
+        );
+        assert!(
+            brief.contains(
+                "The repo's local check and CI run after you finish, so do not run the whole suite."
+            ),
+            "{name}"
+        );
+        for part in [
+            "as evidence it works",
+            "`cargo test <module>`",
+            "`cargo test --test <file>`",
+            "one named test",
+            "browser test that covers the change in place of all of `console/check.sh`",
+        ] {
+            assert!(brief.contains(part), "{name}: {part}");
+        }
+        assert!(!brief.contains("runs the full suite"), "{name}");
+    }
 }
 
 /// A failed job whose last line is a `STATUS: BLOCKED denied:` form gives a
@@ -4727,6 +4762,39 @@ fn a_builtin_job_is_held_by_the_supervisor() {
     assert_eq!(
         (usage.input_tokens, usage.output_tokens, usage.cost_usd),
         (Some(2), Some(16), Some(0.00043372))
+    );
+}
+
+/// The idle watchdog kills a harness that went quiet after its closing text
+/// began, and the job fails with the note the conductor reads: a handoff
+/// recorded before the kill is what then decides the job
+/// (`tests/job_end.rs`, which scripts this very note).
+#[test]
+fn the_idle_watchdog_kills_a_quiet_harness_and_ends_the_job_failed_with_its_note() {
+    let setup = Setup::new("idle-watchdog");
+    let line = |value: serde_json::Value| value.to_string() + "\n";
+    let mut stream = line(serde_json::json!({"type": "system", "subtype": "init",
+        "session_id": "s-1", "model": "m", "claude_code_version": "1"}));
+    stream += &line(
+        serde_json::json!({"type": "assistant", "message": {"id": "m1",
+        "content": [{"type": "text", "text": "Writing my closing text."}]}}),
+    );
+    fs::write(setup.bin("claude.stdout"), stream).unwrap();
+    // The stand-in then holds, writing nothing, until it is killed.
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.harness.idle_secs = 1;
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(
+        stderr.contains("yard: the harness gave no output for 1 s and was stopped"),
+        "{stderr}"
     );
 }
 

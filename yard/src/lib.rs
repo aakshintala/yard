@@ -26,6 +26,7 @@ pub mod improve;
 pub mod ports;
 pub mod service;
 pub mod session_log;
+pub mod standup;
 pub mod store;
 pub mod sync;
 #[cfg(test)]
