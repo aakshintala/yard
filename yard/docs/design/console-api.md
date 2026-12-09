@@ -2510,7 +2510,7 @@ The page's places are Chat (Needs you, channels, Direct), Tickets, System and Re
 |---|---|
 | What a channel lists | Every thread placed in it, the owner a member or not. A thread the owner is not in is drawn as any other entry; the owner's mark is absent from its reply line. It never makes the channel bold or adds to a count, and is never in Needs you unless the owner comes to owe in it. The owner's reply in it makes the owner a member |
 | No streams | A stream is a channel. `works.kind` goes; a keeper and keyed threads (`--key`, one thread per thing, as flaky tests use) are options any channel may have. `yard work open --stream` becomes `yard work open --keeper <role>`, and a channel with a keeper does not leave the list when quiet. The page never shows "stream" |
-| Between roles | Holds only threads between roles with no channel of their own, that is, General's. A role thread about a channel's subject is in that channel |
+| Between roles | Goes. Every channel lists every thread, so General already holds the role threads that have no channel of their own, and a role thread about a channel's subject is in that channel. `GET /api/topics?between=roles` stays for the CLI |
 | Bold and counts | A channel is bold while a thread the owner is in holds an unread post. Its count is the threads in it that need the owner |
 
 ### Notices live on the ticket; chat is conversation
@@ -2591,7 +2591,7 @@ Rejected: spend as quota used. Quota windows reset at different times and cannot
 
 | Item | Rule |
 |---|---|
-| From 900px | No home page. The console and the app open to the place the owner last had open, General on the first run. `#home` goes there too. The left column is home: Needs you with its count, Channels, Direct, Between roles, and System at the foot |
+| From 900px | No home page. The console and the app open to the place the owner last had open, General on the first run. `#home` goes there too. The left column is home: Needs you with its count, Channels, Direct, then a Yard section of Tickets (with the open count), System and Reports. Those three are yard's own places, as an app's screens: another app on the same primitives brings its own |
 | Under 900px | Home stands as Amendment 21 draws it |
 
 ### A post's actions
