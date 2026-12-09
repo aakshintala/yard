@@ -6782,11 +6782,19 @@ fn a_failed_model_job_names_its_reason_before_its_stop_lets_its_end_be_read() {
     use crate::ports::job_runner::live::process_start;
     use std::io::{BufRead, Write};
     let dir = temp_dir("tools-fail-model-order");
-    let runner = Arc::new(runner::Runner::new(worker_config(
-        &dir,
-        "127.0.0.1:1",
-        RIGHT,
-    )));
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    // The job's `ctl` socket must fit a socket address, which a check's
+    // deep temp dir does not, so its state is a short dir under /tmp.
+    struct Short(PathBuf);
+    impl Drop for Short {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let short = Short(PathBuf::from(format!("/tmp/yfo-{}", std::process::id())));
+    let _ = fs::remove_dir_all(&short.0);
+    config.state = short.0.join("s");
+    let runner = Arc::new(runner::Runner::new(config));
     let key = "t-1-build-1000-1";
     let at = runner.config.state.join(key);
     fs::create_dir_all(&at).unwrap();
