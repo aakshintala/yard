@@ -7342,7 +7342,9 @@ fn a_repair_that_merges_a_newer_main_is_accepted_and_records_the_main_it_merged(
     // The PR body's note names the main merged, not the one asked for.
     let bodies = world.github.bodies();
     assert!(
-        bodies[0].1.contains("- main main1+1, conflicted in src/widget.rs"),
+        bodies[0]
+            .1
+            .contains("- main main1+1, conflicted in src/widget.rs"),
         "{}",
         bodies[0].1
     );
