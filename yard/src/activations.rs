@@ -464,6 +464,7 @@ fn start(
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
+        builds: None,
         // No ticket: the key and order name ticket 0 (`Activation::job_key`).
         ticket: TicketId(0),
         ticket_kind: TicketKind::Task,

@@ -275,6 +275,9 @@ pub struct LiveConfig {
     /// The repo's `failed_test_pattern`: a regex whose first group names a
     /// failed test in the check's log. `None`: the libtest line.
     pub failed_test_pattern: Option<String>,
+    /// The host's build cap a check's order recorded, which sets its
+    /// threads ([`CheckOrder::builds`]). `None` for a config's own checks.
+    pub builds: Option<u32>,
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
@@ -491,6 +494,11 @@ pub struct CheckOrder {
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
     pub failed_test_pattern: Option<String>,
+    /// The host's build cap in effect as the check started: the check gets
+    /// `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of the host's cores over
+    /// it unless its `check_env` names them. Absent: neither is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builds: Option<u32>,
 }
 
 impl LiveConfig {
@@ -504,6 +512,7 @@ impl LiveConfig {
         self.base_timeout =
             Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
         self.failed_test_pattern = check.failed_test_pattern.clone();
+        self.builds = check.builds;
         self
     }
 }
@@ -577,6 +586,28 @@ fn check_env_values<'a>(
         }
     }
     values
+}
+
+/// The threads a check may use when its host is divided into `builds`
+/// slots: `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of `cores / builds`,
+/// rounded down and at least 1, each unless a `check_env` entry names it,
+/// a bare inherit entry included (repos.md section 5). No cap, none.
+fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> {
+    let Some(builds) = check.builds.filter(|builds| *builds > 0) else {
+        return Vec::new();
+    };
+    let share = (cores / builds as usize).max(1).to_string();
+    let named = |name: &str| {
+        check
+            .check_env
+            .iter()
+            .any(|entry| entry.split_once('=').map_or(entry.as_str(), |(n, _)| n) == name)
+    };
+    ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
+        .into_iter()
+        .filter(|name| !named(name))
+        .map(|name| (name, share.clone()))
+        .collect()
 }
 
 impl LiveJobRunner {
@@ -859,8 +890,12 @@ impl LiveJobRunner {
         dir: &Path,
         cwd: &Path,
         shell: &[String],
+        builds: Option<u32>,
     ) -> Result<Command, PortError> {
-        let mut order = self.check_order();
+        let mut order = CheckOrder {
+            builds,
+            ..self.check_order()
+        };
         order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
         self.check_command_for(key, dir, cwd, shell, &order)
     }
@@ -891,6 +926,10 @@ impl LiveJobRunner {
         for (name, value) in check_env_values(names, self.config.path.as_ref()) {
             command.env(name, &value);
             env.insert(name, value);
+        }
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        for (name, value) in build_share(check, cores) {
+            command.env(name, value);
         }
         command.env("TMPDIR", &tmp);
         self.git_env(&mut command)?;
@@ -1210,7 +1249,14 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let mut command = self.base_command(base, &dir, &checkout, &shell)?;
+            // The cap is the check's, recorded in its order: this runner's
+            // own config carries none on an in-process host.
+            let recorded = read(&self.dir(key).join(ORDER))?
+                .and_then(|text| serde_json::from_str::<Order>(&text).ok());
+            let builds = recorded
+                .and_then(|order| order.check)
+                .map_or(self.config.builds, |check| check.builds);
+            let mut command = self.base_command(base, &dir, &checkout, &shell, builds)?;
             // The base run uses its check's tools.
             self.tools_env(&mut command, &self.dir(key), &[]);
             let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
@@ -1243,6 +1289,7 @@ impl LiveJobRunner {
                 u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
             ),
             failed_test_pattern: config.failed_test_pattern.clone(),
+            builds: config.builds,
         }
     }
 
@@ -1286,7 +1333,10 @@ impl LiveJobRunner {
             harness: None,
         };
         if spec.kind == JobKind::Check {
-            order.check = Some(self.check_order());
+            order.check = Some(CheckOrder {
+                builds: spec.builds,
+                ..self.check_order()
+            });
             return Ok(order);
         }
         // An activation's model is its role's, and its prompt the brief

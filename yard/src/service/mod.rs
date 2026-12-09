@@ -1100,6 +1100,7 @@ impl Lanes for LiveLanes {
             not_harness: ticket.not_harness,
             quota: quota.clone(),
             head: None,
+            builds: None,
             token: None,
         };
         jobs.pick(&spec)
