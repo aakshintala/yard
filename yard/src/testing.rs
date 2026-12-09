@@ -12,32 +12,65 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    /// The build runs cargo by an absolute path with a cleared environment
-    /// that only holds what was fixed at compile time, so a test that changes
-    /// `PATH` or `RUSTC` in the process cannot reach it.
+    /// The build runs cargo by an absolute path, and cargo gets the settings
+    /// the host gave this process (a linker for a target, flags) with `PATH`,
+    /// `HOME` and `RUSTC` as they were at compile time, so a test that changes
+    /// `PATH` in the process cannot reach it.
     #[test]
-    fn the_build_does_not_inherit_the_test_processs_environment() {
-        let cargo = std::ffi::OsStr::new(env!("CARGO"));
-        let command = build_command(cargo, Path::new("/t/target/debug/yard"));
+    fn the_build_keeps_the_hosts_cargo_settings_and_pins_the_toolchain() {
+        let dir = TempDir::new("build-env", "fake-cargo");
+        let cargo = dir.join("cargo");
+        std::fs::write(&cargo, "#!/bin/sh\nenv\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = build_command(cargo.as_os_str(), Path::new("/t/target/debug/yard"));
         assert!(Path::new(command.get_program()).is_absolute());
-        let allowed = [
-            "PATH",
-            "HOME",
-            "CARGO_HOME",
-            "RUSTUP_HOME",
-            "RUSTUP_TOOLCHAIN",
-            "RUSTC",
-            "RUSTC_WRAPPER",
-        ];
-        for (name, value) in command.get_envs() {
-            let name = name.to_str().unwrap();
-            assert!(allowed.contains(&name), "{name} is set");
-            assert!(value.is_some(), "{name} is removed, not pinned");
-        }
+        let out = command.output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        // Cargo sets this for every test process: a setting the build was
+        // given that is not one of the pinned names still arrives.
+        assert!(
+            text.contains(&format!("CARGO_PKG_NAME={}\n", env!("CARGO_PKG_NAME"))),
+            "{text}"
+        );
         if let Some(path) = option_env!("PATH") {
-            let set = command.get_envs().find(|(n, _)| *n == "PATH");
-            assert_eq!(set.and_then(|(_, v)| v), Some(std::ffi::OsStr::new(path)));
+            assert!(text.contains(&format!("\nPATH={path}\n")), "{text}");
         }
+    }
+
+    /// The root another user's process may pass through is not the private one:
+    /// the lane user can enter it but not list it, and cannot enter a test's
+    /// private fixtures.
+    #[test]
+    fn only_the_shared_root_is_open_to_another_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(temp_root()), 0o700);
+        assert_eq!(mode(shared_root()), 0o711);
+        assert_ne!(temp_root(), shared_root());
+        let shared = TempDir::shared("share", "dir");
+        assert!(shared.starts_with(shared_root()));
+        assert!(shared_path("x").starts_with(shared_root()));
+    }
+
+    /// Two children get two homes and two temp dirs: what one writes under
+    /// `$HOME` or a fixed name under `$TMPDIR`, the next does not see.
+    #[test]
+    fn a_child_writes_to_a_home_and_temp_dir_no_other_child_sees() {
+        let run = || {
+            let out = command("sh")
+                .args(["-c", "ls -A \"$HOME\" \"$TMPDIR\"; touch \"$HOME/probe\" \"$TMPDIR/probe\"; echo $HOME $TMPDIR"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let (first, second) = (run(), run());
+        for out in [&first, &second] {
+            assert!(!out.contains("probe"), "left by another child: {out}");
+        }
+        let places = |out: &str| out.lines().last().unwrap().to_string();
+        assert_ne!(places(&first), places(&second));
     }
 
     /// The guard's dir is gone once the guard drops, and also when the test
@@ -112,8 +145,8 @@ mod tests {
         assert_eq!(names, wanted);
         assert!(text.contains(&format!("PATH={SYSTEM_PATH}\n")));
         assert!(text.contains("YARD_TOKEN=set-by-test\n"));
-        let home = temp_root().join("home");
-        assert!(text.contains(&format!("HOME={}\n", home.display())));
+        let home = text.lines().find_map(|l| l.strip_prefix("HOME=")).unwrap();
+        assert!(Path::new(home).starts_with(temp_root()), "{home}");
     }
 
     /// A tool off the system's `PATH` runs only when the test names it.
@@ -160,36 +193,84 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
     }
 
-    /// What test code may not do, and what to do instead. A line, or the line
-    /// above it, that says `hermetic:` and why is let through: a variable the
-    /// test itself set for a child, or an opt-in switch for a test that needs
-    /// the host.
+    /// What test code may not do, and what to do instead: a regex over the
+    /// code (comments and string literals blanked) and the advice. Each
+    /// spelling that reaches the same function is one rule's: a path with
+    /// spaces in it, an import by name, in braces or by glob, and a rename
+    /// with `as`. A line, or the line above it, that says `hermetic:` and why
+    /// is let through: a variable the test itself set for a child, or an
+    /// opt-in switch for a test that needs the host.
     const RULES: &[(&str, &str)] = &[
         (
-            "Command::new(",
+            r"\bCommand\s*::\s*new\b|\bCommand\s+as\s",
             "start a child with testing::command, which clears its environment",
         ),
         (
-            "temp_dir()",
+            r"\btemp_dir\s*\(\s*\)",
             "make scratch paths with testing::TempDir or testing::temp_path",
         ),
-        ("env::var(", "a test reads only variables it sets"),
-        ("env::var_os(", "a test reads only variables it sets"),
-        ("env::vars(", "a test reads only variables it sets"),
-        ("env::vars_os(", "a test reads only variables it sets"),
+        (
+            r"\benv\s*::\s*(var|var_os|vars|vars_os|temp_dir)\b",
+            "a test reads only variables it sets",
+        ),
+        (
+            r"\buse\s[^;]*\benv\s*::\s*\{[^}]*\b(var|var_os|vars|vars_os|temp_dir)\b",
+            "a test reads only variables it sets",
+        ),
+        (
+            r"\buse\s[^;]*\benv\s*::\s*\*",
+            "a test reads only variables it sets",
+        ),
+        (r"\benv\s+as\s", "a test reads only variables it sets"),
     ];
+
+    /// The workspace's source and test dirs, from the members its manifest
+    /// names: a package added to the workspace is checked too.
+    fn roots(manifest: &Path) -> Vec<std::path::PathBuf> {
+        let text = std::fs::read_to_string(manifest.join("Cargo.toml")).unwrap();
+        let toml: toml::Table = text.parse().unwrap();
+        let members = toml["workspace"]["members"].as_array().unwrap();
+        members
+            .iter()
+            .map(|member| manifest.join(member.as_str().unwrap()))
+            .flat_map(|dir| [dir.join("src"), dir.join("tests")])
+            .filter(|dir| dir.is_dir())
+            .collect()
+    }
+
+    /// Where each rule matches in test code `code`, as `(line, rule's advice)`
+    /// with the line counted from 0 and none a `hermetic:` line's.
+    fn violations(text: &str, code: &str, regions: &[(usize, usize)]) -> Vec<(usize, String)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut found = Vec::new();
+        for &(start, end) in regions {
+            for (rule, why) in RULES {
+                let rule = regex::Regex::new(rule).unwrap();
+                for hit in rule.find_iter(&code[start..end]) {
+                    let line = code[..start + hit.start()].matches('\n').count();
+                    let excused = lines[line].contains("hermetic:")
+                        || (line > 0 && lines[line - 1].contains("hermetic:"));
+                    if !excused {
+                        found.push((line, format!("`{}`: {why}", hit.as_str())));
+                    }
+                }
+            }
+        }
+        found
+    }
 
     /// No test code starts a child, makes a temp dir or reads the host's
     /// environment except through the helpers in `testing/hermetic.rs`: a test
     /// that does would pass here and fail on a host whose environment differs.
+    /// Every package of the workspace is checked, not this one alone.
     #[test]
     fn test_code_reaches_the_host_only_through_the_helpers() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
-        rust_files(&manifest.join("src"), &mut files);
-        let src_files = files.clone();
-        rust_files(&manifest.join("tests"), &mut files);
-        let test_files = test_files(&src_files);
+        for root in roots(manifest) {
+            rust_files(&root, &mut files);
+        }
+        let test_files = test_files(&files);
         let mut found = Vec::new();
         for file in &files {
             if file.ends_with("src/testing/hermetic.rs") {
@@ -197,30 +278,18 @@ mod tests {
             }
             let text = std::fs::read_to_string(file).unwrap();
             let code = code_only(&text);
-            let regions = if file.starts_with(manifest.join("tests")) || test_files.contains(file) {
+            let regions = if test_files.contains(file) {
                 vec![(0, code.len())]
             } else {
                 test_regions(&code)
             };
-            let lines: Vec<&str> = text.lines().collect();
-            for (start, end) in regions {
-                for (rule, why) in RULES {
-                    let mut at = start;
-                    while let Some(hit) = code[at..end].find(rule) {
-                        let offset = at + hit;
-                        at = offset + rule.len();
-                        let line = code[..offset].matches('\n').count();
-                        let excused = lines[line].contains("hermetic:")
-                            || (line > 0 && lines[line - 1].contains("hermetic:"));
-                        if !excused {
-                            let name = file.strip_prefix(manifest).unwrap().display();
-                            found.push(format!("{name}:{}: `{rule}`: {why}", line + 1));
-                        }
-                    }
-                }
+            let name = file.strip_prefix(manifest).unwrap().display();
+            for (line, what) in violations(&text, &code, &regions) {
+                found.push(format!("{name}:{}: {what}", line + 1));
             }
         }
         found.sort();
+        found.dedup();
         assert!(
             found.is_empty(),
             "test code goes around the helpers:\n{}",
@@ -252,6 +321,45 @@ mod tests {
         assert_eq!(test.matches("temp_dir()").count(), 1);
         assert_eq!(test.matches("env::var(").count(), 1);
         assert!(code[end..].contains("temp_dir()"));
+        let lines: Vec<usize> = violations(source, &code, &regions)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        assert_eq!(lines, [4, 4], "temp_dir, twice over");
+    }
+
+    /// Reading the host is caught however it is spelled: an import of the
+    /// function, spaces in the path, a renamed module, a glob.
+    #[test]
+    fn the_lint_sees_every_spelling_of_a_host_read() {
+        let spellings = [
+            "use std::env::var;\nfn t() { var(\"YARD_TOKEN\"); }",
+            "fn t() { std::env :: var (\"YARD_TOKEN\"); }",
+            "fn t() { std::env\n    ::var_os(\"X\"); }",
+            "use std::env::{self, vars_os};\nfn t() { vars_os(); }",
+            "use std::{env::{self as e, var as v}};\nfn t() { v(\"X\"); }",
+            "use std::env::*;\nfn t() { var(\"X\"); }",
+            "use std::env as e;\nfn t() { e::var(\"X\"); }",
+            "use std::env::temp_dir;\nfn t() { temp_dir(); }",
+            "fn t() { let read = std::env::var; read(\"X\"); }",
+            "use std::process::Command as C;\nfn t() { C::new(\"git\"); }",
+            "fn t() { std::process::Command\n    ::new (\"git\"); }",
+        ];
+        for source in spellings {
+            let code = code_only(source);
+            let found = violations(source, &code, &[(0, code.len())]);
+            assert!(!found.is_empty(), "not seen: {source}");
+        }
+        let fine = [
+            "use std::env;\nfn t() { env::set_var(\"X\", \"1\"); env::args(); }",
+            "fn t() { let my_env = 1; hermetic::opt_in(\"X\"); }",
+            "fn t() { // hermetic: set by the test\n std::env::var(\"X\"); }",
+        ];
+        for source in fine {
+            let code = code_only(source);
+            let found = violations(source, &code, &[(0, code.len())]);
+            assert!(found.is_empty(), "wrongly seen: {source}: {found:?}");
+        }
     }
 
     fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {

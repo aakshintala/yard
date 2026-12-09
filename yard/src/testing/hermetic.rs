@@ -49,17 +49,20 @@ pub(crate) const BASE_ENV: &[&str] = &[
 /// A child process for a test: `program` with an empty environment but for
 /// [`BASE_ENV`]. `PATH` is [`SYSTEM_PATH`], so a tool from elsewhere, such
 /// as `node` or `cargo`, runs only when the test passes
-/// `.env("PATH", path_with(&["node"]))`. `HOME` and `TMPDIR` are dirs under
-/// this process's [`temp_root`]. git reads no system or global config, never
+/// `.env("PATH", path_with(&["node"]))`. `HOME` and `TMPDIR` are new, empty
+/// dirs of this child alone under [`temp_root`]: what one child writes there,
+/// no other child, in this test or another, sees. git reads no system or
+/// global config, never
 /// prompts, and commits as a fixed test identity. A test sets anything else
 /// the child needs with `.env`, such as a token or a git setting.
 pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
+    let scratch = temp_path("child");
     let mut command = Command::new(program);
     command
         .env_clear()
         .env("PATH", SYSTEM_PATH)
-        .env("HOME", made(temp_root().join("home")))
-        .env("TMPDIR", made(temp_root().join("tmp")))
+        .env("HOME", made(scratch.join("home")))
+        .env("TMPDIR", made(scratch.join("tmp")))
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -108,28 +111,47 @@ pub(crate) fn find_tool(tool: &str) -> Option<PathBuf> {
 /// a socket past the 104-byte `sockaddr_un` limit.
 pub(crate) fn temp_root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        use std::os::unix::fs::DirBuilderExt;
-        let pid = std::process::id();
-        for attempt in 0u32.. {
-            // A dir left by a crashed process of the same pid, maybe another
-            // user's, is skipped, never reused.
-            let name = match attempt {
-                0 => format!("yard-{pid}"),
-                n => format!("yard-{pid}-{n}"),
-            };
-            let root = Path::new("/tmp").join(name);
-            match std::fs::DirBuilder::new().mode(0o700).create(&root) {
-                Ok(()) => {
-                    remove_at_exit(&root);
-                    return root;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("create {}: {e}", root.display()),
+    ROOT.get_or_init(|| make_root("yard", 0o700))
+}
+
+/// The root for a test that runs a second user's process in its fixtures,
+/// `/tmp/yard-share-<pid>`: another user can pass through it to a dir a test
+/// made there and opened up, but cannot list it. Every other test's fixtures
+/// are under [`temp_root`], which only this process's user can enter.
+pub(crate) fn shared_root() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| make_root("yard-share", 0o711))
+}
+
+/// `/tmp/<prefix>-<pid>` with `mode`, removed as the process exits.
+fn make_root(prefix: &str, mode: u32) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let pid = std::process::id();
+    for attempt in 0u32.. {
+        // A dir left by a crashed process of the same pid, maybe another
+        // user's, is skipped, never reused.
+        let name = match attempt {
+            0 => format!("{prefix}-{pid}"),
+            n => format!("{prefix}-{pid}-{n}"),
+        };
+        let root = Path::new("/tmp").join(name);
+        match std::fs::DirBuilder::new().mode(mode).create(&root) {
+            Ok(()) => {
+                // `mkdir` applies the umask to `mode`.
+                set_mode(&root, mode);
+                remove_at_exit(&root);
+                return root;
             }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("create {}: {e}", root.display()),
         }
-        unreachable!()
-    })
+    }
+    unreachable!()
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// A fresh path under [`temp_root`] for a test's file or dir, not yet made:
@@ -137,11 +159,21 @@ pub(crate) fn temp_root() -> &'static Path {
 /// apart. It goes with the root as the process exits; a test that wants it
 /// gone sooner removes it, or holds a [`TempDir`] instead.
 pub(crate) fn temp_path(name: &str) -> PathBuf {
+    unique_path(temp_root(), name)
+}
+
+/// [`temp_path`] under [`shared_root`], for the fixtures of a test that runs
+/// another user's process in them.
+pub(crate) fn shared_path(name: &str) -> PathBuf {
+    unique_path(shared_root(), name)
+}
+
+fn unique_path(root: &Path, name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
     // A long name would undo the short root.
     let name: String = name.chars().take(40).collect();
-    temp_root().join(format!("{n}-{name}"))
+    root.join(format!("{n}-{name}"))
 }
 
 fn made(dir: PathBuf) -> PathBuf {
@@ -218,7 +250,15 @@ pub(crate) struct TempDir(PathBuf);
 impl TempDir {
     /// A fresh, empty `<n>-<prefix>-<name>` under [`temp_root`].
     pub(crate) fn new(prefix: &str, name: &str) -> TempDir {
-        let dir = temp_path(&format!("{prefix}-{name}"));
+        TempDir::at(temp_path(&format!("{prefix}-{name}")))
+    }
+
+    /// As [`TempDir::new`], under [`shared_root`].
+    pub(crate) fn shared(prefix: &str, name: &str) -> TempDir {
+        TempDir::at(shared_path(&format!("{prefix}-{name}")))
+    }
+
+    fn at(dir: PathBuf) -> TempDir {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
@@ -333,16 +373,17 @@ pub(crate) fn build_args(yard: &Path) -> Vec<OsString> {
 }
 
 /// The build's command: cargo by the absolute path it had when this crate was
-/// compiled, and an environment set here, not inherited. Other tests in the
-/// process change `PATH` or put fake programs first, and the first test to
-/// call `yard_binary()` runs this at whatever moment that is; so nothing a
-/// test may have changed reaches the build. `PATH`, `RUSTC` and
-/// `RUSTC_WRAPPER` are as cargo had them at compile time. This is the one
+/// compiled, in the environment this process has, so every build setting the
+/// host gives cargo (a linker for a target, flags, a target dir) reaches the
+/// build as it reached the tests. Other tests in the process put fake
+/// programs first on `PATH`, and the first test to call `yard_binary()` runs
+/// this at whatever moment that is; so `PATH`, `HOME`, `RUSTC` and
+/// `RUSTC_WRAPPER` are as cargo had them at compile time, when it had them. This is the one
 /// child here that does not start from [`command`]: cargo needs its own
-/// toolchain and caches.
+/// toolchain, caches and settings.
 pub(crate) fn build_command(cargo: &OsStr, yard: &Path) -> Command {
     let mut command = Command::new(cargo);
-    command.args(build_args(yard)).env_clear();
+    command.args(build_args(yard));
     let pinned: [(&str, Option<&str>); 7] = [
         ("PATH", option_env!("PATH")),
         ("HOME", option_env!("HOME")),

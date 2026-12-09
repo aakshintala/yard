@@ -52,7 +52,16 @@ impl Drop for TempDir {
 pub(crate) fn temp_dir(name: &str) -> TempDir {
     // The guard's counter keeps two tests that pick the same name from
     // sharing a directory or the runner socket derived from it.
-    let dir = crate::testing::TempDir::new("worker", name);
+    temp_dir_in(crate::testing::TempDir::new("worker", name))
+}
+
+/// [`temp_dir`] where a second user's process can reach it: for the test that
+/// runs the runner as the lane user.
+fn shared_temp_dir(name: &str) -> TempDir {
+    temp_dir_in(crate::testing::TempDir::shared("worker", name))
+}
+
+fn temp_dir_in(dir: crate::testing::TempDir) -> TempDir {
     // A check run under `dir` must not start the machine's sccache.
     crate::ports::job_runner::live::no_rustc_wrapper(&dir);
     TempDir(dir)
@@ -5752,7 +5761,7 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
     let me = line_of("id", &["-un"]);
     let group = line_of("id", &["-gn"]);
     assert_ne!(lane_user, me, "the lane user must not be the test's own");
-    let dir = temp_dir("kernel");
+    let dir = shared_temp_dir("kernel");
     mode(&dir, 0o755).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();

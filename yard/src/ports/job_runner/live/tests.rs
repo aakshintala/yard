@@ -4847,9 +4847,11 @@ fn a_builtin_jobs_events_are_written_with_secrets_removed() {
     let setup = Setup::new("removed");
     let lane = format!("lane-{}", "q7".repeat(16));
     let github = format!("ghp_{}", "Zx9Yw8".repeat(7));
-    // The supervisor this test starts inherits this process's `HOME`, and
-    // hermetic: removes what names it.
-    let home = std::env::var("HOME").unwrap();
+    // The supervisor removes the home its own environment names: the order
+    // gives it this one, not the host's.
+    let home = crate::testing::temp_path("removed-home")
+        .display()
+        .to_string();
     let line = |value: serde_json::Value| value.to_string() + "\n";
     let mut stream = String::new();
     stream += &line(serde_json::json!({"type": "system", "subtype": "init",
@@ -4876,7 +4878,9 @@ fn a_builtin_jobs_events_are_written_with_secrets_removed() {
     let key = "t-3-build-1-1";
     let mut spec = setup.spec(JobKind::Build);
     spec.token = Some(LaneToken(lane.clone()));
-    let job = runner.start(key, &spec).unwrap();
+    let mut order = runner.prepare(&spec).unwrap();
+    order.env.push(("HOME".to_string(), home.clone()));
+    let job = runner.launch(key, &order).unwrap();
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)

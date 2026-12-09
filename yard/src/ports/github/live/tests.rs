@@ -56,7 +56,18 @@ fn key_file_with(
     test: &str,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> KeyFile {
-    let path = crate::testing::temp_path(&format!("github-key-{test}.pem"));
+    key_file_at(
+        crate::testing::temp_path(&format!("github-key-{test}.pem")),
+        write,
+    )
+}
+
+/// [`key_file_with`] at `path`, which a test that checks what is left there
+/// names itself.
+fn key_file_at(
+    path: PathBuf,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> KeyFile {
     // The guard first, so the path is owned before the write begins; a write
     // that fails part way removes its partial file before the test fails.
     let file = KeyFile(path);
@@ -70,7 +81,7 @@ fn key_file_with(
 fn a_failed_key_write_leaves_no_partial_file() {
     let path = crate::testing::temp_path("github-key-failed.pem");
     let failed = std::panic::catch_unwind(|| {
-        key_file_with("failed", |file| {
+        key_file_at(path.clone(), |file| {
             std::io::Write::write_all(file, b"-----BEGIN RSA PRIV")?;
             Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
         })
