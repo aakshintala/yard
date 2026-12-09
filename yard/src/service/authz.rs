@@ -561,6 +561,16 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the archive: only a role, the owner or admin may"),
         },
+        // The stand-up's ledger: a role, the owner or admin; the store
+        // holds `measure` and `outcome` to the chair (roles.md section 4).
+        Command::Ledger { command } => match (command, who) {
+            (_, Owner | Admin) => Ok(()),
+            _ if role => Ok(()),
+            (crate::cli::LedgerCommand::List { .. }, _) => {
+                refuse("read the ledger: only a role, the owner or admin may")
+            }
+            _ => refuse("set a ledger measure or outcome: only the stand-up's chair does"),
+        },
         // A read of what a role's activation would be told.
         Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
@@ -791,6 +801,8 @@ pub fn always_applied(command: &Command) -> bool {
             // New with the journal (roles.md, section 10): a lane or a
             // stranger never reads a role's lines, whatever `enforce`.
             | Command::Journal { .. }
+            // New with the stand-up (roles.md, section 4).
+            | Command::Ledger { .. }
             // New with search and query (roles.md, section 10): the same.
             | Command::Search { .. }
             | Command::Query { .. }
