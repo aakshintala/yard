@@ -4148,6 +4148,37 @@ fn the_build_brief_ends_through_the_tool() {
     assert!(!brief.contains("STATUS:"));
 }
 
+/// `docs/design/pipeline.md` section 5: the build and fix briefs ask for only
+/// the tests of the changed code and leave the whole suite to the local check
+/// and CI.
+#[test]
+fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
+    for name in ["build", "fix"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
+        let brief = fs::read_to_string(path).unwrap();
+        assert!(
+            brief.contains("Run only the tests for the code you changed"),
+            "{name}"
+        );
+        assert!(
+            brief.contains(
+                "The repo's local check and CI run after you finish, so do not run the whole suite."
+            ),
+            "{name}"
+        );
+        for part in [
+            "as evidence it works",
+            "`cargo test <module>`",
+            "`cargo test --test <file>`",
+            "one named test",
+            "browser test that covers the change in place of all of `console/check.sh`",
+        ] {
+            assert!(brief.contains(part), "{name}: {part}");
+        }
+        assert!(!brief.contains("runs the full suite"), "{name}");
+    }
+}
+
 /// A failed job whose last line is a `STATUS: BLOCKED denied:` form gives a
 /// `blocked` output; a plain `STATUS: BLOCKED` gives none, as before.
 #[test]
@@ -4807,6 +4838,39 @@ fn a_builtin_job_is_held_by_the_supervisor() {
     assert_eq!(
         (usage.input_tokens, usage.output_tokens, usage.cost_usd),
         (Some(2), Some(16), Some(0.00043372))
+    );
+}
+
+/// The idle watchdog kills a harness that went quiet after its closing text
+/// began, and the job fails with the note the conductor reads: a handoff
+/// recorded before the kill is what then decides the job
+/// (`tests/job_end.rs`, which scripts this very note).
+#[test]
+fn the_idle_watchdog_kills_a_quiet_harness_and_ends_the_job_failed_with_its_note() {
+    let setup = Setup::new("idle-watchdog");
+    let line = |value: serde_json::Value| value.to_string() + "\n";
+    let mut stream = line(serde_json::json!({"type": "system", "subtype": "init",
+        "session_id": "s-1", "model": "m", "claude_code_version": "1"}));
+    stream += &line(
+        serde_json::json!({"type": "assistant", "message": {"id": "m1",
+        "content": [{"type": "text", "text": "Writing my closing text."}]}}),
+    );
+    fs::write(setup.bin("claude.stdout"), stream).unwrap();
+    // The stand-in then holds, writing nothing, until it is killed.
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.harness.idle_secs = 1;
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(
+        stderr.contains("yard: the harness gave no output for 1 s and was stopped"),
+        "{stderr}"
     );
 }
 

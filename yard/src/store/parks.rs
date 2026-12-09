@@ -136,6 +136,9 @@ pub struct ParkRouting {
     /// Each role's charter file, as `[roles.<name>] charter` resolves it: a
     /// decision whose body is a diff of one is a charter edit (section 2b).
     pub charters: BTreeMap<String, std::path::PathBuf>,
+    /// `[roles] standup_chair` and `standup_wait_minutes` (roles.md
+    /// section 4).
+    pub standup: crate::config::Standup,
 }
 
 impl Default for ParkRouting {
@@ -156,6 +159,7 @@ impl Default for ParkRouting {
             activating: BTreeMap::new(),
             attach_stale_secs: BTreeMap::new(),
             charters: BTreeMap::new(),
+            standup: crate::config::Standup::default(),
         }
     }
 }
