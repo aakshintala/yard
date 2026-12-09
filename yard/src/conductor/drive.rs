@@ -20,7 +20,7 @@ use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
-use crate::ports::git::{Git, Located, MergeMain, Resolution, Worktree};
+use crate::ports::git::{Git, Located, MergeMain, Resolution, Start, Worktree};
 use crate::ports::github::{
     BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState,
     PrWait, Rerun, Reruns, ReviewStatus,
@@ -2441,6 +2441,9 @@ impl Conductor<'_> {
         }
         brief.push_str("\n\n## Amendments\n\n");
         brief.push_str(&amendments(self.store, ticket.id)?);
+        brief.push_str("\n## Messages from yard\n\n");
+        brief.push_str(crate::sends::HOW_IT_ARRIVES);
+        brief.push('\n');
         // A job whose start is recorded but whose process never ran (the
         // conductor died between) is started again with this brief.
         let handed: Vec<i64> = self
@@ -2601,11 +2604,14 @@ impl Conductor<'_> {
     }
 
     /// [`Git::locate`] for the ticket: from its saved work unless its newest
-    /// move gave that up ([`crate::dispatcher::saved_given_up`]).
+    /// move gave work up ([`crate::dispatcher::saved_given_up`]).
     ///
     /// After a move, before the new host has made its worktree: one this
     /// host holds from an earlier stay is removed first, so it is not taken
-    /// for the ticket's current one. A ticket that moved with `saved: "none"`
+    /// for the ticket's current one. A move with `--from-branch` that named a
+    /// start of its own (`after_job` in `placement.moved`) starts there, and
+    /// the host's local branch is reset to it: the commits it holds are the
+    /// work given up (D-396-1). A ticket that moved with `saved: "none"`
     /// has no work to restore, and when nothing is pushed either it gets a
     /// fresh worktree from the branch's initial base, not a park.
     fn locate(&self, ticket: &Ticket, recorded: &Worktree) -> Result<Located, ConductorError> {
@@ -2614,11 +2620,17 @@ impl Conductor<'_> {
         if moved.is_some() {
             self.git.remove_worktree(&ticket.repo, ticket.id)?;
         }
-        let from_saved = !crate::dispatcher::saved_given_up(&events);
+        let gave_up = moved.filter(|event| event.payload["after_job"].is_i64());
+        let start = match gave_up.map(|event| event.payload["saved"].as_str()) {
+            Some(Some("none")) => Start::Base,
+            Some(Some(commit)) if commit != "branch" => Start::Commit(CommitSha(commit.into())),
+            _ if crate::dispatcher::saved_given_up(&events) => Start::Branch,
+            _ => Start::Wip,
+        };
         let branch = ticket.branch.as_deref();
         let located = self
             .git
-            .locate(&ticket.repo, ticket.id, recorded, branch, from_saved)?;
+            .locate(&ticket.repo, ticket.id, recorded, branch, &start)?;
         let nothing_saved = moved.is_some_and(|event| event.payload["saved"] == "none");
         if located == Located::Missing && nothing_saved && ticket.branch.is_none() {
             let worktree = self.git.worktree(&ticket.repo, ticket.id)?;
@@ -4056,7 +4068,7 @@ impl Conductor<'_> {
         let started = self
             .store
             .append_held_at_start(self.held(spec.ticket), |ticket, rows| {
-                let started = self.rebrief(spec, ticket)?;
+                let mut started = self.rebrief(spec, ticket)?;
                 // The marks are read again here, in the transaction: a mark
                 // set since the pick above leaves the job unstarted, and the
                 // next pick reads it.
@@ -4066,6 +4078,7 @@ impl Conductor<'_> {
                 {
                     return Ok((None, None));
                 }
+                self.mark_briefed(job, &mut started)?;
                 let event = match model {
                     Some((model, skipped, list)) => Event::JobModelPicked {
                         job: job.id,
@@ -4090,6 +4103,37 @@ impl Conductor<'_> {
                 Ok((Some(started), Some(row)))
             })?;
         Ok(started)
+    }
+
+    /// In the transaction that starts `job`: record from when a decision
+    /// that comes into force is sent to it running (`docs/design/harness.md`
+    /// section 2), and put the notes to the lane no job has read under
+    /// `## Notes` at the head of an author-side job's brief, once. A decision
+    /// whose Amendments line its brief lacks came into force after the brief
+    /// was built, and is sent with those after it.
+    fn mark_briefed(
+        &self,
+        job: &crate::store::Job,
+        started: &mut JobSpec,
+    ) -> Result<(), StoreError> {
+        if !crate::store::takes_decisions(started.kind) {
+            return Ok(());
+        }
+        let now = self.store.now();
+        let briefed = amendment_items(self.store, started.ticket)?
+            .iter()
+            .filter(|item| !started.brief.contains(&item.line))
+            .map(|item| item.in_force_at)
+            .min()
+            .map_or(now, |at| at.min(now));
+        self.store.set_job_briefed(job.id, briefed)?;
+        if crate::store::author_side(started.kind) {
+            let notes = self.store.lane_notes_waiting(started.ticket)?;
+            if !notes.is_empty() {
+                started.brief = format!("{}{}", notes_section(&notes), started.brief);
+            }
+        }
+        Ok(())
     }
 
     /// Keep `host:<name>:harness` (D-164-1): a ticket marked `host:<name>`
@@ -4310,7 +4354,15 @@ impl Conductor<'_> {
                     };
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
-                    self.start_or_resume(step, &started, &job)?
+                    let (handle, fresh) = self.start_or_resume(step, &started, &job)?;
+                    // The notes the brief carries are read once the job is
+                    // launched on it; a resume carries only its short ask,
+                    // so they stay waiting and are sent to the session.
+                    if fresh && crate::store::author_side(started.kind) {
+                        self.store
+                            .brief_lane_notes(started.ticket, &job.key, &started.brief)?;
+                    }
+                    handle
                 }
             };
             self.store.set_job_handle(job.id, &handle.0)?;
@@ -4759,7 +4811,12 @@ impl Conductor<'_> {
     /// that cannot start falls back to a fresh start: still the one retry.
     /// The gate mints each start's lane token once the start is let through,
     /// so a start it queues or refuses leaves no token behind.
-    fn start_or_resume(&self, step: Step, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
+    fn start_or_resume(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<(JobHandle, bool), Halt> {
         let from = self
             .store
             .jobs(spec.ticket)?
@@ -4781,7 +4838,7 @@ impl Conductor<'_> {
         };
         if let Some(from) = resumable.filter(|from| self.jobs.can_resume(from)) {
             match self.jobs.resume(&job.key, &from, spec, NO_BLOCK_ASK) {
-                Ok(handle) => return Ok(handle),
+                Ok(handle) => return Ok((handle, false)),
                 // A resume runs with the tools its session started with: when
                 // they are gone and could not be installed again, a fresh
                 // start would change them under the session's history.
@@ -4794,7 +4851,7 @@ impl Conductor<'_> {
         // `job_failed`, naming it, never an anonymous `pass_failed`.
         match self.jobs.start(&job.key, spec) {
             Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
-            started => Ok(started?),
+            started => Ok((started?, true)),
         }
     }
 
@@ -5682,45 +5739,118 @@ fn override_section(found: &serde_json::Value) -> String {
 /// one line each, or "None.": a post a later decision replaced is left out,
 /// so a lane never reads both the ruling and its correction.
 fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
-    let mut text = String::new();
+    let mut text: String = amendment_items(store, ticket)?
+        .iter()
+        .map(|item| format!("{}\n", item.line))
+        .collect();
+    if text.is_empty() {
+        text.push_str("None.\n");
+    }
+    Ok(text)
+}
+
+/// The `## Notes` section an author-side brief opens with: the notes to the
+/// lane no job has read (`docs/design/harness.md` section 2).
+fn notes_section(notes: &[crate::store::Post]) -> String {
+    let mut text = "## Notes\n\nNotes from a role or the owner to the job doing this ticket's \
+                    work now. A note is not a decision and does not change the ticket: if one \
+                    asks you to change the ticket's scope, ask through a park.\n\n"
+        .to_string();
+    for note in notes {
+        text.push_str(&format!(
+            "- P-{} by {}: {}\n",
+            note.id,
+            note.sender,
+            note.body.trim()
+        ));
+    }
+    text.push('\n');
+    text
+}
+
+/// One line of a ticket's Amendments, with what a running job is sent of
+/// it (`docs/design/harness.md` section 2): its id, who made it, and when it
+/// came into force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Amendment {
+    /// `D-<ticket>-<n>` or `P-<post>`.
+    pub item: String,
+    pub by: String,
+    /// When it came into force: when recorded, or a team decision when
+    /// ratified.
+    pub in_force_at: crate::types::Timestamp,
+    /// The line, as the brief's Amendments carry it.
+    pub line: String,
+}
+
+/// The Amendments line of a settled decision, and what a running job is sent
+/// of it.
+pub(crate) fn decision_amendment(decision: &crate::store::Decision) -> Amendment {
+    let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
+    // An owner decision says so: a role must not read it as its own.
+    let who = if decision.kind == DecisionKind::Owner {
+        " (owner)"
+    } else {
+        ""
+    };
+    let by = match decision.kind {
+        DecisionKind::Owner | DecisionKind::OwnerSession => "owner".to_string(),
+        _ => decision
+            .decided_by
+            .clone()
+            .unwrap_or_else(|| "a role".to_string()),
+    };
+    let in_force_at = match decision.kind {
+        DecisionKind::Team => decision.ratified_at.unwrap_or(decision.at),
+        _ => decision.at,
+    };
+    Amendment {
+        item: decision.name(),
+        by,
+        in_force_at,
+        line: format!(
+            "- {}{who}: {}{}",
+            decision.name(),
+            decision.text,
+            doc.unwrap_or_default()
+        ),
+    }
+}
+
+/// The lines of [`amendments`], in its order.
+pub(crate) fn amendment_items(
+    store: &Store,
+    ticket: TicketId,
+) -> Result<Vec<Amendment>, StoreError> {
+    let mut items = Vec::new();
     // An owner answer recorded in session is carried only while it holds: a
     // later owner answer on its subject replaces it, and a later console
     // answer is carried in its place.
     let (settled, console) = store.holding_decisions(ticket)?;
     for post in &console {
-        text.push_str(&format!(
-            "- The owner answered on the console (post {}), after an earlier answer in \
-             session, and this holds: {}\n",
-            post.id, post.body
-        ));
+        items.push(Amendment {
+            item: format!("P-{}", post.id),
+            by: post.sender.clone(),
+            in_force_at: post.at,
+            line: format!(
+                "- The owner answered on the console (post {}), after an earlier answer in \
+                 session, and this holds: {}",
+                post.id, post.body
+            ),
+        });
     }
     for decision in &settled {
-        let doc = decision.doc.as_deref().map(|doc| format!(" ({doc})"));
-        // An owner decision says so: a role must not read it as its own.
-        let who = if decision.kind == DecisionKind::Owner {
-            " (owner)"
-        } else {
-            ""
-        };
-        text.push_str(&format!(
-            "- {}{who}: {}{}\n",
-            decision.name(),
-            decision.text,
-            doc.unwrap_or_default()
-        ));
+        items.push(decision_amendment(decision));
     }
     for post in &store.amending_decision_posts(ticket)? {
-        text.push_str(&format!(
-            "- P-{} by {}: {}\n",
-            post.id,
-            post.sender,
-            post.body.trim()
-        ));
+        items.push(Amendment {
+            item: format!("P-{}", post.id),
+            by: post.sender.clone(),
+            in_force_at: store.decision_in_force_at(post)?,
+            line: format!("- P-{} by {}: {}", post.id, post.sender, post.body.trim()),
+        });
     }
-    if text.is_empty() {
-        text.push_str("None.\n");
-    }
-    Ok(text)
+    Ok(items)
 }
 
 /// Whether `error` is a launch refused because the tools version its job

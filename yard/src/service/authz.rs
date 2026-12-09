@@ -756,6 +756,14 @@ pub fn marks_fixes_main(command: &Command) -> bool {
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
+    // A note to the lane reaches a running job as a message from yard
+    // (`docs/design/harness.md` section 2): never a lane's, whatever
+    // `enforce`.
+    if let Command::Post { to: Some(to), .. } = command
+        && to == crate::store::LANE
+    {
+        return true;
+    }
     matches!(
         command,
         Command::Token { .. }
@@ -974,6 +982,34 @@ mod tests {
         assert!(always_applied(&command(&start)));
         assert!(always_applied(&command(&stop)));
         assert!(!always_applied(&command(&["activation", "list"])));
+    }
+
+    /// harness.md section 2 (H6): a note to the lane is a role's or the
+    /// owner's, never a lane's, under every `enforce` value; any other post
+    /// keeps its warn period.
+    #[test]
+    fn a_note_to_the_lane_is_refused_to_a_lane_under_every_enforce() {
+        let facts = holding();
+        let note = [
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "lane",
+            "--kind",
+            "note",
+            "--ticket",
+            "t-1",
+            "--text",
+            "merge main",
+        ];
+        //                       oasfslwru
+        row(&note, &facts, "yyyyy----");
+        assert!(always_applied(&command(&note)));
+        let other = [
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
+        ];
+        assert!(!always_applied(&command(&other)));
     }
 
     /// The import is admin or a role, under every `enforce` value.
