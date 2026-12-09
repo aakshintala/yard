@@ -10,7 +10,7 @@ use super::commitments::YARDD;
 use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
 use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::types::{TicketId, Timestamp};
 
 /// How long a piece of work with no open thread stays current after a
 /// thread was last started in or placed into it.
@@ -288,6 +288,48 @@ impl Store {
             params![id, self.now().0],
         )?;
         Ok(())
+    }
+
+    /// Put `ticket` in the piece of work `slug` (console-api.md, Amendment
+    /// 13): `yard ticket new --work` and `yard ticket edit --work`. Refused,
+    /// writing nothing, for a slug no piece of work has, for a stream, and
+    /// for a ticket the store does not hold.
+    pub fn set_ticket_work(&self, ticket: TicketId, slug: &str) -> Result<Work, StoreError> {
+        self.ticket(ticket)?;
+        let work = self.work_for_ticket(slug)?;
+        self.conn.execute(
+            "UPDATE tickets SET work = ?1 WHERE id = ?2",
+            params![work.id, ticket.0],
+        )?;
+        Ok(work)
+    }
+
+    /// The piece of work `slug` names, for a ticket to go in; refused for
+    /// a slug no piece of work has and for a stream.
+    pub fn work_for_ticket(&self, slug: &str) -> Result<Work, StoreError> {
+        let work = self.work(slug).map_err(|_| {
+            StoreError::Board(format!("--work {slug}: no piece of work has that slug"))
+        })?;
+        if work.kind == WorkKind::Stream {
+            return Err(StoreError::Board(format!(
+                "--work {slug} is a stream: a ticket goes in a piece of work"
+            )));
+        }
+        Ok(work)
+    }
+
+    /// The piece of work `ticket` is in, if any.
+    pub fn ticket_work(&self, ticket: TicketId) -> Result<Option<Work>, StoreError> {
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT work FROM tickets WHERE id = ?1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        id.map(|id| self.work_by_id(id)).transpose()
     }
 
     /// The piece of work or stream the topic of root `root` is in.

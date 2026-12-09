@@ -121,6 +121,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 3,
+                check_timeout: std::time::Duration::from_secs(1800),
             },
         }
     }
@@ -4571,6 +4572,8 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
         failed: names(failed),
         failed_on_base: names(failed_on_base),
         exit: "exit 101".to_string(),
+        running: Vec::new(),
+        base_timed_out: false,
     }
 }
 
@@ -4623,23 +4626,215 @@ fn check_ended(exit: &str) -> JobOutput {
         failed: vec!["widgets::a".to_string()],
         failed_on_base: Vec::new(),
         exit: exit.to_string(),
+        running: Vec::new(),
+        base_timed_out: false,
     }
 }
 
+/// A check killed at check_timeout_secs: `failed` and `running` as its log
+/// names them, `failed_on_base` as its base run does.
+fn timed_out(
+    failed: &[&str],
+    running: &[&str],
+    failed_on_base: &[&str],
+    base_timed_out: bool,
+) -> JobOutput {
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    JobOutput::Check {
+        failed: names(failed),
+        failed_on_base: names(failed_on_base),
+        exit: "timeout".to_string(),
+        running: names(running),
+        base_timed_out,
+    }
+}
+
+/// A timed-out check on a branch lacking main's head merges main and runs
+/// again, once, as any failed check does (D-241-1).
 #[test]
-fn a_check_that_timed_out_parks_naming_the_timeout_and_starts_no_repair() {
+fn a_timed_out_check_on_a_stale_branch_merges_main_and_runs_again() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    let output = check_ended("timeout");
+    main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+    let output = timed_out(&["worker::a"], &["worker::b"], &[], false);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    assert_eq!(
+        from_ci_merge(&record, 2),
+        ["wait_ci.merged_main_before_rerun", "check.done"]
+    );
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+}
+
+/// A timed-out check on a branch holding main's head whose suspects pass on
+/// main goes to the check repair, told the failed tests and the ones still
+/// running at the kill.
+#[test]
+fn a_timed_out_check_the_base_passes_sends_the_build_back_with_both_lists() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = timed_out(&["worker::a"], &["worker::b"], &[], false);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert_eq!(
+        from_failure(&record, 3),
+        ["check.failed", "check.repaired", "check.done"]
+    );
+    assert!(!record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
+    let builds = jobs_of(&world, JobKind::Build);
+    let repair = builds[1].repair.as_ref().unwrap();
+    assert_eq!(repair.tests, ["worker::a"]);
+    assert_eq!(
+        repair.running.as_deref(),
+        Some(&["worker::b".to_string()][..])
+    );
+}
+
+/// A timeout that names no test has nothing to rerun on main: it goes
+/// straight to the check repair, as any failure naming no test does.
+#[test]
+fn a_timed_out_check_naming_no_test_goes_straight_to_the_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        timed_out(&[], &[], &[], false),
+    );
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert_eq!(
+        from_failure(&record, 3),
+        ["check.failed", "check.repaired", "check.done"]
+    );
+    let builds = jobs_of(&world, JobKind::Build);
+    let repair = builds[1].repair.as_ref().unwrap();
+    assert!(repair.tests.is_empty());
+    assert_eq!(repair.running, Some(Vec::new()));
+}
+
+/// A timeout on main too is a base failure: a base run killed at its own
+/// timeout fails the tests it names, one host ticket each; one naming no
+/// test files one ticket for the check timing out on main. No park.
+#[test]
+fn a_timed_out_check_that_times_out_on_main_too_is_a_base_failure() {
+    let cases = [
+        (
+            timed_out(&[], &["worker::b"], &["worker::b"], true),
+            "Host fails test: worker::b",
+        ),
+        (
+            timed_out(&[], &["worker::b"], &[], true),
+            "Host times out the local check on the base",
+        ),
+        // The base run names only some of the suspects, or another test:
+        // its own named test is the host's, and the lane is not repaired.
+        (
+            timed_out(&["worker::a"], &["worker::b"], &["worker::a"], true),
+            "Host fails test: worker::a",
+        ),
+        (
+            timed_out(&["worker::a"], &[], &["worker::c"], true),
+            "Host fails test: worker::c",
+        ),
+    ];
+    for (output, title) in cases {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+        assert_eq!(world.run(ticket), done());
+
+        let record = world.record(ticket);
+        assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+        assert!(record.contains(&"host.filed".to_string()), "{record:?}");
+        let tickets = world.store.list_tickets().unwrap();
+        let filed: Vec<_> = tickets
+            .iter()
+            .filter(|t| t.title.starts_with("Host"))
+            .collect();
+        assert_eq!(filed.len(), 1);
+        assert_eq!(filed[0].title, title);
+        assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    }
+}
+
+/// A check that times out again after its repair parks, and `seen` says it
+/// timed out at how many seconds and which tests still ran.
+#[test]
+fn a_check_that_times_out_again_after_its_repair_parks_naming_the_hang() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..2 {
+        let output = timed_out(&[], &["worker::b"], &[], false);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
+
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
     assert_eq!(report.step, Step::Check);
     assert_eq!(report.reason, ParkReason::JobFailed);
-    assert!(report.seen.contains("timed out"), "{}", report.seen);
-    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
-    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+    assert_eq!(
+        report.seen,
+        "the local check timed out again at 1800 s (check_timeout_secs) \
+         after the repair; still running: `worker::b`"
+    );
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
+
+/// The check run again after a repair that changed nothing and killed at its
+/// timeout parks naming the hang, as well as that the repair changed nothing.
+#[test]
+fn a_repair_that_changes_nothing_then_a_timeout_parks_naming_the_hang() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::a"], &[]),
+    );
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        timed_out(&[], &["worker::b"], &[], false),
+    );
+    let builds = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Build && builds.replace(builds.get() + 1) == 1 {
+            world.git.leave_unchanged();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(
+        report.seen,
+        "the build job sent back to repair the failed local check changed nothing, \
+         and the local check timed out again at 1800 s (check_timeout_secs) \
+         after the repair; still running: `worker::b`"
+    );
 }
 
 #[test]
@@ -5968,6 +6163,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
             commit: sha("A"),
             tests: vec!["widgets::holds_three".to_string()],
             log: "logs/check.log".to_string(),
+            running: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -6050,6 +6246,7 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
             commit: sha("A"),
             tests: vec!["widgets::holds_three".to_string()],
             log: "logs/check.log".to_string(),
+            running: None,
         },
     ] {
         append(world, ticket, &event);
@@ -8557,6 +8754,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             docs: Default::default(),
             merge: Default::default(),
             receipt_days: 0,
+            check_timeout: std::time::Duration::from_secs(1800),
         },
     };
     conductor.run(ticket).unwrap()

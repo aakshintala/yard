@@ -142,6 +142,46 @@ fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreError> {
     }
 }
 
+/// `roles_running[]` on `GET /api/system` (console-api.md, Amendment 13):
+/// one entry per running activation, oldest first, with the thread it works
+/// in: its subject's topic, the topic of its subject post, or the park
+/// thread of its subject park; `topic` and `title` are null for an
+/// activation started by no thread (a commitment, an `improve` run).
+pub fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
+    let mut rows = Vec::new();
+    for job in store.running_activations()? {
+        let root = match job.subject.split_once(':') {
+            Some(("topic" | "post", id)) => id.parse::<i64>().ok(),
+            Some(("park", seq)) => match seq.parse::<i64>() {
+                Ok(seq) => park_root(store, seq)?,
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        let topic = match root {
+            Some(id) => match store.topic(id) {
+                Ok(topic) => Some(topic),
+                Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
+        let since = job.started_at.unwrap_or(job.queued_at).0;
+        rows.push((
+            since,
+            job.id,
+            json!({
+                "role": job.role,
+                "topic": topic.as_ref().map(|topic| topic.root.id),
+                "title": topic.as_ref().map(Topic::title),
+                "since": since,
+            }),
+        ));
+    }
+    rows.sort_by_key(|(since, id, _)| (*since, *id));
+    Ok(rows.into_iter().map(|(.., row)| row).collect())
+}
+
 /// A thread's `activity` entries (console-api.md, Whether anything is being
 /// done; D-271-1, P-809), as `(state, since, role)`, 0 for `working` and 1
 /// for `has_it`: one per role. A role is `working` while a job of it started
@@ -1169,6 +1209,42 @@ mod tests {
 
     fn entry(role: &str, state: &str, since: i64) -> Value {
         json!({"role": role, "state": state, "since": since})
+    }
+
+    #[test]
+    fn roles_running_names_each_running_activation_and_the_thread_it_works_in() {
+        let (store, clock) = store();
+        assert_eq!(roles_running(&store).unwrap(), Vec::<Value>::new());
+        let root = post(&store, OWNER, "flywheel", None, &[]).id;
+        let reply = post(&store, "flywheel", "all", Some(root), &[]).id;
+        let title = store.topic(root).unwrap().title();
+        // Started by a post inside the thread: the thread is the root's.
+        let first = later(&clock);
+        run(&store, "flywheel", reply);
+        // An `improve` run: no thread started it.
+        let second = later(&clock);
+        let improve = store
+            .start_activation("switchyard", Subject::parse("improve").unwrap(), "yardd")
+            .unwrap()
+            .id;
+        let started = Started {
+            key: format!("A-{improve}"),
+            ..Started::default()
+        };
+        store.mark_running(improve, &started).unwrap();
+        assert_eq!(
+            roles_running(&store).unwrap(),
+            vec![
+                json!({"role": "flywheel", "topic": root, "title": title, "since": first}),
+                json!({"role": "switchyard", "topic": null, "title": null, "since": second}),
+            ]
+        );
+        stop(&store, improve);
+        assert_eq!(
+            roles_running(&store).unwrap().len(),
+            1,
+            "an ended one is gone"
+        );
     }
 
     #[test]

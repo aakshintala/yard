@@ -1174,6 +1174,7 @@ pub enum TokenCommand {
 #[serde(rename_all = "snake_case")]
 pub enum TicketCommand {
     /// Create a ticket.
+    #[command(visible_alias = "file")]
     New(NewArgs),
     /// Print one ticket and the open tickets that block it.
     Show {
@@ -1294,7 +1295,7 @@ pub enum TicketCommand {
     /// Change an open ticket's title or body. Any role or admin may, whoever
     /// filed it; the event keeps the text it replaced. Blockers, holds and
     /// marks keep their own commands.
-    #[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file"])))]
+    #[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work"])))]
     Edit {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -1313,6 +1314,11 @@ pub enum TicketCommand {
         /// started with; the next job reads the new text.
         #[arg(long)]
         running: bool,
+        /// Put the ticket in this piece of work, by slug (console-api.md,
+        /// Amendment 13). Alone, it changes no text and needs no --at.
+        #[arg(long)]
+        #[serde(default)]
+        work: Option<String>,
         /// The role editing it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
@@ -1445,6 +1451,11 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub diagnose_first: bool,
+    /// The piece of work the ticket belongs to, by slug (console-api.md,
+    /// Amendment 13). An unknown slug is refused and nothing is filed.
+    #[arg(long)]
+    #[serde(default)]
+    pub work: Option<String>,
     /// Who files it, recorded as the ticket's filer. Checked against the
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
@@ -2839,6 +2850,7 @@ pub fn live_ports(
         base_timeout_secs: None,
         check_env: None,
         failed_test_pattern: None,
+        running_test_pattern: None,
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
@@ -2886,6 +2898,7 @@ pub fn live_ports(
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
         failed_test_pattern: repo.failed_test_pattern.clone(),
+        running_test_pattern: repo.running_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
         harness: live_jobs::Harnesses {
@@ -5197,6 +5210,9 @@ fn ticket_command(
                 if new.fixes_main {
                     store.set_fixes_main(ticket.id, true, by, new.why.as_deref())?;
                 }
+                if let Some(slug) = &new.work {
+                    store.set_ticket_work(ticket.id, slug)?;
+                }
                 store.ticket(ticket.id)
             })?;
             let text = ticket_line(&ticket);
@@ -5301,9 +5317,21 @@ fn ticket_command(
             title,
             body_file,
             running,
+            work,
             by,
         } => {
             let body = read_body(body_file.as_deref(), stdin)?;
+            if title.is_none() && body.is_none() {
+                // Only the piece of work: no text changes, so no revision.
+                let slug = work.as_deref().unwrap_or_default();
+                let placed = store.set_ticket_work(*ticket, slug)?;
+                let text = format!("{ticket} is in {} now", placed.slug);
+                return Output::new(placed, text);
+            }
+            // An unknown slug is refused before the text is changed.
+            if let Some(slug) = work {
+                store.work_for_ticket(slug)?;
+            }
             let (edited, row) = store.edit_ticket(
                 *ticket,
                 &TicketEdit {
@@ -5314,6 +5342,9 @@ fn ticket_command(
                     running: *running,
                 },
             )?;
+            if let Some(slug) = work {
+                store.set_ticket_work(*ticket, slug)?;
+            }
             let text = format!(
                 "{ticket} edited by {}: now at revision {}",
                 named(by)?,
@@ -5458,6 +5489,10 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .map_or(0, |repo| repo.receipt_days),
+            check_timeout: env.config.repos.get(&repo).map_or_else(
+                || env.config.check_timeout(),
+                |repo| env.config.repo_check_timeout(repo),
+            ),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -10337,7 +10372,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let text = testing::text(dir.join("yard.db").to_str().unwrap()).replacen(
             "check = \"cargo test\"\n",
             "check = \"cargo test\"\ncheck_timeout_secs = 5400\ncheck_env = [\"CI\"]\n\
-             failed_test_pattern = '^FAIL (\\S+)$'\n",
+             failed_test_pattern = '^FAIL (\\S+)$'\nrunning_test_pattern = '^SLOW (\\S+)$'\n",
             1,
         );
         let config = Config::parse(&text, &dir).unwrap();
@@ -10380,6 +10415,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(check.base_timeout_ms, Some(5_400_000));
         assert_eq!(check.check_env, ["CI"]);
         assert_eq!(check.failed_test_pattern.as_deref(), Some("^FAIL (\\S+)$"));
+        assert_eq!(check.running_test_pattern.as_deref(), Some("^SLOW (\\S+)$"));
 
         let global =
             Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
@@ -10387,6 +10423,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(check.check_timeout_ms, 1_800_000);
         assert_eq!(check.base_timeout_ms, Some(1_800_000));
         assert_eq!(check.failed_test_pattern, None);
+        assert_eq!(check.running_test_pattern, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

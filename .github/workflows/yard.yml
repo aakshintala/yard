@@ -11,7 +11,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     # SQLite's memory statistics take one process-wide mutex on every
     # allocation, which serializes every thread that touches any connection:
     # the lib tests ran several times slower in parallel than on one thread.
