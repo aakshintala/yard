@@ -904,7 +904,8 @@ impl Lanes for LiveLanes {
         known(&self.config, host)?;
         live.jobs = live
             .jobs
-            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host));
+            .with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host))
+            .with_test_threads(crate::config::Host::test_threads_of(&self.config, host));
         // A ticket `yard host forget` took from its host runs here, on the
         // box's own clone, where its worktree is not.
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
@@ -1345,7 +1346,8 @@ impl LiveLanes {
                 send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
             }),
             false => Box::new(
-                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host)),
+                live.with_send_mid_run(crate::config::Host::sends_mid_run(&self.config, host))
+                    .with_test_threads(crate::config::Host::test_threads_of(&self.config, host)),
             ),
         })
     }

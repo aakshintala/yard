@@ -315,6 +315,10 @@ pub struct LiveConfig {
     /// (`yard supervise --send-socket`): a directory the worker enters when
     /// it cannot enter the job's own. `None` where `ctl` is reached.
     pub send_dir: Option<PathBuf>,
+    /// The `RUST_TEST_THREADS` every model job but an activation runs with,
+    /// set over the order's environment and the host's (worker.md section
+    /// 6c). A check gets none. 0 sets nothing.
+    pub test_threads: u32,
 }
 
 /// What a job on `yardd`'s own host is given to reach it as its token
@@ -642,6 +646,13 @@ impl LiveJobRunner {
         self
     }
 
+    /// This runner with `[hosts.<name>] test_threads` as given, for a host
+    /// that runs in `yardd` (worker.md section 6c).
+    pub fn with_test_threads(mut self, test_threads: u32) -> LiveJobRunner {
+        self.config.test_threads = test_threads;
+        self
+    }
+
     /// This runner for `yardd`: its jobs end through `yard job end`.
     pub fn through_tool(mut self) -> LiveJobRunner {
         self.through_tool = true;
@@ -852,6 +863,11 @@ impl LiveJobRunner {
         self.git_env(&mut command)?;
         for (name, value) in &order.env {
             command.env(name, value);
+        }
+        // The host's limit on one `cargo test`, not a default: it is set
+        // last, over the order's and the host's own value.
+        if kind != JobKind::Activation && self.config.test_threads > 0 {
+            command.env("RUST_TEST_THREADS", self.config.test_threads.to_string());
         }
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
         self.tools_env(&mut command, dir, skills);

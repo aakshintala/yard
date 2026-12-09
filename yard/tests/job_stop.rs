@@ -369,6 +369,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         api_url: None,
         own_uid_sends: false,
         send_dir: None,
+        test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         path: None,
         state: root.join("state"),
