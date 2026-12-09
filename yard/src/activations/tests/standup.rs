@@ -351,8 +351,10 @@ fn a_missing_roles_changes_are_in_the_next_standup() {
     h.jobs.hold(false);
     h.tick();
     h.clock.advance(DAY);
+    // Both new runs end before the open: nobody is missing from it.
     h.tick();
-    h.clock.advance(Duration::from_secs(61 * 60));
+    h.tick();
+    h.tick();
     h.tick();
     let second: Post = h
         .store
@@ -623,24 +625,221 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
     assert!(refused(OTHER, &elsewhere).is_some());
 }
 
+/// A chair that starts no activations while two roles move is refused at
+/// config load, so no stand-up closes with no chair's turn.
 #[test]
-fn a_chair_with_no_activations_has_yardd_close_the_standup_where_its_turn_would_start() {
-    let mut h = two(
-        "\n[roles.switchyard]\nactivations = false\n\n[roles]\nstandup_chair = \"switchyard\"\n",
-    );
-    let (mine, theirs, root) = opened(&mut h);
-    // Each moved role reads it: the chair is not one of them.
-    let readers = |h: &Harness| {
-        h.rows()
-            .iter()
-            .filter(|row| row.subject == format!("topic:{}", root.id))
-            .count()
+fn a_chair_that_starts_no_activations_fails_config_load_beside_two_moved_roles() {
+    let dir = crate::testing::TempDir::new("activation-charter", "chair");
+    let charter = dir.join("charter.md");
+    std::fs::write(&charter, "# Flywheel\n\nLand tickets.\n").unwrap();
+    let moved = |name: &str| {
+        format!(
+            "[roles.{name}]\ncharter = {:?}\nmodel = {{ model = \"m\", effort = \"medium\", \
+             family = \"f\" }}\nmax_tokens_per_day = 1000\n",
+            charter.display().to_string()
+        )
     };
-    assert_eq!(readers(&h), 2);
+    let text = crate::config::testing::text("yard.db")
+        + &format!(
+            "\n[roles]\nstandup_chair = \"switchyard\"\n\n{}\n{}\n[roles.switchyard]\n\
+             activations = false\n",
+            moved(ROLE),
+            moved(OTHER)
+        );
+    let error = Config::parse(&text, std::path::Path::new("/tmp"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("standup_chair \"switchyard\""), "{error}");
+}
+
+/// A change to a figure's wording: the day's figure window covers the UTC
+/// day it ends in.
+#[test]
+fn long_sessions_counts_the_day_the_window_ends_in() {
+    let h = two("");
+    let day = h.store.last_days(1).unwrap().remove(0);
+    h.store
+        .record_session_day(&crate::store::SessionDay {
+            role: ROLE.to_string(),
+            day,
+            tokens_in: 1,
+            cache_read: 1,
+            cache_write: 1,
+            tokens_out: 1,
+            wall_ms: 1,
+            turns: 1,
+            recorded_by: ROLE.to_string(),
+            recorded_at: crate::types::Timestamp(0),
+            cost_usd: None,
+        })
+        .unwrap();
+    let of = FigureOf {
+        role: Some(ROLE.to_string()),
+        ..FigureOf::default()
+    };
+    let now = h.store.now().0;
+    let day_ms = DAY.as_millis() as i64;
+    let measured = h
+        .store
+        .figure("long_sessions", &of, now - day_ms, now)
+        .unwrap();
+    assert_eq!(measured.value, Some(1.0));
+}
+
+#[test]
+fn an_outcome_that_did_not_help_is_put_to_the_role_that_made_the_change() {
+    let mut h = two("");
+    let (mine, theirs, root) = opened(&mut h);
+    let entry = h
+        .store
+        .ledger(false, None)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.lesson_change == Some(theirs))
+        .unwrap()
+        .id;
+    let of = FigureOf::default();
+    h.store
+        .ledger_measure(entry, ROLE, "activations", &of, Some(1))
+        .unwrap();
+    let _ = mine;
+    h.store.close_topic(root.id, ROLE, None).unwrap();
+    h.clock.advance(DAY);
+    h.store
+        .ledger_outcome(entry, ROLE, Outcome::NoChange, "no fewer misses")
+        .unwrap();
+    let put: Vec<Post> = h
+        .store
+        .read_posts(&crate::store::PostFilter {
+            addressee: OTHER,
+            after: root.id,
+            kind: Some(PostKind::Note),
+            open_questions: false,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.sender == "yardd" && post.body.contains(&format!("LE-{entry} ")))
+        .collect();
+    assert_eq!(put.len(), 1, "{put:?}");
+    assert!(
+        put[0].body.contains("Reverse it, or keep it"),
+        "{}",
+        put[0].body
+    );
+}
+
+/// A run that failed and restarted is a missing role: its proposal from the
+/// ended attempt waits for the next stand-up.
+#[test]
+fn a_proposal_of_a_run_that_restarted_and_still_runs_is_held_for_the_next_standup() {
+    let mut h = two("");
+    first_runs(&h);
+    for _ in 0..2 {
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    }
+    let (fly, sur) = improve_runs(&h);
+    let late = propose(&mut h, fly, ROLE, "restarted lesson");
+    propose(&mut h, sur, OTHER, "other lesson");
     h.jobs.hold(false);
     h.tick();
+    h.jobs.hold(true);
     h.tick();
-    assert!(!h.store.topic(root.id).unwrap().open);
-    assert_eq!(h.store.lesson_change(mine).unwrap().state, "applied");
-    assert_eq!(h.store.lesson_change(theirs).unwrap().state, "applied");
+    assert_eq!(h.row(fly).state, ActivationState::Ended);
+    let restart = h
+        .rows()
+        .into_iter()
+        .find(|row| row.role == ROLE && row.subject == "improve" && row.id != fly)
+        .unwrap();
+    assert_ne!(restart.state, ActivationState::Ended);
+    h.clock.advance(Duration::from_secs(61 * 60));
+    h.tick();
+    let first = root(&h);
+    assert!(
+        first.body.contains(&format!("Missing: {ROLE}")),
+        "{}",
+        first.body
+    );
+    assert!(
+        !first.body.contains(&format!("LC-{late}")),
+        "{}",
+        first.body
+    );
+    assert_eq!(h.store.lesson_change(late).unwrap().standup, None);
+}
+
+/// A ticket an `improve` run files after the previous stand-up opened is in
+/// the next one's ledger, though the run started before that open; and a
+/// charter edit is listed once applied, not when ratified.
+#[test]
+fn a_late_ticket_and_an_applied_charter_edit_are_in_the_next_standups_ledger() {
+    let mut h = two("");
+    first_runs(&h);
+    let (fly, sur) = improve_runs(&h);
+    propose(&mut h, sur, OTHER, "on time");
+    h.store.stop_activation(sur).unwrap();
+    h.tick();
+    h.clock.advance(Duration::from_secs(61 * 60));
+    h.tick();
+    let first = root(&h);
+    // Flywheel's run still runs; it files a ticket after the open.
+    acting(&mut h, Some((fly, ROLE)));
+    let filed = crate::store::testing::ticket(&h.store, "filed late", &[]);
+    acting(&mut h, None);
+    let decision = h.post(ROLE, OTHER, PostKind::Note, None);
+    // The diff is ratified at once, but only an apply is an edit.
+    h.store
+        .append_event(
+            filed.id,
+            "charter.changed",
+            &json!({"role": OTHER, "by": ROLE, "decision": decision, "bytes": 3}),
+        )
+        .unwrap();
+    h.store.close_topic(first.id, ROLE, None).unwrap();
+    h.jobs.hold(false);
+    h.tick();
+    h.clock.advance(DAY);
+    h.tick();
+    h.clock.advance(Duration::from_secs(61 * 60));
+    h.tick();
+    let changes: Vec<String> = h
+        .store
+        .ledger(false, None)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.change)
+        .collect();
+    assert!(
+        changes.iter().any(|c| c.contains("ticket \"filed late\"")),
+        "{changes:?}"
+    );
+    let edits = changes
+        .iter()
+        .filter(|c| c.contains("charter edit"))
+        .count();
+    assert_eq!(edits, 1, "{changes:?}");
+}
+
+/// Roles whose runs fall due on different ticks read together: a run queued
+/// while another's round waits to open joins it.
+#[test]
+fn improve_runs_queued_on_different_ticks_join_one_standup() {
+    let h = build(&format!(
+        "max_tokens_per_day = 100000000\nimprove_every_hours = 6\n\n[roles.{OTHER}]\n\
+         charter = {{CHARTER}}\nmodel = {{ model = \"model-a\", effort = \"medium\", \
+         family = \"family-a\" }}\nmax_tokens_per_day = 100000000\nimprove_every_hours = 4\n"
+    ));
+    first_runs(&h);
+    h.jobs.hold(true);
+    h.clock.advance(Duration::from_secs(4 * 60 * 60));
+    h.tick();
+    h.clock.advance(Duration::from_secs(2 * 60 * 60));
+    h.tick();
+    let runs: Vec<Activation> = h
+        .rows()
+        .into_iter()
+        .filter(|row| row.subject == "improve" && row.retry_of.is_none())
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(runs[0].standup.is_some() && runs[0].standup == runs[1].standup);
 }

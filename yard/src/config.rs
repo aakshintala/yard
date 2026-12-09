@@ -2735,6 +2735,18 @@ impl Config {
                 config.standup.chair
             )));
         }
+        // With two moved roles a stand-up runs, and its chair must be one of
+        // them: else each stand-up would close with no chair's turn, measure
+        // or summary, whether the chair was named or left to its default.
+        let moved = config.activating_roles();
+        if moved.len() >= 2 && !moved.iter().any(|(name, _)| *name == config.standup.chair) {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not one of the {} roles that start activations: \
+                 name one of them with standup_chair",
+                config.standup.chair,
+                moved.len()
+            )));
+        }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -3149,6 +3161,23 @@ mod tests {
             error.contains("standup_chair \"nobody\" is not a configured role"),
             "{error}"
         );
+        // Two moved roles and a chair that is not one of them: a stand-up
+        // would close with no chair's turn, so the load fails.
+        let charters = crate::testing::TempDir::new("config-chair", "charter");
+        let charter = charters.join("c.md");
+        std::fs::write(&charter, "# C\n").unwrap();
+        let moved = |name: &str| {
+            format!(
+                "[roles.{name}]\ncharter = {:?}\n\
+                 model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+                charter.display().to_string()
+            )
+        };
+        let two = format!("{}\n{}", moved("surveyor"), moved("switchyard"));
+        let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+        assert!(error.contains("standup_chair \"flywheel\""), "{error}");
+        let chaired = format!("[roles]\nstandup_chair = \"surveyor\"\n\n{two}");
+        Config::parse(&with(&chaired), dir).unwrap();
         let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)
             .unwrap_err()
             .to_string();

@@ -776,11 +776,25 @@ impl Store {
         if runs.is_empty() || !self.standups_on() {
             return Ok(None);
         }
-        let id: i64 = self.conn.query_row(
-            "INSERT INTO standups (started_at) VALUES (?1) RETURNING id",
-            [self.now().0],
-            |row| row.get(0),
-        )?;
+        // A round still waiting to open takes these runs too: the roles'
+        // runs are read together, whichever tick queued each.
+        let waiting: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MAX(id) FROM standups WHERE opened_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let id: i64 = match waiting {
+            Some(id) => id,
+            None => self.conn.query_row(
+                "INSERT INTO standups (started_at) VALUES (?1) RETURNING id",
+                [self.now().0],
+                |row| row.get(0),
+            )?,
+        };
         for run in runs {
             self.set_standup(*run, id)?;
         }
@@ -934,7 +948,10 @@ impl Store {
         self.conn.execute(
             "UPDATE lesson_changes SET standup = ?1
              WHERE standup IS NULL AND state = 'proposed'
-               AND activation IN (SELECT id FROM activations WHERE state = 'ended')",
+               AND activation IN (SELECT id FROM activations WHERE state = 'ended')
+               AND role NOT IN (SELECT role FROM activations
+                                WHERE standup = ?1 AND subject_kind = 'improve'
+                                  AND state != 'ended')",
             [standup],
         )?;
         let changes = self.standup_changes(standup)?;
@@ -952,7 +969,7 @@ impl Store {
         for (post, role) in self.charter_edits_since(since)? {
             opened.push(self.add_ledger(
                 standup,
-                &format!("P-{post}: charter edit by {role}, ratified"),
+                &format!("P-{post}: charter edit by {role}, applied"),
                 None,
                 &role,
                 Some(&format!("P-{post}")),
@@ -1147,27 +1164,22 @@ impl Store {
         Ok(text)
     }
 
-    /// The charter-diff decisions ratified since `since`, with each one's
-    /// author: the charter edits a stand-up's ledger lists. (No record of
-    /// a charter file's write exists yet; the ratification is the closest.)
+    /// The charter edits applied since `since`: each `charter.changed`
+    /// event `yard role charter apply` appended (roles.md section 1), with
+    /// the author of the decision it applied. A ratified diff nobody has
+    /// applied is not an edit, and one applied after a stand-up opened is
+    /// listed by the next, whenever it was ratified.
     fn charter_edits_since(&self, since: i64) -> Result<Vec<(i64, String)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT p.id, p.sender, p.body FROM posts p
-             WHERE p.kind = 'decision'
-               AND EXISTS (SELECT 1 FROM posts v WHERE v.topic = p.id AND v.verdict = 'ratified'
-                           AND v.at >= ?1
-                           AND NOT EXISTS (SELECT 1 FROM posts e WHERE e.topic = p.id
-                                           AND e.verdict = 'ratified' AND e.at < ?1))
+            "SELECT DISTINCT p.id, p.sender FROM events e
+             JOIN posts p ON p.id = json_extract(e.payload, '$.decision')
+             WHERE e.name = 'charter.changed' AND e.at >= ?1
+               AND NOT EXISTS (SELECT 1 FROM ledger l
+                               WHERE l.change LIKE 'P-' || p.id || ': charter edit%')
              ORDER BY p.id",
         )?;
-        let rows: Vec<(i64, String, String)> = statement
-            .query_map([since], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok(rows
-            .into_iter()
-            .filter(|(_, _, body)| self.charter_of(body).is_some())
-            .map(|(id, sender, _)| (id, sender))
-            .collect())
+        let rows = statement.query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The tickets an `improve` run or a stand-up activation filed since
@@ -1176,7 +1188,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT t.id, t.title, a.role FROM tickets t JOIN activations a ON a.id = t.activation
              WHERE (a.subject_kind = 'improve' OR a.standup IS NOT NULL)
-               AND COALESCE(a.started_at, a.queued_at) >= ?1
+               AND t.created_at >= ?1
                AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.change LIKE 't-' || t.id || ':%')
              ORDER BY t.id",
         )?;
@@ -1560,6 +1572,43 @@ impl Store {
             params![id, text(&outcome)?, now, note, due_at],
         )?;
         let entry = self.ledger_entry(id)?;
+        // A change that did not help is put to the role that made it, to
+        // reverse or keep with a reason (section 4).
+        if matches!(outcome, Outcome::NoChange | Outcome::Worse)
+            && self.routing.activating.contains_key(&entry.by)
+        {
+            let word = match outcome {
+                Outcome::Worse => "made it worse",
+                _ => "changed nothing",
+            };
+            self.insert_post(Post {
+                id: 0,
+                at: self.now(),
+                sender: YARDD.to_string(),
+                addressee: entry.by.clone(),
+                kind: PostKind::Note,
+                ticket: None,
+                reply_to: None,
+                body: format!(
+                    "{} {} {word}: {} ({}). Reverse it, or keep it and say why, in your next \
+                     `improve` run or at the next stand-up.\n\n{note}",
+                    entry.name(),
+                    entry.change,
+                    entry.figure_words(),
+                    text(&outcome)?,
+                ),
+                topic: None,
+                tags: Vec::new(),
+                cc: Vec::new(),
+                decision: None,
+                headline: Some(format!(
+                    "{} {word}: reverse it or keep it with a reason",
+                    entry.name()
+                )),
+                quiet: false,
+                detail: None,
+            })?;
+        }
         tx.commit()?;
         Ok(entry)
     }
@@ -1681,7 +1730,8 @@ impl Store {
             "session_shows" => counted(lookups("kind = 'session_show'")?),
             "long_sessions" => counted(count(
                 "SELECT count(*) FROM session_days WHERE role = ?1
-                   AND day >= date(?2 / 1000, 'unixepoch') AND day < date(?3 / 1000, 'unixepoch')",
+                   AND day >= date(?2 / 1000, 'unixepoch')
+                   AND day <= date((?3 - 1) / 1000, 'unixepoch')",
             )?),
             _ => {
                 return Err(refused(format!("`{name}` is not a figure")));
