@@ -1720,6 +1720,9 @@ impl Conductor<'_> {
                 // receipt names: it is checked as it is, and receipts nothing.
                 let receipt = match self.store.unfinished_job(ticket.id, JobKind::Check)? {
                     Some(_) => None,
+                    // A check after an unchanged repair or `--recheck` is
+                    // asked for fresh: no receipt answers it.
+                    None if facts.repair_unchanged.is_some() || facts.recheck => None,
                     None => self.receipt_key(ticket, worktree, &commit)?,
                 };
                 let receipt = match receipt {
@@ -2978,6 +2981,11 @@ impl Conductor<'_> {
                 failed_on_base,
                 ..
             } if failed.is_empty() || failed.iter().any(|test| !failed_on_base.contains(test)) => {
+                Some(failed.clone())
+            }
+            // A `--recheck` run that fails goes to the repair, whatever the
+            // base says.
+            JobOutput::Check { failed, .. } if facts.recheck && facts.head_job.is_some() => {
                 Some(failed.clone())
             }
             _ => None,

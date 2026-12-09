@@ -5654,6 +5654,48 @@ fn a_recheck_with_a_ruling_gives_the_ruling_to_the_repair_only_when_the_check_fa
     assert!(builds[2].brief.contains(ruling), "{}", builds[2].brief);
 }
 
+/// A receipt for the same tree, left by another ticket's check, does not
+/// answer the check `--recheck` asks for: it runs, and its failure goes to
+/// the repair.
+#[test]
+fn a_receipt_does_not_answer_the_check_a_recheck_asks_for() {
+    let world = World::new();
+    let ticket = parked_after_a_repair_that_changed_nothing(&world);
+    let _ = earlier_receipt(&world, "test-host");
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    unpark_recheck(&world, ticket, None);
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(record[unparked + 1], "check.failed", "{record:?}");
+}
+
+/// A `--recheck` check that fails only tests the base fails too still goes
+/// to the repair.
+#[test]
+fn a_recheck_failing_only_base_tests_goes_to_repair() {
+    let world = World::new();
+    let ticket = parked_after_a_repair_that_changed_nothing(&world);
+    let output = local_failure(&["widgets::holds_three"], &["widgets::holds_three"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    unpark_recheck(&world, ticket, None);
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(
+        record[unparked + 1..unparked + 3],
+        ["check.failed", "check.repaired"],
+        "{record:?}"
+    );
+}
+
 #[test]
 fn unparking_after_a_repair_that_changed_nothing_checks_the_same_head_again() {
     let world = World::new();
