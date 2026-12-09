@@ -303,6 +303,13 @@ pub fn authorize(
                 _ => refuse("record a note with an unpark: only a role or admin may"),
             }
         }
+        // A recheck says the host, not the change, failed the check: a
+        // role's claim, never a lane's about its own work.
+        Command::Unpark { recheck: true, .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("rerun a failed check with --recheck: only a role may"),
+        },
         Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
@@ -1681,6 +1688,14 @@ mod tests {
             "-yyyy----",
         );
         row(&["unpark", "t-1", "--waive-proof"], &facts, "-yyyy----");
+        // A recheck says the host failed the check: the owner or a role
+        // may, the lane whose check it is may not.
+        row(&["unpark", "t-1", "--recheck"], &facts, "yyyyy----");
+        row(
+            &["unpark", "t-1", "--recheck", "--note", "go on"],
+            &facts,
+            "-yyyy----",
+        );
     }
 
     /// Identities 18: an override is a role's, never a lane's, a worker's

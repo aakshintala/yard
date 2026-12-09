@@ -98,7 +98,7 @@ pub use commitments::{
 };
 pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
 pub use decisions::{
-    Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
+    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
 pub use experiment::{

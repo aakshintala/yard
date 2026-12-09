@@ -1720,6 +1720,9 @@ impl Conductor<'_> {
                 // receipt names: it is checked as it is, and receipts nothing.
                 let receipt = match self.store.unfinished_job(ticket.id, JobKind::Check)? {
                     Some(_) => None,
+                    // A check after an unchanged repair or `--recheck` is
+                    // asked for fresh: no receipt answers it.
+                    None if facts.repair_unchanged.is_some() || facts.recheck => None,
                     None => self.receipt_key(ticket, worktree, &commit)?,
                 };
                 let receipt = match receipt {
@@ -2933,9 +2936,30 @@ impl Conductor<'_> {
             };
             return Ok(self.append(ticket.id, &event)?);
         }
+        // The check run again after a repair that changed nothing parks
+        // when it fails: the repair said there was nothing to change, so
+        // there is no second repair, and no host ticket. The park names the
+        // failure the repair was sent, so a ruling can start the repair.
+        if let Some(kind) = facts.repair_unchanged {
+            let earlier = facts
+                .rerun_failure
+                .iter()
+                .map(|failure| failure.log.clone());
+            return Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: format!(
+                    "the {kind} job sent back to repair the failed local check changed \
+                     nothing, and the check run again failed"
+                ),
+                logs: std::iter::once(result.log).chain(earlier).collect(),
+            }));
+        }
         // A check a ruling asked for (`answering`) is the one failure that
         // goes to the repair, on a repaired merge or a rerun too (D-239-2).
-        let ruled = facts.answering.is_some();
+        // So is one `yard unpark --recheck` asked for on a head a build or
+        // fix made: the host, not the change, failed the check before it.
+        let ruled = facts.answering.is_some() || (facts.recheck && facts.head_job.is_some());
         if let Some(repair) = facts.repaired_merge.as_ref().filter(|_| !ruled) {
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
@@ -2969,6 +2993,11 @@ impl Conductor<'_> {
                 failed_on_base,
                 ..
             } if failed.is_empty() || failed.iter().any(|test| !failed_on_base.contains(test)) => {
+                Some(failed.clone())
+            }
+            // A `--recheck` run that fails goes to the repair, whatever the
+            // base says.
+            JobOutput::Check { failed, .. } if facts.recheck && facts.head_job.is_some() => {
                 Some(failed.clone())
             }
             _ => None,
@@ -3009,8 +3038,8 @@ impl Conductor<'_> {
 
     /// Start the job that made the head again, with its brief and the failed
     /// check, and record its commit as `check.repaired`. A repair that leaves
-    /// the head where it was parks: nothing is recorded and the check is not
-    /// run again until an unpark, which reruns it with no repair. A pass that died while the job ran waits on that job, and one
+    /// the head where it was is recorded as `check.unchanged`: the check runs
+    /// again on it, a pass goes on, and a failure parks with no repair. A pass that died while the job ran waits on that job, and one
     /// that died after it finished takes its commit. A head that no build or
     /// fix job made, with no repair job started, is not sent back: it is
     /// recorded as moved and the check runs on it.
@@ -3105,39 +3134,33 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
         };
-        let (job, log, spent) = match recovered {
-            Some(done) => {
-                let tokens = done.tokens.and_then(|tokens| u64::try_from(tokens).ok());
-                (done.id, done.log.unwrap_or_default(), (tokens, done.usage))
-            }
-            None => {
-                // A retry (the first job never reached a model) is judged as
-                // the first job is.
-                let (job, result) = loop {
-                    let (job, state, result, retried) =
-                        self.run_job(Step::Check, run, &spec, None, true)?;
-                    if retried {
-                        continue;
-                    }
-                    // Blocked on main: no round is spent, and the check runs
-                    // again once main is green and merged in.
-                    if let (JobState::Failed, Some(_), JobOutput::MainRed { what }) =
-                        (state, &red, &result.output)
-                    {
-                        let event = Event::CheckMainRed {
-                            job,
-                            commit: failure.commit.clone(),
-                            what: what.clone(),
-                        };
-                        return Ok(self.append(ticket.id, &event)?);
-                    }
-                    match state {
-                        JobState::Succeeded => break (job, result),
-                        _ => return Err(self.job_failed(Step::Check, &spec, result)?),
-                    }
-                };
-                (job, result.log, (result.tokens, result.usage))
-            }
+        let job = match recovered {
+            Some(done) => done.id,
+            // A retry (the first job never reached a model) is judged as the
+            // first job is.
+            None => loop {
+                let (job, state, result, retried) =
+                    self.run_job(Step::Check, run, &spec, None, true)?;
+                if retried {
+                    continue;
+                }
+                // Blocked on main: no round is spent, and the check runs
+                // again once main is green and merged in.
+                if let (JobState::Failed, Some(_), JobOutput::MainRed { what }) =
+                    (state, &red, &result.output)
+                {
+                    let event = Event::CheckMainRed {
+                        job,
+                        commit: failure.commit.clone(),
+                        what: what.clone(),
+                    };
+                    return Ok(self.append(ticket.id, &event)?);
+                }
+                match state {
+                    JobState::Succeeded => break job,
+                    _ => return Err(self.job_failed(Step::Check, &spec, result)?),
+                }
+            },
         };
         let commit = match self.git.changed(worktree)? {
             true => {
@@ -3147,23 +3170,15 @@ impl Conductor<'_> {
             false => self.git.current_head(worktree)?,
         };
         self.save_wip(ticket.id, job)?;
-        if commit == failure.commit {
-            // The job is spent: it ends with the park, so a pass that dies
-            // first adopts it again. The park carries the failed check's log,
-            // which is how the fold knows its unpark reruns the check with
-            // no second repair.
-            self.store
-                .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, spent);
-            return Err(Halt::Park(ParkReport {
-                step: Step::Check,
-                reason: ParkReason::JobFailed,
-                seen: format!(
-                    "the {kind} job sent back to repair the failed local check changed nothing"
-                ),
-                logs: vec![log, failure.log.clone()],
-            }));
-        }
-        Ok(self.append(ticket.id, &Event::CheckRepaired { job, commit })?)
+        // A repair that left the head as it was says the check passes as it
+        // stands: the check runs again on it before anything parks, since
+        // the failure may have been the host's. A pass goes on; a failure
+        // parks with no second repair (parks.md section 3a).
+        let event = match commit == failure.commit {
+            true => Event::CheckUnchanged { job, commit },
+            false => Event::CheckRepaired { job, commit },
+        };
+        Ok(self.append(ticket.id, &event)?)
     }
 
     /// Send the merge of main left in progress to a fix job with the merge

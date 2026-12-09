@@ -171,6 +171,14 @@ pub enum Command {
         #[arg(long)]
         #[serde(default)]
         waive_proof: bool,
+        /// On a `job_failed` park at the check step: the host, not the
+        /// change, failed the check, so it runs again before any repair. A
+        /// pass goes on to push and leaves a ruling unused; a failure sends
+        /// the job that made the head to repair it, with the ruling. Refused
+        /// on any other park.
+        #[arg(long)]
+        #[serde(default)]
+        recheck: bool,
         /// Override a `denied` park: a guard refused the command and a
         /// ratified team decision, `--decision`, rules the refusal false.
         /// The next job runs the recorded command once, word for word.
@@ -178,7 +186,7 @@ pub enum Command {
             long = "override",
             id = "override",
             requires = "decision",
-            conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "ci_job", "waive_proof"]
+            conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "ci_job", "waive_proof", "recheck"]
         )]
         #[serde(default)]
         overrides: bool,
@@ -3716,6 +3724,7 @@ pub fn execute_store_on(
             not_a_gap,
             ci_job,
             waive_proof,
+            recheck,
             ..
         } => {
             let by = named(by)?;
@@ -3734,7 +3743,7 @@ pub fn execute_store_on(
                     return Err(CliError::Usage("--doc needs --ruling".to_string()));
                 }
                 (None, None) => {
-                    let row = store.unpark(*ticket, by, guard)?;
+                    let row = store.unpark_rechecking(*ticket, by, *recheck, guard)?;
                     let text = event_line(&row);
                     return Output::new(row, text);
                 }
@@ -3773,21 +3782,20 @@ pub fn execute_store_on(
             }
             // After a brake or a CI failure, one fix round runs with the
             // ruling; on a `spec_gap` park it answers the open gaps.
-            let decision = store.unpark_with_ruling(
-                *ticket,
-                crate::store::DecisionKind::Role,
-                by,
+            let ruled = crate::store::Ruled {
+                kind: crate::store::DecisionKind::Role,
                 ruling,
-                doc.as_deref(),
-                body.as_deref(),
-                *not_a_gap,
-                match (ci_job, waive_proof) {
+                doc: doc.as_deref(),
+                body: body.as_deref(),
+                not_a_gap: *not_a_gap,
+                proof: match (ci_job, waive_proof) {
                     (Some(job), _) => Some(crate::store::Proof::CiJob(job)),
                     (None, true) => Some(crate::store::Proof::Waived),
                     (None, false) => None,
                 },
-                guard,
-            )?;
+            };
+            let decision =
+                store.unpark_with_ruling_rechecking(*ticket, by, ruled, *recheck, guard)?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
         }
@@ -4814,6 +4822,7 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
         not_a_gap,
         ci_job,
         waive_proof,
+        recheck,
         ..
     } = command
     else {
@@ -4821,10 +4830,10 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
     };
     let ruled = ruling.is_some() || ruling_file.is_some();
     let proof = ci_job.is_some() || *waive_proof;
-    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap || proof) {
+    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap || proof || *recheck) {
         return Err(CliError::Usage(
-            "--override takes no --ruling, --ruling-file, --doc, --body, --not-a-gap, --ci-job \
-             or --waive-proof"
+            "--override takes no --ruling, --ruling-file, --doc, --body, --not-a-gap, --ci-job, \
+             --waive-proof or --recheck"
                 .to_string(),
         ));
     }
@@ -7140,6 +7149,7 @@ mod tests {
             not_a_gap: false,
             ci_job: Some("check;rm".to_string()),
             waive_proof: false,
+            recheck: false,
             overrides: false,
             decision: None,
             ran: false,
