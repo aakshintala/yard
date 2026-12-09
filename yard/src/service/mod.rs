@@ -661,6 +661,10 @@ pub fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            check_timeout: config.repos.get(&repo).map_or_else(
+                || config.check_timeout(),
+                |repo| config.repo_check_timeout(repo),
+            ),
         },
     };
     conductor.run(ticket)
