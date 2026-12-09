@@ -270,6 +270,7 @@ fn check_order(lane: &Path) -> Order {
             check_env: Vec::new(),
             base_timeout_ms: None,
             failed_test_pattern: None,
+            running_test_pattern: None,
         }),
         job_timeout_ms: None,
         resume: None,
@@ -1774,6 +1775,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         check_env: Vec::new(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        running_test_pattern: None,
     });
 
     let key = "t-1-check-1000-1";
@@ -1850,6 +1852,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         check_env: Vec::new(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        running_test_pattern: None,
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
         "yard_lane_w".to_string(),
@@ -2225,6 +2228,8 @@ fn runner_with_files(
                             failed: Vec::new(),
                             failed_on_base: Vec::new(),
                             exit: String::new(),
+                            running: Vec::new(),
+                            base_timed_out: false,
                         },
                         files: files
                             .iter()
@@ -3011,6 +3016,8 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             failed: vec!["x".to_string()],
                             failed_on_base: Vec::new(),
                             exit: String::new(),
+                            running: Vec::new(),
+                            base_timed_out: false,
                         },
                         files: Vec::new(),
                     };
@@ -3102,6 +3109,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         repair: Some(CheckFailure {
             tests: vec!["x".to_string()],
             log: named,
+            running: None,
         }),
         conflict: None,
         merge_review: None,

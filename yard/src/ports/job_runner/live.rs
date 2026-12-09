@@ -58,7 +58,7 @@ use super::{
 use crate::config::Harness;
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
-use crate::ports::github::{FailedTestPattern, failed_tests};
+use crate::ports::github::{FailedTestPattern, RUNNING_TEST_PATTERN, failed_tests};
 use crate::store::{Cause, Finding, TicketKind};
 use crate::types::{FindingId, TicketId, Tier};
 
@@ -286,6 +286,10 @@ pub struct LiveConfig {
     /// The repo's `failed_test_pattern`: a regex whose first group names a
     /// failed test in the check's log. `None`: the libtest line.
     pub failed_test_pattern: Option<String>,
+    /// The repo's `running_test_pattern`: a regex whose first group names a
+    /// test still running when a check was killed at its timeout. `None`:
+    /// libtest's `has been running for over 60 seconds` line.
+    pub running_test_pattern: Option<String>,
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
@@ -502,6 +506,9 @@ pub struct CheckOrder {
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
     pub failed_test_pattern: Option<String>,
+    /// The repo's `running_test_pattern`. Absent: libtest's line.
+    #[serde(default)]
+    pub running_test_pattern: Option<String>,
 }
 
 impl LiveConfig {
@@ -515,6 +522,7 @@ impl LiveConfig {
         self.base_timeout =
             Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
         self.failed_test_pattern = check.failed_test_pattern.clone();
+        self.running_test_pattern = check.running_test_pattern.clone();
         self
     }
 }
@@ -1111,15 +1119,38 @@ impl LiveJobRunner {
         Ok(PathBuf::from(lane))
     }
 
-    /// The tests a check's log names as failed. Empty when it has no log.
-    fn check_failed(&self, key: &str) -> Result<Vec<String>, PortError> {
+    /// The tests a check's log names as failed, and, when it was killed at
+    /// its timeout, the tests it names as still running then. Each empty
+    /// when it has no log.
+    fn check_named(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
-        match &self.config.failed_test_pattern {
-            Some(pattern) => Ok(FailedTestPattern::new(pattern)
+        let named = match &self.config.failed_test_pattern {
+            Some(pattern) => FailedTestPattern::new(pattern)
                 .map_err(failed)?
-                .failed_tests(&log)),
-            None => Ok(failed_tests(&log)),
+                .failed_tests(&log),
+            None => failed_tests(&log),
+        };
+        if !self.timed_out_check(key)? {
+            return Ok((named, Vec::new()));
         }
+        let pattern = self
+            .config
+            .running_test_pattern
+            .as_deref()
+            .unwrap_or(RUNNING_TEST_PATTERN);
+        let running = FailedTestPattern::for_key("running_test_pattern", pattern)
+            .map_err(failed)?
+            .failed_tests(&log)
+            .into_iter()
+            .filter(|test| !named.contains(test))
+            .collect();
+        Ok((named, running))
+    }
+
+    /// Whether the check (or base run) under `key` was killed at its timeout.
+    fn timed_out_check(&self, key: &str) -> Result<bool, PortError> {
+        let exit = read(&self.dir(key).join("exit"))?.unwrap_or_default();
+        Ok(CheckEnd::of(&exit) == CheckEnd::TimedOut)
     }
 
     /// The inputs of a check's base run, written once.
@@ -1253,6 +1284,7 @@ impl LiveJobRunner {
                 u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
             ),
             failed_test_pattern: config.failed_test_pattern.clone(),
+            running_test_pattern: config.running_test_pattern.clone(),
         }
     }
 
@@ -1526,8 +1558,9 @@ impl LiveJobRunner {
     /// again on the base when the repo sets `check_tests` and the branch holds
     /// the base's head (a branch behind it gets no base run: it is stale, and
     /// the conductor merges the base in first), unless it ended
-    /// some other way than a failed run (see [`CheckEnd`]): its result says
-    /// which fail there too. A check that
+    /// some other way than a failed run or a timeout (see [`CheckEnd`]): its
+    /// result says which fail there too. A check killed at its timeout runs
+    /// its failed tests and the ones still running at the kill. A check that
     /// names no test, a build error for one, or that has no `check_tests`
     /// fails at once with no base run. Such a check also stops any base run
     /// left from before, so none keeps running or holds a checkout.
@@ -1539,9 +1572,11 @@ impl LiveJobRunner {
         if check_state(&ended) == JobState::Succeeded {
             return Ok(Some(JobState::Succeeded));
         }
-        let failed = self.check_failed(key)?;
+        let (mut failed, running) = self.check_named(key)?;
+        failed.extend(running);
         let no_base = self.config.check_tests.is_none();
-        if failed.is_empty() || no_base || CheckEnd::of(&ended) != CheckEnd::Failed {
+        let ran = matches!(CheckEnd::of(&ended), CheckEnd::Failed | CheckEnd::TimedOut);
+        if failed.is_empty() || no_base || !ran {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
         }
@@ -1898,10 +1933,19 @@ const REPAIR_LINES: usize = 200;
 
 /// The repair section: the failed tests, `output` (the end of the check's
 /// output) and the path of the full log.
+/// A check killed at `check_timeout_secs` lists its failed tests, then the
+/// ones still running at the kill.
 fn repair_section(template: &str, failure: &CheckFailure, output: &str) -> String {
-    let tests = match failure.tests.is_empty() {
-        true => "- (none named: the check failed before any test, such as a compile, format or lint error)\n".to_string(),
-        false => failure.tests.iter().map(|test| format!("- `{test}`\n")).collect(),
+    let failed = failure.tests.iter().map(|test| format!("- `{test}`\n"));
+    let tests: String = match &failure.running {
+        None if failure.tests.is_empty() => "- (none named: the check failed before any test, such as a compile, format or lint error)\n".to_string(),
+        None => failed.collect(),
+        Some(running) if failure.tests.is_empty() && running.is_empty() => "- (none named: the check was killed at check_timeout_secs, and its log names no test as failed or still running; read the end of its output below)\n".to_string(),
+        Some(running) => failed
+            .chain(running.iter().map(|test| {
+                format!("- `{test}`: still running when the check was killed at check_timeout_secs\n")
+            }))
+            .collect(),
     };
     template
         .replace("{{tests}}", &tests)
@@ -2781,14 +2825,22 @@ impl JobRunner for LiveJobRunner {
             errors: None,
         };
         if kind == JobKind::Check {
-            let failed = self.check_failed(key)?;
+            let (failed, running) = self.check_named(key)?;
             // With no `check_tests` there is no base run, so none fails there.
-            let on_base = match self.config.check_tests {
-                Some(_) => self.check_failed(&base_key(key))?,
-                None => Vec::new(),
+            // A base run killed at its timeout fails the tests it names as
+            // still running too.
+            let (on_base, base_timed_out) = match self.config.check_tests {
+                Some(_) => {
+                    let base = base_key(key);
+                    let (mut on_base, running) = self.check_named(&base)?;
+                    on_base.extend(running);
+                    (on_base, self.timed_out_check(&base)?)
+                }
+                None => (Vec::new(), false),
             };
             let failed_on_base = failed
                 .iter()
+                .chain(&running)
                 .filter(|test| on_base.contains(test))
                 .cloned()
                 .collect();
@@ -2804,6 +2856,8 @@ impl JobRunner for LiveJobRunner {
                         .unwrap_or_default()
                         .trim()
                         .to_string(),
+                    running,
+                    base_timed_out,
                 },
             });
         }

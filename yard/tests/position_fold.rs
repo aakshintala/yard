@@ -939,6 +939,7 @@ impl World {
                         commit: head,
                         tests: vec!["store::reads".to_string()],
                         log: "logs/check.log".to_string(),
+                        running: None,
                     },
                 }
             }
@@ -1218,6 +1219,7 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             tests: vec!["a".to_string()],
             log: "logs/c.log".to_string(),
+            running: None,
         },
         7 => Event::CheckRepaired { job, commit },
         8 => Event::WorktreeMoved { commit },

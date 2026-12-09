@@ -83,13 +83,17 @@ pub enum Event {
     },
     /// The local check on `commit` failed in a way the lane can repair: a
     /// failed test the base does not share, or no test named. `tests` are the
-    /// failed tests, `log` the check's full output. The job that made
-    /// `commit` runs again next, once, to repair it.
+    /// failed tests, `log` the check's full output. `running`: for a check
+    /// killed at `check_timeout_secs`, the tests still running at the kill;
+    /// absent for one that ended on its own. The job that made `commit` runs
+    /// again next, once, to repair it.
     #[serde(rename = "check.failed")]
     CheckFailed {
         job: JobId,
         commit: CommitSha,
         tests: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        running: Option<Vec<String>>,
         log: String,
     },
     /// The check `job` on `commit` was lost: its supervisor ended with no

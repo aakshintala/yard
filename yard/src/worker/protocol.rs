@@ -408,6 +408,9 @@ pub struct Scope {
     pub review: bool,
 }
 
+/// One lives per line read or written, briefly, so the size of `Launch`
+/// costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
@@ -770,6 +773,8 @@ mod tests {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
                 exit: "exit 1".to_string(),
+                running: Vec::new(),
+                base_timed_out: false,
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),
@@ -891,6 +896,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                running_test_pattern: None,
             }),
             job_timeout_ms: None,
             resume: None,
