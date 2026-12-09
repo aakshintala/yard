@@ -1,6 +1,9 @@
 //! One ticket through the conductor, in process: the in-memory store and the
 //! fakes for GitHub, git and the job runner. No network, no child process.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -55,7 +58,7 @@ fn quoted(open: &[FindingId]) -> Vec<(FindingId, yard::ports::job_runner::Quote)
 fn passes_dir(name: &str) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("yard-{name}-{}-{n}", std::process::id()));
+    let dir = hermetic::temp_path(&format!("{name}-{n}"));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -13549,7 +13552,7 @@ fn an_unreadable_failed_job_output_parks_nothing_and_marks_nothing() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     hits_limit(&world, JobKind::Build, "");
     // A directory where the error output should be a file.
-    let dir = std::env::temp_dir().display().to_string();
+    let dir = hermetic::temp_root().display().to_string();
     world.jobs.script_errors_at(JobKind::Build, &dir);
 
     let error = with_limits(&world).run(ticket).unwrap_err();

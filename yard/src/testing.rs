@@ -1,119 +1,16 @@
-//! Helpers the crate's own tests share.
+//! Helpers the crate's own tests share. The ones that keep a test hermetic,
+//! its children, temp dirs and `yard` binary, are in [`hermetic`], which the
+//! integration tests include too. The tests here fail on test code that goes
+//! around them.
 
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[path = "testing/hermetic.rs"]
+mod hermetic;
 
-/// Every path a guard made, or a test named, in this process, removed again as the process
-/// exits: a thread a test left running can write into its dir after the
-/// guard dropped, and the dir must not outlive the test binary either.
-static MADE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-/// Remove `path`, a dir or a file, as the process exits, if it is still
-/// there: for a test whose path a guard cannot hold, as when a helper hands
-/// back only the path, or a file a store writes beside its database.
-pub(crate) fn remove_at_exit(path: &Path) {
-    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if made.is_empty() {
-        // SAFETY: `remove_made` is an `extern "C" fn()` that does not unwind.
-        unsafe { libc::atexit(remove_made) };
-    }
-    made.push(path.to_path_buf());
-}
-
-extern "C" fn remove_made() {
-    // Wait for the list rather than skip it: a holder only pushes one path,
-    // and other threads still run while the process exits, so it lets go.
-    let made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    for path in made.iter() {
-        remove(path);
-    }
-}
-
-/// Remove `path`, a dir with all it holds or a file. A test that panicked
-/// before it gave back a dir's write bit leaves a dir its own user cannot
-/// empty: give every dir under `path` back its owner's bits, and try again.
-pub(crate) fn remove(path: &Path) {
-    if std::fs::symlink_metadata(path).is_err() {
-        return;
-    }
-    if std::fs::remove_dir_all(path).is_ok() || std::fs::remove_file(path).is_ok() {
-        return;
-    }
-    let_owner_in(path);
-    let _ = std::fs::remove_dir_all(path);
-}
-
-/// Set rwx for the owner on `dir` and every dir under it, following no link.
-fn let_owner_in(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(meta) = std::fs::symlink_metadata(dir) else {
-        return;
-    };
-    if !meta.is_dir() {
-        return;
-    }
-    let mode = meta.permissions().mode() | 0o700;
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let_owner_in(&entry.path());
-    }
-}
-
-/// A test's scratch directory under the temp dir, removed with all it holds
-/// when the guard drops: when the test ends, whether it passed or panicked.
-#[derive(Debug)]
-pub(crate) struct TempDir(PathBuf);
-
-impl TempDir {
-    /// A fresh, empty `yard-<prefix>-<pid>-<n>-<name>` under the temp dir.
-    /// The counter keeps two guards with the same name apart.
-    pub(crate) fn new(prefix: &str, name: &str) -> TempDir {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let dir =
-            std::env::temp_dir().join(format!("yard-{prefix}-{}-{n}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        remove_at_exit(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for TempDir {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for TempDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<std::ffi::OsStr> for TempDir {
-    fn as_ref(&self) -> &std::ffi::OsStr {
-        self.0.as_os_str()
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        remove(&self.0);
-    }
-}
+pub(crate) use hermetic::*;
 
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// The guard's dir is gone once the guard drops, and also when the test
     /// holding it panics.
@@ -165,5 +62,370 @@ mod tests {
         .join()
         .unwrap();
         assert!(!path.exists());
+    }
+
+    /// A child sees only what [`command`] sets and what its test adds: none
+    /// of the host's variables, whatever they are.
+    #[test]
+    fn a_child_sees_only_the_variables_its_test_sets() {
+        let out = command("env")
+            .env("YARD_TOKEN", "set-by-test")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        let mut names: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+            .collect();
+        names.sort();
+        let mut wanted: Vec<&str> = BASE_ENV.iter().copied().chain(["YARD_TOKEN"]).collect();
+        wanted.sort();
+        assert_eq!(names, wanted);
+        assert!(text.contains(&format!("PATH={SYSTEM_PATH}\n")));
+        assert!(text.contains("YARD_TOKEN=set-by-test\n"));
+        let home = temp_root().join("home");
+        assert!(text.contains(&format!("HOME={}\n", home.display())));
+    }
+
+    /// A tool off the system's `PATH` runs only when the test names it.
+    #[test]
+    fn a_tool_runs_only_from_the_path_its_test_names() {
+        assert!(command("no-such-tool-anywhere").output().is_err());
+        let path = path_with(&["sh"]);
+        let out = command("sh")
+            .env("PATH", &path)
+            .args(["-c", "echo $PATH"])
+            .output();
+        let out = out.unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            path.to_str().unwrap()
+        );
+    }
+
+    /// Scratch paths sit under one short root per process, short enough for a
+    /// socket a few dirs down to fit the 104 bytes macOS allows, and two tests
+    /// with one name get two paths.
+    #[test]
+    fn scratch_paths_are_short_and_apart() {
+        let root = temp_root();
+        assert!(root.starts_with("/tmp"), "{}", root.display());
+        let long = "a-name-much-longer-than-any-test-would-ever-want-to-pick";
+        let one = TempDir::new("prefix", long);
+        let two = TempDir::new("prefix", long);
+        assert_ne!(one.path(), two.path());
+        assert!(one.starts_with(root) && two.starts_with(root));
+        let socket = one.join("worker/state/runner.sock");
+        assert!(
+            socket.as_os_str().len() < 104,
+            "{} is too long for a socket",
+            socket.display()
+        );
+        assert!(temp_path(long).starts_with(root));
+    }
+
+    /// The `yard` binary is there and runs, whatever way the tests were built.
+    #[test]
+    fn the_yard_binary_runs() {
+        let out = command(yard_binary()).arg("--help").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    /// What test code may not do, and what to do instead. A line, or the line
+    /// above it, that says `hermetic:` and why is let through: a variable the
+    /// test itself set for a child, or an opt-in switch for a test that needs
+    /// the host.
+    const RULES: &[(&str, &str)] = &[
+        (
+            "Command::new(",
+            "start a child with testing::command, which clears its environment",
+        ),
+        (
+            "temp_dir()",
+            "make scratch paths with testing::TempDir or testing::temp_path",
+        ),
+        ("env::var(", "a test reads only variables it sets"),
+        ("env::var_os(", "a test reads only variables it sets"),
+        ("env::vars(", "a test reads only variables it sets"),
+        ("env::vars_os(", "a test reads only variables it sets"),
+    ];
+
+    /// No test code starts a child, makes a temp dir or reads the host's
+    /// environment except through the helpers in `testing/hermetic.rs`: a test
+    /// that does would pass here and fail on a host whose environment differs.
+    #[test]
+    fn test_code_reaches_the_host_only_through_the_helpers() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        rust_files(&manifest.join("src"), &mut files);
+        let src_files = files.clone();
+        rust_files(&manifest.join("tests"), &mut files);
+        let test_files = test_files(&src_files);
+        let mut found = Vec::new();
+        for file in &files {
+            if file.ends_with("src/testing/hermetic.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(file).unwrap();
+            let code = code_only(&text);
+            let regions = if file.starts_with(manifest.join("tests")) || test_files.contains(file) {
+                vec![(0, code.len())]
+            } else {
+                test_regions(&code)
+            };
+            let lines: Vec<&str> = text.lines().collect();
+            for (start, end) in regions {
+                for (rule, why) in RULES {
+                    let mut at = start;
+                    while let Some(hit) = code[at..end].find(rule) {
+                        let offset = at + hit;
+                        at = offset + rule.len();
+                        let line = code[..offset].matches('\n').count();
+                        let excused = lines[line].contains("hermetic:")
+                            || (line > 0 && lines[line - 1].contains("hermetic:"));
+                        if !excused {
+                            let name = file.strip_prefix(manifest).unwrap().display();
+                            found.push(format!("{name}:{}: `{rule}`: {why}", line + 1));
+                        }
+                    }
+                }
+            }
+        }
+        found.sort();
+        assert!(
+            found.is_empty(),
+            "test code goes around the helpers:\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// The lint finds what it looks for in test code, skips prod code, string
+    /// literals and comments, and lets a `hermetic:` line through.
+    #[test]
+    fn the_lint_sees_test_code_only() {
+        let source = concat!(
+            "fn prod() { std::process::Command::new(\"git\"); }\n",
+            "#[cfg(test)]\n",
+            "mod tests {\n",
+            "    fn a() { let s = \"Command::new(\"; } // Command::new(\n",
+            "    fn b() { let c = '{'; std::env::temp_dir(); }\n",
+            "    // hermetic: set by the test above\n",
+            "    fn c() { std::env::var(\"X\"); }\n",
+            "}\n",
+            "fn after() { std::env::temp_dir(); }\n",
+        );
+        let code = code_only(source);
+        let regions = test_regions(&code);
+        assert_eq!(regions.len(), 1);
+        let (start, end) = regions[0];
+        let test = &code[start..end];
+        assert_eq!(test.matches("Command::new(").count(), 0);
+        assert_eq!(test.matches("temp_dir()").count(), 1);
+        assert_eq!(test.matches("env::var(").count(), 1);
+        assert!(code[end..].contains("temp_dir()"));
+    }
+
+    fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name() != Some("fixtures".as_ref()) {
+                    rust_files(&path, out);
+                }
+            } else if path.extension() == Some("rs".as_ref()) {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The source files that are test code whole: named `tests`, under a dir
+    /// so named, or a module another file declares under `#[cfg(test)]`, and
+    /// every file under such a module's dir.
+    fn test_files(files: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+        let mut dirs = Vec::new();
+        let mut whole = Vec::new();
+        for file in files {
+            let code = code_only(&std::fs::read_to_string(file).unwrap());
+            let stem = file.file_stem().unwrap().to_str().unwrap();
+            let own_dir = if ["mod", "lib", "main"].contains(&stem) {
+                file.parent().unwrap().to_path_buf()
+            } else {
+                file.with_extension("")
+            };
+            for at in cfg_test_attributes(&code) {
+                let rest = code[at..].trim_start_matches(|c: char| c != ']');
+                let rest = rest[1..].trim_start();
+                let rest = rest.strip_prefix("pub(crate) ").unwrap_or(rest);
+                let rest = rest.strip_prefix("pub ").unwrap_or(rest);
+                let Some(rest) = rest.strip_prefix("mod ") else {
+                    continue;
+                };
+                let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+                let (name, tail) = rest.split_at(end.unwrap_or(rest.len()));
+                if tail.trim_start().starts_with(';') {
+                    whole.push(own_dir.join(format!("{name}.rs")));
+                    dirs.push(own_dir.join(name));
+                }
+            }
+            if stem == "tests" || file.components().any(|c| c.as_os_str() == "tests") {
+                whole.push(file.clone());
+            }
+        }
+        // A file under a test module's own dir is part of that module.
+        whole.extend(
+            files
+                .iter()
+                .filter(|f| dirs.iter().any(|d| f.starts_with(d)))
+                .cloned(),
+        );
+        whole
+    }
+
+    /// Where each `#[cfg(test)]` or `#[cfg(all(test, ...))]` starts in `code`.
+    fn cfg_test_attributes(code: &str) -> Vec<usize> {
+        let mut found = Vec::new();
+        for pattern in ["#[cfg(test)]", "#[cfg(all(test"] {
+            found.extend(code.match_indices(pattern).map(|(at, _)| at));
+        }
+        found.sort();
+        found
+    }
+
+    /// The spans of `code` an item under `#[cfg(test)]` covers: from the
+    /// attribute to the brace that closes the item's body. An item that ends
+    /// in `;` first, such as `mod tests;` or a `use`, covers nothing here.
+    fn test_regions(code: &str) -> Vec<(usize, usize)> {
+        let mut regions: Vec<(usize, usize)> = Vec::new();
+        for at in cfg_test_attributes(code) {
+            if regions.iter().any(|&(start, end)| at >= start && at < end) {
+                continue;
+            }
+            let after = at + 2;
+            let Some(open) = code[after..].find(['{', ';']).map(|i| after + i) else {
+                continue;
+            };
+            if &code[open..=open] == ";" {
+                continue;
+            }
+            let mut depth = 0usize;
+            for (i, c) in code[open..].char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            regions.push((at, open + i + 1));
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        regions
+    }
+
+    /// `text` with every comment and the inside of every string and char
+    /// literal turned to spaces, newlines kept: byte offsets and line numbers
+    /// stay those of `text`, and a brace or a rule in a literal is not code.
+    fn code_only(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = bytes.to_vec();
+        let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+            for b in &mut out[from..to] {
+                if *b != b'\n' {
+                    *b = b' ';
+                }
+            }
+        };
+        let mut i = 0;
+        while i < bytes.len() {
+            let rest = &bytes[i..];
+            if rest.starts_with(b"//") {
+                let end = rest
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(bytes.len(), |n| i + n);
+                blank(&mut out, i, end);
+                i = end;
+            } else if rest.starts_with(b"/*") {
+                let mut depth = 0;
+                let mut j = i;
+                while j < bytes.len() {
+                    if bytes[j..].starts_with(b"/*") {
+                        depth += 1;
+                        j += 2;
+                    } else if bytes[j..].starts_with(b"*/") {
+                        depth -= 1;
+                        j += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        j += 1;
+                    }
+                }
+                blank(&mut out, i, j);
+                i = j;
+            } else if (rest.starts_with(b"r\"")
+                || rest.starts_with(b"r#")
+                || rest.starts_with(b"br"))
+                && (i == 0 || !is_ident(bytes[i - 1]))
+                && raw_string_end(bytes, i).is_some()
+            {
+                let end = raw_string_end(bytes, i).unwrap();
+                blank(&mut out, i + 1, end);
+                i = end;
+            } else if rest[0] == b'"' {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] != b'"' {
+                    j += if bytes[j] == b'\\' { 2 } else { 1 };
+                }
+                blank(&mut out, i + 1, j);
+                i = j + 1;
+            } else if rest[0] == b'\'' {
+                // A char literal closes within a few bytes; a lifetime does not.
+                let close = if rest.get(1) == Some(&b'\\') {
+                    rest.iter().skip(3).position(|&b| b == b'\'').map(|n| n + 3)
+                } else {
+                    let width = text[i + 1..].chars().next().map_or(1, char::len_utf8);
+                    (rest.get(1 + width) == Some(&b'\'')).then_some(1 + width)
+                };
+                match close {
+                    Some(n) if n <= 12 => {
+                        blank(&mut out, i + 1, i + n);
+                        i += n + 1;
+                    }
+                    _ => i += 1,
+                }
+            } else {
+                i += 1;
+            }
+        }
+        // Only ASCII bytes were replaced, by ASCII, but a multi-byte char in
+        // a literal is blanked a byte at a time.
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn is_ident(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+
+    /// The end, one past the closing quote and hashes, of the raw string
+    /// literal starting at `i`, if one does.
+    fn raw_string_end(bytes: &[u8], i: usize) -> Option<usize> {
+        let mut j = i + if bytes[i] == b'b' { 2 } else { 1 };
+        let hashes = bytes[j..].iter().take_while(|&&b| b == b'#').count();
+        j += hashes;
+        if bytes.get(j) != Some(&b'"') {
+            return None;
+        }
+        let mut close = vec![b'"'];
+        close.extend(std::iter::repeat_n(b'#', hashes));
+        let end = bytes[j + 1..]
+            .windows(close.len())
+            .position(|w| w == close.as_slice())?;
+        Some(j + 1 + end + close.len())
     }
 }

@@ -4555,7 +4555,7 @@ mod tests {
             "{error}"
         );
         // The same through `load`, which is what yardd and the CLI call.
-        let dir = std::env::temp_dir().join(format!("yard-enforce-{}", std::process::id()));
+        let dir = crate::testing::temp_path("enforce");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.toml");
         std::fs::write(&path, &on).unwrap();

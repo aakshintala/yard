@@ -2,6 +2,9 @@
 //! through the tool, one that ends with no result, and the PR description
 //! read from the newest author handoff (`docs/design/pipeline.md`, P2).
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,7 +51,7 @@ impl Drop for World {
 
 impl World {
     fn new(name: &str) -> World {
-        let dir = std::env::temp_dir().join(format!("yard-job-end-{name}-{}", std::process::id()));
+        let dir = hermetic::temp_path(&format!("job-end-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));

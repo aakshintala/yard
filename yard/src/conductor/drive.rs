@@ -5880,7 +5880,7 @@ mod tests {
 
     #[test]
     fn a_report_cut_inside_a_utf8_character_still_reaches_the_build_brief() {
-        let path = std::env::temp_dir().join(format!("yard-report-{}", std::process::id()));
+        let path = crate::testing::temp_path("report");
         // The tail of `é`, then the report.
         std::fs::write(&path, b"\xa9 the cause is the widget\n").unwrap();
         let facts = Facts {
@@ -5894,7 +5894,7 @@ mod tests {
 
     #[test]
     fn a_report_that_cannot_be_read_is_an_error_not_a_job_with_no_blocks() {
-        let dir = std::env::temp_dir().join(format!("yard-latest-blocks-{}", std::process::id()));
+        let dir = crate::testing::temp_path("latest-blocks");
         std::fs::create_dir_all(&dir).unwrap();
         let build = dir.join("build.txt");
         std::fs::write(&build, "CHANGED:\n- The build's.\n\nSTATUS: DONE\n").unwrap();
@@ -6042,7 +6042,7 @@ mod tests {
 
     #[test]
     fn a_pass_lock_is_free_once_dropped_though_a_copy_of_its_file_is_open() {
-        let dir = std::env::temp_dir().join(format!("yard-passes-{}", std::process::id()));
+        let dir = crate::testing::temp_path("passes");
         let id = TicketId(1);
         let held = lock_pass(&dir, id).unwrap().unwrap();
         let copy = held.0.try_clone().unwrap();

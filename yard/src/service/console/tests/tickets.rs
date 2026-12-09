@@ -123,7 +123,7 @@ pub(super) fn fixture(name: &str) -> Value {
 /// The fixture `name` is the reply the seeded store gives. Run with
 /// `YARD_WRITE_FIXTURES=1` to write it; otherwise the file must match.
 pub(super) fn rebuilt(name: &str, reply: &Value) {
-    if std::env::var_os("YARD_WRITE_FIXTURES").is_some() {
+    if crate::testing::opt_in("YARD_WRITE_FIXTURES").is_some() {
         let path = format!("{}/console/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let text = serde_json::to_string_pretty(reply).unwrap();
         std::fs::write(path, text + "\n").unwrap();

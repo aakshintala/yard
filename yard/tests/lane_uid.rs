@@ -11,10 +11,13 @@
 //!   primary group; `YARD_TEST_SOCKET_USER`: a user in that group and no
 //!   other of the test's. The lane user is in neither.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::Arc;
 
 use yard::cli::check_perms::{self, Accounts, Outcome};
@@ -40,7 +43,7 @@ fn temp_dir(name: &str) -> PathBuf {
 
 /// `command` run as `user` through `sudo -n`.
 fn as_user(user: &str, command: &[&str]) -> Output {
-    Command::new("sudo")
+    hermetic::command("sudo")
         .args(["-n", "-u", user, "--"])
         .args(command)
         .output()
@@ -88,7 +91,7 @@ impl Accounts for Stand {
 /// wants it.
 #[test]
 fn the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environment() {
-    let Ok(lane) = std::env::var("YARD_TEST_LANE_USER") else {
+    let Some(lane) = hermetic::opt_in("YARD_TEST_LANE_USER") else {
         eprintln!("skipped: set YARD_TEST_LANE_USER to a second user (Linux CI does)");
         return;
     };
@@ -195,7 +198,7 @@ fn the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environm
     if cfg!(target_os = "linux") {
         // `cat` on a pipe lives until the test drops its stdin: no clock
         // decides how long the process exists.
-        let mut worker_process = Command::new("cat")
+        let mut worker_process = hermetic::command("cat")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .env("YARD_TOKEN", "ENV-SECRET")
@@ -239,10 +242,10 @@ fn connects(user: &str, path: &Path) -> Output {
 /// one is refused (D-62-1 5).
 #[test]
 fn a_user_only_in_the_socket_group_connects_and_one_in_neither_is_refused() {
-    let (Ok(group), Ok(member), Ok(lane)) = (
-        std::env::var("YARD_TEST_SOCKET_GROUP"),
-        std::env::var("YARD_TEST_SOCKET_USER"),
-        std::env::var("YARD_TEST_LANE_USER"),
+    let (Some(group), Some(member), Some(lane)) = (
+        hermetic::opt_in("YARD_TEST_SOCKET_GROUP"),
+        hermetic::opt_in("YARD_TEST_SOCKET_USER"),
+        hermetic::opt_in("YARD_TEST_LANE_USER"),
     ) else {
         eprintln!(
             "skipped: set YARD_TEST_SOCKET_GROUP, YARD_TEST_SOCKET_USER and \
@@ -309,7 +312,7 @@ fn a_user_only_in_the_socket_group_connects_and_one_in_neither_is_refused() {
 #[test]
 fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_read_review_checkouts()
  {
-    let Ok(other) = std::env::var("YARD_TEST_LANE_USER") else {
+    let Some(other) = hermetic::opt_in("YARD_TEST_LANE_USER") else {
         eprintln!("skipped: set YARD_TEST_LANE_USER to a second user (Linux CI does)");
         return;
     };
@@ -329,7 +332,7 @@ fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_re
     let origin = dir.join("remote/owner/name");
     fs::create_dir_all(&origin).unwrap();
     let git = |args: &[&str]| {
-        let done = Command::new("git")
+        let done = hermetic::command("git")
             .arg("-C")
             .arg(&origin)
             .args([
@@ -391,7 +394,7 @@ fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_re
     assert!(!String::from_utf8_lossy(&read.stdout).contains("UNMERGED-CODE"));
 
     if cfg!(target_os = "linux") {
-        let mut worker_process = Command::new("cat")
+        let mut worker_process = hermetic::command("cat")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .env("GIT_CONFIG_VALUE_0", "AUTHORIZATION: basic FETCH-SECRET")

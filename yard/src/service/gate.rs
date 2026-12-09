@@ -1794,7 +1794,7 @@ mod tests {
 
     #[test]
     fn a_start_whose_claim_was_taken_while_it_queued_starts_nothing() {
-        let dir = std::env::temp_dir().join(format!("yard-gate-claim-{}", std::process::id()));
+        let dir = crate::testing::temp_path("gate-claim");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");
@@ -1834,7 +1834,7 @@ mod tests {
 
     #[test]
     fn a_start_queued_when_the_owner_stops_the_ticket_starts_nothing() {
-        let dir = std::env::temp_dir().join(format!("yard-gate-stop-{}", std::process::id()));
+        let dir = crate::testing::temp_path("gate-stop");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yard.db");

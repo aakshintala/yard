@@ -2,6 +2,9 @@
 //! fakes: the job's `CHANGED:` and `CHECK:` blocks, the body written again
 //! at every push, closing references and the redaction at the GitHub port.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,7 +42,7 @@ impl Drop for World {
 impl World {
     fn new(name: &str) -> World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        let passes = std::env::temp_dir().join(format!("yard-desc-{name}-{}", std::process::id()));
+        let passes = hermetic::temp_path(&format!("desc-{name}"));
         let _ = std::fs::remove_dir_all(&passes);
         World {
             passes,
@@ -234,7 +237,7 @@ fn a_fix_with_no_blocks_keeps_the_builds() {
 fn a_fix_with_only_changed_keeps_the_builds_check_on_a_ticket_with_no_handoffs() {
     // A record from before handoffs: the build's blocks are in its text, and
     // no handoff row holds them. The store is a file so the row can go.
-    let passes = std::env::temp_dir().join(format!("yard-desc-legacy-{}", std::process::id()));
+    let passes = hermetic::temp_path("desc-legacy");
     let _ = std::fs::remove_dir_all(&passes);
     std::fs::create_dir_all(&passes).unwrap();
     let path = passes.join("yard.db");

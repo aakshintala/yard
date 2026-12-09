@@ -4,14 +4,14 @@ use super::*;
 use crate::config::testing;
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("yard-doctor-{}-{name}", std::process::id()));
+    let dir = crate::testing::temp_path(&format!("doctor-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = crate::testing::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)

@@ -595,8 +595,7 @@ mod tests {
     /// A store in a file of its own, which a query's read-only connection
     /// can open; its files are removed when the guard drops.
     fn on_disk(name: &str) -> (Store, Files) {
-        let path =
-            std::env::temp_dir().join(format!("yard-search-{name}-{}.db", std::process::id()));
+        let path = crate::testing::temp_path(&format!("search-{name}.db"));
         let files = Files(path.clone());
         drop(Files(path.clone()));
         let store = Store::open(&path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();

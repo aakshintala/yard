@@ -1,6 +1,9 @@
 //! yardd in-process: the dispatcher and the socket server over the fakes,
 //! with a clock the test moves.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -8173,8 +8176,7 @@ fn under_on_a_role_marks_a_miss_on_its_own_post_with_its_own_token() {
 /// counts the role's stamped notes that reply to nothing.
 #[test]
 fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note() {
-    let charter =
-        std::env::temp_dir().join(format!("yard-stamp-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("stamp-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = enforcing_with(
         "stamp",
@@ -8321,8 +8323,7 @@ fn activation_cost_quality_lists_each_figure_with_its_ids() {
 /// admin reads any.
 #[test]
 fn a_journal_line_needs_an_activation_token_and_a_role_reads_only_its_own() {
-    let charter =
-        std::env::temp_dir().join(format!("yard-journal-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("journal-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = enforcing_with(
         "journal",
@@ -8454,8 +8455,7 @@ fn a_role_searches_and_queries_the_store_and_a_lane_may_not() {
 /// the label `improve` in `yard ticket list`.
 #[test]
 fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
-    let charter =
-        std::env::temp_dir().join(format!("yard-improve-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("improve-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = enforcing_with(
         "improve-scope",

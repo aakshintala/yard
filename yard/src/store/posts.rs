@@ -2537,7 +2537,7 @@ mod tests {
     fn passes_racing_for_one_key_write_one_owner_alert() {
         use crate::ports::clock::SystemClock;
         use std::sync::Arc;
-        let path = std::env::temp_dir().join(format!("yard-alert-race-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("alert-race.db");
         let _ = std::fs::remove_file(&path);
         let ticket = {
             let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
@@ -3247,8 +3247,7 @@ mod tests {
 
         use crate::ports::clock::SystemClock;
 
-        let path =
-            std::env::temp_dir().join(format!("yard-topics-snapshot-{}.db", std::process::id()));
+        let path = crate::testing::temp_path("topics-snapshot.db");
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }

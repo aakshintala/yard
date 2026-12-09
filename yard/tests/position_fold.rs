@@ -9,6 +9,9 @@
 //! the shortest prefix that fails. A failure prints its seed;
 //! `FOLD_SEED=<n> cargo test --test position_fold` replays one.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -472,9 +475,9 @@ impl Failure {
 
 /// The seeds to play: every one, or the one `FOLD_SEED` names.
 fn seeds(count: u64) -> Vec<u64> {
-    match std::env::var("FOLD_SEED") {
-        Ok(seed) => vec![seed.parse().expect("FOLD_SEED is a number")],
-        Err(_) => (0..count).collect(),
+    match hermetic::opt_in("FOLD_SEED") {
+        Some(seed) => vec![seed.parse().expect("FOLD_SEED is a number")],
+        None => (0..count).collect(),
     }
 }
 

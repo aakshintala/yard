@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn concurrent_write_atomic_calls_on_one_target_both_succeed() {
-        let dir = std::env::temp_dir().join(format!("yard-write-atomic-{}", std::process::id()));
+        let dir = crate::testing::temp_path("write-atomic");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("exit");

@@ -6,10 +6,13 @@
 //! API makes the App's token. The push must send that token, with `[client]
 //! url` set or not and `YARD_URL` in `yardd`'s environment or not.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use rsa::RsaPrivateKey;
@@ -112,7 +115,7 @@ server.serve_forever()
 "#;
 
 fn run(dir: &Path, program: &str, args: &[&str]) {
-    let out = Command::new(program)
+    let out = hermetic::command(program)
         .args(args)
         .current_dir(dir)
         .output()
@@ -168,22 +171,14 @@ fn yardd_started_with_config_pushes_a_branch_with_the_apps_token() {
         let config = yard::config::Config::load(&dir.join("yard.toml")).unwrap();
 
         let daemon = {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_yardd"));
+            let mut command = hermetic::command(env!("CARGO_BIN_EXE_yardd"));
             command
                 .arg("--config")
                 .arg(dir.join("yard.toml"))
-                .env_remove("YARD_CONFIG")
-                .env_remove("YARD_TOKEN")
-                .env_remove("https_proxy")
-                .env_remove("HTTPS_PROXY")
-                .env_remove("http_proxy")
-                .env_remove("HTTP_PROXY")
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             if yard_url {
                 command.env("YARD_URL", "http://127.0.0.1:9");
-            } else {
-                command.env_remove("YARD_URL");
             }
             Daemon(command.spawn().unwrap())
         };
@@ -220,7 +215,7 @@ fn yardd_started_with_config_pushes_a_branch_with_the_apps_token() {
         std::fs::write(&script, PROXY).unwrap();
         let (seen, ready) = (tls.join("seen"), tls.join("ready"));
         let proxy = Daemon(
-            Command::new("python3")
+            hermetic::command("python3")
                 .args(["-I"])
                 .arg(&script)
                 .arg(tls.join("cert.pem"))
@@ -277,18 +272,14 @@ fn yardd_started_with_config_pushes_a_branch_with_the_apps_token() {
             &TokenCache::default(),
         )
         .unwrap();
-        let mut push = Command::new("git");
+        let mut push = hermetic::command("git");
         push.args(["push", "origin", "t-1"])
             .current_dir(&work)
-            .env_remove("YARD_CONFIG")
-            .env_remove("YARD_TOKEN")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("https_proxy", format!("http://127.0.0.1:{port}"))
             .env("GIT_SSL_CAINFO", tls.join("cert.pem"));
         if yard_url {
             push.env("YARD_URL", "http://127.0.0.1:9");
-        } else {
-            push.env_remove("YARD_URL");
         }
         for (name, value) in ports.git.env().unwrap() {
             match value {

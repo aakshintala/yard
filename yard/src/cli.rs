@@ -9895,7 +9895,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
 "#;
 
     fn git(dir: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
+        let status = crate::testing::command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -10276,7 +10276,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(events[5]["payload"]["model"], "model-a");
         assert_eq!(events[12]["payload"]["pr"], 1);
         let pushed = events[11]["payload"]["commit"].as_str().unwrap();
-        let remote = std::process::Command::new("git")
+        let remote = crate::testing::command("git")
             .args([
                 "-C",
                 dir.join("remote.git").to_str().unwrap(),
@@ -10288,7 +10288,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
         // The check job's save is on the remote at the wip ref.
         let saved = events[9]["payload"]["commit"].as_str().unwrap();
-        let wip = std::process::Command::new("git")
+        let wip = crate::testing::command("git")
             .args(["-C", dir.join("remote.git").to_str().unwrap()])
             .args(["rev-parse", "refs/yard/wip/yard/t-1"])
             .output()
@@ -10302,12 +10302,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The `yard` binary, which runs the job supervisor. `cargo test` builds
-    /// it beside the test binary's `deps` dir.
-    fn yard_binary() -> PathBuf {
-        let exe = std::env::current_exe().unwrap();
-        exe.parent().unwrap().parent().unwrap().join("yard")
-    }
+    use crate::testing::yard_binary;
 
     #[test]
     fn bad_arguments_are_refused_before_the_store_is_touched() {

@@ -610,7 +610,7 @@ Promise.all([
 #[test]
 fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     let chrome = [
-        std::env::var("CHROME").unwrap_or_default(),
+        crate::testing::opt_in("CHROME").unwrap_or_default(),
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
         "/usr/bin/google-chrome".into(),
         "/usr/bin/chromium".into(),
@@ -618,11 +618,11 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     ]
     .into_iter()
     .find(|path| !path.is_empty() && Path::new(path).exists());
-    let node = std::process::Command::new("node").arg("--version").output();
-    let (Some(chrome), Ok(_)) = (chrome, node) else {
+    let node = crate::testing::find_tool("node");
+    let (Some(chrome), Some(node)) = (chrome, node) else {
         let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
         assert!(
-            std::env::var("YARD_SKIP_BROWSER_TEST").is_ok_and(|skip| skip == "1"),
+            crate::testing::opt_in("YARD_SKIP_BROWSER_TEST").is_some_and(|skip| skip == "1"),
             "{name} needs headless Chrome (set CHROME) and node; \
              YARD_SKIP_BROWSER_TEST=1 skips it"
         );
@@ -657,7 +657,7 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     let script = work.join("files_browser.js");
     std::fs::write(&script, include_str!("files_browser.js")).unwrap();
     let base = format!("http://{}", world.addr);
-    let out = std::process::Command::new("node")
+    let out = crate::testing::command(&node)
         .arg(&script)
         .args([
             &chrome,

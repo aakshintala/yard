@@ -427,9 +427,7 @@ mod tests {
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
         };
-        let lanes = std::env::temp_dir()
-            .join("yard-gauges-not-made-yet")
-            .join("worktrees");
+        let lanes = crate::testing::temp_path("gauges-not-made-yet").join("worktrees");
         let read = guards.read(&lanes);
         assert_eq!(read.disks.len(), 2);
         assert!(!read.disks[0].unreadable, "{:?}", read.disks[0]);
@@ -491,7 +489,7 @@ mod tests {
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
         };
-        let read = guards.read(&std::env::temp_dir());
+        let read = guards.read(crate::testing::temp_root());
         assert_eq!(read.disks.len(), 1);
         assert!(read.disks[0].lanes);
     }
