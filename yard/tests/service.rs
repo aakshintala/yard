@@ -4303,6 +4303,7 @@ pub fn fake_worker_jobs(
         only_marked,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(shared.workers.insert(connection));
     peer
@@ -7559,6 +7560,7 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert_eq!(
         caps(),
@@ -7587,6 +7589,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(world.shared.workers.insert(connection));
 
@@ -7682,6 +7685,7 @@ fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(world.shared.workers.insert(connection));
     let a = world.ticket("a", TicketKind::Task);
@@ -7791,6 +7795,7 @@ fn worker_with_ceiling(
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     assert!(shared.workers.insert(connection.clone()));
     (connection, peer)
@@ -7850,6 +7855,7 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
                 only_marked: false,
                 refuse_harness: Vec::new(),
                 check_env: Vec::new(),
+                test_threads: None,
             });
         },
     );
@@ -7970,6 +7976,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     };
     connection.receive(ceiling(Some(0), None));
     assert_eq!(
@@ -9848,6 +9855,54 @@ fn the_job_cap_falls_back_for_each_unset_source() {
     assert_eq!(entry["job_slots"], json!({"in_use": 0, "cap": 2}));
 }
 
+/// worker.md section 6c: `yard status` shows each host's `test_threads`
+/// beside its ceilings: the config's for a host in `yardd`, the worker's own
+/// as its `capacity` gave it for a remote one, and nothing until then.
+#[test]
+fn status_shows_each_hosts_test_threads() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let world = two_hosts("status-test-threads", |text| text);
+    let far = |world: &World| {
+        let status = world.ask(&["status"]);
+        let hosts = status.value["hosts"].as_array().unwrap().clone();
+        let entry = hosts.into_iter().find(|h| h["name"] == "far-host").unwrap();
+        (entry["test_threads"].clone(), status.text)
+    };
+    let (shown, text) = far(&world);
+    assert_eq!(shown, json!(null));
+    assert!(text.contains("test_threads unknown"), "{text}");
+
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: Some(2),
+    });
+    let (shown, text) = far(&world);
+    assert_eq!(shown, json!(2));
+    assert!(text.contains("test_threads 2"), "{text}");
+
+    // A host in `yardd` shows the config's value, 4 by default.
+    let status = world.ask(&["status"]).value;
+    let here = status["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "lane-host")
+        .unwrap()
+        .clone();
+    assert_eq!(here["test_threads"], json!(4));
+}
+
 /// worker.md section 6a (D-340-2): `yardd` keeps the waiting set in memory,
 /// so after a restart it is empty and a free job slot goes to the first
 /// ticket to ask, though an urgent one that has not asked yet ranks above it.
@@ -9920,6 +9975,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(2, "new").is_ok());
@@ -9933,6 +9989,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(3, "third").is_ok());
@@ -9962,6 +10019,7 @@ fn an_older_review_cap_reading_does_not_overwrite_a_newer_one() {
         only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
+        test_threads: None,
     };
     let take = |ticket: i64, key: &str| {
         world.shared.slots(review).take_job(

@@ -106,10 +106,19 @@ pub fn run(
         model: picked.model.clone(),
         effort: picked.effort.clone(),
         prompt: fs::read_to_string(dir.join("prompt.md"))?,
-        env: vec![
-            ("DELEGATE_JOB_ID".into(), key.clone()),
-            ("DELEGATE_JOB_CHAIN".into(), key),
-        ],
+        env: {
+            let mut env = vec![
+                ("DELEGATE_JOB_ID".into(), key.clone()),
+                ("DELEGATE_JOB_CHAIN".into(), key),
+            ];
+            // The host's limit (worker.md section 6c) is in the
+            // supervisor's environment. A Fiber session does not get that
+            // environment, so the driver reads it here.
+            if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
+                env.push(("RUST_TEST_THREADS".into(), threads));
+            }
+            env
+        },
         resume,
         idle: Duration::from_secs(picked.idle_secs),
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
