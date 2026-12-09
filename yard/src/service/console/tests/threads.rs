@@ -2052,7 +2052,13 @@ fn a_channel_and_a_roles_page_read_45_threads_open_and_closed_in_pages() {
         work.push(w);
         direct.push(d);
     }
-    let state_of = |n: usize| if n % 3 == 0 { "closed" } else { "open" };
+    let state_of = |n: usize| {
+        if n.is_multiple_of(3) {
+            "closed"
+        } else {
+            "open"
+        }
+    };
     let states = |page: &Value| -> Vec<String> {
         page["topics"]
             .as_array()
