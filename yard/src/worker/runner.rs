@@ -1015,6 +1015,9 @@ impl Runner {
                 GitCall::Worktree { repo } => {
                     json(serde_json::to_value(git.worktree(&repo, ticket)?))
                 }
+                GitCall::FreshWorktree { repo } => {
+                    json(serde_json::to_value(git.fresh_worktree(&repo, ticket)?))
+                }
                 GitCall::Locate {
                     repo,
                     recorded,

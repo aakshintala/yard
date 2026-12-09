@@ -37,6 +37,9 @@ check_tests = "cargo test -- --exact"
 # of a failed check's log; unset, the libtest line `test <name> ... FAILED`.
 # A pattern that does not compile or has no group fails config load.
 # failed_test_pattern = '^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$'
+# The same for a test still running when the check is killed at its timeout;
+# unset, libtest's `test <name> has been running for over 60 seconds`.
+# running_test_pattern = '^\s*SLOW \[[^\]]*\] (?:\S+ )?(\S+)$'
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
 # it ends the ticket's `sighting` hold. Default none.
 # sighting_logins = ["tester"]
@@ -341,6 +344,9 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# Under this percent left, System names the subscription that runs out
+# first. 1 to 100.
+# quota_warn_pct = 20
 # Files on a post: the largest file and the most files/ holds, in bytes,
 # and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
 # json, text; default all).

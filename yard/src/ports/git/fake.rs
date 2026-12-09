@@ -44,6 +44,8 @@ pub struct FakeGit {
     fail_diff_stat: Cell<bool>,
     /// How many times `worktree` was called.
     worktrees: Cell<u32>,
+    /// How many of those were `fresh_worktree`.
+    fresh: Cell<u32>,
     /// The tickets with a worktree now, and how many were made in all: a
     /// call for a ticket in the first is found, not made.
     existing: RefCell<Vec<TicketId>>,
@@ -184,6 +186,7 @@ impl FakeGit {
             fail_merge: Cell::new(false),
             fail_diff_stat: Cell::new(false),
             worktrees: Cell::new(0),
+            fresh: Cell::new(0),
             existing: RefCell::new(Vec::new()),
             made: Cell::new(0),
             deleted: RefCell::new(Vec::new()),
@@ -538,6 +541,12 @@ impl FakeGit {
         self.worktrees.get()
     }
 
+    /// How many times `fresh_worktree` was called, each counted by
+    /// [`FakeGit::worktree_calls`] too.
+    pub fn fresh_worktree_calls(&self) -> u32 {
+        self.fresh.get()
+    }
+
     /// How many worktrees `worktree` made, as opposed to found: a ticket's
     /// second call finds the first's unless `remove_worktree` came between.
     pub fn worktrees_made(&self) -> u32 {
@@ -715,6 +724,11 @@ impl Git for FakeGit {
             self.made.set(self.made.get() + 1);
         }
         Ok(located(ticket))
+    }
+
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        self.fresh.set(self.fresh.get() + 1);
+        self.worktree(repo, ticket)
     }
 
     fn worktree_on(
