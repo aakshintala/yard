@@ -462,6 +462,10 @@ pub enum Message {
         /// check receipt's command (pipeline.md section 5).
         #[serde(default)]
         check_env: Vec<String>,
+        /// The `RUST_TEST_THREADS` each model job on the host gets
+        /// (worker.md section 6c), 0 for none; absent from an older worker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_threads: Option<u32>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -888,6 +892,7 @@ mod tests {
             prompt: None,
             model: None,
             check: Some(CheckOrder {
+                builds: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),
@@ -1139,6 +1144,7 @@ mod tests {
             only_marked: true,
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
+            test_threads: Some(4),
         };
         round_trip(message, "capacity");
     }

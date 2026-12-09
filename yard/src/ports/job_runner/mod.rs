@@ -144,6 +144,11 @@ pub struct JobSpec {
     /// place of its check, with no base run. `None` for every other job,
     /// the local check included.
     pub command: Option<String>,
+    /// The host's build cap in effect as the job starts, which the gate
+    /// fills for a job that takes a build slot: a check's runner divides the
+    /// host's cores by it for `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`
+    /// (repos.md section 5). `None` before then, and where no gate runs.
+    pub builds: Option<u32>,
 }
 
 /// The quota readings as a pick reads them.

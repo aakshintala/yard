@@ -1428,6 +1428,9 @@ impl Gated<'_> {
                 go(
                     &JobSpec {
                         token: Some(token),
+                        // The cap `apply_caps` set above, as placement reads
+                        // it: a check divides its host's cores by it.
+                        builds: slot.then(|| self.slots.cap()),
                         ..spec.clone()
                     },
                     route,
@@ -1537,6 +1540,7 @@ mod tests {
         /// Every start fails as the worker's connection dropping under it.
         down: AtomicBool,
         heads: Mutex<Vec<Option<crate::types::CommitSha>>>,
+        builds: Mutex<Vec<Option<u32>>>,
     }
 
     impl Held {
@@ -1580,6 +1584,7 @@ mod tests {
             }
             let _ended = self.ended.lock().unwrap();
             self.heads.lock().unwrap().push(spec.head.clone());
+            self.builds.lock().unwrap().push(spec.builds);
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most.fetch_max(now, Ordering::SeqCst);
             self.changed.notify_all();
@@ -1624,6 +1629,7 @@ mod tests {
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
+            builds: None,
             token: None,
             ticket: crate::types::TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,
@@ -2668,6 +2674,22 @@ mod tests {
         // The build slot frees: the first ticket's job starts.
         slots.free_key("held-build");
         assert!(try_job(&gate, first));
+    }
+
+    /// A check starts with the host's build cap in effect, which its runner
+    /// divides the cores by (repos.md section 5).
+    #[test]
+    fn a_check_starts_with_the_build_cap_in_effect() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(5);
+        let (store, ids) = claimed(1);
+        let gate = gate(&jobs, &slots, &store, Duration::ZERO);
+        let check = JobSpec {
+            ticket: ids[0],
+            ..spec(JobKind::Check)
+        };
+        gate.start("c1", &check).unwrap();
+        assert_eq!(*jobs.builds.lock().unwrap(), [Some(5)]);
     }
 
     /// A check takes no job slot, so its ticket is not waiting for one.
