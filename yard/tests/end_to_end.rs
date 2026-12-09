@@ -12319,19 +12319,31 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     let distinct: std::collections::HashSet<&String> = tokens.iter().collect();
     assert_eq!(distinct.len(), tokens.len());
     let mut gens = std::collections::HashSet::new();
-    for token in &tokens {
-        assert!(token.starts_with("yard_lane_"), "{token}");
+    for (spec, token) in started.iter().zip(&tokens) {
+        // A review or verify gets a reviewer job's token, good only for its
+        // own `yard job end` (`docs/design/pipeline.md`, P4).
+        let reviewer = matches!(
+            spec.kind,
+            JobKind::Review | JobKind::Behaviour | JobKind::Verify
+        );
+        let (prefix, identity) = match reviewer {
+            true => ("yard_reviewer_", "reviewer:t-1"),
+            false => ("yard_lane_", "lane:t-1"),
+        };
+        assert!(token.starts_with(prefix), "{token}");
         let row = world
             .store
             .token_by_hash(&yard::service::actor::hash(token))
             .unwrap()
             .expect("the token's row");
-        assert_eq!(row.identity, "lane:t-1");
+        assert_eq!(row.identity, identity);
+        assert!(row.scope.get("job").is_some(), "{:?}", row.scope);
         assert_eq!(row.ticket, Some(ticket));
         gens.insert(row.claim_gen.expect("a gen"));
         assert!(!world.store.token_used(row.id, "socket:1").unwrap());
     }
     assert_eq!(gens.len(), 1);
+    assert!(started.iter().any(|spec| spec.kind == JobKind::Review));
     assert!(world.store.live_tokens().unwrap().is_empty());
 }
 
@@ -12643,14 +12655,18 @@ mod workflow_edit {
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
     }
 
-    /// A holding owner answer recorded in a role's session on the question
-    /// counts as the owner's approval (identities.md, section 4a); a role's
-    /// or team's decision does not, and a "B" answer does not.
+    /// A confirmed owner answer recorded in a role's session on the ticket,
+    /// that holds and names `permissions`, counts as the owner's approval
+    /// (identities.md, section 4a, D-269-1). A pending one does not, nor one
+    /// naming `spend`, one on another ticket, one naming no keep-list item
+    /// (whatever its words), or one the owner retracted.
     #[test]
     fn an_owner_answer_recorded_in_session_lifts_the_permissions_hold() {
+        use yard::store::{KeepItem, Terms};
         let remote = Arc::new(Mutex::new(Some(sha("c1"))));
         let world = world(remote);
         let ticket = world.ticket(TicketKind::Task, &[]);
+        let other = world.ticket(TicketKind::Task, &[]);
         let job = CI.replace(
             "    runs-on: ubuntu-latest\n",
             "    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n",
@@ -12658,35 +12674,51 @@ mod workflow_edit {
         world.git.set_workflow_files(&[file(&job, None)]);
         world.run(ticket);
         let question = held(&world, ticket)["question"].as_i64().unwrap();
-        let said = |text: &'static str| yard::store::OwnerSaid {
-            ticket: None,
-            topic: Some(question),
-            text,
-            recorded_by: "switchyard",
-            said_at: world.store.now(),
+        let record = |on: Option<TicketId>, topic: Option<i64>, item: Option<KeepItem>| {
+            world.clock.advance(std::time::Duration::from_millis(5));
+            world
+                .store
+                .record_owner_said_with(
+                    &yard::store::OwnerSaid {
+                        ticket: on,
+                        topic,
+                        text: "A. Approve the push",
+                        recorded_by: "switchyard",
+                        said_at: world.store.now(),
+                    },
+                    &Terms {
+                        asked: Some("May the workflow change be pushed?"),
+                        covers: Some("the held push"),
+                        keep_list: item,
+                        ..Terms::default()
+                    },
+                )
+                .unwrap()
+                .name()
         };
+        let confirm = |name: &str| world.store.confirm_decision(name, "owner").unwrap();
+        let waits = |world: &World| refused(world, ticket).contains("owner's approving answer");
 
-        world
-            .store
-            .record_owner_said(&said("B. Do not approve"))
-            .unwrap();
-        assert!(refused(&world, ticket).contains("owner's approving answer"));
-        world.clock.advance(std::time::Duration::from_millis(5));
-        let approval = world
-            .store
-            .record_owner_said(&said("A. Approve the push"))
-            .unwrap();
+        // On the question, with no keep-list item: pending, and confirmed it
+        // still approves nothing.
+        let words = record(None, Some(question), None);
+        assert!(waits(&world));
+        confirm(&words);
+        assert!(waits(&world));
+        for (on, item) in [(ticket, KeepItem::Spend), (other, KeepItem::Permissions)] {
+            let name = record(Some(on), None, Some(item));
+            confirm(&name);
+            assert!(waits(&world), "{name}");
+        }
+        let approval = record(Some(ticket), None, Some(KeepItem::Permissions));
+        assert!(waits(&world), "pending approves nothing");
+        confirm(&approval);
         // The owner takes it back: it no longer counts.
-        world
-            .store
-            .retract_decision(&approval.name(), "owner")
-            .unwrap();
-        assert!(refused(&world, ticket).contains("owner's approving answer"));
-        world.clock.advance(std::time::Duration::from_millis(5));
-        world
-            .store
-            .record_owner_said(&said("A. Approve the push"))
-            .unwrap();
+        world.store.retract_decision(&approval, "owner").unwrap();
+        assert!(waits(&world));
+        let approval = record(Some(ticket), None, Some(KeepItem::Permissions));
+        assert!(waits(&world));
+        confirm(&approval);
         world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);

@@ -29,6 +29,7 @@ use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
     JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
+use crate::store::reviewer_forms;
 use crate::store::{
     Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReceiptKey,
     ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
@@ -2103,6 +2104,7 @@ impl Conductor<'_> {
             Step::Review => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();
+                let brief = format!("{brief}\n\n{}", self.author_claims(ticket)?);
                 // The code review, then the behaviour review: one per pass
                 // of the loop, each recorded with its findings.
                 // Then the review of a merge of main's resolution, when one
@@ -2315,8 +2317,9 @@ impl Conductor<'_> {
                         .join("\n"),
                 };
                 let findings = self.store.open_findings(ticket.id)?;
+                let claims = self.author_claims(ticket)?;
                 let brief = format!(
-                    "{brief}\n\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
+                    "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
                      claims, one per finding it named (`fixed`, `not_a_defect` or `cannot`, \
                      with its line), to check, not facts:\n\n{report}{}{}",
                     unmatched_notes(&findings, facts),
@@ -3435,33 +3438,10 @@ impl Conductor<'_> {
         facts: &Facts,
         brief: String,
     ) -> Result<String, StoreError> {
-        let Some(ruling) = &facts.answering else {
-            return Ok(brief);
-        };
-        let rows = self.store.events(ticket)?;
-        let unparked = rows
-            .iter()
-            .rposition(|row| row.name == "unparked" && row.payload["ruling"] == **ruling);
-        let park = unparked.and_then(|at| rows[..at].iter().rev().find(|row| row.name == "parked"));
-        let Some(park) = park else {
-            return Ok(brief);
-        };
-        let field = |name: &str| park.payload[name].as_str().unwrap_or_default().to_string();
-        let text = self
-            .store
-            .decisions(ticket)?
-            .into_iter()
-            .find(|decision| &decision.name() == ruling)
-            .map_or_else(String::new, |decision| decision.text);
-        Ok(format!(
-            "{brief}\n\n## The park this job answers\n\nPark {seq}: the ticket parked `{reason}` at \
-             the {step} step: {seen}\n\nIt was released with ruling {ruling}: {text}\n\nThis job \
-             answers that park: act on the ruling.\n",
-            seq = park.seq,
-            reason = field("reason"),
-            step = field("step"),
-            seen = field("seen"),
-        ))
+        match &facts.answering {
+            Some(ruling) => answered_park(self.store, ticket, ruling, brief),
+            None => Ok(brief),
+        }
     }
 
     /// Put the worktree back at `head`, but only once what the job left in it
@@ -4352,6 +4332,21 @@ impl Conductor<'_> {
         Ok(started)
     }
 
+    /// The author's claims a review or verify of `ticket` is sent: the
+    /// newest author handoff's four fields, and a bug's diagnosis
+    /// (`docs/design/pipeline.md`, section 3).
+    fn author_claims(&self, ticket: &Ticket) -> Result<String, StoreError> {
+        let author = self.store.newest_author_handoff(ticket.id)?;
+        let diagnosis = match ticket.kind {
+            TicketKind::Bug => self.store.newest_handoff_of(ticket.id, "diagnose")?,
+            _ => None,
+        };
+        Ok(crate::store::reviewer_claims(
+            author.as_ref(),
+            diagnosis.as_ref(),
+        ))
+    }
+
     /// Record the tools version `job` runs with, unless it is recorded or
     /// the job is unpinned. A job found again after `yardd` stopped between
     /// its start and this record has its version read from its host.
@@ -4368,9 +4363,11 @@ impl Conductor<'_> {
 
     /// Whether `spec`'s job ends through `yard job end`: an author's job
     /// (build, fix, diagnose, questions, and the check and merge repairs
-    /// that run as a build or fix) on a runner whose jobs can run the tool.
+    /// that run as a build or fix), or a review or verify, on a runner whose
+    /// jobs can run the tool.
     fn ends_through_tool(&self, spec: &JobSpec) -> bool {
-        author_node(spec).is_some() && self.jobs.ends_through_tool(spec.kind)
+        (author_node(spec).is_some() || is_reviewer(spec.kind))
+            && self.jobs.ends_through_tool(spec.kind)
     }
 
     fn run_job(
@@ -4396,7 +4393,16 @@ impl Conductor<'_> {
         filled.head = on.cloned();
         // The turn after one that recorded no result: a fresh job given
         // the brief, what the first left uncommitted, and the way to end.
-        if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
+        if is_reviewer(kind)
+            && self.ends_through_tool(spec)
+            && self.last_retried_for(spec, NO_RESULT)?
+        {
+            filled.brief.push_str(
+                "\n\n## The last turn recorded no result\n\nThe last job sent this review \
+                 ended its turn without `yard job end`. Do the review, and end with `yard job \
+                 end approved` or `yard job end findings` and its form.\n",
+            );
+        } else if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
             let worktree = Facts::fold(&self.events(spec.ticket)?).worktree;
             let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
             let left = match left {
@@ -4764,6 +4770,58 @@ impl Conductor<'_> {
         mut result: JobResult,
     ) -> Result<(JobState, JobResult, Option<ParkReport>), Halt> {
         let kind = spec.kind;
+        // A review's or a verify's findings are in its form, never in its
+        // text: a form the job sent is its output (`docs/design/pipeline.md`,
+        // section 2). The reading the host that ran a verify took is kept.
+        if is_reviewer(kind) {
+            let Some(handoff) = self.store.handoff(job)? else {
+                return Ok((state, result, None));
+            };
+            let reading = match &result.output {
+                JobOutput::Reading { reading } => Some(reading.clone()),
+                _ => None,
+            };
+            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            let output = match kind {
+                JobKind::Verify => reviewer_forms::verify_verdict(&handoff.form, &sent),
+                _ => reviewer_forms::review_findings(&handoff.form)
+                    .map(|findings| JobOutput::Review { findings }),
+            };
+            // The form decides, as an author's `done` does: a reviewer killed
+            // after recording it, while it wrote its closing text, ended its
+            // work, so the runner's failed state gives way to it.
+            let state = if output.is_ok() {
+                JobState::Succeeded
+            } else {
+                state
+            };
+            result.output = match output {
+                Ok(JobOutput::Verify {
+                    open,
+                    new,
+                    surveyor,
+                    preexisting,
+                    causes,
+                    elsewhere,
+                    quotes,
+                    ..
+                }) => JobOutput::Verify {
+                    reading: reading.filter(|_| !open.is_empty()),
+                    open,
+                    new,
+                    surveyor,
+                    preexisting,
+                    causes,
+                    elsewhere,
+                    quotes,
+                },
+                Ok(output) => output,
+                // Checked when the job ended: a form that no longer reads,
+                // such as one sent findings closed since, is no output.
+                Err(_) => JobOutput::None,
+            };
+            return Ok((state, result, None));
+        }
         if author_node(spec).is_none() {
             return Ok((state, result, None));
         }
@@ -5559,6 +5617,12 @@ fn recorded_by(
     (name, payload)
 }
 
+/// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
+/// verify, which ends with its findings in its form.
+fn is_reviewer(kind: JobKind) -> bool {
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+}
+
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last
 /// 64 MiB can start inside a UTF-8 character.
 fn read_report(path: &str) -> String {
@@ -6090,6 +6154,59 @@ fn tools_halt(step: Step, error: PortError) -> Halt {
         },
         logs: Vec::new(),
     })
+}
+
+/// `brief` with the park that `ruling` released, by its `seq`, and the
+/// ruling's text while it holds: an owner answer recorded in session that
+/// was ended, used, expired or replaced since the unpark leaves its words
+/// out.
+fn answered_park(
+    store: &Store,
+    ticket: TicketId,
+    ruling: &str,
+    brief: String,
+) -> Result<String, StoreError> {
+    let rows = store.events(ticket)?;
+    let unparked = rows
+        .iter()
+        .rposition(|row| row.name == "unparked" && row.payload["ruling"] == ruling);
+    let park = unparked.and_then(|at| rows[..at].iter().rev().find(|row| row.name == "parked"));
+    let Some(park) = park else {
+        return Ok(brief);
+    };
+    let field = |name: &str| park.payload[name].as_str().unwrap_or_default().to_string();
+    let ruled = store
+        .decisions(ticket)?
+        .into_iter()
+        .find(|decision| decision.name() == ruling);
+    let holds = match &ruled {
+        Some(decision) if decision.kind == crate::store::DecisionKind::OwnerSession => store
+            .holding_decisions(ticket)?
+            .0
+            .iter()
+            .any(|held| held.name() == decision.name()),
+        _ => true,
+    };
+    let head = format!(
+        "{brief}\n\n## The park this job answers\n\nPark {seq}: the ticket parked `{reason}` at \
+         the {step} step: {seen}\n\n",
+        seq = park.seq,
+        reason = field("reason"),
+        step = field("step"),
+        seen = field("seen"),
+    );
+    if !holds {
+        return Ok(format!(
+            "{head}It was released with ruling {ruling}, which no longer holds, so its words are \
+             not given here. Read `yard read --decisions --ticket {ticket}` and act only on an \
+             answer that holds.\n"
+        ));
+    }
+    let text = ruled.map_or_else(String::new, |decision| decision.text);
+    Ok(format!(
+        "{head}It was released with ruling {ruling}: {text}\n\nThis job answers that park: act on \
+         the ruling.\n"
+    ))
 }
 
 #[cfg(test)]
@@ -6640,5 +6757,60 @@ mod tests {
 
         assert_eq!(runner(true).send(&job, &line).unwrap(), harness::Sent::Sent);
         assert_eq!(*seen.lock().unwrap(), [line]);
+    }
+
+    /// A repair a ruling started is told the ruling's words only while they
+    /// hold: an owner record ended before the repair starts is left out of
+    /// the brief.
+    #[test]
+    fn a_repair_brief_leaves_out_a_ruling_that_stopped_holding() {
+        use crate::store::OwnerSaid;
+        use crate::store::Terms;
+        use crate::store::testing::{store, ticket};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = serde_json::json!({
+            "step": "check", "reason": "job_failed", "seen": "the check failed", "logs": [],
+        });
+        store.append_event(id, "parked", &park).unwrap();
+        let decision = store
+            .record_owner_said_with(
+                &OwnerSaid {
+                    ticket: Some(id),
+                    topic: None,
+                    text: "Retry the check on the other host.",
+                    recorded_by: "surveyor",
+                    said_at: store.now(),
+                },
+                &Terms {
+                    asked: Some("What now?"),
+                    covers: Some("one retry"),
+                    life: crate::store::Life::Standing,
+                    ..Terms::default()
+                },
+            )
+            .unwrap();
+        let ruling = decision.name();
+        store
+            .append_event(id, "unparked", &serde_json::json!({"ruling": ruling}))
+            .unwrap();
+        let brief = answered_park(&store, id, &ruling, "BRIEF".to_string()).unwrap();
+        assert!(
+            brief.contains("Retry the check on the other host."),
+            "{brief}"
+        );
+        assert!(brief.contains("act on the ruling"), "{brief}");
+
+        store
+            .end_decision(&ruling, "flywheel", "the owner changed course")
+            .unwrap();
+        let brief = answered_park(&store, id, &ruling, "BRIEF".to_string()).unwrap();
+        assert!(brief.contains("the check failed"), "{brief}");
+        assert!(
+            !brief.contains("Retry the check on the other host."),
+            "{brief}"
+        );
+        assert!(!brief.contains("act on the ruling"), "{brief}");
+        assert!(brief.contains("no longer holds"), "{brief}");
     }
 }
