@@ -254,6 +254,8 @@ How it is recorded: `diagnose.done` gains `verdict` (`confirmed` or `not_found`)
 
 A cause with no reproduction. A diagnosis can find the cause by reading and still have nothing that fails today, because no test covers the code. Section 2e lets the diagnose job write that test. A confirmed verdict still needs a reproduction that fails on this branch now; the job may now make one.
 
+Until RR11 is deployed, the diagnose brief still forbids edits, so such a diagnosis fails the parse and parks `job_failed`. The taker then closes the ticket and refiles the work as a `task`, with the cause in its body and "a test that fails on main for this cause" as its first done-when item. A `task` has no diagnosis step, so the build writes the test first.
+
 A defect whose cause a role has already confirmed before filing is filed as a `task`, with the cause and a failing test as the first done-when item, not as a `bug`. `bug` means the cause is not yet known.
 
 ### 2b. `CAUSE NOT FOUND` parks
@@ -332,9 +334,9 @@ The change. The diagnose job may add one test, and only a test: a new test funct
 
 > Do not commit. Edit no file, with one exception: when you found the cause and no existing test or command fails because of it, you may add one test that does, and change nothing else. Run it and see it fail before you report it. Name it in `reproduce.test`, and set `reproduce.written` to `true`.
 
-The form gains `reproduce.written`, `true` or absent. With `written`, `test` is required and `command` must be `null`.
+The form (pipeline.md P3, which replaced the flat block above with a `reproduce` object) gains `reproduce.written`, `true` or absent. With `written`, `test` is required and `command` must be `null`.
 
-What the conductor does with it. After a `confirmed` verdict with `written`, the conductor reads the worktree's diff against the branch head:
+What the conductor does with it. After a `confirmed` verdict with `written`, the conductor reads the worktree's diff against the branch head, untracked files included (it marks them with `git add -N` first), since the test is often a new file:
 - An empty diff fails the parse: the job said it wrote a test and did not.
 - A diff of more than 200 lines fails the parse. One test is never that long.
 - Otherwise the diff is recorded on `diagnose.done` as `test_patch`, and the job's wip save (parks.md section 3, `save_wip`) pushes it to `refs/yard/wip/<branch>`, so a worktree made later on another host starts with the test. If the diagnose step does not save today, this adds it.
@@ -544,7 +546,7 @@ Done when:
 
 Section 2e.
 - [ ] `briefs/diagnose.md` carries section 2e's text; the form accepts `reproduce.written`, which requires `test` and a `null` `command`.
-- [ ] After a confirmed verdict with `written`, the conductor reads the worktree's diff: an empty diff or one over 200 lines fails the parse; otherwise `diagnose.done` records `test_patch`, and a `wip.saved` follows the diagnose job.
+- [ ] After a confirmed verdict with `written`, the conductor reads the worktree's diff with untracked files: an empty diff or one over 200 lines fails the parse; otherwise `diagnose.done` records `test_patch`, and a `wip.saved` follows the diagnose job.
 - [ ] The build brief quotes `test_patch` with the keep-it line of section 2e.
 - [ ] `contracts.md` lists `written` and `test_patch` on `diagnose.done`.
-- [ ] Tests: written with a one-test diff records the patch and saves the wip; written with an empty diff fails; written with a 201-line diff fails; written with a non-null `command` fails; a verdict without `written` behaves as before.
+- [ ] Tests: written with a one-test diff records the patch and saves the wip; written with an empty diff fails; written as a new untracked file records it; written with a 201-line diff fails; written with a non-null `command` fails; a verdict without `written` behaves as before.
