@@ -66,6 +66,10 @@ pub struct Config {
     /// How long the store keeps what it records.
     #[serde(default)]
     pub store: StoreSettings,
+    /// `[owner]` (`docs/design/identities.md`, section 4a): how long an
+    /// owner answer recorded in session holds. A kept setting.
+    #[serde(default)]
+    pub owner: OwnerSettings,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -212,6 +216,28 @@ impl Default for StoreSettings {
             wait_days: default_wait_days(),
         }
     }
+}
+
+/// `[owner]` (`docs/design/settings.md`, kept).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSettings {
+    /// Days a topic's `once` record holds, and a pending record waits for
+    /// the owner's confirmation, from when it was written: at least 1.
+    #[serde(default = "default_once_days")]
+    pub once_days: u32,
+}
+
+impl Default for OwnerSettings {
+    fn default() -> OwnerSettings {
+        OwnerSettings {
+            once_days: default_once_days(),
+        }
+    }
+}
+
+fn default_once_days() -> u32 {
+    crate::store::ONCE_DAYS
 }
 
 impl SessionLog {
@@ -959,6 +985,10 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// Under this percent left, System names the subscription that runs out
+    /// first (console-api.md Amendment 13). 1 to 100; default 20.
+    #[serde(default = "quota_warn_pct")]
+    pub quota_warn_pct: u32,
     /// The largest file a post may carry, in bytes (console-api.md,
     /// Amendment 2026-12-06 (12)). Default 10 MB.
     #[serde(default = "file_max_bytes")]
@@ -1085,6 +1115,13 @@ pub const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
 
 fn workflow_diff_max_lines() -> usize {
     DEFAULT_WORKFLOW_DIFF_MAX_LINES
+}
+
+/// `[console] quota_warn_pct` when none is given.
+pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
+
+fn quota_warn_pct() -> u32 {
+    DEFAULT_QUOTA_WARN_PCT
 }
 
 /// `[console] triage` when none is given.
@@ -1287,6 +1324,13 @@ pub struct Repo {
     /// `test <name> ... FAILED`. Checked to compile, with a group, at load.
     #[serde(default)]
     pub failed_test_pattern: Option<String>,
+    /// A regex with one group, the test's name, matched against each line
+    /// of a check's log once it is killed at its timeout: the tests still
+    /// running then. Unset: libtest's
+    /// `test <name> has been running for over 60 seconds`. Checked as
+    /// `failed_test_pattern` is.
+    #[serde(default)]
+    pub running_test_pattern: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -2669,6 +2713,13 @@ impl Config {
             .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
     }
 
+    /// `[console] quota_warn_pct`, or its default with no console.
+    pub fn quota_warn_pct(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
+    }
+
     /// `[console] idle_close_days`, or its default with no console.
     pub fn idle_close_days(&self) -> u32 {
         self.console
@@ -2777,6 +2828,12 @@ impl Config {
                 crate::ports::github::FailedTestPattern::new(pattern).map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                 })?;
+            }
+            if let Some(pattern) = &repo.running_test_pattern {
+                crate::ports::github::FailedTestPattern::for_key("running_test_pattern", pattern)
+                    .map_err(|error| {
+                        serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                    })?;
             }
         }
         config.role_order = table_order(text, "roles")?;
@@ -2909,6 +2966,11 @@ impl Config {
                 config.store.wait_days
             )));
         }
+        if config.owner.once_days == 0 {
+            return Err(serde::de::Error::custom(
+                "[owner] once_days is 0: it is at least 1",
+            ));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -3024,6 +3086,12 @@ impl Config {
                 return Err(serde::de::Error::custom(format!(
                     "[console] workflow_diff_max_lines is {}: it is at least 20",
                     console.workflow_diff_max_lines
+                )));
+            }
+            if !(1..=100).contains(&console.quota_warn_pct) {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] quota_warn_pct is {}: it is 1 to 100",
+                    console.quota_warn_pct
                 )));
             }
         }
@@ -3756,6 +3824,16 @@ mod tests {
             let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
             assert!(error.to_string().contains("failed_test_pattern"), "{error}");
         }
+        for bad in [
+            "running_test_pattern = '('",
+            "running_test_pattern = 'running .*'",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("running_test_pattern"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -3768,6 +3846,7 @@ mod tests {
             base_timeout_secs: None,
             check_env: None,
             failed_test_pattern: None,
+            running_test_pattern: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
@@ -4405,6 +4484,23 @@ mod tests {
     }
 
     #[test]
+    fn owner_once_days_defaults_to_7_and_is_at_least_1() {
+        let full = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&full, Path::new("")).unwrap().owner.once_days,
+            7
+        );
+        let set = format!("{full}\n[owner]\nonce_days = 3\n");
+        assert_eq!(
+            Config::parse(&set, Path::new("")).unwrap().owner.once_days,
+            3
+        );
+        let zero = format!("{full}\n[owner]\nonce_days = 0\n");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("once_days"), "{error}");
+    }
+
+    #[test]
     fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
         let full = testing::text("yard.db");
         let text = full
@@ -4643,6 +4739,42 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn quota_warn_pct_defaults_to_20_and_is_set_from_1_to_100() {
+        let text = testing::text("yard.db");
+        assert_eq!(
+            Config::parse(&text, Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        assert_eq!(
+            Config::parse(&console(""), Path::new(""))
+                .unwrap()
+                .quota_warn_pct(),
+            20
+        );
+        for pct in [1, 35, 100] {
+            let set = console(&format!("quota_warn_pct = {pct}\n"));
+            assert_eq!(
+                Config::parse(&set, Path::new("")).unwrap().quota_warn_pct(),
+                pct
+            );
+        }
+        for pct in [0, 101] {
+            let error = Config::parse(
+                &console(&format!("quota_warn_pct = {pct}\n")),
+                Path::new(""),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("[console] quota_warn_pct is"), "{error}");
+            assert!(error.contains("1 to 100"), "{error}");
+        }
     }
 
     #[test]

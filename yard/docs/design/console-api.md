@@ -294,7 +294,7 @@ The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`
 
 ### GET /api/system
 
-Fixture: `fixtures/system.json`.
+Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` nothing wrong, `system-paused.json` paused, `system-trouble.json` every trouble System names, and `system-quota.json` a subscription under `quota_warn_pct` (Amendment 13).
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -351,6 +351,21 @@ Fixture: `fixtures/system.json`.
 | `trouble[].count` | integer | `unstarted`: posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic. `untriaged`: 1 | posts |
 | `trouble[].since` | ms | `unstarted`: when the first of them was written. `untriaged`: when the thread opened | posts.at |
 | `trouble[].topic` | integer or null | `untriaged`: the thread, as its root post. `unstarted`: `null` | posts |
+| `running[].ticket` | string | A ticket with a job running or a lane held and not parked: each ticket taking a lane, on every host (Amendment 13) | the lane cap's own count, as `hosts[].lanes_busy` |
+| `running[].title` | string | Its title | tickets.title |
+| `running[].group` | string | Its group (Amendment 13, A group): the name of its piece of work, else the words of its title before its number when the title reads `<words> <n>: <rest>`, else its repo's name | tickets.work, works.name, tickets.title, tickets.repo |
+| `running[].step` | string | Where it is, in a few words, as `tickets[].position` says it for a ticket in flight | `position()` |
+| `running[].host` | string | The host it runs on | slots.host |
+| `running[].since` | ms | When its newest job still running started; else its newest run; else its last record | jobs.started_at, runs.started_at, events.at |
+| `roles_running[].role` | string | A role with an activation running: one entry per running activation, oldest first | activations |
+| `roles_running[].topic` | integer or null | The thread it works in, as its root post: its subject's topic, the topic of its subject post, or its park's thread; `null` for an activation no thread started | activations.subject |
+| `roles_running[].title` | string or null | That thread's title; `null` with no thread | posts |
+| `roles_running[].since` | ms | When it started | activations.started_at |
+| `merged_today.count` | integer | Tickets merged today, from midnight on yardd's clock (its local time zone) | `merge.done` events |
+| `merged_today.latest` | object or null | The latest of them; `null` with none | as above |
+| `merged_today.latest.ticket`, `merged_today.latest.title`, `merged_today.latest.at` | string, string, ms | Its id, its title and when it merged | `merge.done`, tickets.title |
+| `quota_warn_pct` | integer | `[console] quota_warn_pct` (1 to 100, default 20): under this percent left, System names the subscription that runs out first | configuration |
+| `version` | string | The version of `yardd` | the build |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 
@@ -414,6 +429,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/questions/{id}/answer` | `{"option": "A"}` | Answers a question with one of its options: writes an `answer` from `owner` to the asker whose text is the option's key and label, which closes the topic. The role records the decision (`yard answer`), which unparks the ticket. An answer in words is a reply, then a close |
 | `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `note` from `owner` to `{name}`, which opens a topic. Replies `{"ok": true, "text": ..., "topic": <id>}` |
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
+| `POST /api/decisions/{id}/confirm` | `{}` | A signed write, of the tier of an answer to a keep-list question (identities.md section 4). `{id}` names a `pending` owner answer a role recorded in session: `decision.confirmed` is appended, it approves its keep-list item from then, and each `--for` role gets its `alert` (identities.md section 4a). Replies `{"ok": true, "text": ..., "state": ...}`; 404 for no such decision, 409 for one that is not such a record or is not `pending` |
 | `POST /api/actions/pause` | `{}` or `{"reason": "..."}` | Pauses launching (memory), holding the reason when given: one line, at most 200 bytes, else 400 |
 | `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Cancels the role's running activation through the job runner; the next tag, note or commitment starts a fresh one. 404 for an unknown role, 409 `<role> has nothing running` otherwise. Until roles.md R5's runner no activation runs through yardd, so it answers 409. Confirm sheet: "Stops <role>'s current session. It starts again the next time something is addressed to it." |
@@ -712,6 +728,7 @@ The `park` rows give the reason's headline; a park topic's headline is "<Title> 
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | `report` to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
+| `report` to flywheel: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role thread, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a headline over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries none, as the owner's posts do |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 | `closed` | The closing text when it is one line of at most 140 bytes; else "{role} closed this", "You closed this" for the owner, and "This thread is closed" for `yardd`
 

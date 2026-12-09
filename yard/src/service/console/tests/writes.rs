@@ -602,6 +602,60 @@ fn a_retraction_is_a_session_write() {
     );
 }
 
+/// `POST /api/decisions/{id}/confirm` is one-use, as an answer to a
+/// keep-list question is: without its challenge it writes nothing; with it
+/// the pending record holds and approves its item, once. A record that is
+/// not pending is 409, a name that is no decision 404.
+#[test]
+fn a_confirmation_is_a_one_use_write_that_makes_a_pending_record_approve() {
+    use crate::store::{AnswerSubject, KeepItem, LifeState, Terms};
+    let (world, phone) = enrolled_with("w-confirm", false);
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let decision = world
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Yes, push it.",
+                recorded_by: "surveyor",
+                said_at: world.store.now(),
+            },
+            &Terms {
+                asked: Some("May I push the workflow change?"),
+                covers: Some("the one push"),
+                keep_list: Some(KeepItem::Permissions),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let path = format!("/api/decisions/{}/confirm", decision.name());
+    let approves = || {
+        world
+            .store
+            .approves(AnswerSubject::Ticket(id), KeepItem::Permissions)
+            .unwrap()
+    };
+    let s = Some(phone.session.as_str());
+    let (code, value) = with_challenge(world.addr, s, &path, "{}", None);
+    assert_eq!(code, "401", "{value}");
+    assert_eq!(value["error"], "challenge_required", "{value}");
+    assert!(!approves());
+
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["state"], "holds", "{value}");
+    assert_eq!(
+        world.store.answer_state(&decision).unwrap(),
+        LifeState::Holds
+    );
+    assert!(approves());
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "409", "{value}");
+    let (code, value) = press(&world, &phone, "/api/decisions/D-9-9/confirm", "{}");
+    assert_eq!(code, "404", "{value}");
+}
+
 /// A one-use challenge for `path` and `body` in `phone`'s session, with
 /// `[console] signed_writes` off: its id.
 fn bare_challenge(world: &World, phone: &Authenticator, path: &str, body: &str) -> String {
@@ -934,6 +988,61 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
         texts.contains(&&json!("You paused launching: box upgrade")),
         "{activity}"
     );
+}
+
+/// t-431: the owner's Stop whose report to flywheel cannot be posted still
+/// stops the lane, and the answer says the report was not posted.
+#[test]
+fn stop_lane_tells_the_owner_when_the_report_to_flywheel_was_not_posted() {
+    let (world, phone) = enrolled_with("w-action-stop-report-fails", false);
+    let running = world
+        .store
+        .new_ticket(&crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "running".to_string(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: crate::types::Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let mine = crate::service::holder(&world.config.service.host);
+    world
+        .store
+        .claim(running, &mine, Duration::from_secs(600))
+        .unwrap();
+    let run = world.store.start_run(running, "test-host").unwrap();
+    world
+        .store
+        .new_job(run, running, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    rusqlite::Connection::open(&world.config.database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_flywheel_post BEFORE INSERT ON posts
+             WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'report'
+             BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
+        )
+        .unwrap();
+
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/stop-lane",
+        &json!({"ticket": running.to_string(), "why": "wrong approach"}).to_string(),
+    );
+
+    assert_eq!(code, "200", "{value}");
+    let text = value["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!("Stopped {running}; it is parked")),
+        "{text}"
+    );
+    assert!(text.contains("report to flywheel was not posted"), "{text}");
+    assert_eq!(world.lanes.stopped(), [running]);
 }
 
 #[test]
