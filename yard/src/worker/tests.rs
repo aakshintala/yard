@@ -60,51 +60,15 @@ pub(crate) fn temp_dir(name: &str) -> TempDir {
 /// Names the built `yard` binary for a test process another test runs.
 pub(crate) const YARD_TEST_BINARY: &str = "YARD_TEST_BINARY";
 
-/// The `yard` binary, which runs the job supervisor, beside the test
-/// binary's `deps` dir. A plain `cargo test` builds it, but `cargo test
-/// --lib` does not, so the first call in a test process builds it with the
-/// same profile and target dir, which also keeps an old one from standing in.
-/// A test process run by another test, whose cargo may not work, is handed
-/// the binary its parent built in `YARD_TEST_BINARY` and builds nothing.
+/// The `yard` binary, which runs the job supervisor, built if a filtered
+/// test run left it out. A test process run by another test, whose cargo may
+/// not work, is handed the binary its parent built in `YARD_TEST_BINARY` and
+/// builds nothing.
 pub(crate) fn yard_binary() -> PathBuf {
-    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            if let Some(built) = std::env::var_os(YARD_TEST_BINARY) {
-                return PathBuf::from(built);
-            }
-            let exe = std::env::current_exe().unwrap();
-            let profile_dir = exe.parent().unwrap().parent().unwrap();
-            let yard = profile_dir.join("yard");
-            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-            let mut build = std::process::Command::new(cargo);
-            build
-                .args(["build", "--quiet", "--bin", "yard"])
-                .current_dir(env!("CARGO_MANIFEST_DIR"));
-            // `target/debug` is the dev profile; any other dir is named for
-            // its profile. A `--target` build sits one level deeper, in
-            // `<target dir>/<triple>/<profile>`, so the triple is passed on
-            // and the target dir is the one holding the CACHEDIR.TAG.
-            let profile = profile_dir.file_name().unwrap().to_str().unwrap();
-            if profile != "debug" {
-                build.args(["--profile", profile]);
-            }
-            let parent = profile_dir.parent().unwrap();
-            if parent.join("CACHEDIR.TAG").exists() {
-                build.arg("--target-dir").arg(parent);
-            } else if let Some(root) = parent.parent().filter(|r| r.join("CACHEDIR.TAG").exists()) {
-                build.arg("--target").arg(parent.file_name().unwrap());
-                build.arg("--target-dir").arg(root);
-            }
-            let status = build.status().expect("run cargo to build the yard binary");
-            assert!(
-                status.success(),
-                "building the yard binary failed: {status}"
-            );
-            assert!(yard.exists(), "{} is not built", yard.display());
-            yard
-        })
-        .clone()
+    if let Some(built) = std::env::var_os(YARD_TEST_BINARY) {
+        return PathBuf::from(built);
+    }
+    crate::testing::yard_binary()
 }
 
 pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfig {
@@ -1291,9 +1255,9 @@ fn a_confined_runner_refuses_a_connection_from_its_own_user() {
         let serving = runner.clone();
         std::thread::spawn(move || serving.serve(listener));
         let mut stream = UnixStream::connect(&config.runner).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        // macOS refuses this with EINVAL once the peer has closed, as a
+        // refusing runner does at once; the read then ends without waiting.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         // The write may find the peer gone already.
         let _ = stream.write_all(Message::Jobs { id: 1 }.line().as_bytes());
         let answer = read(&mut BufReader::new(stream));

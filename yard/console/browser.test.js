@@ -190,15 +190,17 @@ const behind = (key, then) => settle(where, () => {
 });
 /* A Direct page pages by when a thread started: "Load older threads", pressed while scrolled up (or the scroll to the top itself), brings in threads whose newest
    post is newer than any shown. No post arrived, so "New messages" stays hidden. The page is then unloaded: in fixtures
-   mode every page of a Direct list is the same file, so a poll's re-read of the older pages would never reach the end. */
-const older = () => scrollTo("the top before Show older", 0, () => { const n = items().length; fetch("/follow-older?f=${f}").then(() => {
+   mode every page of a Direct list is the same file, so a poll's re-read of the older pages would never reach the end.
+   The older page is set up before the scroll: the scroll itself asks for the page before, and a click while that is
+   loading is ignored, so whichever asks first must get it (t-426). */
+const older = () => { const n = items().length; fetch("/follow-older?f=${f}").then(() => scrollTo("the top before Show older", 0, () => {
   const b = D().querySelector("[data-chat-older]");
   if (b) b.click();   // else scrolling to the top has already asked for the page before
   wait("the older threads", () => items().length > n, () => {
     out.older = { button: button() };
     f.src = "about:blank"; done();
   });
-}); });
+})); };
 wait("the thread at its newest post", () => items().length > 10 && atNewest(), () => {
   settle(null, opened);
 });
@@ -828,8 +830,11 @@ function olderPage(d) {
       body = JSON.stringify(d);
     }
     if (pad45 && url.pathname === "/fixtures/threads.json") body = JSON.stringify(paddedThreads(JSON.parse(body)));
-    if (FOLLOW[url.pathname] && older.delete(url.pathname)) body = JSON.stringify(olderPage(JSON.parse(body)));
-    else if (FOLLOW[url.pathname]) body = JSON.stringify(anchored(FOLLOW[url.pathname], padded(FOLLOW[url.pathname], JSON.parse(body), added[url.pathname] || 0), anchorSteps[url.pathname] || []));
+    // A page before (?before=) holds only threads that started earlier, as yardd's would: never one /follow-grow added,
+    // which a page before fetched while the top of a Direct page shows would otherwise bring in as older (t-426).
+    const before = url.searchParams.has("before");
+    if (FOLLOW[url.pathname] && before && older.delete(url.pathname)) body = JSON.stringify(olderPage(JSON.parse(body)));
+    else if (FOLLOW[url.pathname]) body = JSON.stringify(anchored(FOLLOW[url.pathname], padded(FOLLOW[url.pathname], JSON.parse(body), before ? 0 : added[url.pathname] || 0), anchorSteps[url.pathname] || []));
     res.writeHead(200, { "content-type": type }).end(body);
   });
   const base = `http://127.0.0.1:${near.address().port}`;
