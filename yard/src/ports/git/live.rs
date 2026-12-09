@@ -3796,6 +3796,24 @@ mod tests {
     }
 
     #[test]
+    fn a_move_that_gave_everything_up_gets_no_wip_commit_back_from_the_fresh_worktree() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let wip = "HEAD:refs/yard/wip/yard/t-7";
+        sandbox.write(&worktree.path, "lost", "given up\n");
+        sandbox.git.commit(&worktree, "t-7: lost").unwrap();
+        sandbox.run(&worktree.path, &["push", "--quiet", "origin", wip]);
+        sandbox.git.remove_worktree(REPO, TICKET).unwrap();
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Base)
+            .unwrap();
+        assert_eq!(located, Located::Missing);
+        let fresh = sandbox.git.worktree(REPO, TICKET).unwrap();
+        assert!(!fresh.path.join("lost").exists());
+    }
+
+    #[test]
     fn a_rerooted_worktree_starts_from_the_saved_head_only_when_it_descends_from_the_branch() {
         let sandbox = Sandbox::new();
         // Saved work on top of the pushed branch: the saved head wins.
