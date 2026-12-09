@@ -127,13 +127,19 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
             "404"
         );
     }
+    // A closed topic is not refused: the reply reopens it first
+    // (Amendment 2026-12-06 (10)).
     world.store.close_topic(note, "owner", None).unwrap();
     let path = format!("/api/topics/{note}/reply");
-    assert_eq!(
-        refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
-        "409"
-    );
-    assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
+    let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
+    assert_eq!(status, "200");
+    let kinds: Vec<PostKind> = topic(&world, note)
+        .replies
+        .iter()
+        .map(|post| post.kind)
+        .collect();
+    assert_eq!(kinds, [PostKind::Closed, PostKind::Event, PostKind::Reply]);
+    assert!(topic(&world, note).open);
     assert_eq!(
         topic(&world, between).replies.len(),
         1,
