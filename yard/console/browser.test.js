@@ -150,6 +150,57 @@ const measure = (d, b) => {
 wait("Show more on the entry", b85, look);
 </script>`;
 
+/* A channel's entry whose root holds Markdown (t-491), at width w: cut, then whole after Show more, it draws bold, a list,
+   a quote and inline code as a post does, no button in an entry holds a block or a link, a press on the text opens the
+   thread, and a press on a link in it follows the link. */
+const entryHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#w/identities"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+${settled}
+const CUT = "Status: **bold** and \`code\`\\n\\n- one\\n- two\\n\\n> quoted\\n\\nSee [General](#general) and **unclosed";
+const WHOLE = "Status: **bold** and \`code\`\\n\\n- one\\n- two\\n\\n> quoted\\n\\nSee [General](#general) and the rest.";
+const row = () => D().querySelector('.trow.entry[data-row="85"]');
+const look = () => {
+  const r = row(), x = r.querySelector(".etext"), cs = e => e && W().getComputedStyle(e);
+  const b = r.querySelector("blockquote"), code = r.querySelector("code"), li = r.querySelector("li");
+  return { strong: !!r.querySelector("strong") && cs(r.querySelector("strong")).fontWeight, li: li && cs(li).display,
+    quote: b && cs(b).borderLeftWidth, code: code && /monospace|Menlo/.test(cs(code).fontFamily), link: !!r.querySelector(".etext a"),
+    inPage: x.getBoundingClientRect().right <= W().innerWidth, ends: x.textContent.trim().slice(-1), more: (r.querySelector(".showmore") || {}).textContent,
+    blocky: [...D().querySelectorAll(".trow.entry button")].filter(e => e.querySelector("p, div, ul, ol, li, blockquote, pre, table, a")).length };
+};
+const press = e => { const q = e.getBoundingClientRect(), hit = D().elementFromPoint(q.left + 4, q.top + q.height / 2); out.hit = hit && hit.tagName; hit.click(); };
+const fail = e => done(e);
+wait("the entry", row, () => {
+  W().eval(\`Object.assign(chatTopics(data["topics?work=identities&state=any&order=started"]).find(t => t.id === 85), { root_text: \${JSON.stringify(CUT)}, root_more: true }); renderPane()\`);
+  settled(W(), () => {
+    out.cut = look();
+    row().querySelector(".showmore").click();
+    wait("the whole root", () => row().querySelector('.showmore[aria-expanded="true"]'), () => {
+      W().eval(\`data["topics/85"].posts[0].text = \${JSON.stringify(WHOLE)}; renderPane()\`);
+      settled(W(), () => {
+        out.whole = look();
+        row().scrollIntoView({ block: "center" });
+        press(row().querySelector(".etext li"));
+        wait("the thread", () => /topic\\/85$/.test(W().location.hash), () => {
+          out.opened = W().location.hash;
+          W().location.hash = "#w/identities";
+          wait("the channel again", () => row() && !/topic/.test(W().location.hash), () => settled(W(), () => {
+            row().scrollIntoView({ block: "center" });
+            press(row().querySelector(".etext a"));
+            wait("the link", () => W().location.hash !== "#w/identities", () => { out.linked = W().location.hash; done(); });
+          }, fail));
+        });
+      }, fail);
+    });
+  }, fail);
+});
+</script>`;
+
 /* A wait that begins late in the page's life, 10 s of virtual time in, still ends inside the page's budget and names what it
    waited for. */
 const lateHarness = `<!doctype html><meta charset="utf-8"><body><pre id="result"></pre><script>
@@ -821,6 +872,7 @@ function olderPage(d) {
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
+    if (url.pathname === "/entry.html") return res.writeHead(200, { "content-type": "text/html" }).end(entryHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/showmore.html") return res.writeHead(200, { "content-type": "text/html" }).end(showMoreHarness);
     if (url.pathname === "/fold.html") return res.writeHead(200, { "content-type": "text/html" }).end(foldHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/late.html") return res.writeHead(200, { "content-type": "text/html" }).end(lateHarness);
@@ -1145,6 +1197,25 @@ function olderPage(d) {
     }
     assert.ok(scrolled, "a long post's Show more, brought into view by Show less, is scrolled to in one case at least");
     console.log("ok   headless Chrome: at 390px and 1280px a long post and a code excerpt open with Show less after their last line, and Show less brings Show more into view, scrolling only when it is not");
+    // A channel's entry draws its root as Markdown, cut and whole, outside its button, at both widths (t-491).
+    for (const w of [390, 1280]) {
+      const o = await dump(`${base}/entry.html?w=${w}`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m, `${w}px: the entry harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      for (const k of ["cut", "whole"]) {
+        const e = v[k];
+        assert.ok(Number(e.strong) >= 700 && e.li === "list-item" && e.quote === "3px" && e.code && e.link, `${at}the ${k} root draws bold, a list, a quote, code and a link` + show);
+        assert.ok(e.inPage, `${at}the ${k} root ends inside the page` + show);
+        assert.equal(e.blocky, 0, `${at}no button in an entry holds a block or a link` + show);
+      }
+      assert.notEqual(v.cut.ends, "…", at + "a cut entry ends with no …" + show);
+      assert.equal(v.cut.more, "Show more", at + "a cut entry has Show more" + show);
+      assert.equal(v.whole.more, "Show less", at + show);
+      assert.equal(v.opened, "#w/identities/topic/85", at + "a press on the text opens the thread" + show);
+      assert.equal(v.linked, "#general", at + "a press on a link follows the link, not the thread" + show);
+    }
+    console.log("ok   headless Chrome: at 390px and 1280px a channel's entry draws its root as Markdown, cut and whole, no button holds a block or link, the text opens the thread and a link in it its own place");
     // Quoting a part of a post at both widths (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/quote.html?w=${w}`, BUDGET);
