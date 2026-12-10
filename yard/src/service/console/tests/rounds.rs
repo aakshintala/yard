@@ -288,6 +288,9 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
     world.store.condition_hold("github", stuck).unwrap();
     // A ticket refused a job slot, holding its lane, 15 minutes at the read.
     let queued = filed(&world, "surveyor", "Queued");
+    // `queued` is blocked by `stuck` from here to the read: 30 minutes, all
+    // of it with `stuck` the only open blocker.
+    world.store.block(queued, stuck).unwrap();
     at(&world, start + 35 * MINUTE);
     let job_cap = crate::store::Waiting::new(crate::store::Reason::JobCap)
         .on("box")
@@ -315,6 +318,11 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
              "total_secs": 900, "median_secs": 900, "p90_secs": 900,
              "peak_tickets": 1, "lane_secs": 900},
         ])
+    );
+    assert_eq!(
+        report["blocked"],
+        json!([{"ticket": stuck.to_string(), "title": "Stuck", "state": "open",
+                "tickets": 1, "total_secs": 1800, "sole_secs": 1800}])
     );
     assert_eq!(report["unseen_secs"], 0);
     assert_eq!(report["held_from"], start + 50 * MINUTE - 7 * DAY);

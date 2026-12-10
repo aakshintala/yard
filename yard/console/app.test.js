@@ -2745,7 +2745,10 @@ test("System shows blocked time by the blocking ticket, ten rows, with Show all 
   const page = boot({ fixtures: false, fetch: live([]), hash: "#system", wide: true, now });
   await settle();
   const html = page.el("#thread").innerHTML;
-  assert.match(html, /Where waiting went[\s\S]*<h3>Blocked on a ticket, last 7 days<\/h3><p>None\.<\/p>/);
+  assert.match(html, /Where waiting went[\s\S]*<h3>Blocked on a ticket, last 7 days<\/h3><table id="blocked-rows">[\s\S]*<td><a href="#system\/t\/t-5">t-5<\/a> Stuck<\/td><td>open<\/td><td>1<\/td><td>30 min<\/td><td>30 min<\/td>/);
+  page.run(`data["rounds?days=7"] = { ...data["rounds?days=7"], blocked: [] }`);
+  page.run("renderPane()");
+  assert.match(page.el("#thread").innerHTML, /<h3>Blocked on a ticket, last 7 days<\/h3><p>None\.<\/p>/);
   const rows = Array.from({ length: 12 }, (_, i) => ({ ticket: `t-${i + 1}`, title: `Blocker ${i + 1}`, state: "open", tickets: 1, total_secs: 7200, sole_secs: 3600 }));
   page.run(`data["rounds?days=7"] = { ...data["rounds?days=7"], blocked: ${JSON.stringify(rows)}, blocked_from: ${now - 864e5} }`);
   page.run("renderPane()");
@@ -2761,6 +2764,10 @@ test("System shows blocked time by the blocking ticket, ten rows, with Show all 
   assert.match(all, /aria-expanded="true">Show fewer<\/button>/);
   await page.click({ dataset: { blockedAll: "" } });
   assert.doesNotMatch(page.el("#thread").innerHTML, /Blocker 11</);
+  // A poll rewrites the pane while the button has focus: focus goes back to the new button.
+  page.document.activeElement = { dataset: { blockedAll: "" } };
+  page.run("renderPane()");
+  assert.equal(page.el('[data-blocked-all=""]').focused, 1);
 });
 
 test("System shows unassisted merges, parks by reason and wait conditions over the last 7 days", async () => {

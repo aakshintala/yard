@@ -913,8 +913,10 @@ function renderPane() {
     afterChat();
     return;
   }
+  const held = focusKey([col]);   // a rewrite of the pane (System's poll) keeps keyboard focus on the same control
   col.dataset.pane = d && chat ? state.view : ""; col.dataset.topic = "";
   col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : chatHtml(d);
+  restoreFocus(held, [col]);
   fitBox();
   if (d && chat) { standAfter(skey, chatSnap(d), was); afterChat(); }
 }

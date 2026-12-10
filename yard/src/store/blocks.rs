@@ -159,6 +159,26 @@ impl Store {
     /// time it was the blocked ticket's only open blocker. Most sole time
     /// first.
     pub fn blocked_report(&self, since: Timestamp) -> Result<BlockedReport, StoreError> {
+        self.blocked_report_between(since, || {})
+    }
+
+    /// [`Store::blocked_report`], calling `between` after the record's start
+    /// is read and before the rows are: the one place a test lets another
+    /// connection prune. The mark, the rows and the titles come from one
+    /// snapshot, so a prune that commits meanwhile changes none of them.
+    fn blocked_report_between(
+        &self,
+        since: Timestamp,
+        between: impl FnOnce(),
+    ) -> Result<BlockedReport, StoreError> {
+        // A read transaction (deferred: no write lock), or the caller's own.
+        let _snapshot = match self.conn.is_autocommit() {
+            true => Some(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Deferred,
+            )?),
+            false => None,
+        };
         let now = self.now().0;
         let mark: i64 = self
             .conn
@@ -168,6 +188,7 @@ impl Store {
             .optional()?
             .unwrap_or(i64::MIN);
         let from = since.0.max(mark).min(now);
+        between();
         let mut statement = self.conn.prepare(
             "SELECT ticket, blocked_by, started_at, ended_at FROM ticket_blocks
              WHERE ended_at IS NULL OR ended_at > ?1 ORDER BY id",

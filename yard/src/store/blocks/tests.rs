@@ -194,13 +194,49 @@ fn a_reopened_ticket_opens_its_edges_again() {
     let a = ticket(&store, "a", &[]).id;
     let b = ticket(&store, "b", &[a]).id;
     store.close_ticket(b).unwrap();
-    // Still closed: nothing opens.
-    store.atomically(|| store.open_blocks_of(b)).unwrap();
+    // Closed for another reason: it stays closed and nothing opens.
+    assert!(!store.reopen_quiet(b, "test").unwrap());
     assert_eq!(rows(&store), [(b, a, false)]);
+    // Closed quiet: it opens again, and so do its edges.
     store
-        .conn
-        .execute("UPDATE tickets SET state = 'open' WHERE id = ?1", [b.0])
+        .append_event(
+            b,
+            "close.requested",
+            &serde_json::json!({ "reason": "quiet" }),
+        )
         .unwrap();
-    store.atomically(|| store.open_blocks_of(b)).unwrap();
+    assert!(store.reopen_quiet(b, "test").unwrap());
     assert_eq!(rows(&store), [(b, a, false), (b, a, true)]);
+}
+
+#[test]
+fn a_prune_committed_between_the_reads_of_a_report_changes_nothing_in_it() {
+    let dir = crate::testing::TempDir::new("blocks", "snapshot");
+    let path = dir.join("yard.db");
+    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&path, clock.clone()).unwrap();
+    let other = Store::open(&path, clock.clone()).unwrap();
+    let old = ticket(&store, "old", &[]).id;
+    let second = ticket(&store, "second", &[]).id;
+    ticket(&store, "blocked", &[old, second]);
+    clock.advance(mins(10));
+    store.close_ticket(second).unwrap();
+    clock.advance(mins(10));
+    let cut = Timestamp(store.now().0 - 5 * 60_000);
+    // The reader has the old record start; the prune commits, deleting the
+    // second blocker's row, before the reader reads the rows.
+    let report = store
+        .blocked_report_between(Timestamp(0), || {
+            assert_eq!(other.prune_blocks(cut).unwrap(), 1);
+        })
+        .unwrap();
+    // Without one snapshot this was the old start with the row missing:
+    // 20 minutes sole. The snapshot keeps the 10 minutes of the second
+    // blocker, so sole time is 10 minutes, from the old start.
+    assert_eq!(line(&report, old).total_secs, 20 * 60);
+    assert_eq!(line(&report, old).sole_secs, 10 * 60);
+    // A report after the prune counts only from the cut.
+    let after = store.blocked_report(Timestamp(0)).unwrap();
+    assert_eq!(after.blocked_from, cut);
+    assert_eq!(line(&after, old).sole_secs, 5 * 60);
 }
