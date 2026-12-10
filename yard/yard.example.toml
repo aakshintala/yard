@@ -281,6 +281,7 @@ family = "family-b"
 # role since removed. Required; it must name a role.
 # `title_max` is the longest title, in characters, that `yard ticket create`
 # and `yard ticket edit --title` take; an imported issue keeps a longer one.
+# At least 2.
 [tickets]
 unknown_filer = "surveyor"
 title_max = 80

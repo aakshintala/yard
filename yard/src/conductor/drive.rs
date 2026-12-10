@@ -2601,13 +2601,10 @@ impl Conductor<'_> {
                 let max = self.config.title_max;
                 let stray: Vec<&str> = titles
                     .keys()
-                    .filter(|key| {
-                        let finding = key.trim().parse().ok().map(FindingId);
-                        let index = key
-                            .strip_prefix("elsewhere:")
-                            .and_then(|n| n.parse::<usize>().ok());
-                        !(finding.is_some_and(|id| preexisting.contains(&id))
-                            || index.is_some_and(|n| n < elsewhere.len()))
+                    .filter(|key| match title_key(key) {
+                        Some(TitleKey::Finding(id)) => !preexisting.contains(&id),
+                        Some(TitleKey::Elsewhere(n)) => n >= elsewhere.len(),
+                        None => true,
                     })
                     .map(String::as_str)
                     .collect();
@@ -2622,7 +2619,7 @@ impl Conductor<'_> {
                     .iter()
                     .filter(|finding| preexisting.contains(&finding.id))
                     .map(|finding| {
-                        let title = titles.get(&finding.id.to_string()).map(String::as_str);
+                        let title = given_title(&titles, TitleKey::Finding(finding.id));
                         (finding.id, preexisting_ticket(ticket, finding, title, max))
                     })
                     .collect();
@@ -2630,7 +2627,7 @@ impl Conductor<'_> {
                     .into_iter()
                     .enumerate()
                     .map(|(n, text)| {
-                        let title = titles.get(&format!("elsewhere:{n}")).map(String::as_str);
+                        let title = given_title(&titles, TitleKey::Elsewhere(n));
                         let new = sighting_ticket(ticket, &text, title, max);
                         (text, new)
                     })
@@ -6298,12 +6295,45 @@ fn sighting_ticket(from: &Ticket, text: &str, title: Option<&str>, max: usize) -
     filed(from, filed_title(title, text, max), body)
 }
 
+/// What a `titles` key names, once its spelling is read: ` 14 ` is finding
+/// 14 and `elsewhere:00` is the first `elsewhere` string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TitleKey {
+    Finding(FindingId),
+    Elsewhere(usize),
+}
+
+fn title_key(key: &str) -> Option<TitleKey> {
+    match key.strip_prefix("elsewhere:") {
+        Some(n) => n.parse().ok().map(TitleKey::Elsewhere),
+        None => key
+            .trim()
+            .parse()
+            .ok()
+            .map(|id| TitleKey::Finding(FindingId(id))),
+    }
+}
+
+/// The title the verify gave for `wanted`, under whichever spelling of its
+/// key.
+fn given_title(
+    titles: &std::collections::BTreeMap<String, String>,
+    wanted: TitleKey,
+) -> Option<&str> {
+    titles
+        .iter()
+        .find(|(key, _)| title_key(key) == Some(wanted))
+        .map(|(_, title)| title.as_str())
+}
+
 /// The title yardd files a finding's `text` under: the verify's `given`
 /// title when it is one non-empty line of at most `max` characters, else
 /// one made from the text (descriptions.md, section 7, D-444-1).
 fn filed_title(given: Option<&str>, text: &str, max: usize) -> String {
     match given.map(str::trim) {
-        Some(title) if !title.is_empty() && !title.contains('\n') && chars(title) <= max => {
+        Some(title)
+            if !title.is_empty() && !title.contains(char::is_control) && chars(title) <= max =>
+        {
             title.to_string()
         }
         _ => fallback_title(text, max),

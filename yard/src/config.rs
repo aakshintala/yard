@@ -3066,6 +3066,14 @@ impl Config {
                 )));
             }
         }
+        // A fallback title is a word and `…`, so a limit under 2 cannot hold
+        // one (`docs/design/descriptions.md`, section 7).
+        if config.tickets.title_max < 2 {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] title_max is {}: it is at least 2",
+                config.tickets.title_max
+            )));
+        }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
             return Err(serde::de::Error::custom(
@@ -5089,6 +5097,19 @@ mod tests {
         let set = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 60\n", 1);
         let config = Config::parse(&set, Path::new("")).unwrap();
         assert_eq!(config.tickets.title_max, 60);
+        for bad in ["0", "1"] {
+            let text = full.replacen("\ntitle_max = 80\n", &format!("\ntitle_max = {bad}\n"), 1);
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[tickets] title_max"), "{error}");
+        }
+        let two = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 2\n", 1);
+        assert_eq!(
+            Config::parse(&two, Path::new(""))
+                .unwrap()
+                .tickets
+                .title_max,
+            2
+        );
     }
 
     #[test]
