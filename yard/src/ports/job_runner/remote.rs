@@ -54,6 +54,8 @@ pub struct Connection {
     capacity: Mutex<Option<Capacity>>,
     /// What the worker said of its tools.
     tools: Mutex<HostTools>,
+    /// The version the worker's `register` gave; empty until set.
+    version: Mutex<String>,
     /// `tools_ok` and `tools_failed` not yet read by the deployer.
     answers: Mutex<Vec<Message>>,
 }
@@ -99,8 +101,20 @@ impl Connection {
             changed: Condvar::new(),
             capacity: Mutex::new(None),
             tools: Mutex::new(HostTools::default()),
+            version: Mutex::new(String::new()),
             answers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Keep the version the worker's `register` gave.
+    pub fn set_version(&self, version: &str) {
+        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = version.to_string();
+    }
+
+    /// The version the worker's `register` gave, `None` before it is set.
+    pub fn version(&self) -> Option<String> {
+        let version = self.version.lock().unwrap_or_else(PoisonError::into_inner);
+        (!version.is_empty()).then(|| version.clone())
     }
 
     /// The address the worker connected from, without its port.

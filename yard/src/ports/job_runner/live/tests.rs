@@ -42,6 +42,8 @@ echo $n > "$dir/claude.count"
 printf '%s\n' "$@" > "$dir/claude-$n.argv"
 printf '%s %s' "$DELEGATE_JOB_ID" "$DELEGATE_JOB_CHAIN" > "$dir/claude-$n.env"
 echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
+printf '%s' "${YARD_DELEGATED-unset}" > "$dir/run-$n.delegated"
+printf '%s' "${YARD_JOB-unset}" > "$dir/run-$n.job"
 printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
 printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
 printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
@@ -120,7 +122,7 @@ impl Setup {
         LiveConfig {
             builds: None,
             yard: yard_binary(),
-            path: Some(path.unwrap()),
+            path: path.unwrap(),
             check_env: Vec::new(),
             state: self.root.join("state"),
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
@@ -582,6 +584,55 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     assert_eq!(activation, "9\n");
     let token = fs::read_to_string(setup.bin("run-1.token")).unwrap();
     assert_eq!(token, "role-token-for-9");
+}
+
+/// A helper job (`docs/design/harness.md`, section 1) runs its prompt on
+/// the model its activation chose, with `YARD_ACTIVATION` and
+/// `YARD_DELEGATED=1`, and with no `YARD_TOKEN`: not the host's lane token,
+/// and not one its order's environment names.
+#[test]
+fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
+    let setup = Setup::new("helper");
+    let mut config = setup.config();
+    config.token = Some("host-lane-token".to_string());
+    let runner = LiveJobRunner::new(config);
+    let text = setup.record("DONE", "The diff renames one field.");
+    let spec = JobSpec {
+        head: None,
+        kind: JobKind::Helper,
+        brief: "Read the diff and say what it renames.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/reader".to_string(),
+            timeout_ms: 60_000,
+            token: String::new(),
+        }),
+        ..setup.spec(JobKind::Helper)
+    };
+    let mut order = runner.prepare(&spec).unwrap();
+    assert_eq!(order.env, helper_env(9));
+    assert_eq!(order.token, None);
+    // An order that names a token anyway does not pass it on.
+    order
+        .env
+        .push(("YARD_TOKEN".to_string(), "smuggled".to_string()));
+    let key = "t-0-helper-1000-4";
+    let job = runner.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let result = runner.result(&job).unwrap();
+    assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(argv.contains("--model\nexample/reader\n"), "{argv}");
+    let read = |name: &str| fs::read_to_string(setup.bin(name)).unwrap();
+    assert_eq!(read("run-1.activation"), "9\n");
+    assert_eq!(read("run-1.delegated"), "1");
+    assert_eq!(read("run-1.token"), "unset");
+    // It ends with no `yard job end`: no job key is set for one.
+    assert_eq!(read("run-1.job"), "unset");
 }
 
 #[test]
@@ -5057,7 +5108,7 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
         "CARGO_BUILD_JOBS=2",
     ];
     let path = OsString::from("/pinned");
-    let values = super::check_env_values(entries.into_iter(), Some(&path));
+    let values = super::check_env_values(entries.into_iter(), &path);
     assert_eq!(
         values,
         [
@@ -5065,6 +5116,14 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
             ("CARGO_BUILD_JOBS", OsString::from("2"))
         ]
     );
+}
+
+/// settings.md: `PATH` is `[jobs] path` alone; a `PATH=...` entry does not move it.
+#[test]
+fn a_check_env_path_assignment_does_not_override_the_jobs_path() {
+    let path = OsString::from("/pinned");
+    let values = super::check_env_values(["PATH", "PATH=/other/bin"].into_iter(), &path);
+    assert_eq!(values, [("PATH", OsString::from("/pinned"))]);
 }
 
 /// repos.md section 5: with a build cap the check gets `RUST_TEST_THREADS`
@@ -5626,5 +5685,22 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
             "{name}"
         );
         assert!(!end.contains("--form <file>"), "{name}");
+    }
+}
+
+/// t-292: the fix brief asks a fixer that answers "already fixed" to quote
+/// the verify's reason, shown under the finding, and say why it no longer
+/// holds (D-292-1).
+#[test]
+fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/fix.md");
+    let brief = fs::read_to_string(path).unwrap();
+    for part in [
+        "Under a finding a verify kept open is that verify's file, line and reason (`why`)",
+        "If you answer that it is already fixed",
+        "quote the part of the verify's reason you answer, word for word, and say why it no longer holds",
+        "recorded as a smell",
+    ] {
+        assert!(brief.contains(part), "{part}");
     }
 }

@@ -31,13 +31,14 @@ pub fn takes_a_slot(kind: JobKind) -> bool {
 
 /// The kinds that run a model session for a ticket, and so take a job slot
 /// (worker.md section 6a). A check runs no model; a role's activation is
-/// not a ticket's job and runs under its own limits; the console's summary
+/// not a ticket's job and runs under its own limits, as do the helper jobs
+/// it starts, which count against its role's day; the console's summary
 /// is outside the cap too (D-340-1): the owner waits for it, it is short,
 /// and its own daily cap bounds what it spends.
 pub fn takes_a_job(kind: JobKind) -> bool {
     !matches!(
         kind,
-        JobKind::Check | JobKind::Activation | JobKind::Summarise
+        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise
     )
 }
 

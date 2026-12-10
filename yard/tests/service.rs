@@ -9009,6 +9009,58 @@ fn activation_cost_quality_lists_each_figure_with_its_ids() {
     assert!(error.contains("yesterday"), "{error}");
 }
 
+/// Harness ticket H9: `yard job wait` is for an activation, as `yard job
+/// run` is: a role's own token, outside an activation, is refused.
+#[test]
+fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
+    let charter = std::env::temp_dir().join(format!("yard-wait-charter-{}.md", std::process::id()));
+    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
+    let world = enforcing_with(
+        "wait",
+        &format!(
+            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        ),
+    );
+    let store = Store::open(&world.config().database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config().park_routing());
+    let opener = role_token(&world, "surveyor");
+    let open = [
+        "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "look",
+    ];
+    let Response::Ok(root) = ask_as(&world, &open, role_uid(), Some(&opener)) else {
+        panic!("the topic was not opened");
+    };
+    let subject = yard::store::Subject::parse(&format!("post:{}", root.text)).unwrap();
+    let id = store
+        .start_activation("coordinator", subject, "admin")
+        .unwrap()
+        .id;
+    let started = yard::store::Started {
+        key: "act-1".to_string(),
+        stable_hash: "0".repeat(16),
+        ..yard::store::Started::default()
+    };
+    store.mark_running(id, &started).unwrap();
+    let hash = yard::service::actor::hash("yard_activation_1");
+    store
+        .issue_activation_token(id, "coordinator", &hash, Timestamp(i64::MAX))
+        .unwrap();
+    let coordinator = role_token(&world, "coordinator");
+    let wait = ["job", "wait", "7"];
+    let refused = refusal(ask_as(&world, &wait, role_uid(), Some(&coordinator)));
+    assert!(refused.contains("activation's own token"), "{refused}");
+    // With the activation's token it gets past that check.
+    let other = match ask_as(&world, &wait, role_uid(), Some("yard_activation_1")) {
+        Response::Error(error) => error,
+        Response::Ok(output) => format!("{output:?}"),
+    };
+    assert!(!other.contains("activation's own token"), "{other}");
+    let _ = std::fs::remove_file(&charter);
+}
+
 /// Roles ticket R14: a journal line is written only with an activation's
 /// token and stamped from it; a role's token reads only its own lines, and
 /// admin reads any.
@@ -10441,6 +10493,68 @@ fn status_shows_each_hosts_test_threads() {
         .unwrap()
         .clone();
     assert_eq!(here["test_threads"], json!(4));
+}
+
+/// settings.md, "Worker files": `yard settings` prints, per host, the
+/// worker's version and ceilings as it registered them and the host's
+/// `test_threads`; a host in `yardd` gives yardd's own version and the
+/// config's `test_threads`, and a worker not connected has neither version
+/// nor ceilings.
+#[test]
+fn settings_prints_each_hosts_worker_version_ceilings_and_test_threads() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let world = two_hosts("settings-hosts", |text| text);
+    let host = |world: &World, name: &str| {
+        let settings = world.ask(&["settings"]);
+        let hosts = settings.value["hosts"].as_array().unwrap().clone();
+        let entry = hosts.into_iter().find(|h| h["name"] == name).unwrap();
+        (entry, settings.text)
+    };
+    let (far, text) = host(&world, "far-host");
+    assert_eq!(far["connected"], json!(false));
+    assert!(
+        text.contains("host far-host: not connected; test_threads unknown"),
+        "{text}"
+    );
+
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    connection.set_version("9.8.7");
+    assert!(world.shared.workers.insert(connection.clone()));
+    connection.receive(Message::Capacity {
+        lanes: Some(2),
+        builds: Some(1),
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: Some(3),
+    });
+    let (far, text) = host(&world, "far-host");
+    assert_eq!(far["version"], json!("9.8.7"));
+    assert_eq!(
+        far["ceilings"],
+        json!({"lanes": 2, "builds": 1, "jobs": null})
+    );
+    assert_eq!(far["test_threads"], json!(3));
+    assert!(
+        text.contains(
+            "host far-host: connected, worker version 9.8.7; ceilings lanes 2, builds 1, \
+             jobs none; test_threads 3"
+        ),
+        "{text}"
+    );
+
+    let (here, text) = host(&world, "lane-host");
+    assert_eq!(here["in_process"], json!(true));
+    assert_eq!(here["test_threads"], json!(4));
+    assert!(
+        text.contains("host lane-host: runs in yardd, version "),
+        "{text}"
+    );
 }
 
 /// worker.md section 6a (D-340-2): `yardd` keeps the waiting set in memory,

@@ -699,6 +699,7 @@ impl Server {
                 })
             }
             Command::Status { role: None, .. } => self.status(),
+            Command::Settings => self.settings(),
             Command::Job {
                 command: JobCommand::End { outcome, job, .. },
             } => {
@@ -768,6 +769,75 @@ impl Server {
             Command::Build(BuildCommand::Cache {
                 command: CacheCommand::Clear { repo, host },
             }) => super::slot::clear_cache(&self.config, &self.shared, repo, host.as_deref()),
+            Command::Job {
+                command: JobCommand::Run { model, cwd, .. },
+            } => {
+                let mut store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_caller(&caller.actor.name());
+                // Only the activation behind the token starts one: a lane's
+                // token, and a role's of no activation, carry none.
+                if let Presented::Valid(token) = &caller.token
+                    && let Some(activation) = token.activation_id
+                {
+                    let role = actor::role_of(&token.identity).unwrap_or(&token.identity);
+                    store = store.with_activation(activation, role);
+                }
+                let jobs = self
+                    .lanes
+                    .activation_jobs()
+                    .map_err(|error| CliError::Service(error.to_string()))?;
+                let helper = crate::activations::run_helper(
+                    &store,
+                    &self.config,
+                    &*jobs,
+                    model,
+                    &request.stdin,
+                    cwd.as_deref(),
+                )
+                .map_err(CliError::Service)?;
+                Ok(Output {
+                    value: serde_json::to_value(&helper)?,
+                    text: helper.id.0.to_string(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Job {
+                command: JobCommand::Wait { job },
+            } => {
+                let name = caller.actor.name();
+                // Only an activation waits (harness.md, section 1): a role's
+                // token of no activation is refused, as `job run` refuses it.
+                let role = match (&caller.actor, &caller.token) {
+                    (actor::Actor::Identity(identity), Presented::Valid(token))
+                        if token.activation_id.is_some() =>
+                    {
+                        actor::role_of(identity)
+                    }
+                    _ => None,
+                };
+                let Some(role) = role else {
+                    return Err(CliError::Service(format!(
+                        "{name} may not wait for a helper job: only the activation of the role \
+                         that started it does, with the activation's own token"
+                    )));
+                };
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let jobs = self
+                    .lanes
+                    .activation_jobs()
+                    .map_err(|error| CliError::Service(error.to_string()))?;
+                let helper = crate::activations::wait_helper(
+                    &store,
+                    &*jobs,
+                    crate::types::JobId(*job),
+                    role,
+                    gone,
+                )
+                .map_err(CliError::Service)?;
+                crate::activations::helper_output(&helper).map_err(CliError::Service)
+            }
             Command::Job {
                 command: JobCommand::Stop { ticket, by, why },
             } => {
@@ -1305,6 +1375,17 @@ impl Server {
             notes: Vec::new(),
         })
     }
+
+    fn settings(&self) -> Result<Output, CliError> {
+        let (value, text) = settings(&self.config, &self.shared);
+        Ok(Output {
+            value,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
 }
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
@@ -1404,6 +1485,81 @@ fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> Option<u32> 
         .get(name)
         .and_then(|connection| connection.capacity())
         .and_then(|capacity| capacity.test_threads)
+}
+
+/// The `yard settings` payload and its text: per host in the config's
+/// order, then the review worker while it is connected, whether it runs in
+/// `yardd` or is connected, its worker's version and ceilings as its
+/// `register` and latest `capacity` gave them, and its `test_threads`
+/// (`docs/design/settings.md`, "Worker files"). A worker not connected has
+/// no version or ceilings to show.
+pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
+    let count = |n: Option<u32>| n.map_or("none".to_string(), |n| n.to_string());
+    let mut hosts = Vec::new();
+    let mut lines = Vec::new();
+    let review = crate::store::REVIEW_WORKER;
+    let names = config
+        .host_order()
+        .into_iter()
+        .map(String::as_str)
+        .chain(shared.workers.get(review).map(|_| review));
+    for name in names {
+        let test_threads = test_threads_of(config, shared, name);
+        let threads = test_threads.map_or("unknown".to_string(), |n| n.to_string());
+        if name != review && !config.remote(name) {
+            hosts.push(json!({
+                "name": name,
+                "in_process": true,
+                "connected": true,
+                "version": crate::worker::protocol::VERSION,
+                "test_threads": test_threads,
+            }));
+            lines.push(format!(
+                "host {name}: runs in yardd, version {}; test_threads {threads}",
+                crate::worker::protocol::VERSION
+            ));
+            continue;
+        }
+        let Some(connection) = shared.workers.get(name) else {
+            hosts.push(json!({
+                "name": name,
+                "in_process": false,
+                "connected": false,
+                "test_threads": test_threads,
+            }));
+            lines.push(format!(
+                "host {name}: not connected; test_threads {threads}"
+            ));
+            continue;
+        };
+        let version = connection.version();
+        let capacity = connection.capacity();
+        let ceilings = capacity
+            .as_ref()
+            .map(|c| json!({"lanes": c.lanes, "builds": c.builds, "jobs": c.jobs}));
+        hosts.push(json!({
+            "name": name,
+            "in_process": false,
+            "connected": true,
+            "version": version,
+            "ceilings": ceilings,
+            "test_threads": test_threads,
+        }));
+        let ceilings = match &capacity {
+            Some(c) => format!(
+                "ceilings lanes {}, builds {}, jobs {}",
+                count(c.lanes),
+                count(c.builds),
+                count(c.jobs)
+            ),
+            None => "ceilings not yet sent".to_string(),
+        };
+        lines.push(format!(
+            "host {name}: connected, worker version {}; {ceilings}; test_threads {threads}",
+            version.as_deref().unwrap_or("unknown"),
+        ));
+    }
+    (json!({"hosts": hosts}), lines.join("\n"))
 }
 
 /// The `yard status` payload and its text: launching, red mains, running
@@ -1772,6 +1928,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "form"),
+        Command::Job {
+            command: JobCommand::Run { prompt_file, .. },
+        } => prompt_file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "prompt_file"),
         Command::Claim { .. }
         | Command::Export { .. }
         | Command::Decision { .. }
@@ -1786,6 +1948,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Pause { .. }
         | Command::Resume { .. }
         | Command::Caps { .. }
+        | Command::Settings
         | Command::Status { .. }
         | Command::Read(_)
         | Command::Close { .. }
