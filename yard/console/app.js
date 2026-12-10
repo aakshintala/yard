@@ -1766,8 +1766,19 @@ function answerRow(a) {
   const retract = `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`;
   const buttons = state === "pending" ? `<button type="button" class="send" data-confirm-answer="${esc(a.decision)}" aria-label="Confirm: ${esc(a.text)}">Confirm</button>${retract}`
     : state === "holds" ? `${retract}<button type="button" class="new" data-end-answer="${esc(a.decision)}" aria-label="End: ${esc(a.text)}">End</button>` : "";
-  return `<li data-state="${esc(state)}">${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${when(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}. ${LIFE_STATE[state] || ""}</p>
+  const thread = a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : "";
+  if (state === "pending") return confirmCard(a, buttons, thread);
+  return `<li data-state="${esc(state)}">${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${when(a.said_at)}${thread}. ${LIFE_STATE[state] || ""}</p>
       <dl>${terms}</dl>${buttons ? `<div class="linkrow">${buttons}</div>` : ""}</li>`;
+}
+/* The confirm card, for a pending record (console-api.md Amendment (8), D-284-1): five facts and no title. What was asked
+   leads; then the owner's words as recorded, what it covers, how long it lasts and the role that recorded it. A keep-list
+   item ends the covers line ("<covers>. Keep list: <item>."); with none, nothing is drawn for it. */
+function confirmCard(a, buttons, thread) {
+  const covers = [a.covers != null ? `${String(a.covers).trim().replace(/\.$/, "")}.` : "", a.keep_list ? `Keep list: ${a.keep_list}.` : ""].filter(Boolean).join(" ");
+  return `<li data-state="pending" class="confirm">${a.asked != null ? `<p class="asked">${esc(a.asked)}</p>` : ""}${mdHtml(a.text, null, "said")}
+      <dl class="kv"><dt>Covers</dt><dd>${esc(covers || "What was asked.")}</dd><dt>Lasts</dt><dd>${esc(lifeWords(a))}</dd><dt>Recorded by</dt><dd>${esc(nameOf(a.role))}, said ${when(a.said_at)}${thread}</dd></dl>
+      <div class="linkrow">${buttons}</div></li>`;
 }
 function systemHtml(d) {
   const l = d.launching, on = l.on, held = d.hosts.reduce((n, h) => n + h.lanes_held_parked, 0), merged = data.nav ? data.nav.merged_today : null;

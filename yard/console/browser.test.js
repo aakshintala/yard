@@ -430,6 +430,31 @@ wait("the thread", () => D().querySelector("#posts .question.owed") && D().query
 }, done));
 </script>`;
 
+/* The confirm card (console-api.md Amendment (8), ticket 34) on System at 390px: its parts in order, each inside the page,
+   the two buttons with their size, whether the page scrolls sideways, and whether Confirm opens its sheet. */
+const confirmHarness = `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:390px;height:900px;border:0" src="index.html?fixtures=1#system"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+wait("the confirm card", () => D().querySelector("li.confirm .linkrow button"), () => settled(f.contentWindow, () => {
+  const d = D(), card = d.querySelector("li.confirm"), r = card.getBoundingClientRect();
+  out.card = { left: r.left, right: r.right };
+  out.parts = [...card.children].map(e => e.className || e.tagName.toLowerCase());
+  out.facts = [...card.querySelectorAll("dt")].map(e => e.textContent);
+  out.buttons = [...card.querySelectorAll(".linkrow button")].map(b => { const x = b.getBoundingClientRect(); return { label: b.textContent, h: x.height, left: x.left, right: x.right }; });
+  out.edge = getComputedStyle(card).boxShadow;
+  out.page = { scroll: d.documentElement.scrollWidth, client: d.documentElement.clientWidth };
+  card.querySelector("[data-confirm-answer]").click();
+  out.sheet = d.getElementById("sheet").open;
+  done();
+}, done));
+</script>`;
+
 /* A question's card (console-api.md Amendment 2026-12-07 (20)) at width w on thread `hash`. A folded card is measured as
    a row, then Show is pressed. The open card's options are read: the key's left edge, the prose's left edge, the number of
    prose paragraphs, where the recommendation sits and how it starts. Also any For or Against label, and whether the card
@@ -818,6 +843,7 @@ function olderPage(d) {
     if (url.pathname === "/files.html") return res.writeHead(200, { "content-type": "text/html" }).end(filesHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
     if (url.pathname === "/question.html") return res.writeHead(200, { "content-type": "text/html" }).end(questionHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
+    if (url.pathname === "/confirm.html") return res.writeHead(200, { "content-type": "text/html" }).end(confirmHarness);
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
@@ -1145,6 +1171,22 @@ function olderPage(d) {
     }
     assert.ok(scrolled, "a long post's Show more, brought into view by Show less, is scrolled to in one case at least");
     console.log("ok   headless Chrome: at 390px and 1280px a long post and a code excerpt open with Show less after their last line, and Show less brings Show more into view, scrolling only when it is not");
+    // The confirm card at 390px (ticket 34).
+    {
+      const o = await dump(`${base}/confirm.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], "the confirm harness wrote a result");
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), show = " " + m[1];
+      assert.ok(!v.error, v.error + show);
+      assert.deepEqual(v.parts, ["asked", "said md", "kv", "linkrow"], "what was asked leads, then the words, the facts and the buttons" + show);
+      assert.deepEqual(v.facts, ["Covers", "Lasts", "Recorded by"], show);
+      assert.ok(v.card.left >= 0 && v.card.right <= 390, "the card is inside the 390px page" + show);
+      assert.deepEqual(v.buttons.map(b => b.label), ["Confirm", "Not what I said"], show);
+      for (const b of v.buttons) assert.ok(b.h >= 44 && b.left >= 0 && b.right <= 390, "each button is 44px tall and inside the page" + show);
+      assert.match(v.edge, /inset/, "the card waiting on the owner is edged" + show);
+      assert.ok(v.page.scroll <= v.page.client, "the page does not scroll sideways" + show);
+      assert.ok(v.sheet, "Confirm opens its sheet" + show);
+    }
+    console.log("ok   headless Chrome: at 390px the confirm card leads with what was asked, then the words, what it covers, its life and who recorded it, inside the page, with Confirm and Not what I said at 44px; Confirm opens its sheet");
     // Quoting a part of a post at both widths (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/quote.html?w=${w}`, BUDGET);
