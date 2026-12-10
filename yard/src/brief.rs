@@ -2703,6 +2703,17 @@ mod tests {
         }
     }
 
+    /// A role is told a post's body is Markdown before it writes (t-361).
+    #[test]
+    fn the_rendered_preamble_says_a_body_is_markdown_and_to_fence_a_diagram() {
+        let (store, _) = store();
+        let post = write(&store, PostKind::Note, None, "Look.");
+        let brief = brief_with(&store, &Role::default(), &format!("topic:{}", post.id));
+        assert!(brief.text().contains(
+            "The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence."
+        ));
+    }
+
     /// Section 10, Looking things up: the three layers, and an example of
     /// each command.
     #[test]

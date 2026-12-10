@@ -2,7 +2,8 @@
 /* Runs the real page in headless Chrome against fixtures, with no dependency. Run by check.sh; skipped, with a
    line saying so, when no Chrome is found (set CHROME to its path). Two things only a browser can show:
    - a post that tries to load things (raw HTML, an image, a script) makes no request, to any origin;
-   - at 390px a wide table and a long code line scroll inside the post and the page does not scroll sideways;
+   - at 390px a wide table and a long code line scroll inside the post, a long word outside code wraps inside it, and the
+     page does not scroll sideways;
    - a thread, and a Direct page, opens at its newest post and follows new ones, at 390px and at 1280px; scrolled up, a new
      post moves nothing and "New messages" shows and goes to the newest; scrolled up, a row added at the top, the bottom
      row removed, or a row above the screen growing leaves the first row on screen where it was;
@@ -124,6 +125,7 @@ const measure = () => {
   document.getElementById("result").textContent = JSON.stringify({
     found: !!post, page: { scroll: de.scrollWidth, client: de.clientWidth }, body: d.body.scrollWidth, thread: { scroll: thread.scrollWidth, client: thread.clientWidth },
     tables: over("#post-99 .md table"), pres: over("#post-99 .md pre"),
+    rule: [...post.querySelectorAll(".md p")].filter(e => e.textContent.includes("─".repeat(65))).map(e => ({ scroll: e.scrollWidth, client: e.clientWidth, right: e.getBoundingClientRect().right, post: post.getBoundingClientRect().right, wrap: getComputedStyle(e).overflowWrap })),
     card: { closed, font: pre && getComputedStyle(pre).fontFamily, md: !!(det && det.querySelector(".md")), opened: over("#post-98 pre.detail") },
     loaders: d.querySelectorAll("#thread .md img, #thread .md iframe, #thread .md script, #thread .md link, #thread .md object, #thread .md embed, #thread .md svg, #thread .md source, #thread .md video, #thread .md audio").length
   });
@@ -840,7 +842,7 @@ function olderPage(d) {
         `![a diagram](${farUrl}/md-img.png)`, `[run it](javascript:fetch('${farUrl}/js-link'))`, `[open it](data:text/html,<script src="${farUrl}/data-link"></script>)`].join("\n");
       d.posts.find(p => p.id === 12).text += "\n\n" + hostile;
       d.title = TITLE;
-      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}`, headline: "A wide table and a long code line." });
+      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}\n\n${"─".repeat(65)}`, headline: "A wide table and a long code line." });
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 98, sender: "yardd", kind: "alert", card: true, headline: "Fix it (t-5) is stopped: CI failed",
         text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
       body = JSON.stringify(d);
@@ -933,6 +935,9 @@ function olderPage(d) {
     assert.ok(r.pres.length === 1 && r.pres[0].scroll > r.pres[0].client, "the long code line scrolls inside the post: " + JSON.stringify(r.pres));
     for (const e of r.tables.concat(r.pres)) assert.ok(/^(auto|scroll)$/.test(e.overflowX), "it scrolls on its own, not through its container: " + JSON.stringify(e));
     for (const e of r.tables.concat(r.pres)) assert.ok(e.right <= 390, "a post's table or code ends inside the 390px page: " + JSON.stringify(e));
+    // A 65-character run of ─ outside code wraps inside its post rather than widening it (t-361).
+    assert.ok(r.rule.length === 1 && r.rule[0].wrap === "anywhere" && r.rule[0].scroll <= r.rule[0].client && r.rule[0].right <= r.rule[0].post,
+      "a long word outside code is no wider than its post: " + JSON.stringify(r.rule));
     assert.ok(r.page.scroll <= r.page.client && r.body <= r.page.client, "the page does not scroll sideways: " + JSON.stringify(r));
     assert.ok(r.thread.scroll <= r.thread.client, "the thread does not scroll sideways: " + JSON.stringify(r.thread));
     // A card at 390px: its text is open, its detail closed under "Show the detail"; opened, it is fixed-width text, not

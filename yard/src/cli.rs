@@ -333,14 +333,17 @@ pub enum Command {
         /// an answer one in a question's topic.
         #[arg(long)]
         reply_to: Option<i64>,
-        /// The body.
+        /// The body, in Markdown: a diagram, a table aligned by spaces or a
+        /// command goes inside a ``` fence.
         #[arg(
             long,
             required_unless_present = "text_file",
             conflicts_with = "text_file"
         )]
         text: Option<String>,
-        /// A file holding the body, or `-` for stdin.
+        /// A file holding the body, or `-` for stdin. The body is Markdown: a
+        /// diagram, a table aligned by spaces or a command goes inside a ```
+        /// fence.
         #[arg(long, conflicts_with = "text")]
         text_file: Option<PathBuf>,
         /// A decision's reach: ticket (default), which settles its ticket,
@@ -3384,6 +3387,9 @@ pub fn execute_store_on(
                     crate::store::PostActivation::Starts(_) => None,
                 })
                 .collect();
+            if post.kind != PostKind::Question {
+                notes.extend(plain_text_layout(&post.body));
+            }
             // A reply that asks the owner something tags the owner
             // (console-api.md): a question mark is not always a question, so
             // this only says so.
@@ -5145,6 +5151,64 @@ fn both_stdin(ruling: Option<&Path>, body: Option<&Path>) -> Result<(), CliError
         )),
         false => Ok(()),
     }
+}
+
+/// The warning `yard post` prints when a body looks written as plain text
+/// (contracts.md, Board): the first line outside a ``` or ~~~ fence that
+/// starts with two or more spaces and is neither a list item nor a list
+/// item's continuation, or that holds a run of three or more spaces between
+/// two other characters and is not a table row. A tab is not a space.
+fn plain_text_layout(body: &str) -> Option<String> {
+    let mut fence: Option<char> = None;
+    let mut list = false;
+    for (index, line) in body.lines().enumerate() {
+        let rest = line.trim_start_matches(' ');
+        let opens = |c: char| rest.chars().take_while(|&x| x == c).count() >= 3;
+        if let Some(c) = fence {
+            if opens(c) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(c) = ['`', '~'].into_iter().find(|&c| opens(c)) {
+            fence = Some(c);
+            continue;
+        }
+        if rest.is_empty() {
+            continue;
+        }
+        let indent = line.len() - rest.len();
+        let item = list_item(rest);
+        if item {
+            list = true;
+        } else if indent == 0 {
+            list = false;
+        }
+        let indented = indent >= 2 && !list;
+        let run = !rest.starts_with('|') && rest.trim_end_matches(' ').contains("   ");
+        if indented || run {
+            let shown: String = rest.trim_end().chars().take(40).collect();
+            return Some(format!(
+                "line {} looks laid out as plain text (\"{shown}\"): a post's body is \
+                 Markdown, which collapses spaces; put it inside a ``` fence",
+                index + 1
+            ));
+        }
+    }
+    None
+}
+
+/// Whether `line`, its indent removed, starts a Markdown list item: `- `,
+/// `* `, `+ `, or digits then `. ` or `) `.
+fn list_item(line: &str) -> bool {
+    if ["- ", "* ", "+ "]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+    {
+        return true;
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && (line[digits..].starts_with(". ") || line[digits..].starts_with(") "))
 }
 
 fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
@@ -11837,6 +11901,44 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
     }
 
     #[test]
+    fn a_post_laid_out_as_plain_text_is_stored_with_one_warning() {
+        let world = World::new("layout");
+        for (n, body, warns) in [
+            (1, "Plan:\n  build   ->   merge", true),
+            (2, "name   state", true),
+            (3, "Plan:\n```\n  build   ->   merge\n```", false),
+            (4, "- one\n  - two", false),
+            (5, "Plain.", false),
+        ] {
+            let posted = world
+                .yard(&[
+                    "post",
+                    "--from",
+                    "owner",
+                    "--to",
+                    "surveyor",
+                    "--kind",
+                    "note",
+                    &format!("--text={body}"),
+                ])
+                .unwrap();
+            assert_eq!(posted.text, n.to_string());
+            assert_eq!(world.store.post(n).unwrap().body, body);
+            let layout: Vec<_> = posted
+                .notes
+                .iter()
+                .filter(|note| note.contains("plain text"))
+                .collect();
+            assert_eq!(
+                layout.len(),
+                usize::from(warns),
+                "{body}: {:?}",
+                posted.notes
+            );
+        }
+    }
+
+    #[test]
     fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks_no_one() {
         let mut world = World::new("unbudgeted");
         world
@@ -13852,6 +13954,84 @@ mod brief_posts {
             .filter_map(|line| line.find("yard post ").map(|at| &line[at..]))
             .map(|command| command.trim().trim_end_matches('`'))
             .collect()
+    }
+
+    #[test]
+    fn the_post_help_says_the_body_is_markdown_and_to_fence_a_diagram() {
+        use clap::CommandFactory;
+        let mut root = Cli::command();
+        let help = root
+            .find_subcommand_mut("post")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help.contains(
+                "The body, in Markdown: a diagram, a table aligned by spaces or a command \
+                 goes inside a ``` fence"
+            ),
+            "{help}"
+        );
+        assert!(
+            help.contains(
+                "The body is Markdown: a diagram, a table aligned by spaces or a command \
+                 goes inside a ``` fence"
+            ),
+            "{help}"
+        );
+    }
+
+    #[test]
+    fn plain_text_layout_is_warned_outside_a_fence_a_list_and_a_table() {
+        let warned = |body: &str| plain_text_layout(body);
+        // An indented aligned line, named by its number and first 40 characters.
+        let note = warned("Here is the plan:\n  build   ->   merge\n").unwrap();
+        assert!(note.starts_with("line 2 "), "{note}");
+        assert!(note.contains("\"build   ->   merge\""), "{note}");
+        assert!(note.contains("put it inside a ``` fence"), "{note}");
+        // A run of three spaces inside a line.
+        let note = warned("one\nname   state   age\n").unwrap();
+        assert!(note.starts_with("line 2 "), "{note}");
+        // Only the first 40 characters are named.
+        let long = format!("  {}", "─".repeat(65));
+        let note = warned(&long).unwrap();
+        assert!(note.contains(&format!("\"{}\"", "─".repeat(40))), "{note}");
+        // A four-space block with no list above it.
+        assert!(warned("Run this:\n\n    cargo test\n").is_some());
+        // The same lines inside a fence, of backticks or tildes, are not judged.
+        assert_eq!(
+            warned("Here:\n```\n  build   ->   merge\nname   state\n```\n"),
+            None
+        );
+        assert_eq!(warned("Here:\n~~~\n  build   ->   merge\n~~~\n"), None);
+        // An unclosed fence runs to the end.
+        assert_eq!(warned("```\n  a   b\n"), None);
+        // A backtick fence is not closed by tildes.
+        assert!(warned("```\n~~~\n```\n  a   b\n").is_some());
+        // A nested list, and a continuation paragraph after a blank line.
+        assert_eq!(
+            warned(
+                "- one\n  - nested\n    more of nested\n\n  a paragraph of one\n1) two\n   3. three\nEnd.\n"
+            ),
+            None
+        );
+        // A non-indented line ends the list.
+        assert!(warned("- one\nEnd.\n  indented\n").is_some());
+        // The run rule applies inside a list.
+        assert!(warned("- name   state\n").is_some());
+        // A table row with padded cells.
+        assert_eq!(
+            warned("| name   | state   |\n|--------|---------|\n| a      | b       |\n"),
+            None
+        );
+        // Leading and trailing spaces are not a run; a tab is not a space.
+        assert_eq!(warned("Done.   \n\ta\tb\t\tc\n"), None);
+        // A plain body.
+        assert_eq!(
+            warned("The merge is safe.\n\nThe check failed on a flake."),
+            None
+        );
     }
 
     /// Why `line` is refused: by the parser, or by the headline rules. A
