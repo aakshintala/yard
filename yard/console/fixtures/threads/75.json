@@ -39,6 +39,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -58,6 +59,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,
@@ -77,6 +79,11 @@
       "tags": [],
       "cc": [],
       "reply_to": 75,
+      "quote": {
+        "id": 75,
+        "sender": "owner",
+        "line": "If I answer in two places, which counts?"
+      },
       "question": null,
       "answered": null,
       "to": null,
