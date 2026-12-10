@@ -5,14 +5,20 @@
 
 use std::sync::Arc;
 
+use rune::credentials::Credentials;
 use rune::{El, LiveRegion, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
 use super::State;
 use crate::client::auth::{self, Failed};
 
-/// Where the session's token is kept in the Keychain; its account is the console's origin.
-pub const SERVICE: &str = "dev.yard.app.session";
+/// Where a session's token is kept in the Keychain: a service of its own for each console's
+/// origin, since the Keychain holds one credential per service. Its account is the origin.
+const SERVICE: &str = "dev.yard.app.session";
+
+pub fn service(origin: &str) -> String {
+    format!("{SERVICE}:{origin}")
+}
 
 /// What a refused write does once the sheet is done: with `true` it is sent once more, with
 /// `false` it shows "Not sent: sign in to Yard first".
@@ -28,6 +34,12 @@ pub struct SignIn {
     pub failed: Option<Failed>,
     /// The writes refused for want of a session, each sent once more after sign-in.
     waiting: Vec<Again>,
+    /// Counts the sheets' sign-ins: Cancel ends the one in flight, and its answer, when it
+    /// comes, belongs to a sheet that is gone.
+    epoch: u64,
+    /// How many sign-ins have come back, whether their sheet was still there or not.
+    #[cfg(test)]
+    landed: u32,
 }
 
 /// A write answered 401 `sign_in`: the sheet opens, and `again` runs when it closes. With no
@@ -44,8 +56,9 @@ pub fn refused(st: &mut State, again: Again) {
     }
 }
 
-/// Reads the token kept for the kept origin and gives it to the client; a token kept for
-/// another origin is not sent.
+/// Reads the token kept for the kept origin and gives it to the client for that origin alone.
+/// Another console's token is never sent to this one, and a token read late for an origin the
+/// owner has left is still its own.
 pub fn restore(st: &mut State) {
     let Some(origin) = st.kept() else {
         return;
@@ -54,14 +67,40 @@ pub fn restore(st: &mut State) {
     super::run(
         st,
         move |fetch| {
-            let kept = keychain.read(SERVICE).ok().flatten();
-            let token = kept
-                .filter(|c| c.account() == origin)
-                .and_then(|c| String::from_utf8(c.secret().to_vec()).ok());
-            fetch.set_token(token);
+            let kept = keychain.read(&service(&origin)).ok().flatten();
+            let token = kept.and_then(|c| String::from_utf8(c.secret().to_vec()).ok());
+            if token.is_some() {
+                fetch.set_token(&origin, token);
+            }
         },
         |_, (), _| {},
     );
+}
+
+/// Keeps `token` in the Keychain for `origin`. A Keychain that refuses is a sign-in that did
+/// not work: the owner would be signed in until the app closes, and asked again after.
+fn keep(keychain: &Credentials, origin: &str, token: &str) -> Result<(), Failed> {
+    keychain
+        .write(&service(origin), origin, token.as_bytes())
+        .map_err(|e| {
+            Failed::Refused(format!(
+                "the session could not be kept in the Keychain ({e})"
+            ))
+        })
+}
+
+/// Signs in at `origin`, keeps the token and gives it to `fetch`, in that order: the client never
+/// holds a token the Keychain does not.
+fn session(
+    fetch: &dyn crate::client::Fetch,
+    passkey: &dyn crate::platform::Passkey,
+    keychain: &Credentials,
+    origin: &str,
+) -> Result<(), Failed> {
+    let token = auth::sign_in(fetch, passkey, origin)?;
+    keep(keychain, origin, &token)?;
+    fetch.set_token(origin, Some(token));
+    Ok(())
 }
 
 fn sign_in(st: &mut State, tx: &mut Tx) {
@@ -73,23 +112,28 @@ fn sign_in(st: &mut State, tx: &mut Tx) {
     };
     st.signin.busy = true;
     st.signin.failed = None;
+    let epoch = st.signin.epoch;
     let passkey = Arc::clone(&st.passkey);
     let keychain = st.keychain.clone();
-    let work = move |fetch: &dyn crate::client::Fetch| {
-        let token = auth::sign_in(fetch, &*passkey, &origin)?;
-        // A Keychain that refuses still leaves the session for this run.
-        if let Err(e) = keychain.write(SERVICE, &origin, token.as_bytes()) {
-            eprintln!("yard: the session was not kept: {e}");
-        }
-        fetch.set_token(Some(token));
-        Ok(())
-    };
-    if !super::run(st, work, landed) {
-        landed(st, Err(Failed::Unreachable), tx);
+    let work =
+        move |fetch: &dyn crate::client::Fetch| session(fetch, &*passkey, &keychain, &origin);
+    if !super::run(st, work, move |st, answer, tx| {
+        landed(st, epoch, answer, tx)
+    }) {
+        landed(st, epoch, Err(Failed::Unreachable), tx);
     }
 }
 
-fn landed(st: &mut State, answer: Result<(), Failed>, tx: &mut Tx) {
+/// A sign-in came back. One that belongs to a sheet the owner has since cancelled changes
+/// nothing: its sheet is gone, and the one open now (if any) is not the one it was pressed on.
+fn landed(st: &mut State, epoch: u64, answer: Result<(), Failed>, tx: &mut Tx) {
+    #[cfg(test)]
+    {
+        st.signin.landed += 1;
+    }
+    if epoch != st.signin.epoch {
+        return;
+    }
     st.signin.busy = false;
     match answer {
         Ok(()) => {
@@ -109,6 +153,8 @@ fn landed(st: &mut State, answer: Result<(), Failed>, tx: &mut Tx) {
 }
 
 fn cancel(st: &mut State) {
+    st.signin.epoch += 1;
+    st.signin.busy = false;
     st.signin.open = false;
     st.signin.failed = None;
     for again in std::mem::take(&mut st.signin.waiting) {
@@ -168,6 +214,7 @@ pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
 mod tests {
     use std::sync::Arc;
 
+    use rune::credentials::Credentials;
     use rune::{Key, Runtime};
 
     use super::*;
@@ -269,12 +316,14 @@ mod tests {
         rt.click("signin-go");
         until(&mut rt, |st| !open(st) && draft_empty(st));
         assert_eq!(passkey.asked(), ["c-login"]);
-        assert_eq!(fake.token().as_deref(), Some("tok-1"));
+        assert_eq!(fake.token(KEPT).as_deref(), Some("tok-1"));
         // The refused reply, then the one sent by itself, which carried the token.
         assert_eq!(replies(&fake), 2);
         let last = fake.heads().last().cloned().unwrap();
         assert!(last.contains(&("Authorization".into(), "Bearer tok-1".into())));
-        let kept = read(&mut rt, |st| st.keychain.read(SERVICE).unwrap().unwrap());
+        let kept = read(&mut rt, |st| {
+            st.keychain.read(&service(KEPT)).unwrap().unwrap()
+        });
         assert_eq!((kept.account(), kept.secret()), (KEPT, &b"tok-1"[..]));
         assert_eq!(error(&mut rt), None);
     }
@@ -283,22 +332,55 @@ mod tests {
         matches!(st.top(), Screen::Thread(t) if t.draft.text.is_empty())
     }
 
+    const OTHER: &str = "https://other.example";
+
     #[test]
-    fn the_kept_token_is_sent_after_a_restart() {
+    fn the_kept_token_is_sent_after_a_restart_to_its_own_console_alone() {
         let fake = console();
         let passkey = Arc::new(Passkeys::signing());
         let mut rt = app(&fake, &passkey);
         let keychain = read(&mut rt, |st| st.keychain.clone());
-        keychain.write(SERVICE, KEPT, b"tok-1").unwrap();
+        keep(&keychain, KEPT, "tok-1").unwrap();
+        keep(&keychain, OTHER, "tok-9").unwrap();
         rt.update(|st, _| restore(st));
-        until(&mut rt, |_| fake.token().is_some());
-        assert_eq!(fake.token().as_deref(), Some("tok-1"));
-        // A token kept for another console is not sent to this one.
-        keychain
-            .write(SERVICE, "https://other.example", b"tok-9")
-            .unwrap();
-        rt.update(|st, _| restore(st));
-        until(&mut rt, |_| fake.token().is_none());
+        until(&mut rt, |_| fake.token(KEPT).is_some());
+        assert_eq!(fake.token(KEPT).as_deref(), Some("tok-1"));
+        // The token kept for another console is not given for this one.
+        assert_eq!(fake.token(OTHER), None);
+    }
+
+    #[test]
+    fn each_console_keeps_its_own_token() {
+        let keychain = Credentials::memory();
+        keep(&keychain, KEPT, "tok-1").unwrap();
+        keep(&keychain, OTHER, "tok-9").unwrap();
+        // Signing in to the second did not replace the first's.
+        for (origin, token) in [(KEPT, "tok-1"), (OTHER, "tok-9")] {
+            let kept = keychain.read(&service(origin)).unwrap().unwrap();
+            assert_eq!((kept.account(), kept.secret()), (origin, token.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn a_session_the_keychain_refuses_is_a_sign_in_that_failed() {
+        let fake = console();
+        // An origin with a NUL cannot be an account: the Keychain refuses it.
+        let origin = "https://yard.example.ts.net\0";
+        let failed = session(&*fake, &Passkeys::signing(), &Credentials::memory(), origin);
+        let Err(Failed::Refused(why)) = failed else {
+            panic!("{failed:?}");
+        };
+        assert!(why.contains("could not be kept in the Keychain"), "{why}");
+        assert_eq!(
+            fake.token(origin),
+            None,
+            "no token the Keychain does not hold"
+        );
+        assert!(
+            Failed::Refused(why)
+                .line()
+                .starts_with("Sign-in did not work: ")
+        );
     }
 
     #[test]
@@ -310,12 +392,14 @@ mod tests {
         send(&mut rt);
         until(&mut rt, open);
         rt.click("signin-go");
-        until(&mut rt, |st| !open(st) && error_is(st, NOT_SENT));
+        // The line is set as the second answer lands, and the thread is then sending nothing: a
+        // third write would have started in that same step.
+        until(&mut rt, |st| {
+            !open(st)
+                && error_is(st, NOT_SENT)
+                && matches!(st.top(), Screen::Thread(t) if !t.sending)
+        });
         assert_eq!(replies(&fake), 2, "sent once more, once");
-        for _ in 0..10 {
-            rt.frame(1.0 / 60.0);
-        }
-        assert_eq!(replies(&fake), 2);
         assert!(!read(&mut rt, open), "the sheet does not open again");
         assert_eq!(draft(&mut rt), "hello");
     }
@@ -341,6 +425,52 @@ mod tests {
         assert_eq!(error(&mut rt).as_deref(), Some(NOT_SENT));
         assert_eq!(draft(&mut rt), "hello");
         assert_eq!(replies(&fake), 1);
+    }
+
+    #[test]
+    fn a_sign_in_that_lands_after_cancel_does_not_touch_the_next_sheet() {
+        let fake = console();
+        let (passkey, answer) = Passkeys::held();
+        let passkey = Arc::new(passkey);
+        let mut rt = app(&fake, &passkey);
+        send(&mut rt);
+        until(&mut rt, open);
+        rt.click("signin-go");
+        until(&mut rt, |_| !passkey.asked().is_empty());
+        // The prompt is still up when the owner cancels, and another write is refused.
+        rt.click("signin-cancel");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(error(&mut rt).as_deref(), Some(NOT_SENT));
+        rt.update(|st, _| thread::send(st, 10));
+        until(&mut rt, open);
+        assert_eq!(replies(&fake), 2);
+        // The first sign-in now ends. It belongs to the sheet that was cancelled.
+        answer.send(()).unwrap();
+        until(&mut rt, |st| st.signin.landed == 1);
+        assert!(read(&mut rt, open), "the new sheet is not closed by it");
+        assert!(read(&mut rt, |st| !st.signin.busy));
+        assert_eq!(replies(&fake), 2, "nothing is sent for it");
+        assert_eq!(draft(&mut rt), "hello");
+        assert_eq!(error(&mut rt), None);
+    }
+
+    #[test]
+    fn a_401_that_is_not_sign_in_is_a_refusal_and_opens_no_sheet() {
+        for code in ["assertion_required", "challenge_required"] {
+            let fake = Arc::new(Fake::console());
+            fake.answer_writes(
+                401,
+                &format!(r#"{{"ok":false,"error":"{code}","detail":"this needs your passkey"}}"#),
+            );
+            let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
+            send(&mut rt);
+            until(&mut rt, |st| {
+                error_is(st, "Not sent: this needs your passkey")
+            });
+            assert!(!read(&mut rt, open), "{code}");
+            assert_eq!(replies(&fake), 1, "{code}: not sent again");
+            assert_eq!(draft(&mut rt), "hello");
+        }
     }
 
     /// Presses "Sign in" and waits for the sheet's line.

@@ -70,8 +70,10 @@ The app signs in with the passkey the console already holds. Reads need no sign-
 - That file is normally fetched through the platform maker's servers, which cannot reach a console on a tailnet. The app's entitlement names the console's host with `?mode=developer`, which makes the device fetch it directly. Apple's documentation: "only apps that you sign with a development profile can use developer mode, and users must opt-in on any device they use." This is why the app is installed signed for development.
 - The device must be on the tailnet to fetch that file and to sign in. A notification still arrives off it, since the push service is not on the tailnet.
 - Both capabilities the app needs, push and associated domains, need a paid Apple developer membership; a free team has neither.
-- The sign-in requests (`/auth/login/options`, `/auth/login`) carry no token, so they are held to the `Origin` rule: the app sends `Origin` set to the kept console origin. It drops any token it holds before signing in, since a token that is no longer a live session is refused on every request.
-- The token is kept in the Keychain under the service `dev.yard.app.session`, with the console's origin as its account. At launch, and when the address changes, the app sends the token kept for that origin, and none when the token was kept for another.
+- Every write the app sends carries `Origin` set to the console's origin (the address the app was given), and the two sign-in requests carry no token, so they are held to the `Origin` rule: without it, a write with no session is answered 403 before `yardd` can say `sign_in`, and the sheet would never open. A write that carries a live session's token is not held to the rule. The app drops the token it holds for the console before signing in, since a token that is no longer a live session is refused on every request.
+- A token is bound to the origin it was given by: the app sends it only on requests to that origin, so a console's token is never sent to another, whatever order a restore and an address change come in.
+- The token is kept in the Keychain, which holds one credential per service, so each console has a service of its own, `dev.yard.app.session:<origin>`, with the origin as its account. Signing in to a second console leaves the first's token where it was. At launch, and when the address changes, the app sends the token kept for that origin, and none when there is none. If the Keychain refuses the token, sign-in has not worked: the sheet stays and says so, and the app holds no token that the Keychain does not.
+- A write is sent through the sheet only on 401 `sign_in`. A 401 `assertion_required` or `challenge_required` is the console's refusal of that write, and shows as "Not sent: <the console's words>"; signing in again would not answer it.
 
 ### What each device does
 
@@ -87,13 +89,13 @@ Owner step: the owner signs in once on each device. On the Mac, the owner first 
 ### The sign-in sheet
 
 - It opens when a write is answered 401 `sign_in`. Title "Sign in to Yard", the line "Use your passkey to continue.", and the buttons "Sign in" and "Cancel".
-- "Sign in" asks `POST /auth/login/options` and then the device. (D-296-1 named `POST /auth/challenge`, which needs a live session and so cannot start one.)
+- "Sign in" asks `POST /auth/login/options` and then the device: the sign-in route above, which `console-api.md` (Sign in) gives. D-296-1 named `POST /auth/challenge` here; that is the signed write's route (Each signed write) and answers 401 `sign_in` to a request with no live session (`console-api.md`), so it cannot start one.
 - The owner cancels the device's prompt: the sheet stays, with "Sign-in was cancelled."
 - 409: "No passkey is registered for Yard. Register one in the console first.", and "Sign in" is not offered.
 - 503: "Yard cannot sign you in right now. Try again in a moment."
 - No answer: "Cannot reach Yard. Check that this device is on the tailnet."
 - Success: the sheet closes and the write that was refused is sent once more, by itself, once. If that is also refused, nothing is sent again and "Not sent: sign in to Yard first" shows.
-- "Cancel": the sheet closes, the draft is kept, and "Not sent: sign in to Yard first" shows. That line shows in no other case.
+- "Cancel": the sheet closes, the draft is kept, and "Not sent: sign in to Yard first" shows. That line shows in no other case. A sign-in still waiting on the device's prompt when the owner cancels is ended with the sheet: its answer, when it comes, changes nothing, and a sheet opened since is not closed by it.
 - Each failure line is announced to VoiceOver when it appears. The sheet's buttons are reached by the keyboard on the Mac.
 
 Rejected: opening the console's sign-in page inside the app. A passkey prompt in an embedded page is the same check, with a web view added.

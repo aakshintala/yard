@@ -91,7 +91,7 @@ fn assert(passkey: &dyn Passkey, options: &Value) -> Result<Value, Failed> {
 /// `fetch` held is dropped first: it was refused, and a token that is no live session is
 /// refused on every request.
 pub fn sign_in(fetch: &dyn Fetch, passkey: &dyn Passkey, origin: &str) -> Result<String, Failed> {
-    fetch.set_token(None);
+    fetch.set_token(origin, None);
     let from = [("Origin", origin)];
     let (status, options) = post(
         fetch,
@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn sign_in_asks_the_options_has_the_device_sign_and_takes_the_token() {
         let fake = console();
-        fake.set_token(Some("old".into()));
+        fake.set_token(ORIGIN, Some("old".into()));
         let passkey = Passkeys::signing();
         assert_eq!(sign_in(&fake, &passkey, ORIGIN), Ok("tok-1".into()));
         let written = fake.written();
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn a_signed_write_asks_for_a_fresh_assertion_each_time() {
         let fake = signing_console();
-        fake.set_token(Some("tok-1".into()));
+        fake.set_token(ORIGIN, Some("tok-1".into()));
         let passkey = Passkeys::signing();
         let path = "/api/actions/pause";
         signed(&fake, &passkey, ORIGIN, path, &json!({})).unwrap();

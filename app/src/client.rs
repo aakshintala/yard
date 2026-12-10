@@ -12,6 +12,7 @@ pub mod system;
 pub mod thread;
 pub mod topics;
 
+use std::collections::HashMap;
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -76,14 +77,25 @@ pub trait Fetch: Send + Sync {
         Err(NoAnswer)
     }
 
-    /// Sets the console session's token, sent as `Authorization: Bearer` on the requests that
-    /// need a signed-in session, or drops it with `None`. An empty one is none.
-    fn set_token(&self, _token: Option<String>) {}
+    /// Sets the session token of the console at `origin`, sent as `Authorization: Bearer` on the
+    /// requests to that origin that need a signed-in session, and to no other; drops it with
+    /// `None`. An empty one is none.
+    fn set_token(&self, _origin: &str, _token: Option<String>) {}
 }
 
-/// The real client: `GET` with a [`LIMIT`] on the whole request, and the console session's token
-/// for the requests that need a signed-in session.
-pub struct Http(ureq::Agent, RwLock<Option<String>>);
+/// `scheme://host[:port]` of `url`: what a browser sends as `Origin` and what a session token is
+/// bound to.
+pub(crate) fn origin_of(url: &str) -> &str {
+    let rest = url.find("://").map_or(0, |i| i + 3);
+    let end = url[rest..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |i| rest + i);
+    &url[..end]
+}
+
+/// The real client: `GET` with a [`LIMIT`] on the whole request, and each console's session
+/// token, by origin, for the requests to it that need a signed-in session.
+pub struct Http(ureq::Agent, RwLock<HashMap<String, String>>);
 
 impl Http {
     /// A client with no session: sign-in gives it one, or the one kept in the Keychain
@@ -92,11 +104,12 @@ impl Http {
         Http::unsigned()
     }
 
-    /// `Authorization: Bearer <token>` for a request that needs a signed-in session: pictures
-    /// are served to one only, and written by one. With no token the request goes as it is and
-    /// the console answers 401. The JSON reads send none: an expired token would refuse them.
-    fn session<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
-        match &*self.1.read().unwrap() {
+    /// `Authorization: Bearer <token>` for a request to `url` that needs a signed-in session:
+    /// pictures are served to one only, and written by one. The token is the one of `url`'s own
+    /// origin: another console's is never sent. With no token the request goes as it is and the
+    /// console answers 401. The JSON reads send none: an expired token would refuse them.
+    fn session<B>(&self, request: ureq::RequestBuilder<B>, url: &str) -> ureq::RequestBuilder<B> {
+        match self.1.read().unwrap().get(origin_of(url)) {
             Some(token) => request.header("Authorization", format!("Bearer {token}")),
             None => request,
         }
@@ -110,7 +123,7 @@ impl Http {
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .build();
-        Http(config.into(), RwLock::new(None))
+        Http(config.into(), RwLock::default())
     }
 }
 
@@ -136,15 +149,22 @@ impl Fetch for Http {
     }
 
     fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
-        let mut res = self.session(self.0.get(url)).call().map_err(|_| NoAnswer)?;
+        let mut res = self
+            .session(self.0.get(url), url)
+            .call()
+            .map_err(|_| NoAnswer)?;
         let status = res.status().as_u16();
         // A picture is at most 512 KB; ureq's own limit of 10 MB bounds what is read.
         let body = res.body_mut().read_to_vec().unwrap_or_default();
         Ok(Bytes { status, body })
     }
 
-    fn set_token(&self, token: Option<String>) {
-        *self.1.write().unwrap() = token.filter(|t| !t.is_empty());
+    fn set_token(&self, origin: &str, token: Option<String>) {
+        let mut tokens = self.1.write().unwrap();
+        match token.filter(|t| !t.is_empty()) {
+            Some(token) => tokens.insert(origin.to_owned(), token),
+            None => tokens.remove(origin),
+        };
     }
 
     fn send_with(
@@ -156,7 +176,7 @@ impl Fetch for Http {
     ) -> Result<Answer, NoAnswer> {
         const KIND: &str = "application/octet-stream";
         let sent = match method {
-            Method::Post | Method::Json => add(self.session(self.0.post(url)), headers)
+            Method::Post | Method::Json => add(self.session(self.0.post(url), url), url, headers)
                 .header(
                     "Content-Type",
                     match method {
@@ -165,7 +185,7 @@ impl Fetch for Http {
                     },
                 )
                 .send(body),
-            Method::Delete => add(self.session(self.0.delete(url)), headers)
+            Method::Delete => add(self.session(self.0.delete(url), url), url, headers)
                 .header("Content-Type", KIND)
                 .call(),
         };
@@ -176,13 +196,22 @@ impl Fetch for Http {
     }
 }
 
-/// `request` with `headers` and `Accept: application/json`.
+/// `request` with `headers` and `Accept: application/json`, and the console's own `Origin` unless
+/// `headers` name one: a write with no session is held to the `Origin` rule and answered 403
+/// without it, before the console says `sign_in`.
 fn add<B>(
     mut request: ureq::RequestBuilder<B>,
+    url: &str,
     headers: &[(&str, &str)],
 ) -> ureq::RequestBuilder<B> {
     for (name, value) in headers {
         request = request.header(*name, *value);
+    }
+    if !headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("origin"))
+    {
+        request = request.header("Origin", origin_of(url));
     }
     request.header("Accept", "application/json")
 }
@@ -257,7 +286,7 @@ mod tests {
     fn a_json_write_says_so_and_carries_the_session_token() {
         let (origin, heads) = serve_heads(json_200("{}"));
         let http = Http::unsigned();
-        http.set_token(Some("tok123".into()));
+        http.set_token(&origin, Some("tok123".into()));
         let _ = http.send(Method::Json, &format!("{origin}/api/topics/1/reply"), b"{}");
         let head = heads.recv().unwrap().to_ascii_lowercase();
         assert!(head.starts_with("post /api/topics/1/reply "), "{head}");
@@ -272,7 +301,7 @@ mod tests {
     fn pictures_are_read_and_written_with_the_session_token() {
         let (origin, heads) = serve_heads(json_200("{}"));
         let http = Http::unsigned();
-        http.set_token(Some("tok123".into()));
+        http.set_token(&origin, Some("tok123".into()));
         let _ = http.get_bytes(&format!("{origin}/api/pictures/owner?v=ab"));
         let _ = http.send(Method::Post, &format!("{origin}/api/picture"), b"x");
         let _ = http.send(Method::Delete, &format!("{origin}/api/picture"), b"");
@@ -289,7 +318,7 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("authorization")
         );
-        http.set_token(None);
+        http.set_token(&origin, None);
         let _ = http.get_bytes(&format!("{origin}/api/pictures/owner?v=ab"));
         assert!(
             !heads
@@ -298,6 +327,52 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("authorization")
         );
+    }
+
+    #[test]
+    fn a_write_with_no_token_carries_the_consoles_own_origin() {
+        let (origin, heads) = serve_heads(json_200("{}"));
+        let http = Http::unsigned();
+        let _ = http.send(Method::Json, &format!("{origin}/api/topics/1/reply"), b"{}");
+        let _ = http.send(Method::Delete, &format!("{origin}/api/picture"), b"");
+        for _ in 0..2 {
+            let head = heads.recv().unwrap().to_ascii_lowercase();
+            assert!(head.contains(&format!("origin: {origin}\r\n")), "{head}");
+            assert!(!head.contains("authorization"), "{head}");
+        }
+        // An `Origin` the caller names is the one sent.
+        let _ = http.send_with(
+            Method::Json,
+            &format!("{origin}/auth/login"),
+            b"{}",
+            &[("Origin", "https://named.example")],
+        );
+        let head = heads.recv().unwrap().to_ascii_lowercase();
+        assert_eq!(head.matches("origin:").count(), 1, "{head}");
+        assert!(head.contains("origin: https://named.example\r\n"), "{head}");
+    }
+
+    #[test]
+    fn a_token_goes_to_its_own_origin_and_to_no_other() {
+        let (a, heads_a) = serve_heads(json_200("{}"));
+        let (b, heads_b) = serve_heads(json_200("{}"));
+        let http = Http::unsigned();
+        http.set_token(&a, Some("tok-a".into()));
+        for origin in [&a, &b] {
+            let _ = http.send(Method::Json, &format!("{origin}/api/topics/1/reply"), b"{}");
+            let _ = http.get_bytes(&format!("{origin}/api/pictures/owner?v=ab"));
+        }
+        for _ in 0..2 {
+            let head = heads_a.recv().unwrap().to_ascii_lowercase();
+            assert!(head.contains("authorization: bearer tok-a\r\n"), "{head}");
+            let head = heads_b.recv().unwrap().to_ascii_lowercase();
+            assert!(!head.contains("authorization"), "{head}");
+        }
+        assert_eq!(
+            origin_of("https://h.example:8443/api/x?y=/z"),
+            "https://h.example:8443"
+        );
+        assert_eq!(origin_of("https://h.example?x=1"), "https://h.example");
     }
 
     #[test]

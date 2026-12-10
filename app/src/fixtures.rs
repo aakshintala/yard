@@ -65,8 +65,9 @@ pub struct Fake {
     lost: Mutex<Option<bool>>,
     /// What a stored write changes: each body is served at its path from then on.
     after: Mutex<Vec<(String, String)>>,
-    /// The session token the app holds, sent as `Authorization: Bearer`.
-    token: Mutex<Option<String>>,
+    /// The session tokens the app holds, by origin, sent as `Authorization: Bearer` to that
+    /// origin alone.
+    token: Mutex<HashMap<String, String>>,
     /// Each write's headers, the token's among them, in the order of [`Fake::written`].
     heads: Mutex<Vec<Vec<(String, String)>>>,
     /// The answers to `/auth/` paths, by path: each is given once and the last one stays.
@@ -116,9 +117,9 @@ impl Fake {
         self.heads.lock().unwrap().clone()
     }
 
-    /// The token the app holds.
-    pub fn token(&self) -> Option<String> {
-        self.token.lock().unwrap().clone()
+    /// The token the app holds for `origin`.
+    pub fn token(&self, origin: &str) -> Option<String> {
+        self.token.lock().unwrap().get(origin).cloned()
     }
 
     /// From now on, serve `body` at `path` in place of its fixture.
@@ -250,8 +251,12 @@ impl Fetch for Fake {
         })
     }
 
-    fn set_token(&self, token: Option<String>) {
-        *self.token.lock().unwrap() = token.filter(|t| !t.is_empty());
+    fn set_token(&self, origin: &str, token: Option<String>) {
+        let mut tokens = self.token.lock().unwrap();
+        match token.filter(|t| !t.is_empty()) {
+            Some(token) => tokens.insert(origin.to_owned(), token),
+            None => tokens.remove(origin),
+        };
     }
 
     fn send_with(
@@ -272,7 +277,7 @@ impl Fetch for Fake {
             .lock()
             .unwrap()
             .push((method, url.to_owned(), body.to_vec()));
-        let token = self.token();
+        let token = self.token(crate::client::origin_of(url));
         let mut head: Vec<(String, String)> = headers
             .iter()
             .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
@@ -314,6 +319,8 @@ impl Fetch for Fake {
 pub struct Passkeys {
     refuse: Mutex<Option<PasskeyError>>,
     asked: Mutex<Vec<String>>,
+    /// The owner's answer, awaited after the challenge is recorded: [`Passkeys::held`].
+    hold: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Passkeys {
@@ -327,6 +334,16 @@ impl Passkeys {
         let p = Passkeys::default();
         p.answer(Some(PasskeyError::Cancelled));
         p
+    }
+
+    /// Signs, but only once the sender is sent to: the prompt stays up until the owner answers.
+    pub fn held() -> (Passkeys, std::sync::mpsc::Sender<()>) {
+        let (answer, hold) = std::sync::mpsc::channel();
+        let p = Passkeys {
+            hold: Some(Mutex::new(hold)),
+            ..Passkeys::default()
+        };
+        (p, answer)
     }
 
     /// From now on, refuse with `refuse`, or sign with `None`.
@@ -344,6 +361,9 @@ impl Passkey for Passkeys {
     fn get(&self, options: &Value) -> Result<Value, PasskeyError> {
         let challenge = options["challenge"].as_str().unwrap_or_default().to_owned();
         self.asked.lock().unwrap().push(challenge.clone());
+        if let Some(hold) = &self.hold {
+            let _ = hold.lock().unwrap().recv();
+        }
         match self.refuse.lock().unwrap().clone() {
             Some(refused) => Err(refused),
             None => Ok(json!({ "id": "cred", "for": challenge })),
