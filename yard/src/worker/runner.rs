@@ -40,9 +40,10 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
+use crate::ports::job_runner::builtin;
 use crate::ports::job_runner::live::{
-    BASE_SUFFIX, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, ReviewOrder, TOOLS_LINK,
-    Tokens, check_key, lock_held,
+    BASE_SUFFIX, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, RERUN_SUFFIX, ReviewOrder,
+    TOOLS_LINK, Tokens, check_key, lock_held,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
@@ -50,6 +51,10 @@ use crate::types::TicketId;
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a wait on a job whose token file could not be removed sleeps
+/// before it tries the removal again.
+const TOKEN_RETRY: Duration = Duration::from_secs(1);
 
 /// What a deploy note names as unpinned for a model job on a host whose
 /// `worker.toml` has no `[skills]`: no harness has a per-job skills dir.
@@ -338,11 +343,14 @@ impl Runner {
                 {
                     state = JobDirState::Running;
                 }
-                // A check's base run has no link of its own: it runs through
-                // its check's, which ended when the check's shell did, so the
-                // version is the check's for as long as the base run goes on.
+                // A check's base run and rerun have no link of their own:
+                // each runs through its check's, which ended when the check's
+                // shell did, so the version is the check's for as long as
+                // either goes on.
                 let tools = link_version(&dir).or_else(|| {
-                    let parent = key.strip_suffix(BASE_SUFFIX)?;
+                    let parent = key
+                        .strip_suffix(BASE_SUFFIX)
+                        .or_else(|| key.strip_suffix(RERUN_SUFFIX))?;
                     link_version(&self.config.state.join(parent))
                 });
                 Some(JobEntry { key, state, tools })
@@ -688,14 +696,22 @@ impl Runner {
 
     /// Under the ticket's lock, end the job under `key` as failed, with
     /// `note` in the log its failure is read from. A job that has ended is
-    /// left as it ended; one that has not is stopped.
+    /// left as it ended, once its token file is gone: a removal that fails
+    /// is an error, and the next `fail` tries it again. One that has not
+    /// ended is stopped.
     pub(crate) fn fail(&self, key: &str, note: &str) -> Result<Answer, PortError> {
         check_key(key)?;
         let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
         self.locked(ticket, || {
             let dir = self.config.state.join(key);
-            if !dir.is_dir() || dir_state(&dir) == JobDirState::Ended {
+            if !dir.is_dir() {
                 return Ok(());
+            }
+            if dir.join("exit").exists() {
+                return builtin::remove_token(&dir).map_err(|e| {
+                    let token = dir.join(builtin::TOKEN_FILE);
+                    failed(format!("{key}: removing {}: {e}", token.display()))
+                });
             }
             let line = format!("\nyard: {note}\n");
             let model = key_kind(key).is_some_and(|kind| kind != JobKind::Check);
@@ -796,11 +812,25 @@ impl Runner {
             std::thread::sleep(Duration::from_millis(50));
         }
         let handle = JobHandle(key.to_string());
-        let ended = self
-            .live(key)
-            .wait(&handle)
-            .and_then(|_| self.ended(key))
-            .and_then(|ended| ended.ok_or_else(|| failed(format!("job {key} has not ended"))));
+        // A job whose token file could not be removed has not ended, with or
+        // without an `exit`: the wait keeps trying the removal, and `ended`
+        // reads `None` meanwhile. It is asked again until it answers, so a
+        // removal another consumer made first still sends `ended`.
+        let ended = loop {
+            let ended = self
+                .live(key)
+                .wait(&handle)
+                .and_then(|_| self.ended(key))
+                .transpose();
+            match ended {
+                None => std::thread::sleep(TOKEN_RETRY),
+                Some(Err(error)) if token_held(&dir) => {
+                    eprintln!("yard runner: waiting on {key}: {error}; trying again");
+                    std::thread::sleep(TOKEN_RETRY);
+                }
+                Some(ended) => break ended,
+            }
+        };
         // No `ended` for a failure: yardd asks with `result`, which fails
         // the same way and says why.
         match ended {
@@ -1138,7 +1168,9 @@ pub(crate) const EMPTY_LOCK_GRACE: Duration = Duration::from_secs(60);
 /// `running` while its supervisor holds the lock, and `lost` once it does
 /// not: the supervisor died with no `exit` written. A lock a stop took
 /// ([`STOPPED`]) names no supervisor and reads `running`: the job is being
-/// stopped. An empty lock reads `running` for [`EMPTY_LOCK_GRACE`].
+/// stopped. An empty lock reads `running` for [`EMPTY_LOCK_GRACE`]. A dir
+/// with an `exit` has ended only once its token file is gone: each look
+/// tries to remove it, and reads `running` while it cannot.
 pub(crate) fn dir_state(dir: &Path) -> JobDirState {
     dir_state_at(dir, SystemTime::now())
 }
@@ -1146,7 +1178,10 @@ pub(crate) fn dir_state(dir: &Path) -> JobDirState {
 /// [`dir_state`] as of `now`, which the empty-lock grace is measured to.
 pub(crate) fn dir_state_at(dir: &Path, now: SystemTime) -> JobDirState {
     if dir.join("exit").exists() {
-        return JobDirState::Ended;
+        return match builtin::remove_token(dir) {
+            Ok(()) => JobDirState::Ended,
+            Err(_) => JobDirState::Running,
+        };
     }
     let path = dir.join("lock");
     let Ok(lock) = fs::read_to_string(&path) else {
@@ -1171,6 +1206,11 @@ pub(crate) fn dir_state_at(dir: &Path, now: SystemTime) -> JobDirState {
         true => JobDirState::Running,
         false => JobDirState::Lost,
     }
+}
+
+/// Whether the job dir `dir` has an `exit` and still holds a token file.
+fn token_held(dir: &Path) -> bool {
+    dir.join("exit").exists() && fs::symlink_metadata(dir.join(builtin::TOKEN_FILE)).is_ok()
 }
 
 /// The tools version the job dir `dir`'s link names.
