@@ -1353,6 +1353,49 @@ fn a_marked_ticket_starts_over_a_full_cap_under_the_hosts_capacity_and_merges_wh
     assert_eq!(hold_passed(&world, fix), ["merge"]);
 }
 
+/// Record that `ticket` parked `workflow_edit`, and that an unpark released
+/// it, with the role's push recorded between the two when `pushed`.
+fn release_workflow_edit(world: &World, ticket: TicketId, pushed: bool) {
+    let store = &world.store;
+    let held = json!({"branch": "b", "commit": "c1", "paths": [], "remote": null});
+    store.append_event(ticket, "push.held", &held).unwrap();
+    let reason = "workflow_edit";
+    let parked = json!({"step": "push", "reason": reason, "seen": "", "logs": []});
+    store.append_event(ticket, "parked", &parked).unwrap();
+    if pushed {
+        let done = json!({"commit": "c1", "node": "publish", "outcome": "done"});
+        store.append_event(ticket, "push.done", &done).unwrap();
+    }
+    store
+        .append_event(ticket, "unparked", &json!({"by": "coordinator"}))
+        .unwrap();
+}
+
+/// t-293: an unpark of a `workflow_edit` park, with the head on the remote,
+/// opens the PR on the next tick even while the host's lanes are taken by
+/// the cap a role set. The host's `capacity` still bounds it, and an unpark
+/// with no push recorded waits for a lane as any unparked ticket does.
+#[test]
+fn an_unparked_workflow_edit_with_its_head_pushed_starts_over_a_full_cap_under_capacity() {
+    let mut world = World::with("workflow-cap", |text| {
+        text.replace("lanes = 2", "lanes = 3")
+            .replace("builds = 1", "builds = 3")
+    });
+    world.ask(&["caps", "--host", "lane-host", "--lanes", "2"]);
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+
+    let bare = world.ticket("bare", TicketKind::Task);
+    release_workflow_edit(&world, bare, false);
+    let pushed = world.ticket("pushed", TicketKind::Task);
+    release_workflow_edit(&world, pushed, true);
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(launched.contains(&pushed), "{launched:?}");
+    assert!(!launched.contains(&bare), "{launched:?}");
+}
+
 #[test]
 fn a_marked_ticket_goes_to_the_host_it_may_start_on_over_the_cap_not_the_first_full_one() {
     // Both hosts are at the cap a role set. `lane-host`, first in the
