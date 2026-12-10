@@ -1101,6 +1101,9 @@ impl Runner {
                 GitCall::Uncommitted { worktree } => {
                     json(serde_json::to_value(git.uncommitted(&worktree)?))
                 }
+                GitCall::WorktreeDiff { worktree } => {
+                    json(serde_json::to_value(git.worktree_diff(&worktree)?))
+                }
                 GitCall::OnMain { worktree, paths } => {
                     json(serde_json::to_value(git.on_main(&worktree, &paths)?))
                 }
