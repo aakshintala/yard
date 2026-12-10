@@ -22,6 +22,7 @@ mod events;
 mod experiment;
 mod files;
 mod filings;
+pub use filings::{FLAKY_TITLE, FlakeLine};
 mod flakes;
 mod github_calls;
 mod guard;
@@ -742,6 +743,11 @@ impl Store {
     /// The store's clock: the one time source a pass reads, so tests control it.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    /// Milliseconds the store's clock's time zone is ahead of UTC at `at`.
+    pub fn utc_offset_ms(&self, at: Timestamp) -> i64 {
+        self.clock.utc_offset_ms(at)
     }
 }
 

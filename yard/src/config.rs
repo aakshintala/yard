@@ -1331,10 +1331,12 @@ pub struct Repo {
     #[serde(default)]
     pub check_env: Option<Vec<String>>,
     /// A regex with one group, the test's name, matched against each line
-    /// of a failed check's log. Unset: the libtest line
-    /// `test <name> ... FAILED`. Checked to compile, with a group, at load.
+    /// of a failed check's log, or a list of them, so one repo can read
+    /// several runners: a line is read by the first that matches. Unset: the
+    /// libtest line `test <name> ... FAILED`. Each is checked to compile,
+    /// with a group, at load.
     #[serde(default)]
-    pub failed_test_pattern: Option<String>,
+    pub failed_test_pattern: Option<crate::ports::github::TestPatterns>,
     /// Optional: a shell command run at the merge step, before the merge
     /// call, on the pushed head merged with the base branch as fetched then,
     /// as a check is: under a build slot, with `check_env` and the check
@@ -2798,8 +2800,8 @@ impl Config {
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
-            if let Some(pattern) = &repo.failed_test_pattern {
-                crate::ports::github::FailedTestPattern::new(pattern).map_err(|error| {
+            if let Some(patterns) = &repo.failed_test_pattern {
+                patterns.compile().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                 })?;
             }
@@ -3797,10 +3799,16 @@ mod tests {
         for bad in [
             "failed_test_pattern = '('",
             "failed_test_pattern = 'FAIL .*'",
+            "failed_test_pattern = ['^FAIL (.+)$', 'FAIL .*']",
+            "failed_test_pattern = []",
         ] {
             let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
             assert!(error.to_string().contains("failed_test_pattern"), "{error}");
         }
+        let list = with("failed_test_pattern = ['^test (\\S+) \\.\\.\\. FAILED$', '^FAIL (.+)$']");
+        let config = Config::parse(&list, Path::new("")).unwrap();
+        let patterns = config.repos["example/widgets"].failed_test_pattern.clone();
+        assert_eq!(patterns.map(|p| p.list().len()), Some(2));
         for bad in [
             "running_test_pattern = '('",
             "running_test_pattern = 'running .*'",
