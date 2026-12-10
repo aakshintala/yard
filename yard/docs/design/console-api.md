@@ -2759,3 +2759,216 @@ Done when:
 - [ ] `GET /api/reports?range=week|30d|90d` gives `{range, days: [{day, merged, filed, parks: {<cause>: n}, spend_usd}], lead_time: {median_hours, p90_hours}, findings: {<cause>: n}, jobs_without_cost}`, days in the owner's time zone; contracts.md lists the read (store tests over a fixture week).
 - [ ] The page draws up to four sentences, the three charts with a legend for two or more series, a total on each bar and a hover with the day's numbers, and the findings line (rendered tests).
 - [ ] Spend is in dollars only; no quota figure appears on Reports (test over the page's text).
+
+## Amendment 2026-12-09 (23): Inbox, cards on the Mac, and the Tickets, ticket, Reports and System pages
+
+Amendment 22 was written from one mock at Mac width. Mocks of every screen it named, at Mac and phone widths, were then reviewed one screen at a time, and the review changed parts of Amendments 13, 21 and 22. Needs you showed what the owner owed and nothing of what was merely new. The phone's bar held System and Settings, which are opened rarely, and not search. The Tickets row put chips where they wrapped onto a line of their own. The ticket page, the first report and System each read as one flat screen of equal weight. Every rule below replaces a rule above where the two differ, at every width unless it names one.
+
+### Inbox
+
+| Item | Rule |
+|---|---|
+| One page | Inbox replaces Needs you, as a page and as a word, at every width. Its route is `#inbox`, and `#needs` opens it. Its head reads "Inbox" and "<n> need you, <m> unread" |
+| Needs you | The first section, headed "Needs you": every thread the owner owes, by the rule that filled Needs you. An entry is drawn in full, with its place ("#console", "Surveyor") after the name, and stays until the owner no longer owes. With none it reads "Nothing waits on you." |
+| Unread | The second section, headed "Unread": every other thread the owner is in that holds an unread post, the latest post first. An entry is its root cut at two lines, then one quiet line of the latest post, "<Name>: <its first line>". Opening the thread marks it read as now, and it leaves the section at the next read. With none it reads "All read." |
+| Its count | The count beside Inbox, in the left column and in the phone's bar, is the Needs you section's alone. Unread threads make Inbox bold and add no number |
+| A notice to the owner | Amendment 22's notice that "is in Needs you" is in Inbox's first section |
+| The read | `GET /api/inbox` gives `{needs: [...], unread: [...]}`, each an entry as a channel's read gives, with `place` and, for unread, `last: {by, line}` |
+
+### Where a title shows
+
+An entry shows no title (Amendment 22). Neither does an Inbox entry, nor the thread's bar, which reads "Thread" and then the thread's place: "#<slug>" with no space, or the role's name. The title stays in search results, notifications and Forward's picker, and Rename stays in the thread's ⋯ menu because those three show it. This replaces the title in Amendment 19's bar and in Amendment 21's "A thread's top", and "the thread's bar" and "Needs you" in Amendment 22's "No title" row.
+
+### An entry
+
+| Item | Rule |
+|---|---|
+| Its length | The root is cut at eight lines, at every width, with "Show more" where it is cut and "Show less" at the foot once opened ("Opening and closing text that is cut short"). An entry that fits shows neither. An entry the owner owes in is never cut. This replaces Amendment 22's cut at three lines and two with no "Show more" |
+| The reply line | The marks of the first three members in order of name, then "+<n>" for the rest; the reply count; "Last reply <time>"; and a dot when the thread holds an unread post, which has the accessible name "Unread". This replaces "every member's mark" in Amendments 21 and 22 |
+| No markers | The page draws no line that describes its own working: nothing such as "Older threads load as you scroll up" or "<n> done tickets continue below" |
+| A thread's members | The thread's bar shows up to three members' pictures, overlapped, and the member count |
+
+### Marks keep their colours apart
+
+A role picks its own picture and mark (Amendments 6 and 13). A mark that is derived takes, of the eight colours, the free one farthest in hue from the colours other roles already hold, the earliest in the set on a tie, with the roles taken in order of name. This replaces "the later name takes the next free one" in Amendment 13 for the colour; the glyph rule stands.
+
+### One set of status marks
+
+A status is drawn the same way wherever it appears: the health dot, System, a report, a machine's row.
+
+| Status | Mark | Its word for yard | Its word for a judgement |
+|---|---|---|---|
+| Good | A disc holding a check | Running | On track |
+| Watch | A triangle holding "!" | none: a watch is named by its own sentence | At risk |
+| Bad | A disc holding "!" | Down | Off track |
+| Paused | A grey disc holding two bars | Paused | none |
+| Last known | A hollow grey ring holding a check | none: it marks a reading taken before `yardd` stopped answering | none |
+
+One set of colour tokens serves all of them, in light and in dark, and each mark's inner sign has a contrast of at least 4.5:1 against its fill. A status is never colour alone: a dot with no room for a sign has its word beside it or as its accessible name. A ticket's state marks ("Tickets" below) are a separate set.
+
+### The Mac's shell, from 900px
+
+| Item | Rule |
+|---|---|
+| The left column | Sits flat on the window's base, with no card. In order: "Yard" and the health dot; a search capsule reading "Search" with "⌘K"; Inbox with its count; "Channels" and a row per channel; "Direct" and a row per role; "Yard" and its rows, Tickets with the open count drawn as plain quiet figures, System, Reports; and at the foot Amendment 13's gear |
+| The health dot | Beside "Yard": good while yard runs, the paused mark while paused, bad while `yardd` is not answering. Paused and down also show the word. It opens System. The System row shows the same dot and word while yard is paused or down, and nothing while it runs |
+| A new channel | "+" beside the "Channels" heading, named "New channel". From 900px it is drawn while the heading or a channel row is hovered or the button has focus, and it is always in the focus order. It opens a sheet for the name and the scope, which sends Amendment 2's `POST /api/works`. Direct has no "+" |
+| A card | Each content pane is a card on the base: a hairline border, corners of 14px, and a header row 52px tall holding the pane's title at 17px, one quiet line after it, and its controls at the right. A line is drawn under the header only while the content is scrolled. From 900px nothing floats over content |
+| Two cards | A channel beside its thread (Amendment 20, whose resizing stands), and Tickets beside one ticket. The second card is 560px wide at first and at least 460px |
+| The thread card | Its header holds, on one line level with the channel's: "Thread" and the place, the members, ⋯, Expand and Close. Expand hides the channel's card and centres the thread at the channel's reading width; the button then reads "Collapse thread" and puts the channel back. Both have accessible names, and the state lasts until the thread is closed |
+| Widths | A chat column and System are at most 860px wide, a report 760px, the Tickets list 1000px, and a ticket 680px with its rail beside it. This replaces the 1000px and 720px of ticket 68 |
+
+Rejected: rounded panels that float over the content at Mac width, as the phone's do. A window has room for a header row, and floating panels cover text the reader is scrolling to. Rejected: a card round the left column. It is the frame the cards sit in, and a second border beside the window's own adds a line with no meaning.
+
+### The phone, under 900px
+
+| Item | Rule |
+|---|---|
+| The bar | Home, Inbox with its count, Tickets and Search: what is used from every screen. Home carries the health dot while yard is paused or down. This replaces Amendment 21's Home, System, New thread and Settings, and its "Paused" label |
+| A new thread | On home, a round 52px button, "+", named "New thread", floating above the bar at the right. In a channel and on a role's page the box starts one. No other screen offers it |
+| Settings | A gear at the top right of home, named "Settings". This restores Amendment 13's place for it, which Amendment 21 had replaced |
+| Home | "Yard", large, with the health dot and its word after it. No search row: search is in the bar. Once "Yard" has scrolled under the top, the Yard pill of Amendment 21 shows; its round search button goes. Then Channels, Direct, and a "Yard" list of Tickets with the open count, System with the dot and its word, and Reports |
+| Home's channels | "+" beside the heading, always drawn, opens the new-channel sheet. Channels that need the owner or hold an unread post come first, then the rest by latest activity. Six are shown, then "More channels", which opens the rest and reads "Fewer channels" |
+| A channel's top | Back, the pill and ⋯. Amendment 21's round search button goes |
+| A thread's top | Back, "Thread" with its place, and ⋯ |
+| Search | The field is a capsule, the shape of the other floating controls |
+
+Rejected: System in the bar. It is opened when something is wrong, and the dot on home and on the bar says when that is. Rejected: New thread in the bar. Where a thread can be started, the box or the "+" is already on the screen.
+
+### Tickets
+
+Amendment 22's goal is what the page calls a milestone: "Milestone" joins "Words on the page" beside the store's `goal`.
+
+| Item | Rule |
+|---|---|
+| A row | A state mark; the title on the first line, wrapping in full; and a quiet second line: `t-<n>`, its age, the pull request while it has one open, the milestone or "no milestone", then its chips. Chips sit on the second line after the facts and wrap with it, never on a line of their own. At the right, across both lines, what it is doing or waits on, as Amendment 22 gives; a park is drawn in the warning ink with its role, cause and age. This replaces Amendment 22's "A row" |
+| Chips | "urgent" first, then labels, then "bug", each 18px tall |
+| States | Ready: nothing holds it, drawn as a grey ring. Running: a ring with a centre dot. Parked: a filled disc in the warning colour. Blocked: a ring holding a bar, for a ticket that waits on another. Held: a dashed ring, for a hold with a date. Done: a disc holding a check. Each mark has its state as its accessible name |
+| Above the list | The tabs Open, Running, Parked and Done with counts; the text filter; then the State, Labels, Milestone, Kind and Repo menus and the sort menu. The State menu lists "All states" and each state with its mark and count, so it is also the legend, and no other legend is drawn. A menu with a choice made shows the choice and an accent border |
+| When narrow | By the card's own width: under 1080px the filter shortens; under 920px Labels, Milestone, Kind and Repo fold into one "Filters" menu; under 760px the tabs fold into one menu naming the current tab and the filter into a search button |
+| Order | Newest first, as Amendment 22 gives, with its other orders in the sort menu. The menu also offers "By milestone", which replaces Amendment 22's "No grouping" row: the list is grouped under each milestone in goal order, then "No milestone". A group's header holds a chevron, the name, "<n> of <m> done" and a thin bar of that share, and folds; the first two open groups start open. Inside a group: parked, running, ready, blocked, held, then by priority, then by number |
+| A press | From 900px, opens the ticket in a second card beside the list ("Two cards"), whose header holds `t-<n>`, "Open as a page", ⋯ and Close. Under 900px it opens the ticket's page |
+
+Rejected: grouping by milestone as the standing view. It counts tickets and says nothing of what is working or failing, which is what a report is for.
+
+### The ticket page
+
+This replaces Amendment 22's "The ticket page" and its rejection of a rail, and Amendment 13's journey.
+
+| Part | Rule |
+|---|---|
+| Two zones | Where the page's own width is 900px or more: a main column of at most 680px and beside it a rail 240px wide that stays in view while the main column scrolls. Narrower, as in the second card: one column, with the facts as a tinted panel between the head and the body, in two columns of label and value |
+| The head | "← Tickets" on a page and nothing in the second card; the title; then the status block |
+| The status block | The state's mark, one sentence of what the ticket is doing, and where it helps a quiet second line. Running: the step and host, then "Started <time>". Merged: "Merged <date> after <n> review rounds." Ready, blocked and held: what it waits on. Parked: the block is filled in the soft warning colour with a bar at its left; the sentence is "Parked for <role>: <cause>.", the second line gives the park's reason and since when, and Unpark and Answer are at the right. They are the page's only buttons; Move to a role is in ⋯ |
+| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". This replaces the one line of facts with no captions |
+| Sections | Problem as prose, then "Done when" and "Activity", then Decisions, Spend and Blocks when they hold something. Each section has a hairline above it and a heading with a quiet count: "<n> of <m>" for Done when, "<n> steps, <m> failures" for Activity |
+| Done when | A box per line. A ticked box's accessible description, shown on hover and on focus, says who claimed it and which review confirmed it |
+| Activity | Phases down one line, oldest first: Filed, then one per entry of a stage (Build, Review round 1, Fix, Review round 2, Merged). A phase's row holds its mark, its name, its outcome in a few words, its span of time and a chevron. A phase starts open when it is the current one or holds a failure, a finding, a park or a running step; the rest start folded. "Expand all" opens every phase |
+| A step | Routine steps are quiet and indented under their phase. Four stand out in the text colour: a failure, with a link to its log; a park; a review finding, as a card holding its severity, its file, its text and how it was resolved; and a role's action, with the role's mark and its reason |
+| The read | `GET /api/tickets/{id}` gains `phases[]`: `{name, state, from, to, outcome, steps: [...]}` with `state` one of `done`, `now`, `parked`, `merged`, each step an activity entry with `stands_out`; and `closed_at`, stored when the ticket closes. `journey[]` goes |
+
+Rejected: one column at every width with the facts on one line. With eight facts the line wraps to three and reads as noise above the problem. Rejected: a rail in the narrow card. Under 900px it squeezes the text, which is why the facts become a panel there.
+
+### Reports
+
+| Item | Rule |
+|---|---|
+| The page | A list at the left and the open report beside it. The list has two groups: "Standing", one report per repo that names a report owner, and "Weekly", Amendment 22's report, named "The week", unchanged |
+| Who writes a standing report | The role that owns the repo's health: `[repos."<owner>/<name>".report] owner = "<role>"` and `title = "<name on the page>"`, kept settings. Yard does not write it. A figure may come from `yard query`, and the judgement is the role's |
+| Its form | A byline, "Written by <role>, <time>". A verdict: the status mark with "On track", "At risk" or "Off track", and one sentence. Optionally the path: the stages toward the goal, the current one marked. Then findings, then folded detail |
+| A finding | One line that can be read without opening it: its status mark; the claim; at the right a figure, with a small line of its history when one is given; and under the claim "Doing: <what>", with the tickets linked, or "Nothing to change." Opened, it holds the reasoning in Markdown, ending with what would change the judgement, and its evidence |
+| Folded detail | Named sections, each a row with its name and a one-line summary, that open to Markdown: tables of every number the findings rest on |
+| An old report | A standing report written more than 24 hours ago carries the watch mark in the list and "written <n> days ago" in its byline |
+| The write | `yard report write --repo <owner>/<name> --file <json> --from <role>`, from that repo's report owner or admin; anyone else is refused, "only <role> writes <title>'s report". The file is `{verdict: {state, line}, path: [{name, note, here}], findings: [{state, claim, doing, figure: {value, unit, series}, body}], detail: [{name, summary, body}]}` with `state` one of `good`, `watch`, `bad`; `path`, `figure` and `detail` are optional, and a file that breaks the shape is refused naming the field. Each write is kept in `reports` (`repo`, `by`, `at`, `body`), and the page shows the latest |
+| The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole |
+| Not here | What a report measures and when its owner writes it. Those are the owning role's, by its charter |
+
+Rejected: a standing report generated by yard. Yard can count; it cannot say which count matters this week or what is being done about it. Rejected: one report for the whole factory. Each repo's health has a different owner and a different goal.
+
+### System
+
+This replaces Amendment 13's System table, except its "Trouble" and "Not here" rows, and the "A row", "The projection" and "The sentence" rows of Amendment 22's "Fuel, in System". Readings, the burn rate, "Too few readings" and "Needs you: nothing" stand. Every line of the page starts at one left edge.
+
+| Part | Rule |
+|---|---|
+| The head | "System" and the state in one word. Its ⋯ menu holds "Pause Yard…", with the sheet Pause has today |
+| The status sentence | One sentence led by its status mark. Running with no trouble: "Yard is running." With trouble: "Yard is running, with <n> things to watch", and with one, a colon and that one's sentence. Paused: "Yard is paused: <who> paused it <why>. Nothing new starts; running jobs finish.", with Resume beside it |
+| The vitals | One line under it, each a status mark and a few words: how long `yardd` has been up; main, "main green" or "main red in <repo>"; the backup's age, watch past 24 hours and bad past 36 or failed; "<n> machines connected", or "<k> of <n> machines connected" as bad; and, only when there is one, "<role> silent <time>" as watch. An item and its mark never part at a wrap |
+| A silent role | A role is silent while a post it owes on has waited longer than `[console] silent_minutes` (an operating setting, 10 to 1440, default 120). The time shown is the oldest such post's age |
+| The facts line | Quiet: the version, when and by whom it was deployed, and the database's size |
+| Needs attention | A card of rows, worst first: each trouble (Amendment 13), each subscription that runs out before its reset, and each host whose lanes are all taken while tickets wait. A row holds its mark, what is wrong, and one line of what is being done or what it holds up, and opens its ticket, thread or section. With none: "Nothing needs attention." Nothing here reaches Inbox |
+| Machines | A table, one row per host: Machine, Lanes, Builds, Jobs, Disk, Memory, Worker. Lanes, Builds and Jobs are a dot per slot, filled when in use and a ring when free, with no figures; the cell's accessible name and tooltip give them, "<u> of <c> lanes in use, <n> tickets waiting". Filled dots are the good colour, full or not. They turn the watch colour only while tickets wait for that resource, with "+<n> waiting" after them. Disk and Memory are a status mark and "<n> GB free": bad past the host's floor (`hosts[].past`), watch within twice it. Worker is the worker's version and thread count, and when `hosts[].worker_token` is not null (identities.md, ticket 22) its line with the watch mark, or the bad mark once expired |
+| A machine not connected | Its row holds the bad mark, its name and "not connected since <time>" across its cells; the vitals count it; and Needs attention has a row for it saying what its lanes hold up |
+| Work | A heading with "<n> running, <m> parked, <k> waiting" and a switch between the three lists, Running first. A row is one line: the ticket's id, its title, and for Running the step, the host and the time so far; for Parked the cause, the role and the park's age, newest first; for Waiting why it has not started. Waiting is every ready ticket that has no lane. A row opens the ticket |
+| Fuel | A heading with "<k> of <n> run out before their reset". One row per subscription: its name; "<n>% left"; a runway; the outcome; and "resets <day>". Rows are ordered by what will be left at reset, least first |
+| The runway | A bar from now to the reset. Where the quota lasts, it is filled to the end in the good colour and the outcome reads "lasts, <n>% to spare". Where it runs out, it is filled in the watch colour to that moment, hatched from there to the end, with the watch mark at the break, and the outcome reads "runs out <day and part of day>, <n> days early" in the watch ink. "now" and "reset" are written under the first row's bar only. The row's tooltip gives the burn rate. With too few readings the row has no runway and no outcome |
+| `yardd` not answering | When a read fails, the page keeps its last read. The sentence is bad: "yardd is not answering since <time of the first failed read>. Nothing is running." The vitals become "Last known at <time>" and the last readings with the last-known mark, in the quiet colour, without the uptime or a silent role. Under them: "Start it on <host> with `<command>`. The <n> running jobs pick up where they left off.", the command from `[console] start_command` (a kept setting; with none the line names no command). Needs attention is not drawn. Machines, Work and Fuel keep their last values, dimmed, each summary ending "as of <time>" |
+| The read | `GET /api/system` gains `up_since`; `deployed: {at, by}`; `db_bytes`; `silent: [{role, since}]`; `start_command`; on each of `hosts[]`, `connected`, `since`, `jobs`, `jobs_busy`, `waiting: {lanes, builds, jobs}` and `worker: {version, threads}`; and on each of `waiting[]`, `why`. `merged_today` and `quota_warn_pct` go |
+
+Rejected: a bar for every reading. Slots are counted things and read faster as dots, and a disk needs a number, not a shape. Rejected: the count beside the dots. The dots are the count. Rejected: marking a full set of lanes as a warning. Full lanes are what a busy yard looks like, and the warning is tickets waiting. Rejected: showing the last readings as current while `yardd` is down. A green "main green" beside "not answering" claims what the page cannot know.
+
+### What it replaces
+
+Needs you as a page and its word wherever the page shows it, the `#needs` route as a page of its own, and Amendment 21's Needs you row on home, which is the bar's Inbox. Amendment 21's bar, its "Home's top" search row and round search button, the search button in "A channel's top", and the title in "A thread's top". Amendment 22's entry cut at three and two lines; "every member's mark" in the reply line; "the thread's bar" and "Needs you" as places a title shows; its "A row", "No grouping" and "A press" rows of "The Tickets place"; its "The ticket page"; and the three rows of "Fuel, in System" named above. Amendment 13's System table but for "Trouble" and "Not here", its journey on the ticket screen and `journey[]`, and the next-free colour of a derived mark. The widths in ticket 68.
+
+### Tickets
+
+Tickets 46, 62, 63, 68, 69 and 70 are not built. Each is built to this amendment where it differs: 46 and 69 to "System"; 62 to "The phone, under 900px"; 63 to "Inbox", "Where a title shows" and "An entry", and without its ticket-page criterion, which is ticket 73's; 68 to "Tickets", without its facts-line criterion; 70 as the weekly report inside ticket 74's page.
+
+### 71. Inbox
+
+Depends on ticket 63.
+
+Done when:
+- [ ] `GET /api/inbox` gives `needs[]` and `unread[]` as above; a thread the owner owes is only in `needs`; a thread read leaves `unread` (store tests).
+- [ ] The page draws the two sections with their headings and empty texts; a Needs you entry is in full with its place; an Unread entry is two lines and the latest post's line (rendered tests at 390px and 1280px).
+- [ ] The count beside Inbox is the Needs you section's; unread threads make it bold and add no number (test).
+- [ ] `#inbox` and `#needs` both open it, and "Needs you" is left only as the section's heading and an entry's tag (test over the page's text).
+
+### 72. The Mac's cards, and one set of status marks
+
+Depends on tickets 61 and 63.
+
+Done when:
+- [ ] From 900px the left column is flat with the rows in the order given, the search capsule, the health dot and the gear; each content pane is a card with the border, the corners and the header row, and the header's line shows only while its content is scrolled (rendered tests in light and dark).
+- [ ] The health dot and the System row show running, paused and down as given, with the word for the last two (tests of each).
+- [ ] "+" beside Channels shows on hover and focus from 900px and always under 900px, is in the focus order, and its sheet opens a channel through `POST /api/works`; Direct has none (tests).
+- [ ] The thread card's header is one line with Expand and Close; Expand hides the channel and centres the thread, and "Collapse thread" restores it (test).
+- [ ] An entry is cut at eight lines with "Show more" and "Show less", shows neither when it fits, and is never cut when the owner owes in it; the reply line shows three marks and "+<n>" (tests).
+- [ ] One set of tokens colours every status mark; each mark's sign meets 4.5:1 on its fill in light and dark (a test over the tokens); the five marks render as the table gives (rendered test).
+- [ ] A derived mark's colour is the free one farthest in hue from those held (test with three, six and nine roles).
+- [ ] The page's text holds no line describing its own loading (test over the page's text).
+
+### 73. The ticket page
+
+Depends on tickets 67 and 72.
+
+Done when:
+- [ ] `GET /api/tickets/{id}` gives `phases[]` and `closed_at` as above and no `journey[]`; a stage entered twice is two phases; fixtures hold a merged ticket, a running one, a parked one, and a ready, a blocked and a held one (store tests).
+- [ ] At a page width of 900px or more the page is the main column and the rail, and the rail stays in view on scroll; narrower it is one column with the facts panel (rendered tests at both, and in the second card).
+- [ ] The status block is drawn for each fixture as given; a parked ticket's block is filled, holds Unpark and Answer, and no other button is on the page (rendered tests).
+- [ ] The facts are in the order given with their labels, and one with no value is absent (test).
+- [ ] A phase starts open only when current or holding a failure, a finding, a park or a running step; "Expand all" opens every phase; the four kinds of step stand out and the rest are quiet (tests).
+- [ ] A ticked Done-when box says who claimed and which review confirmed it, on hover and on focus (test).
+
+### 74. Standing reports
+
+Depends on ticket 70.
+
+Done when:
+- [ ] `[repos."<owner>/<name>".report]` loads `owner` and `title`; a role that is not configured is refused at load (test).
+- [ ] `yard report write` stores a report from the repo's report owner or admin, refuses anyone else with the given text, and refuses a file that breaks the shape naming the field (tests of each).
+- [ ] `GET /api/reports/standing` lists the latest of each repo, and with `?repo=` gives it whole; contracts.md lists the command, the table and the reads (tests).
+- [ ] Reports draws the list with its two groups and the open report beside it; a standing report draws the byline, the verdict, the path when given, findings that open, and folded detail (rendered tests with a report of each verdict).
+- [ ] A report over 24 hours old carries the watch mark and its age (test with a fake clock).
+
+### 75. System: the read
+
+Depends on ticket 45.
+
+Done when:
+- [ ] `GET /api/system` gives the fields "The read" lists, and no `merged_today` or `quota_warn_pct`; fixtures hold a quiet state, a paused one, a host not connected, a host with tickets waiting for a lane, and a silent role (store tests).
+- [ ] A role is silent by the rule above, with `silent_minutes` loading at its default and settable within its bound (tests with a fake clock).
+- [ ] `[console] start_command` loads as a kept setting and is in the read (test).
+
+Tickets 46 and 69 depend on it.
