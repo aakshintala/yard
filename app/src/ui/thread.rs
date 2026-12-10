@@ -577,7 +577,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
             ),
         );
     }
-    if let (true, Some(detail)) = (p.card, &p.detail) {
+    if let (true, Some(detail)) = (p.card_rule, &p.detail) {
         let open = t.detail.contains(&p.id);
         out = out.child(
             row().child(

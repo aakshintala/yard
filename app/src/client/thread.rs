@@ -46,8 +46,9 @@ pub struct Post {
     /// A card's fold from `yardd`: a command and log names (Amendment 14, "The detail").
     #[serde(default)]
     pub detail: Option<String>,
+    /// `yardd` wrote this post by the card rule. The `card` object a question can carry is not read here.
     #[serde(default)]
-    pub card: bool,
+    pub card_rule: bool,
     /// On the owner's posts: each role that has picked it up, and when.
     #[serde(default)]
     pub picked_up: Vec<PickedUp>,
