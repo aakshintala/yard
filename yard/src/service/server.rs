@@ -848,6 +848,7 @@ impl Server {
                             .map_err(|error| CliError::Usage(error.to_string()))?;
                         match mark.strip_prefix("not-harness:") {
                             Some(harness) => self.mark_not_harness(id, harness, *clear, by),
+                            None if mark == "run" => self.mark_run(id, *clear, by),
                             None => self.mark(id, mark, *clear, *from_branch, by),
                         }
                     }
@@ -1111,6 +1112,27 @@ impl Server {
         let text = match clear {
             false => format!("{id} marked not-harness:{harness} by {by}"),
             true => format!("{id} mark not-harness:{harness} cleared by {by}"),
+        };
+        Ok(Output {
+            value: serde_json::to_value(row).map_err(StoreError::from)?,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
+    /// `yard ticket mark <id> run`, or with `clear` its removal (parks.md,
+    /// "Tickets no lane works"). Held under the ticket's start fence, as the
+    /// console's Stop is, so no job start already past its read of the
+    /// record races the mark.
+    fn mark_run(&self, id: TicketId, clear: bool, by: &str) -> Result<Output, CliError> {
+        let _fence = self.shared.starts.stop(id);
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let row = store.set_run_mark(id, clear, by)?;
+        let text = match clear {
+            false => format!("{id} marked run by {by}: roles work it by hand, no lane"),
+            true => format!("{id} mark run cleared by {by}"),
         };
         Ok(Output {
             value: serde_json::to_value(row).map_err(StoreError::from)?,

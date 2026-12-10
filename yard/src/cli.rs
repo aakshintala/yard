@@ -1423,9 +1423,14 @@ pub enum TicketCommand {
     /// name; with none left the ticket waits. A name no entry carries is
     /// refused. `--clear` removes it from the ticket, and `--clear
     /// not-harness:<name> --all <repo>` from every ticket of the repo.
+    ///
+    /// `run` marks a ticket roles work by hand: it is never placed, no job
+    /// of it starts, and it closes only by hand. Refused while a job of it
+    /// has not ended; setting it releases the ticket's claim and lane.
+    /// `run --clear` puts it back on the ready list.
     Mark {
-        /// The ticket, then the mark: `host:<name>`, `host` with --clear, or
-        /// `not-harness:<name>`. With --all, the mark alone.
+        /// The ticket, then the mark: `host:<name>`, `host` with --clear,
+        /// `not-harness:<name>` or `run`. With --all, the mark alone.
         #[arg(required = true, num_args = 1..=2, value_names = ["TICKET", "MARK"])]
         args: Vec<String>,
         /// Remove the mark.
@@ -5573,6 +5578,11 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
+    // A ticket roles work by hand runs no pass (parks.md, "Tickets no lane
+    // works").
+    if let Some(bar) = crate::store::run_bar(&row) {
+        return Err(CliError::Service(format!("{ticket} not run: {bar}")));
+    }
     // The host marks (identities.md section 3). This path hears no worker,
     // so a host that runs through one is taken to take only marked tickets,
     // as the store takes it for a claim; yardd knows, and `yard run` there
@@ -5850,6 +5860,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     if let Some(host) = &ticket.host_mark {
         text += &format!("\nmarked: host:{host}");
+    }
+    if ticket.run_mark {
+        text += "\nrun: closed by hand, no lane";
     }
     for harness in &ticket.not_harness {
         text += &format!("\nmarked: not-harness:{harness}");
@@ -9827,6 +9840,7 @@ mod tests {
                 "outside": false,
                 "host_mark": null,
                 "not_harness": [],
+                "run_mark": false,
             })
         );
         let body = world.dir.join("body.md");
@@ -10279,6 +10293,29 @@ mod tests {
     /// holds a host that runs through one to the strictest rule, for `run`
     /// and for `claim` alike; a ticket marked for another host, or for none,
     /// is not run or claimed there.
+    /// D-378-1: `yard --direct run` and `yard --direct claim` refuse a
+    /// ticket marked `run`, writing nothing.
+    #[test]
+    fn a_direct_run_or_claim_refuses_a_ticket_marked_run() {
+        let world = World::new("direct-run-mark");
+        world.new_ticket("By hand", &[]);
+        world
+            .store
+            .set_run_mark(TicketId(1), false, "surveyor")
+            .unwrap();
+        let bar = "t-1 is marked run: roles work it by hand; clear the mark to start a job \
+                   (`yard ticket mark t-1 run --clear`)";
+        let ran = world.yard(&["run", "t-1"]).unwrap_err().to_string();
+        assert!(ran.contains(bar), "{ran}");
+        let claimed = world
+            .yard(&["claim", "t-1", "--holder", "someone", "--lease-secs", "60"])
+            .unwrap_err()
+            .to_string();
+        assert!(claimed.contains(bar), "{claimed}");
+        assert!(!world.store.is_claimed(TicketId(1)).unwrap());
+        assert!(world.store.runs(TicketId(1)).unwrap().is_empty());
+    }
+
     #[test]
     fn a_direct_run_or_claim_on_a_worker_host_follows_the_host_marks() {
         let mut world = World::new("direct-marks");

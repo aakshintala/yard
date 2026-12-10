@@ -1776,6 +1776,13 @@ pub fn admit(
     asked: Option<&str>,
     medians: &mut Medians,
 ) -> Result<Result<String, String>, StoreError> {
+    // `admit` is where a pass is asked for (`yard run`, `yard run --host`):
+    // a ticket roles work by hand is refused here even with a close pending.
+    // Only the tick's own close pass goes past the mark, through `admission`
+    // (parks.md, "Tickets no lane works").
+    if let Some(bar) = crate::store::run_bar(&store.ticket(id)?) {
+        return Ok(Err(Refusal::RunMarked(bar).to_string()));
+    }
     Ok(admission(store, config, lanes, shared, id, asked, medians)?.map_err(|why| why.to_string()))
 }
 
@@ -1799,6 +1806,14 @@ pub fn admission(
         return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
+    // A ticket roles work by hand starts no pass of work (parks.md, "Tickets
+    // no lane works"); the tick's close of it goes on, as on any other. An
+    // explicit run is refused in [`admit`], close or no close.
+    if let Some(bar) = crate::store::run_bar(&ticket)
+        && !store.close_requested()?.contains(&id)
+    {
+        return Ok(Err(Refusal::RunMarked(bar)));
+    }
     let events = store.events(id)?;
     let host = match (pinned(&events, config), asked) {
         (Some(pinned), Some(asked)) if pinned != asked => {
