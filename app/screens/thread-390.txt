@@ -70,7 +70,7 @@ mark-owner "" 16 -93 28 28 empty
 - "Keep the touch off, given the browser gap?" 54 738 320 22 bg=#e0e0e0 ink=#202020
 - "Photo" 28 801 36 20 bg=#e0e0e0 ink=#202020
 - "File" 92 801 22 20 bg=#e0e0e0 ink=#202020
-reply "" 134 785 176 51 bg=#e0e0e0 ink=#808080
+reply "" 172 785 138 51 bg=#e0e0e0 ink=#808080
 send "" 318 785 56 24 bg=#e0e0e0 ink=#808080 label="Send"
 - "Send" 330 787 32 20 bg=#e0e0e0 ink=#808080
 - "https://example.invalid/x.png" 90 -850 192 23 empty label="https://example.invalid/x.png"

@@ -2,43 +2,43 @@ channel "" 0 0 390 844 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "Identities" 79 14 295 21 bg=#e0e0e0 ink=#202020
-channel-list "" 0 49 390 746 bg=#e0e0e0 ink=#202020
-- "2 Dec" 180 59 30 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 16 83 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 91 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 83 24 20 bg=#e0e0e0 ink=#202020
-- "needs you" 92 87 55 12 bg=#e0e0e0 ink=#806000
-- "11:10" 160 87 24 12 bg=#e0e0e0 ink=#808080
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 54 107 320 40 bg=#e0e0e0 ink=#202020
-- "8 replies" 66 153 45 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:06" 183 153 83 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 16 183 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 191 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 183 24 20 bg=#e0e0e0 ink=#202020
-- "11:50" 86 187 26 12 bg=#e0e0e0 ink=#808080
-- "If I answer in two places, which counts?" 54 207 320 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 54 233 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 12:01" 126 233 80 12 bg=#e0e0e0 ink=#808080
-- "29 Nov" 176 267 38 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 16 291 28 28 bg=#e0e0e0 ink=#808080
-- "Y" 26 299 8 12 bg=#e0e0e0 ink=#808080
-- "You" 54 291 24 20 bg=#e0e0e0 ink=#808080
-- "Done" 86 295 28 12 bg=#e0e0e0 ink=#a0a0a0
-- "18:20" 121 295 28 12 bg=#e0e0e0 ink=#c0c0c0
-- "The sign-in page reads like a legal notice." 54 315 320 20 bg=#e0e0e0 ink=#808080
-- "2 replies" 54 341 44 12 bg=#e0e0e0 ink=#a0a0a0
-- "Last reply 18:40" 126 341 82 12 bg=#e0e0e0 ink=#c0c0c0
-- "2 Dec" 180 375 30 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 16 399 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 407 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 399 24 20 bg=#e0e0e0 ink=#202020
-- "12:40" 86 403 28 12 bg=#e0e0e0 ink=#808080
-- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 54 423 320 340 bg=#e0e0e0 ink=#202020
-- "Show more" 54 767 320 12 bg=#e0e0e0 ink=#606060
-compose "" 12 799 366 34 bg=#e0e0e0 ink=#202020
+channel-list "" 0 49 390 745 bg=#e0e0e0 ink=#202020
+- "2 Dec" 180 58 30 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 16 82 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 90 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 82 24 20 bg=#e0e0e0 ink=#202020
+- "needs you" 92 86 55 12 bg=#e0e0e0 ink=#806000
+- "11:10" 160 86 24 12 bg=#e0e0e0 ink=#808080
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 54 106 320 40 bg=#e0e0e0 ink=#202020
+- "8 replies" 66 152 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:06" 183 152 83 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 16 182 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 190 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 182 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 86 186 26 12 bg=#e0e0e0 ink=#808080
+- "If I answer in two places, which counts?" 54 206 320 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 54 232 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 12:01" 126 232 80 12 bg=#e0e0e0 ink=#808080
+- "29 Nov" 176 266 38 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 16 290 28 28 bg=#e0e0e0 ink=#808080
+- "Y" 26 298 8 12 bg=#e0e0e0 ink=#808080
+- "You" 54 290 24 20 bg=#e0e0e0 ink=#808080
+- "Done" 86 294 28 12 bg=#e0e0e0 ink=#a0a0a0
+- "18:20" 121 294 28 12 bg=#e0e0e0 ink=#c0c0c0
+- "The sign-in page reads like a legal notice." 54 314 320 20 bg=#e0e0e0 ink=#808080
+- "2 replies" 54 340 44 12 bg=#e0e0e0 ink=#a0a0a0
+- "Last reply 18:40" 126 340 82 12 bg=#e0e0e0 ink=#c0c0c0
+- "2 Dec" 180 374 30 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 16 398 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 406 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 398 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 86 402 28 12 bg=#e0e0e0 ink=#808080
+- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 54 422 320 340 bg=#e0e0e0 ink=#202020
+- "Show more" 54 766 320 12 bg=#e0e0e0 ink=#606060
+compose "" 12 798 366 34 bg=#e0e0e0 ink=#202020
 - "Photo" 24 805 36 20 bg=#e0e0e0 ink=#202020
 - "File" 88 805 22 20 bg=#e0e0e0 ink=#202020
-compose-text "" 130 799 184 34 bg=#e0e0e0 ink=#202020
-- "#identities " 138 807 168 18 bg=#e0e0e0 ink=#202020 label="New thread"
+compose-text "" 168 798 146 34 bg=#e0e0e0 ink=#202020
+- "#identities " 176 806 130 18 bg=#e0e0e0 ink=#202020 label="New thread"
 compose-send "" 322 803 56 24 bg=#e0e0e0 ink=#a0a0a0 label="Send"
 - "Send" 334 805 32 20 bg=#e0e0e0 ink=#a0a0a0

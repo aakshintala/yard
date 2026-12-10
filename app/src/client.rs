@@ -302,21 +302,140 @@ mod tests {
         assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
     }
 
+    /// An agent whose connections never leave the process: each one keeps what is written to it
+    /// and, once a whole request (its head and `Content-Length` bytes) is in, answers with
+    /// `response`.
+    mod in_process {
+        use std::sync::{Arc, Mutex};
+        use ureq::unversioned::resolver::{ArrayVec, ResolvedSocketAddrs, Resolver};
+        use ureq::unversioned::transport::{
+            Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, Transport,
+        };
+
+        type Seen = Arc<Mutex<Vec<u8>>>;
+
+        #[derive(Debug)]
+        struct Lookup;
+
+        impl Resolver for Lookup {
+            fn resolve(
+                &self,
+                _: &ureq::http::Uri,
+                _: &ureq::config::Config,
+                _: NextTimeout,
+            ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+                let mut one = ArrayVec::from_fn(|_| "0.0.0.0:1".parse().unwrap());
+                one.push("10.0.0.1:80".parse().unwrap());
+                Ok(one)
+            }
+        }
+
+        #[derive(Debug)]
+        struct Wire {
+            seen: Seen,
+            response: Vec<u8>,
+            buffers: LazyBuffers,
+            answered: bool,
+        }
+
+        #[derive(Debug)]
+        struct Pipe(Seen, Vec<u8>);
+
+        impl Connector for Pipe {
+            type Out = Wire;
+
+            fn connect(
+                &self,
+                d: &ConnectionDetails,
+                _: Option<()>,
+            ) -> Result<Option<Wire>, ureq::Error> {
+                Ok(Some(Wire {
+                    seen: self.0.clone(),
+                    response: self.1.clone(),
+                    buffers: LazyBuffers::new(
+                        d.config.input_buffer_size(),
+                        d.config.output_buffer_size(),
+                    ),
+                    answered: false,
+                }))
+            }
+        }
+
+        fn whole(seen: &[u8]) -> bool {
+            let text = String::from_utf8_lossy(seen).to_ascii_lowercase();
+            let Some(head) = text.find("\r\n\r\n") else {
+                return false;
+            };
+            let length = text[..head]
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .and_then(|n| n.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            seen.len() >= head + 4 + length
+        }
+
+        impl Transport for Wire {
+            fn buffers(&mut self) -> &mut dyn Buffers {
+                &mut self.buffers
+            }
+
+            fn transmit_output(
+                &mut self,
+                amount: usize,
+                _: NextTimeout,
+            ) -> Result<(), ureq::Error> {
+                let out = self.buffers.output()[..amount].to_vec();
+                self.seen.lock().unwrap().extend(out);
+                Ok(())
+            }
+
+            fn await_input(&mut self, _: NextTimeout) -> Result<bool, ureq::Error> {
+                if self.answered || !whole(&self.seen.lock().unwrap()) {
+                    return Ok(false);
+                }
+                self.answered = true;
+                let room = self.buffers.input_append_buf();
+                room[..self.response.len()].copy_from_slice(&self.response);
+                let n = self.response.len();
+                self.buffers.input_appended(n);
+                Ok(true)
+            }
+
+            fn is_open(&mut self) -> bool {
+                !self.answered
+            }
+        }
+
+        /// A client, and the bytes its requests wrote.
+        pub fn http(response: Vec<u8>) -> (super::Http, Seen) {
+            let seen = Seen::default();
+            let config = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build();
+            let agent = ureq::Agent::with_parts(config, Pipe(seen.clone(), response), Lookup);
+            (super::Http(agent, std::sync::RwLock::new(None)), seen)
+        }
+    }
+
     #[test]
     fn an_upload_names_the_file_carries_the_token_and_counts_what_went() {
-        let (origin, heads) = serve_heads(json_200("{}"));
-        let http = Http::unsigned();
+        let (http, seen) = in_process::http(json_200("{}"));
         http.set_token(Some("tok123".into()));
         let went = std::sync::atomic::AtomicU64::new(0);
-        let answer = http.upload(&format!("{origin}/api/files"), "a%20b.png", b"abc", &|n| {
+        let answer = http.upload("http://yard.test/api/files", "a%20b.png", b"abc", &|n| {
             went.store(n, std::sync::atomic::Ordering::Relaxed)
         });
         assert_eq!(answer.unwrap().status, 200);
-        let head = heads.recv().unwrap().to_ascii_lowercase();
+        let sent = String::from_utf8(seen.lock().unwrap().clone()).unwrap();
+        let head = sent.to_ascii_lowercase();
         assert!(head.starts_with("post /api/files "), "{head}");
         assert!(head.contains("x-yard-file-name: a%20b.png\r\n"), "{head}");
         assert!(head.contains("content-length: 3\r\n"), "{head}");
         assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
+        assert!(
+            sent.ends_with("\r\n\r\nabc"),
+            "the body follows the head: {sent}"
+        );
         assert_eq!(went.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 

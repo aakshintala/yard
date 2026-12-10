@@ -140,6 +140,10 @@ pub struct State {
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
+    /// Where the last box mounted put its place for the system's paste control, and which box.
+    paste: Option<(attach::Target, [f32; 4])>,
+    /// Where the platform has the paste control now.
+    pasting: Option<(attach::Target, [f32; 4])>,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -171,6 +175,8 @@ impl State {
             pictures: crate::pictures::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
+            paste: None,
+            pasting: None,
             spare_zoom: StageZoom::default(),
             asked: HashSet::new(),
             #[cfg(test)]
@@ -329,6 +335,8 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    let on_screen = narrow_target(st);
+    attach::sync_paste(st, on_screen);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;

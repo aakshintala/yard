@@ -1820,6 +1820,18 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_mounts_the_system_paste_control_over_the_new_thread_box_too() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        rt.frame(1.0 / 60.0);
+        assert!(crate::platform::placed().is_some(), "the control is over the box");
+        crate::platform::press_paste(Ok(vec![png()]));
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"pasted-1.png".to_owned()));
+        assert!(fake.uploads().is_empty(), "nothing goes until Send");
+    }
+
+    #[test]
     fn a_drop_goes_to_the_box_under_it_else_the_open_thread_s_else_the_channel_s() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, WIDE, "channel-identities");

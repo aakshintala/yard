@@ -68,6 +68,8 @@ pub struct Fake {
     upload_answer: Mutex<Option<(u16, String)>>,
     /// Uploads wait here, half sent, while it holds true.
     held: (Mutex<bool>, Condvar),
+    /// How many uploads have reported half sent.
+    halfway: (Mutex<u32>, Condvar),
 }
 
 impl Fake {
@@ -84,6 +86,7 @@ impl Fake {
             uploads: Mutex::default(),
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
+            halfway: (Mutex::new(0), Condvar::new()),
         }
     }
 
@@ -104,6 +107,14 @@ impl Fake {
     /// Holds every upload half sent until [`Fake::release_uploads`].
     pub fn hold_uploads(&self) {
         *self.held.0.lock().unwrap() = true;
+    }
+
+    /// Blocks until an upload has reported half sent: a condition, not a clock.
+    pub fn wait_for_half_sent(&self) {
+        let mut n = self.halfway.0.lock().unwrap();
+        while *n == 0 {
+            n = self.halfway.1.wait(n).unwrap();
+        }
     }
 
     pub fn release_uploads(&self) {
@@ -280,6 +291,8 @@ impl Fetch for Fake {
             return Err(NoAnswer);
         }
         sent(body.len() as u64 / 2);
+        *self.halfway.0.lock().unwrap() += 1;
+        self.halfway.1.notify_all();
         let mut held = self.held.0.lock().unwrap();
         while *held {
             held = self.held.1.wait(held).unwrap();

@@ -10,13 +10,18 @@ use block2::{Block, RcBlock};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, NSObject, Sel};
 use objc2::{ClassType, msg_send, sel};
-use objc2_foundation::{NSError, NSString, NSURL};
+use objc2_foundation::{NSArray, NSError, NSPoint, NSRect, NSSize, NSString, NSURL};
 use rune::AppHandle;
 
-use super::{From, Picked, PickedFiles};
+use super::{Deliver, From, Pasted, Picked, PickedFiles};
 
 #[link(name = "PhotosUI", kind = "framework")]
 unsafe extern "C" {}
+
+unsafe extern "C" {
+    /// UIKit's PNG encoding of a `UIImage`: an autoreleased `NSData`, or nil.
+    fn UIImagePNGRepresentation(image: *mut AnyObject) -> *mut AnyObject;
+}
 
 /// What runs with the answer, on any thread.
 type Done = Box<dyn FnOnce(Picked) + Send>;
@@ -25,6 +30,10 @@ type Done = Box<dyn FnOnce(Picked) + Send>;
 type FilesDone = Box<dyn FnOnce(PickedFiles) + Send>;
 
 thread_local! {
+    /// The paste control while it is on the window, with its target.
+    static PASTE: RefCell<Option<(Retained<AnyObject>, Retained<AnyObject>)>> = const { RefCell::new(None) };
+    /// What runs with the images the control pastes. The main thread's only.
+    static PASTED: RefCell<Option<Deliver>> = const { RefCell::new(None) };
     /// How many files the Files picker that is up may give: it cannot be limited, so what it
     /// gave is counted before any is read.
     static DOCUMENTS_MOST: Cell<usize> = const { Cell::new(0) };
@@ -439,5 +448,141 @@ unsafe extern "C-unwind" fn finished(
             loadFileRepresentationForTypeIdentifier: &*uti,
             completionHandler: &*block
         ];
+    }
+}
+
+/// Puts the system's paste control (`UIPasteControl`) over `at` on the window's root view, or
+/// takes it off with `None`. The control pastes into a view of our own that takes images.
+pub fn paste_control(deliver: Deliver, at: Option<[f32; 4]>) {
+    // SAFETY: called on the main thread from a frame; every class and selector is UIKit's, with
+    // the types their headers give.
+    unsafe {
+        let Some([x, y, w, h]) = at else {
+            if let Some((target, control)) = PASTE.with(|p| p.borrow_mut().take()) {
+                let _: () = msg_send![&*control, removeFromSuperview];
+                let _: () = msg_send![&*target, removeFromSuperview];
+            }
+            return;
+        };
+        PASTED.with(|d| *d.borrow_mut() = Some(deliver));
+        if PASTE.with(|p| p.borrow().is_none())
+            && let Some(made) = make_paste_control()
+        {
+            PASTE.with(|p| *p.borrow_mut() = Some(made));
+        }
+        PASTE.with(|p| {
+            if let Some((_, control)) = &*p.borrow() {
+                let frame = NSRect::new(
+                    NSPoint::new(f64::from(x), f64::from(y)),
+                    NSSize::new(f64::from(w), f64::from(h)),
+                );
+                let _: () = msg_send![&**control, setFrame: frame];
+            }
+        });
+    }
+}
+
+/// A target view that takes images, and a paste control aimed at it, both on the root view.
+unsafe fn make_paste_control() -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
+    unsafe {
+        let app: Option<Retained<AnyObject>> =
+            msg_send![AnyClass::get(c"UIApplication")?, sharedApplication];
+        let window: Option<Retained<AnyObject>> = msg_send![&*app?, keyWindow];
+        let root: Option<Retained<AnyObject>> = msg_send![&*window?, rootViewController];
+        let root_view: Option<Retained<AnyObject>> = msg_send![&*root?, view];
+        let root_view = root_view?;
+        let target: Retained<AnyObject> = msg_send![paste_target_class()?, new];
+        let kinds = NSArray::from_retained_slice(&[NSString::from_str("public.image")]);
+        let alloc: Allocated<AnyObject> = msg_send![AnyClass::get(c"UIPasteConfiguration")?, alloc];
+        let accepts: Option<Retained<AnyObject>> =
+            msg_send![alloc, initWithAcceptableTypeIdentifiers: &*kinds];
+        let _: () = msg_send![&*target, setPasteConfiguration: accepts.as_deref()];
+        let config: Retained<AnyObject> =
+            msg_send![AnyClass::get(c"UIPasteControlConfiguration")?, new];
+        let _: () = msg_send![&*config, setTargetOverride: &*target];
+        // `UIPasteControlDisplayModeIconOnly`: the box has no room for the label.
+        let _: () = msg_send![&*config, setDisplayMode: 1isize];
+        let alloc: Allocated<AnyObject> = msg_send![AnyClass::get(c"UIPasteControl")?, alloc];
+        let control: Option<Retained<AnyObject>> =
+            msg_send![alloc, initWithConfiguration: &*config];
+        let control = control?;
+        let _: () = msg_send![&*root_view, addSubview: &*target];
+        let _: () = msg_send![&*root_view, addSubview: &*control];
+        Some((target, control))
+    }
+}
+
+/// A `UIView` that answers `pasteItemProviders:`, which the paste control calls on its target.
+fn paste_target_class() -> Option<&'static AnyClass> {
+    static CLASS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
+    *CLASS.get_or_init(|| {
+        let mut builder = ClassBuilder::new(c"YardPasteTarget", AnyClass::get(c"UIView")?)?;
+        // SAFETY: the signature is `UIPasteConfigurationSupporting`'s: an array of providers.
+        unsafe {
+            builder.add_method(
+                sel!(pasteItemProviders:),
+                paste_items as unsafe extern "C-unwind" fn(_, _, _),
+            );
+        }
+        Some(builder.register())
+    })
+}
+
+/// Each image the paste control hands over, as PNG; `deliver` runs once the last has loaded.
+unsafe extern "C-unwind" fn paste_items(_this: &NSObject, _sel: Sel, providers: *mut AnyObject) {
+    let Some(deliver) = PASTED.with(|d| d.borrow().clone()) else {
+        return;
+    };
+    let Some(image_class) = AnyClass::get(c"UIImage") else {
+        return deliver(Err("That image could not be read".into()));
+    };
+    unsafe {
+        let n: usize = match providers.as_ref() {
+            Some(providers) => msg_send![providers, count],
+            None => 0,
+        };
+        if n == 0 {
+            return;
+        }
+        type Got = Vec<Option<Result<Vec<u8>, String>>>;
+        let got: std::sync::Arc<Mutex<Got>> =
+            std::sync::Arc::new(Mutex::new((0..n).map(|_| None).collect()));
+        for i in 0..n {
+            let provider: Retained<AnyObject> = msg_send![&*providers, objectAtIndex: i];
+            let (got, deliver) = (std::sync::Arc::clone(&got), deliver.clone());
+            let land = move |one: Result<Vec<u8>, String>| {
+                let Ok(mut g) = got.lock() else {
+                    return;
+                };
+                g[i] = Some(one);
+                if g.iter().all(Option::is_some) {
+                    let all: Result<Vec<_>, _> =
+                        std::mem::take(&mut *g).into_iter().flatten().collect();
+                    drop(g);
+                    let pasted: Pasted = all;
+                    deliver(pasted);
+                }
+            };
+            let slot = Mutex::new(Some(land));
+            let block = RcBlock::new(move |image: *mut AnyObject, _error: *mut NSError| {
+                let Some(land) = slot.lock().ok().and_then(|mut s| s.take()) else {
+                    return;
+                };
+                let data = UIImagePNGRepresentation(image);
+                land(match data.as_ref() {
+                    Some(data) => {
+                        let len: usize = msg_send![data, length];
+                        let bytes: *const u8 = msg_send![data, bytes];
+                        Ok(std::slice::from_raw_parts(bytes, len).to_vec())
+                    }
+                    None => Err("That image could not be read".into()),
+                });
+            });
+            let _: Option<Retained<AnyObject>> = msg_send![
+                &*provider,
+                loadObjectOfClass: image_class,
+                completionHandler: &*block
+            ];
+        }
     }
 }
