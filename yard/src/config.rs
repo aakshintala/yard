@@ -447,8 +447,9 @@ fn default_owner_after_minutes() -> u32 {
     60
 }
 
-/// `[tickets]`: who hears of a ticket whose filer is not a role.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// `[tickets]`: who hears of a ticket whose filer is not a role, and how
+/// long a title may be.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tickets {
     /// The role sent the missing-part note of a ticket whose filer is not
@@ -456,6 +457,27 @@ pub struct Tickets {
     /// default: a role's name is config, and an empty one fails the load.
     #[serde(default)]
     pub unknown_filer: String,
+    /// The longest title, in Unicode characters, that `yard ticket create`
+    /// and `yard ticket edit --title` take and yardd files
+    /// (`docs/design/descriptions.md`, section 7).
+    #[serde(default = "default_title_max")]
+    pub title_max: usize,
+}
+
+impl Default for Tickets {
+    fn default() -> Tickets {
+        Tickets {
+            unknown_filer: String::new(),
+            title_max: default_title_max(),
+        }
+    }
+}
+
+/// The default `[tickets] title_max`.
+pub const DEFAULT_TITLE_MAX: usize = 80;
+
+fn default_title_max() -> usize {
+    DEFAULT_TITLE_MAX
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -3091,6 +3113,14 @@ impl Config {
                 )));
             }
         }
+        // A fallback title is a word and `…`, so a limit under 2 cannot hold
+        // one (`docs/design/descriptions.md`, section 7).
+        if config.tickets.title_max < 2 {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] title_max is {}: it is at least 2",
+                config.tickets.title_max
+            )));
+        }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
             return Err(serde::de::Error::custom(
@@ -5182,7 +5212,7 @@ type = "merge"
         let config = Config::parse(&full, Path::new("")).unwrap();
         assert_eq!(config.tickets.unknown_filer, "surveyor");
         assert_eq!(config.park_routing().unknown_filer, "surveyor");
-        let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
+        let line = "[tickets]\nunknown_filer = \"surveyor\"\ntitle_max = 80\n";
         assert!(full.contains(line));
         let absent = full.replacen(line, "", 1);
         let error = Config::parse(&absent, Path::new(""))
@@ -5210,6 +5240,31 @@ type = "merge"
         ) + "\n[roles.triage]\n";
         let config = Config::parse(&added, Path::new("")).unwrap();
         assert_eq!(config.park_routing().unknown_filer, "triage");
+    }
+
+    #[test]
+    fn tickets_title_max_loads_and_defaults_to_80() {
+        let full = testing::text("yard.db");
+        assert!(full.contains("\ntitle_max = 80\n"));
+        let absent = full.replacen("\ntitle_max = 80\n", "\n", 1);
+        let config = Config::parse(&absent, Path::new("")).unwrap();
+        assert_eq!(config.tickets.title_max, 80);
+        let set = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 60\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.tickets.title_max, 60);
+        for bad in ["0", "1"] {
+            let text = full.replacen("\ntitle_max = 80\n", &format!("\ntitle_max = {bad}\n"), 1);
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[tickets] title_max"), "{error}");
+        }
+        let two = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 2\n", 1);
+        assert_eq!(
+            Config::parse(&two, Path::new(""))
+                .unwrap()
+                .tickets
+                .title_max,
+            2
+        );
     }
 
     #[test]

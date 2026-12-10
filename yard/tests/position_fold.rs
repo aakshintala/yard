@@ -1088,6 +1088,7 @@ impl World {
                 Event::Verified {
                     unquoted: Vec::new(),
                     node: None,
+                    warning: None,
                     reading: None,
                     job: self.job(),
                     commit: head,
@@ -1287,6 +1288,7 @@ fn any_event(rng: &mut Rng) -> Event {
         20 => Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job,
             commit,
@@ -1593,6 +1595,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
     events.push(Event::Verified {
         unquoted: Vec::new(),
         node: None,
+        warning: None,
         reading: None,
         job: JobId(6),
         commit: sha("f1"),

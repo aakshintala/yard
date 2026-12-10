@@ -103,6 +103,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             receipt_days: 0,
             pipelines: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
+            title_max: 80,
         },
     };
     let outcome = conductor.run(ticket).unwrap().outcome;

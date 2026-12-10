@@ -286,8 +286,12 @@ family = "family-b"
 # today or what changes after it, when the ticket's filer is not a configured
 # role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
 # role since removed. Required; it must name a role.
+# `title_max` is the longest title, in characters, that `yard ticket create`
+# and `yard ticket edit --title` take; an imported issue keeps a longer one.
+# At least 2.
 [tickets]
 unknown_filer = "surveyor"
+title_max = 80
 
 # yardd: the service that owns the database and runs passes.
 [service]

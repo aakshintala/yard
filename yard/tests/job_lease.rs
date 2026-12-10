@@ -151,6 +151,7 @@ impl World {
                 receipt_days: 0,
                 pipelines: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
+                title_max: 80,
             },
         };
         conductor.run(ticket).map(|report| report.outcome)
