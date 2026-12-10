@@ -107,7 +107,7 @@ A device that holds both the installed page and the app would be sent each notif
 | Where | Change |
 |---|---|
 | `/auth/login` | A body with `"token": true` is answered with `"token"` and `"expires_at"` (Unix ms) and no cookie: a new session of the cookie's kind, ended by `session_days`, `POST /auth/logout` sent with it, and `yard owner revoke`. `Authorization: Bearer` is accepted wherever the session cookie is: a request with it is authenticated by it alone, the cookie unread; a live session's token is not held to the `Origin` rule, and any other value is 401 even with a good cookie. A role's or a worker's token is no console session, and a console session's token is unknown to `/v1/command` |
-| `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset |
+| `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset. Besides the hosts every path takes, `Host` may be the `rp_id` host bare or on port 443, so the file can be forwarded from port 443 when `origin` names another port (`console-api.md`, #115) |
 | `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form; `environment` is `sandbox` or `production` |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
 
