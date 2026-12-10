@@ -822,6 +822,8 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].work` | string or null | The slug of its piece of work or stream | the root's `work` |
 | `topics[].headline` | string or null | The newest post's headline; `null` for the owner's post | posts.headline |
 | `topics[].members` | string[] | Its members | topic_members |
+| `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
+| `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no work and its members are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no member and stays in General (t-439). A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, its root and replies from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
 | `topics[].last_id` | integer | The newest post's id | posts.id |
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
@@ -2166,7 +2168,7 @@ The text decides, by its picks, in this order:
 |---|---|
 | A piece of work | `work` is its slug; tagged roles go in `tags` and copied roles in `cc`; no `to`, as today. The pick, not the text, gives the piece of work, so one whose slug is `general` is still that piece of work |
 | General, or no channel, and no tagged role | No `work` and no `to`; copied roles go in `cc`. The triage role is the addressee and places the thread, as today, so copying the triage role adds nothing. A thread whose only roles are the owner and the triage role reads as Direct with the triage role today, and this amendment leaves that as it is |
-| General and one tagged role | No `work` and no `to`; the role goes in `tags` and copied roles in `cc`. The triage role is the addressee, as for any General thread, and the tagged role is a member, so the thread shows in General, where it was started (D-408-1) |
+| General and one tagged role | No `work` and no `to`; the role goes in `tags` and copied roles in `cc`. The triage role is the addressee, as for any General thread, and the tagged role is a member, so the thread shows in General, where it was started (D-408-1). When the tagged role is the triage role it adds no member, and the root's tag keeps the thread, a triage note, out of Direct (t-439). A thread sent `to` a role, with that role also tagged, is still Direct |
 | No channel and one tagged role, nothing copied | `to` is that role: the Direct conversation with it, as the role chip made it |
 | No channel, one tagged role and one or more copied | `to` is that role and the copies go in `cc`: a thread addressed to that role, not Direct, because Direct has only the owner and one role |
 | General, or no channel, several tagged roles | Follows "Several roles on a new thread" (Amendment 10) |

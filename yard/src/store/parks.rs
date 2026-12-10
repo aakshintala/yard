@@ -1327,6 +1327,38 @@ mod tests {
     }
 
     #[test]
+    fn a_second_park_on_the_commit_while_the_first_parks_alert_is_open_alerts_nothing() {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        let first_park = park(&store, id, "ci_failed", "rerun refused");
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        park(&store, id, "ci_failed", "rerun refused");
+        // The first park's alert, keyed by its park, is written after the
+        // second park began (a park ends and returns while the conductor
+        // writes): it is open when the second park's alert is due.
+        let first = store
+            .card_once(
+                PostKind::Alert,
+                OWNER,
+                Some(id),
+                &crate::store::cards::red_check_park_key(id, "aaa", first_park.seq),
+                Card {
+                    first: "Fix it can merge only past a failing check".into(),
+                    ..Card::default()
+                },
+            )
+            .unwrap()
+            .expect("the first park's alert");
+        assert!(
+            red_alert(&store, id, "aaa").is_none(),
+            "the open alert of the first park already asks for this decision"
+        );
+        assert!(store.topic(first.id).unwrap().open);
+    }
+
+    #[test]
     fn another_card_once_caller_stays_suppressed_after_its_card_closes() {
         let (store, _) = store();
         let id = ticket(&store, "Fix it", &[]).id;
