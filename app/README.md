@@ -29,6 +29,7 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
 | `install.py`, `signing.example.toml` | Build, sign and install the app on the Mac or an iPhone, from a settings file outside the repository |
 | `tests/install.rs` | The install script's preflight, run with no Mac |
+| `bump-rune.py`, `tests/bump_rune.rs` | The script that moves the Rune pin and writes the bump's report, and its tests, run with no network |
 
 Calls to Apple APIs will go in `src/platform/`; everything else stays plain Rust and builds on Linux and on the Mac.
 
@@ -130,3 +131,23 @@ Each step names who does it. The owner's steps need the Apple account or a hand 
 8. The design role: copy `signing.example.toml` to `~/.config/yard/app/signing.toml`, fill it in, and run `python3 app/install.py mac --check` and `python3 app/install.py iphone --check` until both say they are ready.
 9. The design role, with the owner answering Keychain prompts: `python3 app/install.py mac`, then, with the iPhone connected by cable, unlocked, and trusting this Mac, `python3 app/install.py iphone`.
 10. Owner: on the iPhone, trust the developer under Settings, General, VPN & Device Management, then open Yard. On each device, open About (the app's menu on the Mac, or the version at the foot of Settings) and check the commit and the day the profile ends.
+
+## Keeping up with Rune
+
+Rune has no release; the app pins one commit of its `dev` branch (`Cargo.toml`). Move the pin when the app needs something Rune has added or fixed since, or when the pin is a month old, and before an app ticket that names a newer Rune. A bump is its own pull request, holding the pin and what the bump breaks, and nothing else.
+
+```sh
+python3 app/bump-rune.py            # to the tip of dev; or name a commit
+```
+
+It moves every Rune `rev` in `Cargo.toml` to the commit, makes `[patch.crates-io]` the list in Rune's own `Cargo.toml` there, and sets `rust-toolchain.toml` to Rune's version. Then it builds for this host and, on a Mac, for the iPhone and its simulator, runs clippy, and runs the tests with `UPDATE_SCREENS=1`, so a screen that moved is rewritten in `screens/` rather than failing. On a Mac it runs the start check, `yard-app --start-check`, once a file under `src/` names that flag and the host build passed (`yard/docs/design/app.md`, ticket 9): it checks that Rune's application delegate can still take the app's two push-address methods. Run it on a Mac, so every platform is built; on another host it skips what needs a Mac, says the bump is incomplete, and exits 3.
+
+It writes `target/rune-bump.md` for the pull request: each step's result, what changed in the app's pin, the diff of the rendered screens, and what changed in Rune between the two commits (the entries its `CHANGELOG.md` and `changelog/` gained, and its commits). Say in the pull request why each screen moved.
+
+It exits 1 when a step failed, 3 when none failed but a step that needs a Mac was skipped, and still writes the report. Fix what the bump broke, then run it again naming the old commit, since `Cargo.toml` now holds the new one; the report still shows the pin, patch list and toolchain the first run changed, which it reads from `target/rune-bump.json`:
+
+```sh
+python3 app/bump-rune.py <new commit> --from <old commit>
+```
+
+It keeps a clone of Rune in `target/rune-src`.
