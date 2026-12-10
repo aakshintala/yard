@@ -2180,7 +2180,7 @@ pub(crate) fn process_start(pid: u32) -> Option<String> {
 }
 
 /// Kill the process group `pid` leads, reap its leader when it is ours, and
-/// wait up to [`STOP_WAIT`] for the group to empty: SIGKILL arrives
+/// wait for the group to empty, however long that takes: SIGKILL arrives
 /// asynchronously, so members can outlive the leader for a while. When this
 /// process leads its own session, as the supervisor does, every other member
 /// of that session is killed too, which reaches a descendant that moved to a
@@ -2203,10 +2203,22 @@ pub(super) fn kill_group(pid: u32, child: Option<&mut std::process::Child>) {
     if unsafe { getsid(0) } == me {
         let _ = end_session(me, SIGKILL, true, STOP_WAIT);
     }
-    let deadline = Instant::now() + STOP_WAIT;
-    while group_alive(pid as i32) && Instant::now() < deadline {
-        // SAFETY: kill takes plain integers and touches no memory.
-        unsafe { kill(-(pid as i32), SIGKILL) };
+    wait_until_gone(|| {
+        let alive = group_alive(pid as i32);
+        if alive {
+            // SAFETY: kill takes plain integers and touches no memory.
+            unsafe { kill(-(pid as i32), SIGKILL) };
+        }
+        alive
+    });
+}
+
+/// Poll `alive` until it answers `false`. There is no deadline: a member stuck
+/// in the kernel still holds the checkout, so the caller, and the slot behind
+/// it, stays held until the member is gone rather than count a wait that ran
+/// out as a clean exit.
+fn wait_until_gone(mut alive: impl FnMut() -> bool) {
+    while alive() {
         thread::sleep(POLL / 4);
     }
 }

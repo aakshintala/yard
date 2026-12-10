@@ -5278,19 +5278,40 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
 #[test]
 fn kill_group_returns_once_the_whole_group_is_gone() {
     use std::os::unix::process::CommandExt;
+    let ready = std::env::temp_dir().join(format!("yard-kill-group-{}.ready", std::process::id()));
+    let _ = fs::remove_file(&ready);
+    let script = format!(
+        "for i in $(seq 200); do (sleep 100 &); done; : > {}; sleep 100",
+        ready.display()
+    );
     let mut child = Command::new("sh")
-        .args([
-            "-c",
-            "for i in $(seq 200); do (sleep 100 &); done; sleep 100",
-        ])
+        .args(["-c", &script])
         .process_group(0)
         .spawn()
         .unwrap();
-    thread::sleep(std::time::Duration::from_millis(1500));
     let pid = child.id();
+    let until = Instant::now() + Duration::from_secs(60);
+    while !ready.exists() {
+        assert!(Instant::now() < until, "the group never started");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(group_alive(pid as i32), "no group to kill");
     kill_group(pid, Some(&mut child));
+    let _ = fs::remove_file(&ready);
     assert!(
         !group_alive(pid as i32),
         "group still alive after leader reaped"
+    );
+}
+
+/// The wait for a group to empty does not give up at `STOP_WAIT`: a member
+/// that stays past it must still be waited for.
+#[test]
+fn wait_until_gone_outlasts_the_stop_wait() {
+    let gone_at = Instant::now() + STOP_WAIT + Duration::from_millis(300);
+    wait_until_gone(|| Instant::now() < gone_at);
+    assert!(
+        Instant::now() >= gone_at,
+        "returned while a member remained"
     );
 }
