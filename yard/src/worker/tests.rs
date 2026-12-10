@@ -86,6 +86,8 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         // Roots yard.toml does not name: git runs in the worker.
         clones: dir.join("worker/clones"),
         worktrees: dir.join("worker/worktrees"),
+        // The test's own PATH, as a host's file names its toolchain's.
+        path: std::env::var("PATH").unwrap(),
         lanes: None,
         builds: None,
         jobs: None,
@@ -390,6 +392,33 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     );
 }
 
+/// A worker's file must give `path`, the `PATH` its jobs and checks run
+/// with: without it, or with it empty, the load is refused, naming the key,
+/// the file and the worker's own `PATH` to copy in (D-268-1).
+#[test]
+fn worker_toml_without_path_is_refused_naming_the_key_and_this_path() {
+    let example = include_str!("../../worker.example.toml");
+    let line = example
+        .lines()
+        .find(|line| line.starts_with("path = "))
+        .unwrap();
+    let copy = crate::config::path_line(&std::env::var("PATH").unwrap());
+    let dir = temp_dir("no-path");
+    for text in [
+        example.replacen(line, "", 1),
+        example.replacen(line, "path = \"\"", 1),
+    ] {
+        let file = dir.join("worker.toml");
+        fs::write(&file, &text).unwrap();
+        let error = WorkerConfig::load(&file).unwrap_err().to_string();
+        assert!(error.contains(&file.display().to_string()), "{error}");
+        assert!(error.contains("path is not set"), "{error}");
+        assert!(error.contains(&copy), "{error}");
+    }
+    let config = WorkerConfig::parse(example, &dir).unwrap();
+    assert_eq!(config.live().path, std::ffi::OsString::from(&config.path));
+}
+
 #[test]
 fn worker_toml_needs_only_the_keys_its_doc_does_not_call_optional() {
     // Only the required keys: every other key the doc on `WorkerConfig`
@@ -403,6 +432,7 @@ state = "worker-jobs"
 check_tmp = "tmp"
 clones = "clones"
 worktrees = "worktrees"
+path = "/usr/bin:/bin"
 "#;
     let config = WorkerConfig::parse(text, Path::new("/etc/yard")).unwrap();
     assert_eq!(config.url, None);
@@ -3723,9 +3753,10 @@ fn capacity_follows_registered_and_a_reread_sends_the_new_ceiling() {
     let file = dir.join("worker.toml");
     let text = |lanes: u32| {
         format!(
-            "yardd = {:?}\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+            "yardd = {:?}\nhost = \"lane-host\"\npath = {:?}\ntoken_file = {:?}\nyard = {:?}\n\
              state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\nworktrees = {:?}\nlanes = {lanes}\n",
             config.yardd,
+            config.path,
             config.token_file,
             config.yard,
             config.state,
@@ -3790,9 +3821,10 @@ fn a_sighup_while_disconnected_is_applied_before_the_next_connection_sends_capac
     fs::write(
         &file,
         format!(
-            "yardd = \"unused\"\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+            "yardd = \"unused\"\nhost = \"lane-host\"\npath = {:?}\ntoken_file = {:?}\nyard = {:?}\n\
              state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
              worktrees = {:?}\nlanes = 3\nbuilds = 0\n",
+            config.path,
             config.token_file,
             config.yard,
             config.state,
@@ -5858,9 +5890,10 @@ fn a_confined_runner_starts_only_with_the_token_unreadable_and_the_lease_unwrita
     fs::write(
         &file,
         format!(
-            "yardd = \"unused\"\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+            "yardd = \"unused\"\nhost = \"lane-host\"\npath = {:?}\ntoken_file = {:?}\nyard = {:?}\n\
              state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
              worktrees = {:?}\nrunner = {:?}\nlease = {:?}\n",
+            config.path,
             config.token_file,
             config.yard,
             config.state,
@@ -5960,10 +5993,11 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
     fs::write(
         &file,
         format!(
-            "yardd = {:?}\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+            "yardd = {:?}\nhost = \"lane-host\"\npath = {:?}\ntoken_file = {:?}\nyard = {:?}\n\
              state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\n\
              worktrees = {:?}\nrunner = {:?}\nlease = {:?}\n",
             config.yardd,
+            config.path,
             config.token_file,
             config.yard,
             config.state,

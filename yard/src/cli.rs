@@ -322,6 +322,10 @@ pub enum Command {
         #[arg(long)]
         jobs: Option<u32>,
     },
+    /// Print what each host runs with: for a connected worker, its version
+    /// and ceilings as it registered them; for every host, its
+    /// `test_threads` (`docs/design/settings.md`, "Worker files").
+    Settings,
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
     Status {
@@ -2921,7 +2925,7 @@ pub fn live_ports(
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         builds: None,
         yard: yard.to_path_buf(),
-        path: config.jobs.path.clone().map(Into::into),
+        path: config.jobs.path.clone().into(),
         state: config.jobs.state.clone(),
         briefs: config.jobs.briefs.clone(),
         models: models(&config.models),
@@ -3310,6 +3314,7 @@ pub fn execute_store_on(
             Output::new(status, text)
         }
         Command::Status { .. } => Err(CliError::NeedsService("status")),
+        Command::Settings => Err(CliError::NeedsService("settings")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::GhToken { .. } => Err(CliError::NeedsService("gh-token")),
