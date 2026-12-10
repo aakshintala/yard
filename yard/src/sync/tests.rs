@@ -1029,7 +1029,11 @@ fn a_comment_yard_wrote_itself_is_not_relayed_as_outside() {
     run_poll(&store, &github);
     github.add_comment(
         IssueNumber(1),
-        comment(1, "yard-app[bot]", "<!-- yard:resolution t-1 -->\n\nClosed: not planned."),
+        comment(
+            1,
+            "yard-app[bot]",
+            "<!-- yard:resolution t-1 -->\n\nClosed: not planned.",
+        ),
     );
     assert!(run_poll(&store, &github).topics.is_empty());
     // A comment by anyone else on the same issue is still relayed.
