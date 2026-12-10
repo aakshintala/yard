@@ -1486,6 +1486,11 @@ mod tests {
 
     // A send that got no answer (D-298-1).
 
+    /// The stamp of a stored row that must count as made by the send: year 2096, later than any
+    /// `since` the app takes. A constant, not the clock plus a margin, so how long the test
+    /// takes, or the clock moving, cannot put the row before the send.
+    const AFTER_THE_SEND: i64 = 4_000_000_000_000;
+
     /// Sends "hi" from the eval page with the answer to the write lost.
     fn lost_send(stored: bool, list: Vec<Value>) -> (Arc<Fake>, Runtime<State>) {
         let fake = Arc::new(Fake::console());
@@ -1509,8 +1514,7 @@ mod tests {
 
     #[test]
     fn a_send_lost_after_yardd_stored_it_clears_the_draft_and_shows_one_post() {
-        let at = now_ms() + 60_000;
-        let (fake, mut rt) = lost_send(true, vec![started(500, "#eval hi", at)]);
+        let (fake, mut rt) = lost_send(true, vec![started(500, "#eval hi", AFTER_THE_SEND)]);
         until(&mut rt, |st| {
             settled(st)
                 && st.screens.iter().any(|(_, s)| {
@@ -1554,7 +1558,7 @@ mod tests {
         let mut rt = eval_page(&fake);
         fake.lose_writes(true);
         let full = format!("#eval {long}");
-        let mut row = started(500, &full, now_ms() + 60_000);
+        let mut row = started(500, &full, AFTER_THE_SEND);
         row["root_text"] = full[..600].into();
         row["root_more"] = true.into();
         let body = json!({ "topics": [row] }).to_string();
