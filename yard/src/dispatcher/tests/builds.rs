@@ -73,7 +73,8 @@ impl Rig {
         self.clock.advance(Duration::from_secs(secs));
     }
 
-    /// The timed rule, as a dispatcher tick runs it.
+    /// The timed rule and then the low-disk rule on each host, as a
+    /// dispatcher tick runs them before its launches.
     fn clear(&self) -> Vec<TicketId> {
         self.dispatcher.clear_builds(self.clock.now());
         std::mem::take(&mut *self.lanes.cleared.lock().unwrap())
@@ -218,6 +219,33 @@ fn a_low_disk_clears_parked_before_waiting_until_back_above() {
     rig.disk(10);
     assert_eq!(rig.clear_low(), vec![waiting]);
     assert_eq!(rig.free_gb(), 25);
+}
+
+/// A host below `min_free_gb` is held by its guard, so no build reaches
+/// the clear before its slot: the tick clears it anyway, parked before
+/// waiting, until the disk is back above `clear_below_gb`, which lifts the
+/// guard.
+#[test]
+fn a_tick_clears_a_guarded_host_with_no_pass_running() {
+    let rig = rig("builds-guarded", 15_000_000_000);
+    let waiting = rig.worktree("waiting");
+    rig.advance(HOUR);
+    let parked = rig.worktree("parked");
+    rig.park(parked);
+    rig.disk(10);
+    assert!(rig.shared.slots("lane-host").past_a_limit().is_some());
+    assert_eq!(rig.clear(), vec![parked, waiting]);
+    assert_eq!(rig.free_gb(), 40);
+    assert!(rig.shared.slots("lane-host").past_a_limit().is_none());
+    let reasons: Vec<String> = rig
+        .store
+        .events(waiting)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == crate::store::BUILD_CLEARED)
+        .map(|event| event.payload["why"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(reasons, ["low disk"]);
 }
 
 /// A closed ticket keeps its worktree when it was returned, not merged: it
