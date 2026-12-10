@@ -106,7 +106,7 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 
 - The file is loaded and checked, then the set values are applied in the order "A set value the file no longer allows" gives. A file that fails alone changes nothing and prints the load error.
 - The new config replaces the old in one step: every component reads the config in force at each use, not a copy taken at start.
-- Keys that cannot change while running: `database`, `[service] socket`, `worker_listen`, `[console] listen`. A reload whose file changes one is refused, naming the key and saying a restart is needed.
+- Keys that cannot change while running: `database`, `[service] socket`, `worker_listen`, `[console] listen`, `[console] time_zone` (the process's zone is set once, at start). A reload whose file changes one is refused, naming the key and saying a restart is needed.
 - `config.reloaded` {`by`, `changed`: the key names that differ, never their values} is appended.
 - A running job keeps what it started with.
 

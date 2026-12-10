@@ -44,7 +44,8 @@ use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
-use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
+use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, Usage};
+use std::rc::Rc;
 use crate::store::{EventRow, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
@@ -884,6 +885,120 @@ pub fn stop_jobs(
     Ok(())
 }
 
+/// A pass's job runner that is made again from the config in force when a
+/// job or check starts, so a reload between two of a pass's jobs is seen by
+/// the second. The runner a job started on goes on serving it.
+struct FreshJobs<'a> {
+    live: &'a crate::config::Live,
+    build: &'a dyn Fn(&Config) -> Result<Box<dyn JobRunner>, ConductorError>,
+    current: std::cell::RefCell<(Arc<Config>, Rc<dyn JobRunner>)>,
+}
+
+impl<'a> FreshJobs<'a> {
+    fn new(
+        live: &'a crate::config::Live,
+        build: &'a dyn Fn(&Config) -> Result<Box<dyn JobRunner>, ConductorError>,
+        config: Arc<Config>,
+    ) -> Result<FreshJobs<'a>, ConductorError> {
+        let runner: Rc<dyn JobRunner> = Rc::from(build(&config)?);
+        Ok(FreshJobs {
+            live,
+            build,
+            current: std::cell::RefCell::new((config, runner)),
+        })
+    }
+
+    /// The runner for what starts now: made again when a reload put in a
+    /// new config since the last start. One that cannot be made leaves the
+    /// last in place.
+    fn fresh(&self) -> Rc<dyn JobRunner> {
+        let now = self.live.get();
+        let mut current = self.current.borrow_mut();
+        if !Arc::ptr_eq(&current.0, &now)
+            && let Ok(runner) = (self.build)(&now)
+        {
+            *current = (now, Rc::from(runner));
+        }
+        current.1.clone()
+    }
+
+    fn held(&self) -> Rc<dyn JobRunner> {
+        self.current.borrow().1.clone()
+    }
+}
+
+impl JobRunner for FreshJobs<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.fresh().pick(spec)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.fresh().start(key, spec)
+    }
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.fresh().start_routed(key, spec, review)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.held().find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.held().stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.held().wait(job)
+    }
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.held().wait_for(job, timeout)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.held().result(job)
+    }
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.held().reported_tokens(job)
+    }
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        self.held().send(job, text)
+    }
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.held().tools(job)
+    }
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.fresh().check_command()
+    }
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.held().ends_through_tool(kind)
+    }
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.held().can_resume(job)
+    }
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.held().recorded_by(kind)
+    }
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.fresh().resume(key, from, spec, prompt)
+    }
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.fresh().resume_routed(key, from, spec, prompt, review)
+    }
+}
+
 /// The real adapters, built per pass for the ticket's repo.
 pub struct LiveLanes {
     pub config: crate::config::Live,
@@ -913,8 +1028,8 @@ impl Lanes for LiveLanes {
         let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
         let remote = config.remote(host) && !forgotten;
         let github = live.github;
-        let (remote_jobs, remote_git);
-        let (jobs, git): (&dyn JobRunner, &dyn Git) = match remote {
+        let remote_git;
+        let git: &dyn Git = match remote {
             true => {
                 remote_git = RemoteGit {
                     workers: self.workers.clone(),
@@ -922,18 +1037,30 @@ impl Lanes for LiveLanes {
                     main: live.git.main.clone(),
                     lane_token: self.lane_token(),
                 };
-                remote_jobs = RemoteJobRunner {
+                &remote_git
+            }
+            false => &live.git,
+        };
+        // Each job and check starts on the config in force then, not the
+        // one the pass began with; a running job keeps its own.
+        let setups = crate::ports::job_runner::live::Setups::default();
+        let build = |config: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
+            let live = self.pass_ports(config, &repo, host)?;
+            let jobs = live.jobs.with_setups(setups.clone());
+            Ok(match remote {
+                true => Box::new(RemoteJobRunner {
                     workers: self.workers.clone(),
                     host: host.clone(),
                     lane_token: self.lane_token(),
-                    policy: live.jobs,
+                    policy: jobs,
                     review: None,
-                    send_mid_run: crate::config::Host::sends_mid_run(&config, host),
-                };
-                (&remote_jobs, &remote_git)
-            }
-            false => (&live.jobs, &live.git),
+                    send_mid_run: crate::config::Host::sends_mid_run(config, host),
+                }),
+                false => Box::new(jobs),
+            })
         };
+        let fresh = FreshJobs::new(&self.config, &build, config.clone())?;
+        let jobs: &dyn JobRunner = &fresh;
         // Routed by the store at each launch, so a `trust-on` during the
         // pass takes effect without ending it.
         let routed = ReviewRouter {
@@ -1638,8 +1765,11 @@ pub fn main() -> Result<(), ServiceError> {
     // `yard config reload` replaces (`docs/design/settings.md`).
     let current = crate::config::Live::loaded(config.clone(), file);
     let workers = shared.workers.clone();
-    if config.tools.is_some() {
-        workers.set_pinning(true);
+    // The deployer runs whether or not `[tools]` is in the file now: it looks
+    // at the config in force each time round, so a reload that adds or drops
+    // the section starts or ends its work with no restart.
+    {
+        workers.set_pinning(config.tools.is_some());
         let (read_config, read_yard, read_tokens) =
             (current.clone(), yard.clone(), shared.tokens.clone());
         let deployer = tools::Deployer::new(&current, workers.clone()).with_pr_text(Box::new(

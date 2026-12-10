@@ -293,13 +293,6 @@ impl Console {
                 return;
             }
         };
-        let origin = self
-            .config
-            .get()
-            .console
-            .as_ref()
-            .and_then(|c| c.origin.clone());
-        let names = Arc::new(Names::new(listen, origin.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
         let waits = Arc::new(AtomicUsize::new(0));
@@ -315,10 +308,19 @@ impl Console {
                 open.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            let (console, ours, names) = (console.clone(), open.clone(), names.clone());
+            let (console, ours) = (console.clone(), open.clone());
             let waits = waits.clone();
             // No thread for it: the connection drops, the loop goes on.
             let spawned = std::thread::Builder::new().spawn(move || {
+                // The origin in force when the request arrives, so a reload
+                // of `console.origin` takes effect with no restart.
+                let origin = console
+                    .config
+                    .get()
+                    .console
+                    .as_ref()
+                    .and_then(|c| c.origin.clone());
+                let names = Names::new(listen, origin.as_deref());
                 console.connection(&stream, &names, &waits);
                 ours.fetch_sub(1, Ordering::SeqCst);
             });

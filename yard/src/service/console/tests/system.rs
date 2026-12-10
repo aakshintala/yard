@@ -544,3 +544,23 @@ fn the_system_fixtures_hold_each_state() {
     // A subscription under the warn value, nothing else wrong.
     assert!(warn(&quota) && !wrong(&quota));
 }
+
+/// A reload of `console.origin` takes effect with no restart: the host the
+/// new origin names is answered, and the old one is refused.
+#[test]
+fn a_reloaded_origin_changes_the_hosts_the_console_answers() {
+    let world = world_with("reloaded-origin", Duration::from_secs(5), Some("http://old.test"));
+    let at = |host: &str| {
+        send(
+            world.addr,
+            format!("GET /api/system HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        )
+    };
+    assert!(!at("old.test").starts_with("HTTP/1.1 421"), "old host refused");
+    assert!(at("new.test").starts_with("HTTP/1.1 421"));
+    let mut config = (*world.live.get()).clone();
+    config.console.as_mut().unwrap().origin = Some("http://new.test".to_string());
+    world.live.replace(config, toml::Table::new());
+    assert!(!at("new.test").starts_with("HTTP/1.1 421"), "new host refused");
+    assert!(at("old.test").starts_with("HTTP/1.1 421"));
+}

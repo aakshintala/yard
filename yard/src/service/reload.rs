@@ -10,11 +10,12 @@ use crate::store::Store;
 
 /// The keys that cannot change while `yardd` runs: what it opened or bound
 /// at start.
-pub const FIXED: [&str; 4] = [
+pub const FIXED: [&str; 5] = [
     "database",
     "service.socket",
     "service.worker_listen",
     "console.listen",
+    "console.time_zone",
 ];
 
 /// One reload at a time: two would each compare against the same file.
@@ -57,14 +58,22 @@ pub fn reload(
     store
         .record_config_reloaded(by, &changed)
         .map_err(|error| error.to_string())?;
+    // Worker pinning follows `[tools]` in the file now in force.
+    shared.workers.set_pinning(new.tools.is_some());
     live.replace(new, file);
     shared.lock().keys = keys;
     Ok(changed)
 }
 
-/// What a start checks of the file alone, after its load: the places it
-/// names, its keys and tokens, and review trust. Returns the keys loaded.
+/// What a start checks of the file alone, after its load: its time zone,
+/// the places it names, its keys and tokens, and review trust. Returns the keys loaded.
 fn checked(config: &Config, store: &Store) -> Result<Vec<String>, String> {
+    crate::store::cards::check_zone(
+        config
+            .console
+            .as_ref()
+            .and_then(|console| console.time_zone.as_deref()),
+    )?;
     super::check_install(config).map_err(|error| error.to_string())?;
     let keys = super::load_keys(config)?;
     super::workers::check_tokens(config)?;
@@ -79,11 +88,19 @@ fn checked(config: &Config, store: &Store) -> Result<Vec<String>, String> {
 /// The keys of [`FIXED`] whose values differ between `old` and `new`.
 fn fixed_changed(old: &Config, new: &Config) -> Vec<&'static str> {
     let listen = |config: &Config| config.console.as_ref().map(|console| console.listen);
+    // The process's zone is set once, at start, before any thread runs.
+    let zone = |config: &Config| {
+        config
+            .console
+            .as_ref()
+            .and_then(|console| console.time_zone.clone())
+    };
     [
         old.database != new.database,
         old.service.socket != new.service.socket,
         old.service.worker_listen != new.service.worker_listen,
         listen(old) != listen(new),
+        zone(old) != zone(new),
     ]
     .into_iter()
     .zip(FIXED)
@@ -306,6 +323,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_time_zone_the_system_lacks_is_refused_and_a_changed_one_needs_a_restart() {
+        let dir = TempDir::new("reload", "zone");
+        let console = |zone: &str| {
+            format!("\n[console]\nlisten = \"127.0.0.1:7878\"\ntime_zone = \"{zone}\"\n")
+        };
+        let path = write(&dir, |text| text + &console("UTC"));
+        let live = live(&path);
+        let server = server(&live);
+        let before = live.get();
+        write(&dir, |text| text + &console("Nowhere/Land"));
+        match reload(&server) {
+            Response::Error(error) => assert!(error.contains("Nowhere/Land"), "{error}"),
+            Response::Ok(output) => panic!("reloaded: {}", output.text),
+        }
+        write(&dir, |text| text + &console("Europe/Berlin"));
+        match reload(&server) {
+            Response::Error(error) => {
+                assert!(error.contains("changes console.time_zone"), "{error}");
+                assert!(error.contains("restart yardd"), "{error}");
+            }
+            Response::Ok(output) => panic!("reloaded: {}", output.text),
+        }
+        assert!(Arc::ptr_eq(&before, &live.get()));
+        assert!(reloads(&live).is_empty());
+    }
+
+    #[test]
+    fn a_reload_that_adds_or_drops_tools_turns_worker_pinning_on_or_off() {
+        let dir = TempDir::new("reload", "pinning");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        assert!(!server.shared.workers.pinning());
+        write(&dir, |text| {
+            text + "\n[tools]\nrepo = \"example/widgets\"\n"
+        });
+        match reload(&server) {
+            Response::Ok(output) => assert!(output.text.contains("tools.repo"), "{}", output.text),
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(server.shared.workers.pinning());
+        write(&dir, |text| text);
+        match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(!server.shared.workers.pinning());
+    }
+
+    #[test]
     fn only_admin_reloads_whatever_enforce_says() {
         let dir = TempDir::new("reload", "admin");
         let live = live(&write(&dir, |text| text));
@@ -402,12 +469,15 @@ pub(crate) mod tests {
             tokens: Default::default(),
             lane_tokens: Default::default(),
         };
-        let check = || {
-            let config = lanes.config.get();
-            let host = config.service.host.clone();
-            let ports = lanes.pass_ports(&config, repo, &host).unwrap();
-            ports.jobs.check_command().unwrap()[0].clone()
-        };
+        // One pass's runner, made before the reload and used after it: its
+        // next check starts on the config in force then.
+        let host = live.get().service.host.clone();
+        let build = |config: &Config| -> Result<
+            Box<dyn crate::ports::job_runner::JobRunner>,
+            crate::conductor::ConductorError,
+        > { Ok(Box::new(lanes.pass_ports(config, repo, &host)?.jobs)) };
+        let pass = super::super::FreshJobs::new(&live, &build, live.get()).unwrap();
+        let check = || pass.check_command().unwrap()[0].clone();
         assert_eq!(check(), "cargo test");
         // The ticket waits on red main, which opens `main:<repo>`.
         shared.lock().paused = true;

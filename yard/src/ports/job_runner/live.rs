@@ -551,7 +551,7 @@ pub struct LiveJobRunner {
     git: LiveGit,
     /// Base runs being started on their own thread, by base key. Git may wait
     /// on the clone lock, so a start can outlast the call that began it.
-    setups: Mutex<HashMap<String, Receiver<Result<(), PortError>>>>,
+    setups: Setups,
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
@@ -562,6 +562,9 @@ pub struct LiveJobRunner {
     /// `[hosts.<name>] send_mid_run`: false answers every `send` `ended`.
     send_mid_run: bool,
 }
+
+/// Base runs being started, shared by the runners one pass makes.
+pub type Setups = Arc<Mutex<HashMap<String, Receiver<Result<(), PortError>>>>>;
 
 /// Lane tokens in memory, by job key.
 pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
@@ -667,7 +670,7 @@ impl LiveJobRunner {
         LiveJobRunner {
             config,
             git,
-            setups: Mutex::new(HashMap::new()),
+            setups: Setups::default(),
             tokens: Tokens::default(),
             through_tool: false,
             send_mid_run: true,
@@ -691,6 +694,13 @@ impl LiveJobRunner {
     /// This runner for `yardd`: its jobs end through `yard job end`.
     pub fn through_tool(mut self) -> LiveJobRunner {
         self.through_tool = true;
+        self
+    }
+
+    /// This runner sharing `setups` with others, so a runner made after a
+    /// reload finds the base run the one before it began.
+    pub fn with_setups(mut self, setups: Setups) -> LiveJobRunner {
+        self.setups = setups;
         self
     }
 

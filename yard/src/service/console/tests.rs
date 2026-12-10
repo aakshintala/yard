@@ -15,6 +15,8 @@ struct World {
     dir: crate::testing::TempDir,
     /// The console's config, for a test that calls it directly.
     config: Config,
+    /// The config in force, which a test replaces as a reload does.
+    live: crate::config::Live,
     addr: SocketAddr,
     store: Store,
     shared: Arc<Shared>,
@@ -217,8 +219,9 @@ fn world_from(
         });
     }
     let lanes = Arc::new(Stops::default());
+    let live: crate::config::Live = config.clone().into();
     let console = Console {
-        config: config.clone().into(),
+        config: live.clone(),
         clock,
         shared: shared.clone(),
         lanes: lanes.clone(),
@@ -228,6 +231,7 @@ fn world_from(
     World {
         dir,
         config,
+        live,
         addr,
         store,
         shared,
