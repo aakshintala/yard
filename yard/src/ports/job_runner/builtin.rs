@@ -196,8 +196,10 @@ pub fn run(
         }
     });
     let _ = fs::remove_file(dir.join(CTL));
-    // A token left on disk is noted in stderr; the runner removes it before
-    // it takes the job as ended, and holds the job until it can.
+    // A token left on disk is noted in stderr. A job dir with an `exit` and
+    // a token file has not ended: the runner's wait, the worker's listing,
+    // its `fail` and its restart each retry the removal before taking the
+    // job as ended.
     let kept = remove_token(dir).err();
     if let Some(path) = send_socket {
         let _ = fs::remove_file(path);

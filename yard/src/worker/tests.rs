@@ -6820,6 +6820,95 @@ fn a_model_job_with_its_exit_written_has_ended_and_fail_leaves_it() {
     assert!(!at.join("stderr").exists());
 }
 
+/// A model job dir with its `exit` written and a token file that cannot be
+/// removed: `token` is a dir holding a file. `release` puts a plain token
+/// file in its place, which can be.
+fn ended_with_held_token(state: &Path, key: &str) -> (PathBuf, impl Fn()) {
+    let at = state.join(key);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("kind"), "build").unwrap();
+    fs::write(at.join("exit"), "0").unwrap();
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    fs::create_dir_all(token.join("held")).unwrap();
+    let release = move || {
+        fs::remove_dir_all(&token).unwrap();
+        fs::write(&token, "yard_lane_left").unwrap();
+    };
+    (at, release)
+}
+
+/// Worker discovery does not list a job ended while its token file is left:
+/// each look tries the removal again, and the job is `ended` once it works.
+#[test]
+fn a_job_with_its_token_file_left_is_not_listed_ended_until_it_is_removed() {
+    let dir = temp_dir("token-held-discovery");
+    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let key = "t-1-build-1000-1";
+    let (at, release) = ended_with_held_token(&runner.config.state, key);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    let listed = || {
+        runner
+            .jobs()
+            .into_iter()
+            .find(|j| j.key == key)
+            .unwrap()
+            .state
+    };
+    for _ in 0..2 {
+        assert_eq!(runner::dir_state(&at), JobDirState::Running);
+        assert_eq!(listed(), JobDirState::Running);
+    }
+    release();
+    assert_eq!(listed(), JobDirState::Ended);
+    assert!(!token.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The worker's `fail` on an ended job whose token file cannot be removed
+/// is an error naming the file, and leaves the job as it ended; a later
+/// `fail` removes it.
+#[test]
+fn fail_on_an_ended_job_retries_its_token_file_removal() {
+    let dir = temp_dir("token-held-fail");
+    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let key = "t-1-build-1000-1";
+    let (at, release) = ended_with_held_token(&runner.config.state, key);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    let note = "the worker gave up on it";
+    for _ in 0..2 {
+        let Err(error) = runner.fail(key, note) else {
+            panic!("fail removed a token file it could not")
+        };
+        let error = error.to_string();
+        assert!(error.contains(&token.display().to_string()), "{error}");
+    }
+    release();
+    runner.fail(key, note).unwrap();
+    assert!(!token.exists());
+    assert_eq!(fs::read_to_string(at.join("exit")).unwrap(), "0");
+    assert!(!at.join("timeout").exists());
+    assert!(!at.join("stderr").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A runner that starts with an ended job whose token file was left waits
+/// on it, and keeps trying the removal until it works.
+#[test]
+fn a_runner_started_after_a_job_left_its_token_file_removes_it() {
+    let dir = temp_dir("token-held-restart");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-build-1000-1";
+    let (at, release) = ended_with_held_token(&config.state, key);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    let _runner = runner_for(&config);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(token.join("held").exists());
+    release();
+    wait_until("the token file's removal", || !token.exists());
+    assert_eq!(fs::read_to_string(at.join("exit")).unwrap(), "0");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A check whose shell has ended is still being waited on: that wait starts
 /// its base run, which runs through the check's link. Between the shell's
 /// `exit` and the base run's dir, no entry names the version, so the GC would
