@@ -68,6 +68,10 @@ pub struct Ticket {
     /// <id> not-harness:<name>` (move.md section 9), sorted; empty when
     /// unmarked.
     pub not_harness: Vec<String>,
+    /// Roles work the ticket by hand, from `yard ticket mark <id> run`
+    /// (parks.md, "Tickets no lane works"): it is never placed and no job
+    /// of it starts. It closes by hand.
+    pub run_mark: bool,
     /// Who filed the ticket (`docs/design/descriptions.md`, section 3): the
     /// caller of `yard ticket new`, `yardd` for a ticket the conductor filed,
     /// `unknown` for one filed before the column or with no caller named.
@@ -158,6 +162,9 @@ pub const TICKET_EDITED: &str = "ticket.edited";
 /// section 6, D-166-1).
 pub const RETURNED: &str = "returned";
 
+/// The event a ticket's close appends, marking where it falls in the record.
+pub const TICKET_CLOSED: &str = "ticket.closed";
+
 /// The event `yard ticket return` appends beside its `close.requested`:
 /// `by`, `why` and the process label it put back.
 pub const TICKET_RETURNED: &str = "ticket.returned";
@@ -175,6 +182,21 @@ pub const TICKET_MARKED: &str = "ticket.marked";
 /// not_harness, cleared}`. Its own name, so a host's drain reads host marks
 /// only ([`Store::drains`]).
 pub const TICKET_NOT_HARNESS: &str = "ticket.not_harness";
+/// Appended by `yard ticket mark <id> run`: `{by, cleared}`. Its own name,
+/// so readers of `ticket.marked` keep reading host marks only.
+pub const TICKET_RUN_MARKED: &str = "ticket.run_marked";
+
+/// Why no job of `ticket` may start, or `None` when it may: it is marked
+/// `run`, worked by roles by hand (parks.md, "Tickets no lane works").
+pub fn run_bar(ticket: &Ticket) -> Option<String> {
+    let id = ticket.id;
+    ticket.run_mark.then(|| {
+        format!(
+            "{id} is marked run: roles work it by hand; clear the mark to start a job \
+             (`yard ticket mark {id} run --clear`)"
+        )
+    })
+}
 
 /// Why `ticket` may not be claimed as host `host`'s pass under the host marks
 /// (identities.md section 3), or `None` when it may: a ticket marked for a
@@ -230,7 +252,7 @@ pub struct NewTicket {
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
      rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
-     fixes_main_at, outside, host_mark, not_harness, activation";
+     fixes_main_at, outside, host_mark, not_harness, activation, run_mark";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -275,6 +297,7 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
             rusqlite::Error::FromSqlConversionFailure(27, rusqlite::types::Type::Text, error.into())
         })?,
         activation: row.get(28)?,
+        run_mark: row.get(29)?,
     })
 }
 
@@ -932,6 +955,52 @@ impl Store {
         Ok(cleared)
     }
 
+    /// Set or clear a ticket's `run` mark (parks.md, "Tickets no lane
+    /// works"). Refused while a job of it has not ended. Setting it releases
+    /// every claim on the ticket in the same transaction, so its lane is
+    /// free and its open wait row ends; a park stays open, and the worktree
+    /// and branch stay as they are.
+    pub fn set_run_mark(
+        &self,
+        id: TicketId,
+        clear: bool,
+        by: &str,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.join()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        if !clear && let Some(job) = self.unfinished_jobs(id)?.first() {
+            return Err(StoreError::Refused {
+                ticket: id,
+                reason: format!(
+                    "{id} not marked run: job {} has not ended; cancel it first with \
+                     `yard job cancel`",
+                    job.id.0
+                ),
+            });
+        }
+        self.conn.execute(
+            "UPDATE tickets SET run_mark = ?1 WHERE id = ?2",
+            params![!clear, id.0],
+        )?;
+        if !clear {
+            self.conn
+                .execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
+            // No pass visits it again to end the row its last tick wrote.
+            self.end_open_wait(id)?;
+        }
+        let row = self.append_event(
+            id,
+            TICKET_RUN_MARKED,
+            &serde_json::json!({ "by": by, "cleared": clear }),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
     fn write_not_harness(
         &self,
         ticket: &Ticket,
@@ -1332,6 +1401,7 @@ impl Store {
                 "SELECT {COLUMNS} FROM tickets
              WHERE state = ?1
                AND NOT {HELD}
+               AND run_mark = 0
                AND NOT EXISTS (
                    SELECT 1 FROM deps
                    JOIN tickets blocker ON blocker.id = deps.blocked_by
@@ -1584,6 +1654,11 @@ impl Store {
         )?;
         if changed == 0 {
             return Err(StoreError::NoTicket(id));
+        }
+        // Where a flake ticket's close falls among the events: its later
+        // sightings count from here (`file_seen_before`).
+        if self.ticket(id)?.title.starts_with(super::FLAKY_TITLE) {
+            self.append_event(id, TICKET_CLOSED, &serde_json::json!({}))?;
         }
         // The `fixes_main` mark ends with the ticket (order.md, section 4).
         tx.execute(

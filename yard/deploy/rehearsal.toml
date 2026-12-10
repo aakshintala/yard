@@ -106,6 +106,8 @@ check_tmp = "tmp"
 check_timeout_secs = 1800
 job_timeout_secs = 14400
 check_env = []
+# Required, though no job runs in a rehearsal.
+path = "/usr/local/bin:/usr/bin:/bin"
 
 # No job runs in a rehearsal: the example's models, which the config
 # requires and nothing calls.

@@ -454,6 +454,12 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("set a host's caps"),
         },
+        // settings.md, `yard set`: every role and admin; no lane, no worker.
+        Command::Settings => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the settings"),
+        },
         Command::Work {
             command: WorkCommand::List,
         } => Ok(()),
@@ -808,6 +814,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }
+            | Command::Settings
             | Command::Decision { .. }
             | Command::Answer {
                 owner_said: Some(_),
@@ -1133,6 +1140,7 @@ mod tests {
         row(&["ticket", "ready"], &facts, "yyyyyyyy-");
         row(&["events", "t-1"], &facts, "yyyyyyyy-");
         row(&["status"], &facts, "yyyyyyyy-");
+        row(&["settings"], &facts, "-yyyy----");
         // Setting a role's status line: the caller's name is checked against
         // `--role` outside the table, like `--by`.
         row(
