@@ -1411,6 +1411,33 @@ fn a_merge_held_ticket_reaches_its_merge_and_waits_until_the_hold_is_cleared() {
     );
 }
 
+/// A parked ticket keeps its claim and takes no lane, so a merge hold set on
+/// it is listed and holds no lane.
+#[test]
+fn a_merge_hold_on_a_parked_ticket_holds_no_lane() {
+    let mut world = World::new("merge-hold-parked");
+    let a = world.ticket("a", TicketKind::Task);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.script(JobKind::Check, JobState::Failed, JobOutput::None);
+    }
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "parked");
+    merge_hold(&world, a, "wait for a measured week");
+
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parked"], json!([a]));
+    assert_eq!(status.value["merge_held"][0]["ticket"], json!(a));
+    assert_eq!(status.value["merge_held_lanes"], 0);
+    assert!(
+        status
+            .text
+            .contains(&format!("merge held: {a} (0 lanes held by merge holds)")),
+        "{}",
+        status.text
+    );
+}
+
 /// move.md section 3: the merge hold wins over the `fixes_main` pass through
 /// a red main, and is the reason the ticket shows.
 #[test]

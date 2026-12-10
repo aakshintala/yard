@@ -1335,13 +1335,17 @@ pub fn status(
     }
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
-    // Merge-held tickets keep their lanes (move.md, section 3): those with a
-    // live claim are the lanes merge holds take.
+    // Merge-held tickets keep their lanes (move.md, section 3): those that
+    // hold a claim and take a lane now are the lanes merge holds take. A
+    // parked ticket, or one waiting to be admitted, keeps its claim and takes
+    // none.
     let merge_held = store.merge_holds()?;
-    let merge_held_lanes = merge_held
-        .iter()
-        .filter(|(ticket, _)| held.contains(ticket))
-        .count();
+    let mut merge_held_lanes = 0;
+    for (ticket, _) in &merge_held {
+        if held.contains(ticket) && dispatcher::takes_lane(&store, *ticket)? {
+            merge_held_lanes += 1;
+        }
+    }
     let conditions = store.open_conditions()?;
     let (here, running) = held_and_running(&store, config, shared, &config.service.host)?;
     let lanes = lanes_in_use(&store, &here, &running, None)?;

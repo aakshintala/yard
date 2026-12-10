@@ -14713,6 +14713,90 @@ fn a_base_that_moves_while_the_merge_check_runs_waits_instead_of_merging() {
     assert!(!world.github.statuses().is_empty());
 }
 
+/// Hold `ticket`'s merge, by flywheel, as the CLI does.
+fn hold_merge(world: &World, ticket: TicketId) {
+    world
+        .store
+        .set_merge_hold(ticket, true, "flywheel", Some("measure first"))
+        .unwrap();
+}
+
+/// The wait a merge hold set by `hold_merge` shows.
+fn merge_held() -> Outcome {
+    Outcome::Wait {
+        step: Step::Merge,
+        on: Wait::MergeHeld("held by flywheel: measure first".to_string()),
+    }
+}
+
+/// D-252-1: a hold set while the merge check runs is read again before the
+/// merge call, so the ticket waits instead of merging.
+#[test]
+fn a_hold_set_while_the_merge_check_runs_stops_the_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.github.queue_base_heads(&["b1", "b1"]);
+    // The first check job is the ticket's own; the second is the merge check.
+    let checks = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Check {
+            checks.set(checks.get() + 1);
+            if checks.get() == 2 {
+                hold_merge(&world, ticket);
+            }
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        config: Config {
+            merge_check: Some("scripts/merge-check.sh".to_string()),
+            ..world.conductor("lane-a").config
+        },
+        ..world.conductor_over("lane-a", &jobs)
+    };
+
+    assert_eq!(drive_with(&world, &conductor, ticket), merge_held());
+
+    assert_eq!(checks.get(), 2);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// D-252-1: the hold is the reason a ticket shows when a check is pending at
+/// merge too, and once GitHub has refused the merge as often as it may.
+#[test]
+fn a_merge_hold_shows_over_a_pending_check_and_over_exhausted_refusals() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hold_merge(&world, ticket);
+    assert_eq!(drive(&world, ticket), merge_held());
+
+    // A check turns pending after review: without the hold, a CI wait.
+    let pending = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    assert_eq!(world.run(ticket).outcome, merge_held());
+
+    // GitHub refused the merge as often as it will be asked: without the
+    // hold, a park.
+    let green = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    for count in 1..=5 {
+        let event = Event::MergeRefused {
+            commit: sha("c1"),
+            message: "Base branch was modified".to_string(),
+            count,
+        };
+        append(&world, ticket, &event);
+    }
+    assert_eq!(world.run(ticket).outcome, merge_held());
+    assert!(world.store.parks().unwrap().is_empty());
+}
+
 #[test]
 fn with_the_base_still_the_merge_check_runs_once() {
     let world = World::new();

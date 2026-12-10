@@ -8668,18 +8668,13 @@ fn a_job_whose_supervisor_is_killed_finishes_lost_once() {
     assert_eq!(ended.exit.trim(), "lost");
     let exit = worker.config.state.join(key).join("exit");
     assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
-    // The heartbeat thread counts running jobs before it sends, so one
-    // heartbeat counted before the finish may arrive just after it. Every
-    // heartbeat after that one counts none.
     let mut beats = 0;
     yardd.until("five heartbeats after the finish", |line| match line {
         Message::Finished { key: got, .. } if got == key => panic!("{key} finished twice"),
         Message::Heartbeat { running, .. } => {
+            assert_eq!(running, 0);
             beats += 1;
-            if beats > 1 {
-                assert_eq!(running, 0);
-            }
-            (beats >= 6).then_some(())
+            (beats >= 5).then_some(())
         }
         _ => None,
     });

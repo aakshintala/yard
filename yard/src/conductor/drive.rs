@@ -451,6 +451,28 @@ impl Conductor<'_> {
                 },
                 position => position,
             };
+            // The merge hold wins over every other wait at merge (D-252-1):
+            // a pending check or an exhausted run of refusals shows the hold,
+            // not itself. Work that is not the merge (a rerun, a merge of
+            // main) goes on.
+            let at_merge = match &position {
+                Position::Run(Step::Merge) => true,
+                Position::Wait {
+                    step: Step::Merge,
+                    on: Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone,
+                } => true,
+                Position::Park(report) => {
+                    report.step == Step::Merge && report.reason == ParkReason::MergeRefused
+                }
+                _ => false,
+            };
+            let position = match self.store.merge_hold(ticket.id)? {
+                Some(hold) if at_merge => Position::Wait {
+                    step: Step::Merge,
+                    on: merge_held(&hold),
+                },
+                _ => position,
+            };
             let outcome = match position {
                 Position::Finished => Outcome::Done,
                 Position::Wait { step, on } => Outcome::Wait { step, on },
@@ -2646,10 +2668,7 @@ impl Conductor<'_> {
                 // A merge hold wins over every other rule at merge, the
                 // `fixes_main` pass through a red main included (move.md,
                 // section 3): the ticket keeps its place and waits.
-                if let Some(hold) = self.store.merge_hold(ticket.id)? {
-                    let held = format!("held by {}: {}", hold.by, hold.why);
-                    return Err(Halt::Wait(Step::Merge, Wait::MergeHeld(held)));
-                }
+                self.check_merge_hold(ticket.id)?;
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
@@ -2685,6 +2704,10 @@ impl Conductor<'_> {
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
                 }
+                // The merge check can run for minutes: a hold set while it
+                // ran is read again here, so the last read before the merge
+                // call is the hold's.
+                self.check_merge_hold(ticket.id)?;
                 let commit = match github.merge(&ticket.repo, pr, head) {
                     Err(PortError::NotMergeable { message, .. }) => {
                         let event = Event::MergeRefused {
@@ -2702,6 +2725,14 @@ impl Conductor<'_> {
             Step::AfterMerge => return self.after_merge(ticket, facts),
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// A wait at merge if the ticket carries a merge hold.
+    fn check_merge_hold(&self, ticket: TicketId) -> Result<(), Halt> {
+        match self.store.merge_hold(ticket)? {
+            Some(hold) => Err(Halt::Wait(Step::Merge, merge_held(&hold))),
+            None => Ok(()),
+        }
     }
 
     /// The effective review tier of a job the step launches. The first time the
@@ -5411,6 +5442,11 @@ fn retry_chain_of(
         last = false;
     }
     (tried, same)
+}
+
+/// The wait a merge hold puts a ticket at merge on, naming who held it and why.
+fn merge_held(hold: &crate::store::MergeHold) -> Wait {
+    Wait::MergeHeld(format!("held by {}: {}", hold.by, hold.why))
 }
 
 /// Main of a repo while it is red (`docs/design/order.md`, section 4): its
