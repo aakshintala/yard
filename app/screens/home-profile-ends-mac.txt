@@ -3,7 +3,7 @@ home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
 profile-warning "" 16 75 157 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 3 days"
 - "Profile ends in 3 days" 28 77 133 20 bg=#e0e0e0 ink=#806000
-home-list "" 0 99 300 548 bg=#e0e0e0 ink=#202020
+home-list "" 0 99 300 512 bg=#e0e0e0 ink=#202020
 needs-you "" 0 99 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 107 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 111 7 12 bg=#e0e0e0 ink=#806000
@@ -30,6 +30,9 @@ needs-you "" 0 99 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Release notes" 48 541 236 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 577 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 577 236 20 bg=#e0e0e0 ink=#202020
+side-search "" 0 612 300 36 bg=#e0e0e0 ink=#202020 label="Search"
+- "Search" 16 620 240 20 bg=#e0e0e0 ink=#202020
+- "⌘K" 266 624 18 12 bg=#e0e0e0 ink=#808080
 side-system "" 0 648 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 656 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"

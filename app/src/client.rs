@@ -7,6 +7,7 @@ pub mod direct;
 pub mod nav;
 pub mod needs_you;
 pub mod picture;
+pub mod search;
 pub mod system;
 pub mod thread;
 pub mod topics;

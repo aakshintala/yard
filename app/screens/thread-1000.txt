@@ -1,7 +1,7 @@
 home "" 0 0 300 800 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
-home-list "" 0 67 300 660 bg=#e0e0e0 ink=#202020
+home-list "" 0 67 300 624 bg=#e0e0e0 ink=#202020
 needs-you "" 0 67 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 75 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 79 7 12 bg=#e0e0e0 ink=#806000
@@ -28,6 +28,9 @@ needs-you "" 0 67 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Release notes" 48 509 236 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 545 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 545 236 20 bg=#e0e0e0 ink=#202020
+side-search "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="Search"
+- "Search" 16 700 240 20 bg=#e0e0e0 ink=#202020
+- "⌘K" 266 704 18 12 bg=#e0e0e0 ink=#808080
 side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
@@ -87,7 +90,7 @@ mark-owner "" 316 6 28 28 bg=#e0e0e0 ink=#202020
 - "the \u{2066}console's\u{2069} answer path" 418 350 566 22 bg=#e0e0e0 ink=#202020
 - "•" 354 377 32 22 bg=#e0e0e0 ink=#606060
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 386 377 598 22 bg=#e0e0e0 ink=#202020
-- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 367 424 1041 20 bg=#e0e0e0 ink=#202020
+- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 367 424 1069 20 bg=#e0e0e0 ink=#202020
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 354 480 630 22 bg=#e0e0e0 ink=#202020
 - "Flywheel" 354 514 56 20 bg=#e0e0e0 ink=#202020
 - "11:52" 416 518 25 12 bg=#e0e0e0 ink=#808080

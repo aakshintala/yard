@@ -4,13 +4,19 @@
 //!
 //! The whole thread is read with `GET /api/topics/{id}` and shown in windows (D-299-1): the
 //! newest [`WINDOW`] posts, and the next [`WINDOW`] above each time the top is reached.
+//!
+//! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
+//! that holds them, marks them, and shows the find bar above the reply box.
 
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::markdown::MissingImage;
+use rune::{
+    Align, El, LiveRegion, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text,
+};
+use rune_kit::markdown::{Case, Dialect, Highlight, MissingImage};
+use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
@@ -68,6 +74,18 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
+    /// Search's words, while the find bar is open.
+    find: Option<Find>,
+}
+
+/// The words a thread was opened from search with (D-317-1, point 3): the posts that hold them,
+/// oldest first, and the one stepped to. Close drops it, and so does leaving the thread.
+pub struct Find {
+    words: String,
+    matches: Vec<u64>,
+    at: usize,
+    /// Whether the first match has been scrolled to: once, when the first read lands.
+    placed: bool,
 }
 
 pub enum Read {
@@ -159,7 +177,28 @@ fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
 pub fn open(st: &mut State, origin: String, id: u64, title: String) {
-    if matches!(st.top(), Screen::Thread(t) if t.id == id) {
+    open_with(st, origin, id, title, None);
+}
+
+/// Opens thread `id` from search: at the first post that holds `words`, with them marked.
+pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
+    let find = Find {
+        words: words.trim().to_owned(),
+        matches: Vec::new(),
+        at: 0,
+        placed: false,
+    };
+    open_with(st, origin, id, title, Some(find));
+}
+
+fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>) {
+    if let Screen::Thread(t) = st.top_mut()
+        && t.id == id
+    {
+        if find.is_some() {
+            t.find = find;
+            refresh(st, id);
+        }
         return;
     }
     let draft = TextEdit::new(
@@ -191,6 +230,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
+        find,
     };
     super::open_thread(st, Screen::Thread(thread));
     refresh(st, id);
@@ -207,7 +247,11 @@ pub fn refresh(st: &mut State, id: u64) {
         u.read = Some(t.seq);
     }
     let (uid, seq, origin) = (t.uid, t.seq, t.origin.clone());
-    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin, id);
+    let words = t.find.as_ref().map(|f| f.words.clone());
+    let work = move |fetch: &dyn crate::client::Fetch| match words {
+        Some(words) => client::find(fetch, &origin, id, &words),
+        None => client::get(fetch, &origin, id),
+    };
     let started = super::run(st, work, move |st, answer, tx| {
         landed(st, id, (uid, seq), answer.ok(), tx);
     });
@@ -236,7 +280,11 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         };
     }
     match answer {
-        Some(thread) => land(t, thread),
+        Some(thread) => {
+            if let Some(post) = land(t, thread) {
+                tx.scroll_into_view(format!("post-{post}"));
+            }
+        }
         None if matches!(t.read, Read::Ready(_)) => {}
         None => t.read = Read::Failed,
     }
@@ -258,7 +306,8 @@ impl Unsure {
 }
 
 /// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
-fn land(t: &mut Thread, thread: client::Thread) {
+/// Returns the first match when the thread opened from search has yet to go to it.
+fn land(t: &mut Thread, thread: client::Thread) -> Option<u64> {
     let posts = &thread.posts;
     if t.first.is_none() {
         t.first = posts.get(posts.len().saturating_sub(WINDOW)).map(|p| p.id);
@@ -267,8 +316,50 @@ fn land(t: &mut Thread, thread: client::Thread) {
     if !t.away || t.seen == 0 {
         t.seen = newest;
     }
+    let mut first = None;
+    if let Some(f) = t.find.as_mut() {
+        f.matches = thread.matches.clone();
+        f.at = f.at.min(f.matches.len().saturating_sub(1));
+        if !f.placed
+            && let Some(&post) = f.matches.first()
+        {
+            f.placed = true;
+            first = Some(post);
+        }
+    }
     t.title = thread.title.clone();
     t.read = Read::Ready(thread);
+    if let Some(post) = first {
+        show(t, post);
+    }
+    first
+}
+
+/// Widens the window to hold `post`, which the view then goes to.
+fn show(t: &mut Thread, post: u64) {
+    t.first = t.first.map_or(Some(post), |f| Some(f.min(post)));
+}
+
+/// Steps the find bar by `by` matches, round from the last to the first, and goes to the post.
+fn step(st: &mut State, id: u64, by: isize, tx: &mut Tx) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let Some(f) = t.find.as_mut().filter(|f| !f.matches.is_empty()) else {
+        return;
+    };
+    let n = f.matches.len() as isize;
+    f.at = (f.at as isize + by).rem_euclid(n) as usize;
+    let post = f.matches[f.at];
+    show(t, post);
+    tx.scroll_into_view(format!("post-{post}"));
+}
+
+/// Close on the find bar: the bar and the marks go.
+fn close_find(st: &mut State, id: u64) {
+    if let Some(t) = find(st, id) {
+        t.find = None;
+    }
 }
 
 /// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
@@ -545,6 +636,42 @@ fn toggle(set: impl Fn(&mut Thread) -> &mut HashSet<u64> + 'static, id: u64, pos
     }
 }
 
+/// The words of a query, as search splits them: punctuation separates words.
+pub fn words(query: &str) -> Vec<&str> {
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// The marks on a post that holds the find bar's words: each one, the post stepped to drawn as
+/// the current one, keyed `mark-<post>-<n>`.
+fn marks(t: &Thread, p: &Post, shown: &str) -> Vec<(Vec<std::ops::Range<usize>>, Highlight)> {
+    let Some(f) = t.find.as_ref().filter(|f| f.matches.contains(&p.id)) else {
+        return Vec::new();
+    };
+    let current = f.matches.get(f.at) == Some(&p.id);
+    let dialect = Dialect::new().html_as_text(true);
+    let case = Case::Folded(Fold::default());
+    let mut found: Vec<_> = words(&f.words)
+        .into_iter()
+        .flat_map(|w| rune_kit::markdown::find_with(shown, w, case, dialect))
+        .collect();
+    found.sort_by_key(|r| r.first().map(|r| r.start));
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mark = if current {
+                Highlight::current()
+            } else {
+                Highlight::new()
+            };
+            (r, mark.key(format!("mark-{}-{i}", p.id)))
+        })
+        .collect()
+}
+
 fn body(t: &Thread, p: &Post, k: &Kit) -> El {
     let open = t.more.contains(&p.id);
     let shown = match cut(&p.text) {
@@ -552,6 +679,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         _ => p.text.as_str(),
     };
     let markdown = Markdown::new(shown)
+        .highlights(marks(t, p, shown))
         .scroll_wide(true)
         .html_as_text(true)
         .missing_image(MissingImage::AltText)
@@ -813,6 +941,58 @@ fn reply(t: &Thread, k: &Kit) -> El {
     )
 }
 
+/// The find bar (D-317-1, point 3): "2 of 4", Previous, Next and Close, pinned above the reply
+/// box. The count is a live region, so a screen reader says it when it changes.
+fn find_bar(t: &Thread, k: &Kit) -> Option<El> {
+    let f = t.find.as_ref()?;
+    let id = t.id;
+    let count = match f.matches.len() {
+        0 if !f.placed && matches!(t.read, Read::Loading) => "Finding".to_owned(),
+        0 => "No matches".to_owned(),
+        n => format!("{} of {n}", f.at + 1),
+    };
+    let none = f.matches.is_empty();
+    let button = |label: &str, key: &str, by: isize| {
+        Button::new(label)
+            .variant(ButtonVariant::Ghost)
+            .disabled(none)
+            .on_press_tx(move |st: &mut State, tx: &mut Tx| step(st, id, by, tx))
+            .build(k)
+            .key(key.to_owned())
+    };
+    Some(
+        col()
+            .key("find-bar")
+            .w_full()
+            .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+            .child(
+                row()
+                    .w_full()
+                    .px(16.0)
+                    .py(4.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        text(count)
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .live_region(LiveRegion::Polite)
+                            .key("find-count"),
+                    )
+                    .child(button("Previous", "find-previous", -1))
+                    .child(button("Next", "find-next", 1))
+                    .child(
+                        Button::new("Close")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(move |st: &mut State| close_find(st, id))
+                            .build(k)
+                            .key("find-close"),
+                    ),
+            ),
+    )
+}
+
 pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
@@ -882,6 +1062,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
         .h_full()
         .child(bar(t, back, k))
         .child(middle)
+        .children(find_bar(t, k))
         .child(reply(t, k))
 }
 

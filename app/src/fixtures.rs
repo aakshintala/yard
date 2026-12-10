@@ -32,6 +32,7 @@ reads! {
     direct,
     nav,
     needs_you,
+    search,
     system,
     thread,
     topics,

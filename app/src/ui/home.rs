@@ -1,7 +1,8 @@
 //! Home (console-api.md Amendment (5), with Amendment 2026-12-06 (10)): the header, the Needs you
 //! card, Roles and Channels. Under 900 points it is a screen with the bottom bar; from 900 the
-//! same parts are the left column. System and a new thread open as stubs until their tickets
-//! merge; a channel and a thread open as themselves.
+//! same parts are the left column. Search opens from the bar's tab and the column's foot. System
+//! and a new thread open as stubs until their tickets merge; a channel and a thread open as
+//! themselves.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -657,7 +658,7 @@ fn go_home(st: &mut State) {
     drop(st.nav.pop_to_root_at(st.clock));
 }
 
-/// The bottom bar: Home, System and the button that starts a new thread.
+/// The bottom bar: Home, Search, System and the button that starts a new thread.
 fn bar(k: &Kit) -> El {
     col()
         .w_full()
@@ -670,6 +671,8 @@ fn bar(k: &Kit) -> El {
                 .px(16.0)
                 .center_y()
                 .child(bar_button("bar-home", "Home", go_home, k))
+                .child(el().grow(1.0))
+                .child(bar_button("bar-search", "Search", super::search::open, k))
                 .child(el().grow(1.0))
                 .child(bar_button("bar-system", "System", open_stub("System".into()), k))
                 .child(el().grow(1.0))
@@ -773,6 +776,16 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
             col()
                 .w_full()
                 .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+                .child(
+                    press_row("side-search".into(), "Search".into(), super::search::open)
+                        .child(text("Search").font(k.ty.ui).color(k.c.text_base).grow(1.0))
+                        .child(
+                            text("⌘K")
+                                .font(k.ty.small)
+                                .color(k.c.text_faint)
+                                .a11y_hidden(),
+                        ),
+                )
                 .child(
                     press_row("side-system".into(), "System".into(), open_stub("System".into()))
                         .child(text("System").font(k.ty.ui).color(k.c.text_base)),

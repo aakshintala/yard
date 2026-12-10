@@ -1,0 +1,64 @@
+home "" 0 0 300 800 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
+home-list "" 0 67 300 624 bg=#e0e0e0 ink=#202020
+needs-you "" 0 67 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 75 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 79 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 103 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 144 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 148 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 182 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 220 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 258 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 296 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 325 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 365 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 369 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 401 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 401 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 405 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 437 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 437 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 441 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 473 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 473 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 509 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 509 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 545 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 545 236 20 bg=#e0e0e0 ink=#202020
+side-search "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="Search"
+- "Search" 16 700 240 20 bg=#e0e0e0 ink=#202020
+- "⌘K" 266 704 18 12 bg=#e0e0e0 ink=#808080
+side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 0 900 800 bg=#e0e0e0 ink=#202020
+search "" 300 0 900 800 bg=#e0e0e0 ink=#202020
+- "Search" 446 14 608 21 bg=#e0e0e0 ink=#202020
+search-capsule "" 446 48 608 36 bg=#e0e0e0 ink=#202020
+search-field "" 458 50 584 32 bg=#e0e0e0 ink=#202020
+- "box" 470 56 560 21 bg=#e0e0e0 ink=#202020 label="Search"
+chip-kind "" 446 92 52 24 bg=#e0e0e0 ink=#202020 label="Kind"
+- "Kind" 458 94 28 20 bg=#e0e0e0 ink=#202020
+chip-in "" 506 92 35 24 bg=#e0e0e0 ink=#202020 label="In"
+- "In" 518 94 11 20 bg=#e0e0e0 ink=#202020
+chip-from "" 550 92 56 24 bg=#e0e0e0 ink=#202020 label="From"
+- "From" 562 94 32 20 bg=#e0e0e0 ink=#202020
+search-list "" 430 125 640 675 bg=#e0e0e0 ink=#202020
+result-30 "" 430 125 640 76 bg=#e0e0e0 ink=#202020 label="Moving the merge queue to the box"
+- "Moving the merge queue to the box" 446 135 539 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 10:52" 993 135 61 20 bg=#e0e0e0 ink=#606060
+- "Fiber cutover · 4 matches" 446 157 608 12 bg=#e0e0e0 ink=#606060
+- "You: Can the merge queue run on the box now, or is the box still too small?" 446 171 608 20 bg=#e0e0e0 ink=#606060
+result-50 "" 430 201 640 96 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Socket test fails on the box only" 446 211 538 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 10:00" 992 211 62 20 bg=#e0e0e0 ink=#606060
+- "Flaky tests · 2 matches" 446 233 608 12 bg=#e0e0e0 ink=#606060
+- "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 446 247 608 40 bg=#e0e0e0 ink=#606060
+result-t-56 "" 430 297 640 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version skew between the box and a Mac lane host"
+- "t-56 Show a version skew between the box and a Mac lane host" 446 307 536 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:00" 990 307 64 20 bg=#e0e0e0 ink=#606060
+- "Ticket · open" 446 329 608 12 bg=#e0e0e0 ink=#606060

@@ -27,8 +27,9 @@ pub fn query(channel: &Channel, before: Option<i64>) -> String {
     q
 }
 
-/// A slug as one value of a query: slugs are plain words, and anything else is escaped.
-fn escape(s: &str) -> String {
+/// A slug or typed words as one value of a query: letters, digits and `-_.` stay, and anything
+/// else is escaped.
+pub(crate) fn escape(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),

@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use rune::prefs::Prefs;
 use rune::{
-    App, AppHandle, AppSpec, Cx, El, LocalTime, MenuItem, TextEdit, Tx, col, el, row, text,
+    App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, LocalTime, MenuItem, TextEdit, Tx, col, el,
+    row, text,
 };
 use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
 use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState};
@@ -44,6 +45,7 @@ screens! {
     Home: home,
     Needs: needs,
     Picture: picture,
+    Search: search,
     Settings: settings,
     Stub: stub,
     Thread: thread,
@@ -307,6 +309,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= search::tick(st, now, tx);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -462,6 +465,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         .child(inner);
     let mut layer = Vec::new();
     about_sheet(st, &k, cx.window_size().0, &mut layer);
+    search::picker(st, &k, width, &mut layer);
     rune_kit::root(body, layer)
 }
 
@@ -542,6 +546,19 @@ fn keep_clock_fresh(handle: AppHandle<State>) {
     });
 }
 
+/// Keys the whole window answers: Command-K opens search, and Escape closes it (Amendment
+/// 2026-12-06 (11)).
+fn keys(st: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+    match &ev.key {
+        Key::Text(t) if ev.mods.cmd && t.eq_ignore_ascii_case("k") => {
+            search::open(st);
+            true
+        }
+        Key::Escape => search::escape(st),
+        _ => false,
+    }
+}
+
 /// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
 pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     let spec = AppSpec::<State> {
@@ -549,7 +566,7 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
         poll: Some(poll),
         ..AppSpec::new("Yard", (1100.0, 720.0), launch, view)
     };
-    let mut app = App::new(spec);
+    let mut app = App::new(spec).on_key_capture(keys);
     if cfg!(target_os = "macos") {
         app = app.menu_item(MenuItem::about("About Yard", |st: &mut State, _| {
             open_about(st)

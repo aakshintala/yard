@@ -254,9 +254,14 @@ Depends on 9, 10. Done when:
 ### 20. Search
 
 Depends on 6. Done when:
-- [ ] Search opens from the row at the top of Home on iPhone, and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
+- [ ] Search opens from the Search tab of the bottom bar on iPhone (console-api.md, Amendment 2026-12-09 (23)), and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
 - [ ] A thread's row and a ticket's row are drawn as ruled; opening a thread goes to the first match, marks the words and steps through matches; on the Mac it opens in the rail (tests).
 - [ ] The app asks 200 ms after the last key and drops an older answer (test).
+
+Decided for this ticket (D-317-1):
+- A chip's picker is a sheet on iPhone and a menu on the Mac. In lists General, every channel including hidden ones, and every role's page; From lists every role and the owner. Each list has Any first, and choosing Any clears the chip. The lists come from the nav the app already reads; no new read.
+- A thread opened from search shows a bar pinned above the reply box on both platforms: "2 of 4", Previous, Next and Close. Close removes the bar and the marks, and so does leaving the thread. The count is announced to VoiceOver when it changes, and the three controls are reachable by keyboard on the Mac. Ticket 15's find in thread reuses this bar.
+- The next page loads when the list is scrolled to its end, with no marker text. Reaching the last row with VoiceOver or the keyboard loads it too. While it loads, the app's usual loading row shows ("Loading"); nothing shows when there are no more.
 
 ### 21. Files on a post
 

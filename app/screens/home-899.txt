@@ -39,5 +39,7 @@ needs-you "" 12 62 875 158 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 48 662 835 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 748 899 52 bg=#e0e0e0 ink=#202020
 - "Home" 28 764 37 20 bg=#e0e0e0 ink=#202020
-- "System" 409 764 46 20 bg=#e0e0e0 ink=#202020
+bar-search "" 268 762 68 24 bg=#e0e0e0 ink=#202020 label="Search"
+- "Search" 280 764 44 20 bg=#e0e0e0 ink=#202020
+- "System" 538 764 46 20 bg=#e0e0e0 ink=#202020
 - "New thread" 799 764 72 20 bg=#e0e0e0 ink=#202020

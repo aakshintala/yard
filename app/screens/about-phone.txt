@@ -41,7 +41,9 @@ about-row "" 16 706 61 24 bg=#c0c0c0 ink=#202020 label="About"
 - "About" 28 708 37 20 bg=#c0c0c0 ink=#202020
 home-bar "" 0 792 390 52 bg=#c0c0c0 ink=#202020
 - "Home" 28 808 37 20 bg=#c0c0c0 ink=#202020
-- "System" 154 808 46 20 bg=#c0c0c0 ink=#202020
+bar-search "" 98 806 68 24 bg=#c0c0c0 ink=#202020 label="Search"
+- "Search" 110 808 44 20 bg=#c0c0c0 ink=#202020
+- "System" 199 808 46 20 bg=#c0c0c0 ink=#202020
 - "New thread" 290 808 72 20 bg=#c0c0c0 ink=#202020
 - "About Yard" 47 367 278 16 bg=#e0e0e0 ink=#202020
 about-version "Version 7.8.9" 47 401 296 20 bg=#e0e0e0 ink=#202020
