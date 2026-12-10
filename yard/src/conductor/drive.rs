@@ -201,8 +201,13 @@ struct MergeLock<'a> {
 }
 
 impl MergeLock<'_> {
-    /// Renew the lease. False when it ran out, or another ticket took it.
+    /// Renew the lease. False when it ran out, another ticket took it, or
+    /// the keeper could not renew it for a lease (then the lock may run out
+    /// during the merge call, so the pass does not make it).
     fn renew(&self) -> Result<bool, StoreError> {
+        if self.keeper.as_ref().is_some_and(|keeper| keeper.lost()) {
+            return Ok(false);
+        }
         self.store
             .renew_merge_lock(self.repo, self.ticket, self.holder, self.lease)
     }
