@@ -296,7 +296,9 @@ impl Console {
                 | Target::Title(_)
                 | Target::Picture
                 | Target::Files
-                | Target::File(_),
+                | Target::File(_)
+                | Target::React(_)
+                | Target::Unreact(_),
             ) => return Ok(false),
             // A body that does not parse is left to the write to refuse.
             Some(Target::Works) => {

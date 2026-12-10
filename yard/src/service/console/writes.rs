@@ -57,6 +57,13 @@ pub enum Target {
     Files,
     /// `DELETE /api/files/{id}`: remove a file. `Console` answers it.
     File(String),
+    /// `POST /api/posts/{id}/reactions`: the owner reacts to a post
+    /// (console-api.md Amendment 22).
+    React(String),
+    /// `DELETE /api/posts/{id}/reactions`: the owner takes a reaction back.
+    /// [`Target::of`] names the path [`Target::React`]; the route makes a
+    /// `DELETE` of it this.
+    Unreact(String),
 }
 
 impl Target {
@@ -93,6 +100,7 @@ impl Target {
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
+            ("posts", "reactions") => Some(Target::React(id)),
             _ => None,
         }
     }
@@ -293,6 +301,12 @@ pub(super) struct Works {
 #[serde(deny_unknown_fields)]
 struct Mute {
     muted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reaction {
+    emoji: String,
 }
 
 #[derive(Deserialize)]
@@ -645,6 +659,16 @@ pub fn run(
                 false => "Unmuted",
             };
             Ok((json!({ "ok": true, "text": text }), None))
+        }
+        Target::React(id) => {
+            let Reaction { emoji } = parse(body)?;
+            store.react(post_id(id)?, OWNER, &emoji)?;
+            Ok((json!({ "ok": true, "text": "Reacted" }), None))
+        }
+        Target::Unreact(id) => {
+            let Reaction { emoji } = parse(body)?;
+            store.unreact(post_id(id)?, OWNER, &emoji)?;
+            Ok((json!({ "ok": true, "text": "Removed" }), None))
         }
         Target::Seen(id) => {
             let Seen { post } = parse(body)?;

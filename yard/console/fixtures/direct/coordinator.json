@@ -35,6 +35,14 @@
         "coordinator"
       ],
       "unread": true,
+      "reactions": [
+        {
+          "emoji": "+1",
+          "by": [
+            "owner"
+          ]
+        }
+      ],
       "activity": [
         {
           "role": "coordinator",

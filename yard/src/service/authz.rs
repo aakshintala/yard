@@ -530,7 +530,7 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post { .. } | Command::Close { .. } => match who {
+        Command::Post { .. } | Command::Close { .. } | Command::React { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(_) => {

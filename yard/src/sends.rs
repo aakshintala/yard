@@ -146,11 +146,15 @@ impl Deliverer {
         Store::open_configured(config, clock.clone())
     }
 
-    /// One pass: queue what is due, answer `ended` for what waits on a job
-    /// that ended, and start a thread for each job with messages waiting
-    /// and none on its way.
+    /// One pass: send each reaction item whose 5 seconds have passed
+    /// (console-api.md Amendment 22), queue what is due, answer `ended` for
+    /// what waits on a job that ended, and start a thread for each job with
+    /// messages waiting and none on its way.
     pub fn tick(&self) -> Result<(), StoreError> {
         let store = Self::store(&self.config, &self.clock)?;
+        if let Err(error) = store.send_reactions() {
+            eprintln!("yardd: sending reaction items: {error}");
+        }
         queue_ticket_sends(&store)?;
         let busy = |job: &str| {
             self.busy

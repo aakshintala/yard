@@ -51,7 +51,8 @@
         }
       ],
       "picked_up_by_all": true,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": null,
@@ -65,6 +66,7 @@
   "root_more": true,
   "repliers": [],
   "unread": false,
+  "reactions": [],
   "activity": [
     {
       "role": "design",

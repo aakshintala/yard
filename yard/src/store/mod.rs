@@ -47,6 +47,7 @@ mod pictures;
 mod posts;
 mod quota;
 mod reach;
+mod reactions;
 mod receipts;
 mod review_trust;
 mod reviews;
@@ -159,6 +160,7 @@ pub use posts::{
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
 pub use quota::QuotaReading;
+pub use reactions::{AGREE, NOT_ONE_EMOJI, ReactionGroup, WINDOW_MS, check_emoji};
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{

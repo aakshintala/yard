@@ -288,27 +288,31 @@ impl Store {
         Ok(change)
     }
 
-    /// Record that the owner has seen topic `topic` up to post `post`. The
-    /// value only moves forward: a lower id changes nothing.
+    /// Record that the owner has seen topic `topic` up to post `post`, now.
+    /// The post only moves forward: a lower id keeps the higher. The time
+    /// moves forward on every call, so opening a thread clears a reaction's
+    /// unread mark with no new post (console-api.md Amendment 22, D-448-1).
     pub fn mark_read(&self, topic: i64, post: i64) -> Result<(), StoreError> {
         let at = self.now();
         self.conn.execute(
             "INSERT INTO reads (topic, post, at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (topic) DO UPDATE SET post = excluded.post, at = excluded.at
-             WHERE excluded.post > reads.post",
+             ON CONFLICT (topic) DO UPDATE SET post = MAX(reads.post, excluded.post),
+                                               at = MAX(reads.at, excluded.at)",
             params![topic, post, at.0],
         )?;
         Ok(())
     }
 
-    /// The newest post the owner has seen in topic `topic`, `None` when
-    /// never.
-    pub fn read_of(&self, topic: i64) -> Result<Option<i64>, StoreError> {
+    /// The newest post the owner has seen in topic `topic` and when the
+    /// owner last looked, `None` when never.
+    pub fn read_of(&self, topic: i64) -> Result<Option<(i64, i64)>, StoreError> {
         Ok(self
             .conn
-            .query_row("SELECT post FROM reads WHERE topic = ?1", [topic], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT post, at FROM reads WHERE topic = ?1",
+                [topic],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()?)
     }
 
@@ -607,6 +611,31 @@ mod tests {
         assert_eq!(store.reads().unwrap()[&topic], 9);
         store.mark_read(topic, 12).unwrap();
         assert_eq!(store.reads().unwrap()[&topic], 12);
+    }
+
+    #[test]
+    fn a_read_moves_its_time_forward_with_the_same_post() {
+        let (store, clock) = store();
+        let topic = store
+            .new_post(&crate::store::NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: crate::store::PostKind::Note,
+                ticket: None,
+                reply_to: None,
+                body: "Hello.".to_string(),
+            })
+            .unwrap()
+            .id;
+        store.mark_read(topic, 9).unwrap();
+        let first = store.now().0;
+        assert_eq!(store.read_of(topic).unwrap(), Some((9, first)));
+        clock.advance(std::time::Duration::from_secs(1));
+        store.mark_read(topic, 9).unwrap();
+        assert_eq!(store.read_of(topic).unwrap(), Some((9, first + 1_000)));
+        clock.advance(std::time::Duration::from_secs(1));
+        store.mark_read(topic, 4).unwrap();
+        assert_eq!(store.read_of(topic).unwrap(), Some((9, first + 2_000)));
     }
 
     /// The migration seeds a row per thread at its newest post, so nothing

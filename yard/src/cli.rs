@@ -503,6 +503,23 @@ pub enum Command {
         #[arg(long)]
         text: Option<String>,
     },
+    /// React to a post in a thread with one emoji, or `+1` to agree
+    /// (console-api.md Amendment 22): the post's author gets one item for
+    /// the reactions of 5 seconds. Reacting twice with one emoji does
+    /// nothing.
+    React {
+        /// The post reacted to.
+        post: i64,
+        /// One emoji, or `+1`.
+        emoji: String,
+        /// Who reacts: a member of the post's thread. Checked against the
+        /// caller's token: it must be the caller's own name.
+        #[arg(long)]
+        from: String,
+        /// Take the reaction back; one that is not there does nothing.
+        #[arg(long)]
+        remove: bool,
+    },
     /// Open and list pieces of work and streams.
     Work {
         #[command(subcommand)]
@@ -3557,6 +3574,22 @@ pub fn execute_store_on(
             }
             (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
         },
+        Command::React {
+            post,
+            emoji,
+            from,
+            remove,
+        } => {
+            let (done, word) = match remove {
+                true => (store.unreact(*post, from, emoji), "removed"),
+                false => (store.react(*post, from, emoji), "reacted"),
+            };
+            done?;
+            Output::new(
+                serde_json::json!({ "post": post, "emoji": emoji, "by": from, "removed": remove }),
+                format!("{word} {emoji} on {post}"),
+            )
+        }
         Command::Close { id, by, text } => {
             let post = store.close_topic(*id, by, text.as_deref())?;
             let text = post.id.to_string();
@@ -11884,6 +11917,40 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             )
             .unwrap_err();
         assert!(refused.to_string().contains("--quiet"), "{refused}");
+    }
+
+    #[test]
+    fn react_stores_and_removes_a_reaction_and_refuses_a_non_member_and_a_non_emoji() {
+        let world = World::new("react");
+        world
+            .yard(&[
+                "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
+            ])
+            .unwrap();
+        let reacted = world.yard(&["react", "1", "+1", "--from", "flywheel"]).unwrap();
+        assert_eq!(reacted.code, 0);
+        assert_eq!(reacted.text, "reacted +1 on 1");
+        world.yard(&["react", "1", "+1", "--from", "flywheel"]).unwrap();
+        let on = |world: &World| world.store.reactions_on(&[1]).unwrap().remove(&1);
+        assert_eq!(on(&world).unwrap().len(), 1);
+        let stranger = world
+            .yard(&["react", "1", "+1", "--from", "switchyard"])
+            .unwrap_err();
+        assert!(matches!(stranger, CliError::Store(StoreError::NotAParty { .. })), "{stranger}");
+        for emoji in ["ab", ":+1:", "é", "中", "👍👍", "1\u{fe0f}\u{20e3}"] {
+            let refused = world
+                .yard(&["react", "1", emoji, "--from", "flywheel"])
+                .unwrap_err();
+            assert_eq!(refused.to_string(), "a reaction is one emoji, or +1", "{emoji}");
+        }
+        let removed = world
+            .yard(&["react", "1", "+1", "--from", "flywheel", "--remove"])
+            .unwrap();
+        assert_eq!(removed.text, "removed +1 on 1");
+        world
+            .yard(&["react", "1", "+1", "--from", "flywheel", "--remove"])
+            .unwrap();
+        assert_eq!(on(&world), None);
     }
 
     #[test]

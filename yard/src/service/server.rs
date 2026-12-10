@@ -1546,7 +1546,11 @@ fn age(minutes: i64) -> String {
 fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(
         command,
-        Command::Post { .. } | Command::Close { .. } | Command::Work { .. } | Command::Topic { .. }
+        Command::Post { .. }
+            | Command::Close { .. }
+            | Command::React { .. }
+            | Command::Work { .. }
+            | Command::Topic { .. }
     );
     // A park's topic is closed by the store when the park ends, never by a
     // caller who names yardd: that would leave the ticket stopped and
@@ -1664,6 +1668,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Status { .. }
         | Command::Read { .. }
         | Command::Close { .. }
+        | Command::React { .. }
         | Command::Wait { .. }
         | Command::Work { .. }
         | Command::Topic { .. }
@@ -1864,7 +1869,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Ticket {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
-        Command::Close { by: name, .. } | Command::Post { from: name, .. } => Some(name),
+        Command::Close { by: name, .. }
+        | Command::Post { from: name, .. }
+        | Command::React { from: name, .. } => Some(name),
         Command::Status { role, .. } => role.as_deref(),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },

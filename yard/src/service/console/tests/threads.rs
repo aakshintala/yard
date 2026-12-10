@@ -299,6 +299,8 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     )["topic"]
         .as_i64()
         .unwrap();
+    // A reaction on it, so the reads carry `reactions[]` and its fields.
+    world.store.react(more, "flywheel", "+1").unwrap();
     // Flywheel has it: the reads show its pick-up and its activity.
     world.store.pick_up("flywheel", &[more]).unwrap();
     // A role's note to the owner is an unread Direct thread.
@@ -2400,4 +2402,113 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
     let direct = json_of(&world, "/api/direct/surveyor");
     let newest = direct["topics"][0]["last_at"].clone();
     assert_eq!(last_at("surveyor"), newest, "{direct}");
+}
+
+/// `body` sent to `path` with `method` in `phone`'s session: the status and
+/// the JSON reply.
+fn sent(world: &World, phone: &Authenticator, method: &str, path: &str, body: &Value) -> (String, Value) {
+    let answer = request(world.addr, Some(&phone.session), method, path, &body.to_string(), None);
+    let value = serde_json::from_str(self::body(&answer)).unwrap_or(Value::Null);
+    (status(&answer).to_string(), value)
+}
+
+/// The owner reacts and takes a reaction back through the console, in the
+/// session tier; a thread read draws each post's reactions and an entry its
+/// root's (console-api.md Amendment 22, ticket 64).
+#[test]
+fn the_owner_reacts_and_the_thread_reads_draw_reactions() {
+    let (world, phone) = enrolled_with("threads-reactions", true);
+    let root = world
+        .store
+        .new_post(&post("surveyor", "flywheel", PostKind::Note, None, "Merge it."))
+        .unwrap()
+        .id;
+    let answer = reply(&world, "flywheel", root, "Merged.");
+    let path = format!("/api/posts/{answer}/reactions");
+    world.store.react(root, "flywheel", "+1").unwrap();
+    // The owner is no member of this thread, reacts, and is not made one.
+    let members = world.store.members(root).unwrap();
+    let (code, value) = sent(&world, &phone, "POST", &path, &json!({"emoji": "🎉"}));
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["ok"], true);
+    sent(&world, &phone, "POST", &path, &json!({"emoji": "🎉"}));
+    assert_eq!(world.store.members(root).unwrap(), members);
+    let thread = json_of(&world, &format!("/api/topics/{root}"));
+    assert_eq!(thread["reactions"], json!([{"emoji": "+1", "by": ["flywheel"]}]));
+    let posts = thread["posts"].as_array().unwrap();
+    assert_eq!(posts[0]["reactions"], json!([{"emoji": "+1", "by": ["flywheel"]}]));
+    assert_eq!(posts[1]["reactions"], json!([{"emoji": "🎉", "by": ["owner"]}]));
+    let listed = json_of(&world, "/api/topics?all=1&state=any");
+    let row = listed["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == root)
+        .unwrap()
+        .clone();
+    assert_eq!(row["reactions"], json!([{"emoji": "+1", "by": ["flywheel"]}]));
+    // Taken back by a DELETE with the same body; one not there is nothing.
+    for _ in 0..2 {
+        let (code, value) = sent(&world, &phone, "DELETE", &path, &json!({"emoji": "🎉"}));
+        assert_eq!(code, "200", "{value}");
+    }
+    let thread = json_of(&world, &format!("/api/topics/{root}"));
+    assert_eq!(thread["posts"][1]["reactions"], json!([]));
+    // Anything but one emoji or +1 is refused in the same words.
+    for emoji in ["ab", ":+1:", "👍👍"] {
+        for method in ["POST", "DELETE"] {
+            let (code, value) = sent(&world, &phone, method, &path, &json!({"emoji": emoji}));
+            assert_eq!(code, "400", "{method} {emoji}: {value}");
+            assert_eq!(value["error"], "a reaction is one emoji, or +1");
+        }
+    }
+    let (code, _) = sent(&world, &phone, "PUT", &path, &json!({"emoji": "+1"}));
+    assert_eq!(code, "405");
+}
+
+/// A role's reaction to the owner's post marks the thread unread, in the
+/// thread row and the Direct count, with no post; opening the thread clears
+/// it though the newest post is the same, and removing it ends it (D-448-1).
+#[test]
+fn a_reaction_to_the_owners_post_marks_the_thread_unread_until_it_is_opened() {
+    let (world, phone) = enrolled_with("threads-reaction-unread", false);
+    let note = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Run it.", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let row = |world: &World| json_of(world, "/api/direct/flywheel")["topics"][0]["unread"].clone();
+    let nav_unread = |world: &World| {
+        json_of(world, "/api/nav")["direct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["role"] == "flywheel")
+            .unwrap()["unread"]
+            .clone()
+    };
+    assert_eq!(row(&world), false);
+    // The owner's own reaction marks nothing.
+    world.store.react(note, "owner", "👀").unwrap();
+    assert_eq!(row(&world), false);
+    world.clock.advance(std::time::Duration::from_secs(1));
+    world.store.react(note, "flywheel", "+1").unwrap();
+    assert_eq!(row(&world), true);
+    assert_eq!(nav_unread(&world), 1);
+    world.clock.advance(std::time::Duration::from_secs(1));
+    ok(&world, &phone, &format!("/api/topics/{note}/seen"), json!({"post": note}));
+    assert_eq!(row(&world), false);
+    assert_eq!(nav_unread(&world), 0);
+    // A later reaction marks it again; its removal ends the mark.
+    world.clock.advance(std::time::Duration::from_secs(1));
+    world.store.react(note, "flywheel", "🎉").unwrap();
+    assert_eq!(row(&world), true);
+    world.store.unreact(note, "flywheel", "🎉").unwrap();
+    assert_eq!(row(&world), false);
+    // No notification goes to the owner.
+    world.clock.advance(std::time::Duration::from_secs(10));
+    assert!(world.store.send_reactions().unwrap().is_empty());
 }

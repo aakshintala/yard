@@ -2688,6 +2688,23 @@ mod tests {
         post.decision.as_ref().unwrap().doc_ticket.unwrap()
     }
 
+    /// Every role's brief carries one line on reactions (console-api.md
+    /// Amendment 22): `+1` instead of a post of agreement, sparingly, and
+    /// the command.
+    #[test]
+    fn the_preamble_carries_the_reaction_line() {
+        let lines: Vec<&str> = PREAMBLE.lines().filter(|line| line.contains("React")).collect();
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        let line = lines[0];
+        for said in [
+            "React +1 to agree instead of posting agreement",
+            "react as a person would, sparingly",
+            "`yard react <post> +1 --from <role>`",
+        ] {
+            assert!(line.contains(said), "{said}\n{line}");
+        }
+    }
+
     #[test]
     fn the_preamble_is_under_its_budget_and_says_what_an_activation_posts() {
         assert!(PREAMBLE.len() < PREAMBLE_MAX_BYTES, "{}", PREAMBLE.len());

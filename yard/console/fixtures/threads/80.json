@@ -44,7 +44,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 81,
@@ -63,7 +64,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 82,
@@ -82,7 +84,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": null,
@@ -100,5 +103,6 @@
     "design"
   ],
   "unread": false,
+  "reactions": [],
   "activity": []
 }

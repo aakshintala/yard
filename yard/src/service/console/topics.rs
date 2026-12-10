@@ -492,8 +492,12 @@ struct Thread {
     work: Option<Work>,
     key: Option<String>,
     muted: bool,
-    /// The newest post the owner has seen in it, `None` when never.
-    read: Option<i64>,
+    /// The newest post the owner has seen in it and when the owner last
+    /// looked, `None` when never.
+    read: Option<(i64, i64)>,
+    /// When anyone but the owner last reacted to a post the owner wrote in
+    /// it, `None` when nobody has (console-api.md Amendment 22, D-448-1).
+    reacted: Option<i64>,
 }
 
 impl Thread {
@@ -504,6 +508,7 @@ impl Thread {
             key: store.key_of(root)?,
             muted: store.muted(root, OWNER)?,
             read: store.read_of(root)?,
+            reacted: store.reacted_to_owner_at(root)?,
             topic: without_events(topic),
         })
     }
@@ -554,15 +559,16 @@ impl Thread {
     /// Unread: open, not muted, the owner a member, and a post newer than the
     /// owner's last look (none when there is no `reads` row) that the owner
     /// did not write. `event` posts are not in `topic.replies`. A new thread
-    /// holding only the owner's own post is read (D-214-4).
+    /// holding only the owner's own post is read (D-214-4). It is unread
+    /// too when anyone but the owner reacted to the owner's post after the
+    /// owner's last look, or ever when there is no `reads` row (D-448-1).
     fn unread(&self) -> bool {
-        let read = self.read.unwrap_or(0);
-        self.topic.open
-            && !self.muted
-            && self.member(OWNER)
-            && std::iter::once(&self.topic.root)
-                .chain(&self.topic.replies)
-                .any(|post| post.sender != OWNER && post.id > read)
+        let (read, looked) = self.read.map_or((0, None), |(post, at)| (post, Some(at)));
+        let new_post = std::iter::once(&self.topic.root)
+            .chain(&self.topic.replies)
+            .any(|post| post.sender != OWNER && post.id > read);
+        let new_reaction = self.reacted.is_some_and(|at| looked.is_none_or(|looked| at > looked));
+        self.topic.open && !self.muted && self.member(OWNER) && (new_post || new_reaction)
     }
 }
 
@@ -665,6 +671,13 @@ fn text_of(post: &Post) -> String {
     }
 }
 
+/// Post `post`'s reactions as a read draws them: `{emoji, by}` in the order
+/// each emoji was first used (console-api.md Amendment 22).
+fn reactions_of(store: &Store, post: i64) -> Result<Value, StoreError> {
+    let mut on = store.reactions_on(&[post])?;
+    Ok(json!(on.remove(&post).unwrap_or_default()))
+}
+
 /// The thread summary: the shape of `GET /api/topics`.
 fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Value, StoreError> {
     let topic = &thread.topic;
@@ -713,6 +726,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "root_more": root_more,
         "repliers": repliers,
         "unread": thread.unread(),
+        "reactions": reactions_of(store, topic.root.id)?,
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
@@ -884,6 +898,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .map(|post| post.id)
         .collect();
     let files = store.post_files(&ids)?;
+    let reactions = store.reactions_on(&ids)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| {
@@ -893,6 +908,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
             value["card"] = json!(post.detail.is_some());
+            value["reactions"] = json!(reactions.get(&post.id).map_or(&[][..], Vec::as_slice));
             value
         })
         .collect();
