@@ -476,9 +476,9 @@ impl Store {
                         })
                         .ok();
                 }
-                let renewed = conn.as_ref().map(|conn| {
-                    renew_merge_lock_on(conn, &repo, ticket, &holder, now, lease)
-                });
+                let renewed = conn
+                    .as_ref()
+                    .map(|conn| renew_merge_lock_on(conn, &repo, ticket, &holder, now, lease));
                 match renewed {
                     Some(Ok(true)) => good_until = now.plus(lease),
                     Some(Ok(false)) => {
