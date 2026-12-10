@@ -248,6 +248,12 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("file a capture ticket"),
             },
+            // pipeline.md, "Contract changes": `ticket place` is a role's.
+            TicketCommand::Place { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("place a ticket at a node: only a role may"),
+            },
             // move.md section 3: a role can set a hold on any ticket that is
             // not running; switchyard is a role.
             TicketCommand::Hold { .. } => match who {
@@ -255,6 +261,15 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's holds"),
             },
+        },
+        // pipeline.md, "Contract changes": `pipeline check` reads every
+        // open ticket's record against a file: a role's.
+        Command::Pipeline {
+            command: crate::cli::PipelineCommand::Check { .. },
+        } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("check a pipeline against the open tickets: only a role may"),
         },
         // pipeline.md, "Contract changes": every identity may read it; so
         // too where waiting went (worker.md section 6b).
@@ -1245,6 +1260,16 @@ mod tests {
         row(&["run", "t-1"], &facts, "-yyyyyy--");
         row(&["ack", "t-1"], &facts, "-yyyy----");
         row(&["check", "forget", "t-1"], &facts, "-yyyy----");
+        row(
+            &["pipeline", "check", "p.toml", "--against-open"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["ticket", "place", "t-1", "merge", "--decision", "D-1-1"],
+            &facts,
+            "-yyyy----",
+        );
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
         row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");

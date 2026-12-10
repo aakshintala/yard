@@ -73,6 +73,8 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `claim` | | yes | | | | | holder `run@<host>` only | |
 | `run` | | yes | yes | yes | yes | own | held | |
 | `ack` | | yes | yes | yes | yes | | | |
+| `ticket place` (pipeline.md, P7; `--decision` on the ticket required) | | yes | yes | yes | yes | | | |
+| `pipeline check` (pipeline.md, P7; `pipeline show` is every identity's) | | yes | yes | yes | yes | | | |
 | `unpark` | yes | yes | yes | yes | yes | own, park reason in {`job_failed`, `merge_conflict`, `ci_failed`, `head_moved`, `pass_failed`} | | |
 | `unpark --note` (role decision) | | yes | yes | yes | yes | | | |
 | `answer` (role decision) | | yes | yes | yes | yes | | | |

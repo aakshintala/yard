@@ -20,6 +20,9 @@ pub enum Step {
     Build,
     /// The bare local check.
     Check,
+    /// A `command` node's command, run as the check is
+    /// (`docs/design/pipeline.md`, section 1).
+    Command,
     Push,
     OpenPr,
     WaitCi,
@@ -181,12 +184,16 @@ pub enum ParkReason {
     /// doc gives. The role its `kind` names answers with `yard answer`
     /// (`docs/design/pipeline.md`, section 2).
     Question,
+    /// The last node the ticket did is not in its pipeline as config now
+    /// gives it: a role puts it at a node with `yard ticket place`
+    /// (`docs/design/pipeline.md`, "How the position is derived").
+    PipelineChanged,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 25] = [
+    pub const ALL: [ParkReason; 26] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -212,6 +219,7 @@ impl ParkReason {
         ParkReason::CauseNotFound,
         ParkReason::NoCiJob,
         ParkReason::Question,
+        ParkReason::PipelineChanged,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it

@@ -1568,8 +1568,11 @@ impl LiveJobRunner {
             // check's timeout and environment; it names no test, so it has
             // no base run.
             if let Some(command) = &spec.command {
-                check.check = command.clone();
+                check.check = command.run.clone();
                 check.check_tests = None;
+                if let Some(timeout) = command.timeout {
+                    check.check_timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+                }
             }
             order.check = Some(check);
             return Ok(order);

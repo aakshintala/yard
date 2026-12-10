@@ -1,0 +1,1179 @@
+//! `[pipeline.<name>]` and `[forms.<name>]` from config, with every refusal
+//! of `docs/design/pipeline.md`, section 1: the load refuses a pipeline
+//! unless, on every path to a merge, passed CI and an approving review come
+//! after the last node that can change the tree.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+use super::pipeline::{Brief, Command, Node, NodeType, Pipeline, Session, When};
+use super::rounds::Limit;
+use super::step::ParkReason;
+use crate::store::{ReviewKind, TicketKind};
+
+/// `[repos.<name>] pipeline`: one pipeline for every kind, or one per kind
+/// (`{ task = "default", bug = "default", sweep = "sweep" }`). A kind not
+/// named runs `default`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum PipelineSetting {
+    One(String),
+    ByKind(BTreeMap<String, String>),
+}
+
+impl PipelineSetting {
+    /// The pipeline's name for a ticket of `kind`.
+    pub fn name(&self, kind: TicketKind) -> &str {
+        match self {
+            PipelineSetting::One(name) => name,
+            PipelineSetting::ByKind(names) => {
+                names.get(kind_word(kind)).map_or("default", String::as_str)
+            }
+        }
+    }
+
+    /// Each name it gives, with the key that gives it.
+    fn names(&self) -> Vec<(String, &str)> {
+        match self {
+            PipelineSetting::One(name) => vec![("pipeline".to_string(), name.as_str())],
+            PipelineSetting::ByKind(names) => names
+                .iter()
+                .map(|(kind, name)| (format!("pipeline.{kind}"), name.as_str()))
+                .collect(),
+        }
+    }
+}
+
+fn kind_word(kind: TicketKind) -> &'static str {
+    match kind {
+        TicketKind::Task => "task",
+        TicketKind::Bug => "bug",
+        TicketKind::Sweep => "sweep",
+    }
+}
+
+/// One field of a `[forms.<name>]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormField {
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub max_lines: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+    /// Who reads it: `pr`, `reviewer`, `author`, `role`.
+    #[serde(default)]
+    pub readers: Vec<String>,
+}
+
+/// A `[forms.<name>]`: its fields by name.
+pub type FormSpec = BTreeMap<String, FormField>;
+
+/// The shipped forms' names: a `[forms]` table may not take one.
+const SHIPPED_FORMS: &[&str] = &[
+    "build",
+    "fix",
+    "repair",
+    "diagnose",
+    "questions",
+    "merge",
+    "review",
+    "verify",
+];
+
+const READERS: &[&str] = &["pr", "reviewer", "author", "role"];
+
+/// The pipelines and forms a config gives, checked.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Loaded {
+    /// By name. `default` here replaces the built-in.
+    pub pipelines: BTreeMap<String, &'static Pipeline>,
+    pub forms: BTreeMap<String, FormSpec>,
+}
+
+impl Loaded {
+    /// The pipeline named `name`: a configured one, else the built-in
+    /// `default`; `None` for a name config does not give.
+    pub fn get(&self, name: &str) -> Option<&'static Pipeline> {
+        match self.pipelines.get(name) {
+            Some(pipeline) => Some(*pipeline),
+            None if name == "default" => Some(Pipeline::default_pipeline()),
+            None => None,
+        }
+    }
+
+    /// The pipeline a ticket of `kind` runs in a repo whose `[repos.<name>]
+    /// pipeline` is `setting`.
+    pub fn for_kind(
+        &self,
+        setting: Option<&PipelineSetting>,
+        kind: TicketKind,
+    ) -> &'static Pipeline {
+        let name = setting.map_or("default", |setting| setting.name(kind));
+        self.get(name).unwrap_or_else(Pipeline::default_pipeline)
+    }
+
+    /// Each repo's choice refused: a name that is no pipeline, a kind that
+    /// is none.
+    pub fn refuse_choice(&self, repo: &str, setting: &PipelineSetting) -> Vec<String> {
+        let mut faults = Vec::new();
+        if let PipelineSetting::ByKind(names) = setting {
+            for kind in names.keys() {
+                if !["task", "bug", "sweep"].contains(&kind.as_str()) {
+                    faults.push(format!(
+                        "[repos.{repo:?}] pipeline: {kind:?} is not a ticket kind (task, bug, sweep)"
+                    ));
+                }
+            }
+        }
+        for (key, name) in setting.names() {
+            if self.get(name).is_none() {
+                faults.push(format!(
+                    "[repos.{repo:?}] {key} = {name:?}: no [pipeline.{name}] is configured"
+                ));
+            }
+        }
+        faults
+    }
+}
+
+/// One repo's pipelines: what config loaded and the repo's choice.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RepoPipelines {
+    pub loaded: Loaded,
+    pub setting: Option<PipelineSetting>,
+}
+
+impl RepoPipelines {
+    /// The pipeline a ticket of `kind` runs.
+    pub fn for_kind(&self, kind: TicketKind) -> &'static Pipeline {
+        self.loaded.for_kind(self.setting.as_ref(), kind)
+    }
+}
+
+/// Each repo's `pipeline` in `text`, a config file: what `yard pipeline
+/// check --against-open` judges the open tickets by where the file gives it.
+pub fn repo_settings(text: &str) -> Result<BTreeMap<String, PipelineSetting>, Vec<String>> {
+    #[derive(Deserialize)]
+    struct Repo {
+        #[serde(default)]
+        pipeline: Option<PipelineSetting>,
+    }
+    #[derive(Deserialize)]
+    struct Repos {
+        #[serde(default)]
+        repos: BTreeMap<String, Repo>,
+    }
+    let repos: Repos = toml::from_str(text).map_err(|error| vec![error.to_string()])?;
+    Ok(repos
+        .repos
+        .into_iter()
+        .filter_map(|(name, repo)| Some((name, repo.pipeline?)))
+        .collect())
+}
+
+/// An open ticket a pipeline change would park `pipeline_changed`: its last
+/// node done is not in the pipeline it would run.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WouldPark {
+    pub ticket: crate::types::TicketId,
+    pub repo: String,
+    pub pipeline: String,
+    pub node: String,
+}
+
+/// Every open ticket of `store` that would park `pipeline_changed` on the
+/// pipeline `pipeline_of` gives it, by id.
+pub fn would_park(
+    store: &crate::store::Store,
+    pipeline_of: &dyn Fn(&crate::store::Ticket) -> &'static Pipeline,
+) -> Result<Vec<WouldPark>, crate::store::StoreError> {
+    let mut parks = Vec::new();
+    for ticket in store.list_tickets()? {
+        if ticket.state == crate::store::TicketState::Closed {
+            continue;
+        }
+        let events: Vec<super::Event> = store
+            .events(ticket.id)?
+            .iter()
+            .filter_map(|row| super::Event::from_row(row).ok())
+            .collect();
+        let facts = super::Facts::fold(&events);
+        if facts.finished || facts.merged {
+            continue;
+        }
+        let pipeline = pipeline_of(&ticket);
+        if let Some(node) = pipeline.gone(&facts) {
+            parks.push(WouldPark {
+                ticket: ticket.id,
+                repo: ticket.repo.clone(),
+                pipeline: pipeline.name.clone(),
+                node,
+            });
+        }
+    }
+    Ok(parks)
+}
+
+impl WouldPark {
+    /// One line: the ticket, the node gone and the pipeline.
+    pub fn line(&self) -> String {
+        format!(
+            "{} ({}): its last node {} is not in pipeline {}",
+            self.ticket, self.repo, self.node, self.pipeline
+        )
+    }
+}
+
+/// The tables of a config text this module reads; every other key is left
+/// to the config's own load.
+#[derive(Deserialize)]
+struct Tables {
+    #[serde(default)]
+    pipeline: BTreeMap<String, BTreeMap<toml::Spanned<String>, toml::Value>>,
+    #[serde(default)]
+    forms: BTreeMap<String, toml::Value>,
+}
+
+/// Read and check every `[pipeline.<name>]` and `[forms.<name>]` of `text`,
+/// a config file or a file holding only those tables: the loaded ones, or
+/// one line per refusal.
+pub fn load(text: &str) -> Result<Loaded, Vec<String>> {
+    let tables: Tables = toml::from_str(text).map_err(|error| vec![error.to_string()])?;
+    let mut faults = Vec::new();
+    let mut forms = BTreeMap::new();
+    for (name, value) in tables.forms {
+        match form(&name, value) {
+            Ok(spec) => {
+                forms.insert(name, spec);
+            }
+            Err(mut refused) => faults.append(&mut refused),
+        }
+    }
+    let mut pipelines = BTreeMap::new();
+    for (name, table) in tables.pipeline {
+        let mut keys: Vec<_> = table.into_iter().collect();
+        keys.sort_by_key(|(key, _)| key.span().start);
+        let keys = keys
+            .into_iter()
+            .map(|(key, value)| (key.into_inner(), value))
+            .collect();
+        match pipeline(&name, keys, &forms) {
+            Ok(pipeline) => {
+                pipelines.insert(name, Pipeline::keep(pipeline));
+            }
+            Err(mut refused) => faults.append(&mut refused),
+        }
+    }
+    match faults.is_empty() {
+        true => Ok(Loaded { pipelines, forms }),
+        false => Err(faults),
+    }
+}
+
+fn form(name: &str, value: toml::Value) -> Result<FormSpec, Vec<String>> {
+    let at = format!("[forms.{name}]");
+    if SHIPPED_FORMS.contains(&name) {
+        return Err(vec![format!(
+            "{at}: {name} is a shipped form; name a new form"
+        )]);
+    }
+    let spec: FormSpec = value
+        .try_into()
+        .map_err(|error: toml::de::Error| vec![format!("{at}: {}", error.message())])?;
+    let mut faults = Vec::new();
+    if spec.is_empty() {
+        faults.push(format!("{at}: a form has at least one field"));
+    }
+    for (field, settings) in &spec {
+        if settings.max_lines == Some(0) || settings.max_bytes == Some(0) {
+            faults.push(format!("{at} {field}: a limit of 0 takes nothing"));
+        }
+        if settings.readers.is_empty() {
+            faults.push(format!(
+                "{at} {field}: name its readers, of {}",
+                READERS.join(", ")
+            ));
+        }
+        for reader in &settings.readers {
+            if !READERS.contains(&reader.as_str()) {
+                faults.push(format!(
+                    "{at} {field}: reader {reader:?} is not one of {}",
+                    READERS.join(", ")
+                ));
+            }
+        }
+    }
+    match faults.is_empty() {
+        true => Ok(spec),
+        false => Err(faults),
+    }
+}
+
+/// The settings of a pipeline beside its nodes.
+const SETTINGS: &[&str] = &["unreviewed", "rounds_node"];
+
+/// `[pipeline.<name>]`, its keys in file order: built, then checked.
+fn pipeline(
+    name: &str,
+    keys: Vec<(String, toml::Value)>,
+    forms: &BTreeMap<String, FormSpec>,
+) -> Result<Pipeline, Vec<String>> {
+    let mut faults = Vec::new();
+    let mut built = Pipeline {
+        name: name.to_string(),
+        nodes: Vec::new(),
+        rounds_node: None,
+        unreviewed: false,
+    };
+    for (key, value) in keys {
+        let at = format!("[pipeline.{name}]");
+        match (key.as_str(), value) {
+            ("unreviewed", toml::Value::Boolean(set)) => built.unreviewed = set,
+            ("rounds_node", toml::Value::String(node)) => built.rounds_node = Some(node),
+            (setting, _) if SETTINGS.contains(&setting) => {
+                faults.push(format!(
+                    "{at} {setting}: not a {}",
+                    match setting {
+                        "unreviewed" => "true or false",
+                        _ => "node's name",
+                    }
+                ));
+            }
+            (_, toml::Value::Table(table)) => {
+                if let Some(node) = node(name, &key, table, &mut faults) {
+                    built.nodes.push(node);
+                }
+            }
+            (other, _) => faults.push(format!(
+                "{at} {other}: not a setting ({}) and not a node's table",
+                SETTINGS.join(", ")
+            )),
+        }
+    }
+    if faults.is_empty() {
+        faults = refusals(&built, forms);
+    }
+    match faults.is_empty() {
+        true => Ok(built),
+        false => Err(faults),
+    }
+}
+
+/// The keys each type of node takes beside its edges.
+fn keys_of(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "job" => &[
+            "type", "brief", "models", "form", "session", "limit", "when",
+        ],
+        "review" => &["type", "kind", "brief", "verify_brief", "limit"],
+        "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
+        _ => &["type", "session", "limit"],
+    }
+}
+
+fn node(
+    pipeline: &str,
+    name: &str,
+    mut table: toml::Table,
+    faults: &mut Vec<String>,
+) -> Option<Node> {
+    let at = format!("[pipeline.{pipeline}.{name}]");
+    let before = faults.len();
+    let text =
+        |table: &mut toml::Table, key: &str, faults: &mut Vec<String>| match table.remove(key) {
+            None => None,
+            Some(toml::Value::String(value)) => Some(value),
+            Some(_) => {
+                faults.push(format!("{at} {key}: not a string"));
+                None
+            }
+        };
+    let Some(type_name) = text(&mut table, "type", faults) else {
+        if faults.len() == before {
+            faults.push(format!(
+                "{at}: no type (job, review, check, command, publish, wait_ci, merge)"
+            ));
+        }
+        return None;
+    };
+    // Every key left is the type's own or an outcome's edge.
+    let mut edges = Vec::new();
+    let kind = match type_name.as_str() {
+        "job" => {
+            let brief = text(&mut table, "brief", faults);
+            match brief.as_deref() {
+                Some("questions") => NodeType::Job(Brief::Questions),
+                Some("diagnose") => NodeType::Job(Brief::Diagnose),
+                Some("build") => NodeType::Job(Brief::Build),
+                Some("repair" | "check-repair") => NodeType::Job(Brief::Repair),
+                Some("fix") => NodeType::Job(Brief::Fix),
+                Some(other) => {
+                    faults.push(format!(
+                        "{at} brief {other:?}: not a brief yard has (questions, diagnose, \
+                         build, repair, fix)"
+                    ));
+                    return None;
+                }
+                None => {
+                    faults.push(format!("{at}: a job node names its brief"));
+                    return None;
+                }
+            }
+        }
+        "review" => {
+            let kind = match text(&mut table, "kind", faults).as_deref() {
+                Some("code") => ReviewKind::Code,
+                Some("behaviour") => ReviewKind::Behaviour,
+                other => {
+                    faults.push(format!(
+                        "{at} kind {}: a review node's kind is code or behaviour",
+                        other.map_or("absent".to_string(), |other| format!("{other:?}"))
+                    ));
+                    return None;
+                }
+            };
+            // A review runs the shipped briefs: one named must be theirs.
+            let shipped = match kind {
+                ReviewKind::Behaviour => "behaviour",
+                _ => "review",
+            };
+            for (key, own) in [("brief", shipped), ("verify_brief", "verify")] {
+                if let Some(brief) = text(&mut table, key, faults)
+                    && brief != own
+                {
+                    faults.push(format!(
+                        "{at} {key} {brief:?}: a {} review runs the shipped {own:?}",
+                        review_word(kind)
+                    ));
+                }
+            }
+            NodeType::Review(kind)
+        }
+        "check" => NodeType::Check,
+        "command" => NodeType::Command,
+        "publish" => NodeType::Publish,
+        "wait_ci" => NodeType::WaitCi,
+        "merge" => NodeType::Merge,
+        other => {
+            faults.push(format!(
+                "{at} type {other:?}: not a node type (job, review, check, command, publish, \
+                 wait_ci, merge)"
+            ));
+            return None;
+        }
+    };
+    let mut node = Node::new(name, kind, &[]);
+    node.models = text(&mut table, "models", faults);
+    node.form = text(&mut table, "form", faults);
+    match text(&mut table, "session", faults).as_deref() {
+        None => {}
+        Some("continue") => node.session = Some(Session::Continue),
+        Some("fresh") => node.session = Some(Session::Fresh),
+        Some(other) => faults.push(format!("{at} session {other:?}: continue or fresh")),
+    }
+    match text(&mut table, "when", faults).as_deref() {
+        None => {}
+        Some("bug") => node.when = Some(When::Bug),
+        Some("diagnose_first") => node.when = Some(When::Diagnoses),
+        Some(other) => faults.push(format!("{at} when {other:?}: bug or diagnose_first")),
+    }
+    if let Some(value) = table.remove("limit") {
+        match limit(value) {
+            Ok(limit) => node.limit = Some(limit),
+            Err(why) => faults.push(format!("{at} limit: {why}")),
+        }
+    }
+    let run = text(&mut table, "run", faults);
+    let run_for_command = run.clone();
+    let timeout_secs = match table.remove("timeout_secs") {
+        None => None,
+        Some(toml::Value::Integer(secs)) if secs > 0 => Some(secs as u64),
+        Some(_) => {
+            faults.push(format!(
+                "{at} timeout_secs: a whole number of seconds, above 0"
+            ));
+            None
+        }
+    };
+    let receipt = match table.remove("receipt") {
+        None => false,
+        Some(toml::Value::Boolean(set)) => set,
+        Some(_) => {
+            faults.push(format!("{at} receipt: true or false"));
+            false
+        }
+    };
+    if kind == NodeType::Command {
+        node.command = Some(Command {
+            run: run_for_command.unwrap_or_default(),
+            timeout_secs,
+            receipt,
+        });
+    }
+    let own = keys_of(&type_name);
+    for (key, value) in table {
+        if kind.outcomes().contains(&key.as_str()) {
+            match value {
+                toml::Value::String(to) => edges.push((key, to)),
+                _ => faults.push(format!("{at} {key}: an edge names a node, a string")),
+            }
+        } else {
+            faults.push(format!(
+                "{at} {key}: not a setting or an outcome of a {type_name} node (its outcomes: {})",
+                kind.outcomes().join(", ")
+            ));
+        }
+    }
+    // A setting given to a type that does not take it.
+    for (key, given) in [
+        ("models", node.models.is_some()),
+        ("form", node.form.is_some()),
+        ("when", node.when.is_some()),
+        ("run", run.is_some() && kind != NodeType::Command),
+        ("timeout_secs", timeout_secs.is_some()),
+        ("receipt", receipt),
+    ] {
+        if given && !own.contains(&key) {
+            faults.push(format!("{at} {key}: a {type_name} node takes no {key}"));
+        }
+    }
+    // In the type's order of outcomes, as the built-in gives them.
+    edges.sort_by_key(|(outcome, _)| {
+        kind.outcomes()
+            .iter()
+            .position(|known| known == outcome)
+            .unwrap_or(usize::MAX)
+    });
+    node.edges = edges;
+    (faults.len() == before).then_some(node)
+}
+
+fn review_word(kind: ReviewKind) -> &'static str {
+    match kind {
+        ReviewKind::Behaviour => "behaviour",
+        _ => "code",
+    }
+}
+
+fn limit(value: toml::Value) -> Result<Limit, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Given {
+        #[serde(default)]
+        alert: Option<u32>,
+        park: u32,
+        reason: ParkReason,
+    }
+    let given: Given = value
+        .try_into()
+        .map_err(|error: toml::de::Error| error.message().to_string())?;
+    if given.park == 0 {
+        return Err("park is a round, 1 or more".to_string());
+    }
+    if let Some(alert) = given.alert
+        && given.park <= alert
+    {
+        return Err(format!("park {} is not above alert {alert}", given.park));
+    }
+    Ok(Limit {
+        alert: given.alert,
+        park: given.park,
+        reason: given.reason,
+    })
+}
+
+/// Every refusal of pipeline.md section 1 that `pipeline` meets, and those
+/// the engine's own rules add: one line each. Empty: it loads.
+pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<String> {
+    let at = format!("[pipeline.{}]", pipeline.name);
+    let mut faults = Vec::new();
+    let Some(start) = pipeline.nodes.first() else {
+        return vec![format!("{at}: no node")];
+    };
+    // Each node: its edges, and the settings only some types take.
+    for node in &pipeline.nodes {
+        let name = &node.name;
+        for outcome in node.kind.routed() {
+            if node.edge(outcome).is_none() {
+                faults.push(format!("{at} {name}: outcome `{outcome}` has no edge"));
+            }
+        }
+        for (outcome, to) in &node.edges {
+            if !node.kind.routed().contains(&outcome.as_str()) {
+                faults.push(format!(
+                    "{at} {name}: `{outcome}` is the {} type's own and takes no edge",
+                    node.kind.name()
+                ));
+            }
+            if pipeline.node(to).is_none() {
+                faults.push(format!(
+                    "{at} {name}: `{outcome}` leads to {to}, which is no node"
+                ));
+            }
+        }
+        if node.session == Some(Session::Continue) && !matches!(node.kind, NodeType::Job(_)) {
+            faults.push(format!(
+                "{at} {name}: session = \"continue\" is for a job node only"
+            ));
+        }
+        if node
+            .command
+            .as_ref()
+            .is_some_and(|command| command.run.trim().is_empty())
+        {
+            faults.push(format!("{at} {name}: a command node's run is empty"));
+        }
+        if let Some(form) = &node.form
+            && !SHIPPED_FORMS.contains(&form.as_str())
+            && !forms.contains_key(form)
+        {
+            faults.push(format!(
+                "{at} {name}: form {form:?} is neither shipped nor a [forms.{form}]"
+            ));
+        }
+    }
+    // The fold keeps one record per brief and per type: a second such node
+    // could not be told from the first.
+    let mut seen: Vec<NodeType> = Vec::new();
+    for node in &pipeline.nodes {
+        let single = matches!(
+            node.kind,
+            NodeType::Job(_)
+                | NodeType::Check
+                | NodeType::Publish
+                | NodeType::WaitCi
+                | NodeType::Merge
+        );
+        if single && seen.contains(&node.kind) {
+            faults.push(format!(
+                "{at} {}: a second {} node; a pipeline has one of each{}",
+                node.name,
+                type_word(node.kind),
+                match node.kind {
+                    NodeType::Job(_) => " brief",
+                    _ => "",
+                }
+            ));
+        }
+        seen.push(node.kind);
+    }
+    if !pipeline
+        .nodes
+        .iter()
+        .any(|node| node.kind == NodeType::Merge)
+    {
+        faults.push(format!("{at}: no merge node"));
+    }
+    if let Some(rounds) = &pipeline.rounds_node
+        && pipeline.node(rounds).and_then(|node| node.limit).is_none()
+    {
+        faults.push(format!(
+            "{at} rounds_node {rounds:?}: names no node with a limit"
+        ));
+    }
+    if !faults.is_empty() {
+        return faults;
+    }
+    // Every node is reached from the start.
+    let index = |name: &str| pipeline.nodes.iter().position(|node| node.name == name);
+    let mut reached = vec![false; pipeline.nodes.len()];
+    let mut stack = vec![0];
+    while let Some(at) = stack.pop() {
+        if std::mem::replace(&mut reached[at], true) {
+            continue;
+        }
+        for (_, to) in &pipeline.nodes[at].edges {
+            stack.extend(index(to));
+        }
+    }
+    for (node, reached) in pipeline.nodes.iter().zip(&reached) {
+        if !reached {
+            faults.push(format!(
+                "{at} {}: no path from {} reaches it",
+                node.name, start.name
+            ));
+        }
+    }
+    // Every cycle passes a node with a `limit`: with those taken out, no
+    // cycle is left.
+    if let Some(cycle) = unbounded_cycle(pipeline) {
+        faults.push(format!(
+            "{at}: the cycle {} has no node with a limit",
+            cycle.join(" → ")
+        ));
+    }
+    // A repair runs only on a failed check or command: the engine sends it
+    // what failed.
+    for node in &pipeline.nodes {
+        for (outcome, to) in &node.edges {
+            let into_repair = pipeline
+                .node(to)
+                .is_some_and(|to| to.kind == NodeType::Job(Brief::Repair));
+            let failed =
+                outcome == "fail" && matches!(node.kind, NodeType::Check | NodeType::Command);
+            if into_repair != failed {
+                faults.push(match failed {
+                    true => format!(
+                        "{at} {}: `fail` leads to {to}, not a repair job node: a failed {} goes \
+                         to the repair",
+                        node.name,
+                        node.kind.name()
+                    ),
+                    false => format!(
+                        "{at} {} `{outcome}` → {to}: a repair runs only on a failed check or \
+                         command",
+                        node.name
+                    ),
+                });
+            }
+        }
+    }
+    // The order: on every path to a merge, passed CI and an approving
+    // review come after the last node that can change the tree.
+    let clean = ci_clean(pipeline);
+    let reviews = pipeline
+        .nodes
+        .iter()
+        .any(|node| matches!(node.kind, NodeType::Review(_)));
+    if !reviews && !pipeline.unreviewed {
+        faults.push(format!(
+            "{at}: no review node; a pipeline merges only after a review, unless the owner \
+             sets unreviewed = true"
+        ));
+    }
+    for (from, node) in pipeline.nodes.iter().enumerate() {
+        for (outcome, to) in &node.edges {
+            let Some(target) = pipeline.node(to) else {
+                continue;
+            };
+            let edge = format!("{at} {} `{outcome}` → {to}", node.name);
+            match target.kind {
+                NodeType::Merge => {
+                    let approved =
+                        matches!(node.kind, NodeType::Review(_)) && outcome == "approved";
+                    let ci =
+                        pipeline.unreviewed && node.kind == NodeType::WaitCi && outcome == "pass";
+                    if !approved && !ci {
+                        faults.push(format!(
+                            "{edge}: only a review's `approved`{} leads to a merge",
+                            match pipeline.unreviewed {
+                                true => " or a wait_ci's `pass`",
+                                false => "",
+                            }
+                        ));
+                    }
+                }
+                NodeType::Review(_) if !out_clean(&pipeline.nodes[from], outcome, clean[from]) => {
+                    faults.push(format!(
+                        "{edge}: a path reaches the review without passing wait_ci `pass` after \
+                         the last node that changes the tree"
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    faults
+}
+
+fn type_word(kind: NodeType) -> String {
+    match kind {
+        NodeType::Job(Brief::Repair) => "repair job".to_string(),
+        NodeType::Job(brief) => format!("{} job", brief.name()),
+        other => other.name().to_string(),
+    }
+}
+
+/// Whether CI has passed since the tree last changed on leaving `node` by
+/// `outcome`, entering it so (`clean`). A job may change the tree; a
+/// `wait_ci` `pass` is CI passed on it.
+fn out_clean(node: &Node, outcome: &str, clean: bool) -> bool {
+    match node.kind {
+        NodeType::Job(_) => false,
+        NodeType::WaitCi => outcome == "pass" || clean,
+        _ => clean,
+    }
+}
+
+/// For each node, whether every path from the start that reaches it has
+/// passed CI since the last node that can change the tree. The start is
+/// reached with nothing passed.
+fn ci_clean(pipeline: &Pipeline) -> Vec<bool> {
+    let index = |name: &str| pipeline.nodes.iter().position(|node| node.name == name);
+    let mut clean = vec![true; pipeline.nodes.len()];
+    clean[0] = false;
+    loop {
+        let mut changed = false;
+        for (from, node) in pipeline.nodes.iter().enumerate() {
+            for (outcome, to) in &node.edges {
+                let Some(to) = index(to) else { continue };
+                if clean[to] && !out_clean(node, outcome, clean[from]) {
+                    clean[to] = false;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return clean;
+        }
+    }
+}
+
+/// A cycle of nodes none of which carries a `limit`, when there is one.
+fn unbounded_cycle(pipeline: &Pipeline) -> Option<Vec<String>> {
+    let index = |name: &str| pipeline.nodes.iter().position(|node| node.name == name);
+    let free: Vec<bool> = pipeline
+        .nodes
+        .iter()
+        .map(|node| node.limit.is_none())
+        .collect();
+    // 0 unseen, 1 on the path, 2 done.
+    let mut mark = vec![0u8; pipeline.nodes.len()];
+    let mut path: Vec<usize> = Vec::new();
+    fn visit(
+        at: usize,
+        pipeline: &Pipeline,
+        free: &[bool],
+        mark: &mut [u8],
+        path: &mut Vec<usize>,
+        index: &dyn Fn(&str) -> Option<usize>,
+    ) -> Option<Vec<usize>> {
+        mark[at] = 1;
+        path.push(at);
+        for (_, to) in &pipeline.nodes[at].edges {
+            let Some(to) = index(to) else { continue };
+            if !free[to] {
+                continue;
+            }
+            match mark[to] {
+                1 => {
+                    let from = path.iter().position(|node| *node == to).unwrap_or(0);
+                    let mut cycle = path[from..].to_vec();
+                    cycle.push(to);
+                    return Some(cycle);
+                }
+                0 => {
+                    if let Some(cycle) = visit(to, pipeline, free, mark, path, index) {
+                        return Some(cycle);
+                    }
+                }
+                _ => {}
+            }
+        }
+        path.pop();
+        mark[at] = 2;
+        None
+    }
+    for at in 0..pipeline.nodes.len() {
+        if free[at]
+            && mark[at] == 0
+            && let Some(cycle) = visit(at, pipeline, &free, &mut mark, &mut path, &index)
+        {
+            return Some(
+                cycle
+                    .into_iter()
+                    .map(|at| pipeline.nodes[at].name.clone())
+                    .collect(),
+            );
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Today's default written as config: the base each test changes.
+    const DEFAULT: &str = r#"
+[pipeline.p]
+rounds_node = "fix"
+
+[pipeline.p.questions]
+type = "job"
+brief = "questions"
+session = "fresh"
+done = "diagnose"
+
+[pipeline.p.diagnose]
+type = "job"
+brief = "diagnose"
+when = "diagnose_first"
+done = "build"
+
+[pipeline.p.build]
+type = "job"
+brief = "build"
+done = "check"
+
+[pipeline.p.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.p.repair]
+type = "job"
+brief = "repair"
+session = "continue"
+limit = { park = 2, reason = "job_failed" }
+done = "check"
+
+[pipeline.p.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.p.wait_ci]
+type = "wait_ci"
+pass = "code_review"
+
+[pipeline.p.code_review]
+type = "review"
+kind = "code"
+approved = "behaviour_review"
+findings = "behaviour_review"
+
+[pipeline.p.behaviour_review]
+type = "review"
+kind = "behaviour"
+approved = "merge"
+findings = "fix"
+
+[pipeline.p.fix]
+type = "job"
+brief = "fix"
+session = "continue"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "check"
+
+[pipeline.p.merge]
+type = "merge"
+"#;
+
+    fn refused(text: &str) -> Vec<String> {
+        match load(text) {
+            Ok(loaded) => panic!("loaded: {loaded:?}"),
+            Err(faults) => faults,
+        }
+    }
+
+    fn has(faults: &[String], part: &str) {
+        assert!(
+            faults.iter().any(|fault| fault.contains(part)),
+            "no refusal holds {part:?}: {faults:#?}"
+        );
+    }
+
+    #[test]
+    fn the_default_written_as_config_loads_as_the_built_in_order() {
+        let loaded = load(DEFAULT).unwrap();
+        let pipeline = loaded.get("p").unwrap();
+        let default = Pipeline::default_pipeline();
+        let names = |p: &Pipeline| p.nodes.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(pipeline), names(default));
+        for (ours, built) in pipeline.nodes.iter().zip(&default.nodes) {
+            assert_eq!(ours.kind, built.kind, "{}", ours.name);
+            assert_eq!(ours.edges, built.edges, "{}", ours.name);
+            assert_eq!(ours.limit, built.limit, "{}", ours.name);
+            assert_eq!(ours.when, built.when, "{}", ours.name);
+        }
+        assert!(!pipeline.unreviewed);
+        assert_eq!(pipeline.rounds_limit(), Limit::ROUNDS);
+    }
+
+    /// A formatter's check, as a `command` node before the check, whose
+    /// `fail` goes to the repair.
+    const FORMAT: &str = r#"
+[pipeline.p.format]
+type = "command"
+run = "cargo fmt --check"
+pass = "check"
+fail = "repair"
+"#;
+
+    #[test]
+    fn a_command_node_before_the_check_loads() {
+        let text = DEFAULT.replace(
+            "brief = \"build\"\ndone = \"check\"",
+            "brief = \"build\"\ndone = \"format\"",
+        ) + FORMAT;
+        let pipeline = load(&text).unwrap().get("p").unwrap();
+        let format = pipeline.node("format").unwrap();
+        assert_eq!(format.kind, NodeType::Command);
+        assert_eq!(format.command.as_ref().unwrap().run, "cargo fmt --check");
+        assert!(!format.command.as_ref().unwrap().receipt);
+        assert_eq!(pipeline.node("build").unwrap().edge("done"), Some("format"));
+    }
+
+    #[test]
+    fn an_unbounded_cycle_is_refused() {
+        let text = DEFAULT.replace(
+            "limit = { alert = 4, park = 6, reason = \"round_limit\" }\n",
+            "",
+        );
+        let faults = refused(&text.replace("rounds_node = \"fix\"\n", ""));
+        has(&faults, "has no node with a limit");
+        has(&faults, "fix");
+    }
+
+    #[test]
+    fn a_pipeline_with_no_review_is_refused_without_unreviewed() {
+        // wait_ci passes straight to the merge; the reviews and fix are gone.
+        let cut = DEFAULT
+            .split("[pipeline.p.code_review]")
+            .next()
+            .unwrap()
+            .to_string()
+            + "[pipeline.p.merge]\ntype = \"merge\"\n";
+        let text = cut
+            .replace("rounds_node = \"fix\"\n", "")
+            .replace("pass = \"code_review\"", "pass = \"merge\"");
+        let faults = refused(&text);
+        has(&faults, "no review node");
+        has(
+            &faults,
+            "wait_ci `pass` → merge: only a review's `approved` leads to a merge",
+        );
+        // The owner's setting, and only it, lets it load. This is the one
+        // test that sets it.
+        let owners = text.replace("[pipeline.p]\n", "[pipeline.p]\nunreviewed = true\n");
+        assert!(load(&owners).unwrap().get("p").unwrap().unreviewed);
+    }
+
+    #[test]
+    fn a_review_s_findings_edge_into_the_merge_is_refused() {
+        let text = DEFAULT.replace(
+            "approved = \"merge\"\nfindings = \"fix\"",
+            "approved = \"merge\"\nfindings = \"merge\"",
+        );
+        let faults = refused(&text);
+        has(
+            &faults,
+            "behaviour_review `findings` → merge: only a review's `approved`",
+        );
+    }
+
+    /// `build → wait_ci → review → fix → merge` is refused at its last edge.
+    #[test]
+    fn a_fix_that_leads_to_the_merge_is_refused() {
+        let text = DEFAULT.replace(
+            "session = \"continue\"\nlimit = { alert = 4, park = 6, reason = \"round_limit\" }\ndone = \"check\"",
+            "session = \"continue\"\nlimit = { alert = 4, park = 6, reason = \"round_limit\" }\ndone = \"merge\"",
+        );
+        has(&refused(&text), "fix `done` → merge");
+    }
+
+    #[test]
+    fn a_review_reached_with_no_ci_after_a_change_is_refused() {
+        // The fix goes straight back to the review: its change has no CI.
+        let text = DEFAULT.replace(
+            "session = \"continue\"\nlimit = { alert = 4, park = 6, reason = \"round_limit\" }\ndone = \"check\"",
+            "session = \"continue\"\nlimit = { alert = 4, park = 6, reason = \"round_limit\" }\ndone = \"code_review\"",
+        );
+        has(
+            &refused(&text),
+            "fix `done` → code_review: a path reaches the review without passing wait_ci",
+        );
+    }
+
+    #[test]
+    fn each_load_rule_names_what_it_refuses() {
+        // An outcome with no edge.
+        has(
+            &refused(&DEFAULT.replace(
+                "pass = \"publish\"\nfail = \"repair\"",
+                "pass = \"publish\"",
+            )),
+            "check: outcome `fail` has no edge",
+        );
+        // An edge to no node.
+        has(
+            &refused(&DEFAULT.replace("done = \"wait_ci\"", "done = \"wait\"")),
+            "leads to wait, which is no node",
+        );
+        // A node no path reaches.
+        let lone = format!("{DEFAULT}\n{FORMAT}");
+        has(&refused(&lone), "format: no path from questions reaches it");
+        // A limit whose park is not above its alert.
+        has(
+            &refused(&DEFAULT.replace("alert = 4, park = 6", "alert = 6, park = 6")),
+            "park 6 is not above alert 6",
+        );
+        // `session = "continue"` off a job node.
+        has(
+            &refused(&DEFAULT.replace(
+                "type = \"publish\"\n",
+                "type = \"publish\"\nsession = \"continue\"\n",
+            )),
+            "publish: session = \"continue\" is for a job node only",
+        );
+        // A command whose run is empty.
+        let empty = DEFAULT.replace(
+            "done = \"check\"\n\n[pipeline.p.check]",
+            "done = \"format\"\n\n[pipeline.p.check]",
+        ) + &FORMAT.replace("cargo fmt --check", " ");
+        has(&refused(&empty), "format: a command node's run is empty");
+        // A type yard does not have, and a key no type takes.
+        has(
+            &refused(&DEFAULT.replace("type = \"publish\"", "type = \"deploy\"")),
+            "type \"deploy\": not a node type",
+        );
+        has(
+            &refused(&DEFAULT.replace("type = \"publish\"\n", "type = \"publish\"\nrun = \"x\"\n")),
+            "publish] run: a publish node takes no run",
+        );
+        // A form neither shipped nor configured.
+        has(
+            &refused(&DEFAULT.replace(
+                "brief = \"build\"\n",
+                "brief = \"build\"\nform = \"mine\"\n",
+            )),
+            "form \"mine\" is neither shipped nor a [forms.mine]",
+        );
+    }
+
+    #[test]
+    fn forms_load_with_their_fields_and_refuse_a_shipped_name_or_an_unknown_reader() {
+        let text = format!(
+            "{}\n[forms.mine.summary]\nrequired = true\nmax_lines = 3\nreaders = [\"pr\", \"reviewer\"]\n",
+            DEFAULT.replace(
+                "brief = \"build\"\n",
+                "brief = \"build\"\nform = \"mine\"\n"
+            )
+        );
+        let loaded = load(&text).unwrap();
+        let field = &loaded.forms["mine"]["summary"];
+        assert!(field.required);
+        assert_eq!(field.max_lines, Some(3));
+        has(
+            &refused("[forms.build.summary]\nreaders = [\"pr\"]\n"),
+            "[forms.build]: build is a shipped form",
+        );
+        has(
+            &refused("[forms.mine.summary]\nreaders = [\"everyone\"]\n"),
+            "reader \"everyone\" is not one of pr, reviewer, author, role",
+        );
+    }
+
+    #[test]
+    fn a_repo_s_pipeline_is_one_name_or_one_per_kind() {
+        let loaded = load(DEFAULT).unwrap();
+        let one = PipelineSetting::One("p".to_string());
+        assert_eq!(loaded.for_kind(Some(&one), TicketKind::Bug).name, "p");
+        let by_kind =
+            PipelineSetting::ByKind(BTreeMap::from([("bug".to_string(), "p".to_string())]));
+        assert_eq!(loaded.for_kind(Some(&by_kind), TicketKind::Bug).name, "p");
+        assert_eq!(
+            loaded.for_kind(Some(&by_kind), TicketKind::Task).name,
+            "default"
+        );
+        assert_eq!(loaded.for_kind(None, TicketKind::Task).name, "default");
+        let unknown = PipelineSetting::One("q".to_string());
+        has(
+            &loaded.refuse_choice("o/r", &unknown),
+            "no [pipeline.q] is configured",
+        );
+    }
+}

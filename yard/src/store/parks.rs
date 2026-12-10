@@ -205,7 +205,8 @@ impl ParkRouting {
             "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
-            // spend.stopped, stopped, and a reason this build does not know:
+            // spend.stopped, stopped, pipeline_changed (pipeline.md), and a
+            // reason this build does not know:
             // the lane cannot go on.
             _ => "flywheel",
         };
@@ -1071,6 +1072,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "host_lost" => "A host failed, not the change",
         "workflow_edit" => "The change edits a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
+        "pipeline_changed" => "Its pipeline changed under it: place it at a node",
         _ => "Work stopped and needs a decision",
     }
 }
@@ -1264,6 +1266,7 @@ mod tests {
             ("round_limit", "flywheel"),
             ("no_progress", "flywheel"),
             ("stopped", "flywheel"),
+            ("pipeline_changed", "flywheel"),
             ("ci_missing", "switchyard"),
             ("environment", "switchyard"),
             ("denied", "switchyard"),

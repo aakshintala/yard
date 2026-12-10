@@ -106,6 +106,41 @@ pub enum Event {
         running: Option<Vec<String>>,
         log: String,
     },
+    /// The `command` node `node` passed on `commit`: its command exited 0
+    /// and left the worktree as it found it. With `receipt`, nothing ran:
+    /// the receipt command `job` left on the same tree answered it
+    /// (`docs/design/pipeline.md`, sections 1 and 5).
+    #[serde(rename = "command.done")]
+    CommandPassed {
+        job: JobId,
+        commit: CommitSha,
+        node: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<JobId>,
+    },
+    /// The `command` node `node` failed on `commit`: its command exited
+    /// other than 0, or changed or added `files` in the worktree. `log` is
+    /// its output. The node's `fail` edge leads to the repair, which is
+    /// sent the log as a failed check's.
+    #[serde(rename = "command.failed")]
+    CommandFailed {
+        job: JobId,
+        commit: CommitSha,
+        node: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        log: String,
+    },
+    /// A role put the ticket at `node` of its pipeline (`yard ticket
+    /// place`), under the decision `decision`: the walk starts there from
+    /// now on. The merge guard still reads the head, so it makes no
+    /// unreviewed head merge.
+    #[serde(rename = "ticket.placed")]
+    TicketPlaced {
+        node: String,
+        by: String,
+        decision: String,
+    },
     /// The check `job` on `commit` was lost: its supervisor ended with no
     /// exit, as when the service stops. The check runs again on `commit`, up
     /// to [`LOST_CHECKS`] times since the last `unparked`.
@@ -614,6 +649,8 @@ impl Event {
             ),
             Event::Fixed { .. } => mark("fix", "done"),
             Event::Merged { .. } => mark("merge", "merged"),
+            Event::CommandPassed { node, .. } => mark(node, "pass"),
+            Event::CommandFailed { node, .. } => mark(node, "fail"),
             _ => None,
         }
     }
@@ -659,8 +696,16 @@ impl Event {
         let mut payload = row.payload.clone();
         let outcome = match &mut payload {
             Value::Object(fields) => {
-                // A review's and a verify's `node` is a field of the event.
-                if !matches!(row.name.as_str(), "review.done" | "verify.done") {
+                // A review's, a verify's and a command's `node` is a field
+                // of the event, as is a placement's.
+                if !matches!(
+                    row.name.as_str(),
+                    "review.done"
+                        | "verify.done"
+                        | "command.done"
+                        | "command.failed"
+                        | "ticket.placed"
+                ) {
                     fields.remove("node");
                 }
                 // `job.ended` carries its own `outcome` as a field.

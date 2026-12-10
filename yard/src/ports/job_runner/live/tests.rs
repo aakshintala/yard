@@ -5211,7 +5211,9 @@ fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
     let runner = LiveJobRunner::new(config);
     let plain = runner.prepare(&setup.spec(JobKind::Check)).unwrap();
     let spec = JobSpec {
-        command: Some("scripts/merge-check.sh".to_string()),
+        command: Some(crate::ports::job_runner::CheckCommand::new(
+            "scripts/merge-check.sh",
+        )),
         ..setup.spec(JobKind::Check)
     };
 

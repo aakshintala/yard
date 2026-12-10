@@ -103,11 +103,26 @@ pub struct Config {
     /// section 4, "The stand-up").
     #[serde(skip)]
     pub standup: Standup,
+    /// `[pipeline.<name>]` and `[forms.<name>]`: read from the text by
+    /// `conductor::pipeline_load` into `pipelines`, so taken here as is.
+    #[serde(default, rename = "pipeline", deserialize_with = "taken")]
+    pub pipeline_tables: (),
+    #[serde(default, rename = "forms", deserialize_with = "taken")]
+    pub forms_tables: (),
+    /// The pipelines and forms config gives, checked by every load rule of
+    /// `docs/design/pipeline.md`, section 1.
+    #[serde(skip)]
+    pub pipelines: crate::conductor::pipeline_load::Loaded,
     /// The absolute path this config was loaded from; none when parsed from
     /// text. A lane's credential helper is given it, so it finds this
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+}
+
+/// A table another module reads from the config's text.
+fn taken<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
 }
 
 /// `[tools]` (`docs/design/worker.md`, section 9).
@@ -1440,6 +1455,12 @@ pub struct Repo {
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
     pub receipt_days: u32,
+    /// The pipeline its tickets run: a `[pipeline.<name>]`'s name, or one
+    /// per kind (`{ task = "default", bug = "default", sweep = "sweep" }`).
+    /// Unset, or a kind not named: the built-in `default`, or the
+    /// `[pipeline.default]` config gives.
+    #[serde(default)]
+    pub pipeline: Option<crate::conductor::pipeline_load::PipelineSetting>,
 }
 
 fn default_receipt_days() -> u32 {
@@ -2754,6 +2775,21 @@ impl Config {
         Ok(config)
     }
 
+    /// The pipelines of `repo`'s tickets: its `pipeline` over what config
+    /// loaded. A repo config does not name runs the defaults.
+    pub fn repo_pipelines(&self, repo: &str) -> crate::conductor::pipeline_load::RepoPipelines {
+        crate::conductor::pipeline_load::RepoPipelines {
+            loaded: self.pipelines.clone(),
+            setting: self.repos.get(repo).and_then(|repo| repo.pipeline.clone()),
+        }
+    }
+
+    /// The shape of `ticket` on its repo's pipeline for its kind.
+    pub fn shape(&self, ticket: &crate::store::Ticket) -> crate::conductor::Shape {
+        crate::conductor::Shape::from(ticket)
+            .on(self.repo_pipelines(&ticket.repo).for_kind(ticket.kind))
+    }
+
     /// Each repo's `milestones`, for the ready list's order.
     pub fn milestones(&self) -> crate::store::Milestones {
         self.repos
@@ -2775,6 +2811,17 @@ impl Config {
         };
         config.standup = standup;
         config.host_order = table_order(text, "hosts")?;
+        config.pipelines = crate::conductor::pipeline_load::load(text)
+            .map_err(|faults| serde::de::Error::custom(faults.join("\n")))?;
+        let refused: Vec<String> = config
+            .repos
+            .iter()
+            .filter_map(|(name, repo)| Some((name, repo.pipeline.as_ref()?)))
+            .flat_map(|(name, setting)| config.pipelines.refuse_choice(name, setting))
+            .collect();
+        if !refused.is_empty() {
+            return Err(serde::de::Error::custom(refused.join("\n")));
+        }
         for (name, repo) in &config.repos {
             let mut listed = BTreeSet::new();
             if let Some(twice) = repo.milestones.iter().find(|m| !listed.insert(*m)) {
@@ -3295,6 +3342,113 @@ mod tests {
             "{error}"
         );
     }
+
+    /// pipeline.md, P7: `[pipeline.<name>]` loads with the config and a
+    /// repo picks it with `pipeline`; a repo naming no configured pipeline,
+    /// and a pipeline a load rule refuses, fail the load.
+    #[test]
+    fn a_repo_s_pipeline_loads_from_config_and_a_refused_one_fails_the_load() {
+        let dir = Path::new("/tmp");
+        let base = testing::text("yard.db");
+        let config = Config::parse(&base, dir).unwrap();
+        assert!(config.pipelines.pipelines.is_empty());
+        let (store, _) = crate::store::testing::store();
+        let made = crate::store::testing::ticket(&store, "Work", &[]);
+        let ticket = |kind| crate::store::Ticket {
+            kind,
+            repo: "example/widgets".to_string(),
+            ..made.clone()
+        };
+        assert_eq!(
+            config
+                .shape(&ticket(crate::store::TicketKind::Task))
+                .pipeline
+                .name,
+            "default"
+        );
+        let nodes = PIPELINE_LINT;
+        let picked = base.replacen(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\npipeline = { bug = \"lint\" }\n",
+            1,
+        ) + nodes;
+        let config = Config::parse(&picked, dir).unwrap();
+        assert_eq!(
+            config
+                .shape(&ticket(crate::store::TicketKind::Bug))
+                .pipeline
+                .name,
+            "lint"
+        );
+        assert_eq!(
+            config
+                .shape(&ticket(crate::store::TicketKind::Task))
+                .pipeline
+                .name,
+            "default"
+        );
+        let unknown = picked.replace("bug = \"lint\"", "bug = \"nope\"");
+        let error = Config::parse(&unknown, dir).unwrap_err().to_string();
+        assert!(
+            error.contains("no [pipeline.nope] is configured"),
+            "{error}"
+        );
+        let refused = picked.replace("findings = \"fix\"", "findings = \"merge\"");
+        let error = Config::parse(&refused, dir).unwrap_err().to_string();
+        assert!(
+            error.contains("only a review's `approved` leads to a merge"),
+            "{error}"
+        );
+    }
+
+    /// A pipeline `lint`: build, a lint command, the check, one review.
+    const PIPELINE_LINT: &str = r#"
+[pipeline.lint.build]
+type = "job"
+brief = "build"
+done = "lint"
+
+[pipeline.lint.lint]
+type = "command"
+run = "cargo clippy -- -D warnings"
+receipt = true
+pass = "check"
+fail = "repair"
+
+[pipeline.lint.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.lint.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "lint"
+
+[pipeline.lint.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.lint.wait_ci]
+type = "wait_ci"
+pass = "review"
+
+[pipeline.lint.review]
+type = "review"
+kind = "code"
+approved = "merge"
+findings = "fix"
+
+[pipeline.lint.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "lint"
+
+[pipeline.lint.merge]
+type = "merge"
+"#;
 
     /// `[session_log]` takes its defaults when absent, its keys when set,
     /// and refuses a `remove` pattern that does not compile.
@@ -3836,6 +3990,7 @@ mod tests {
             build_mem_gb: 0,
             build_free_gb: 0,
             receipt_days: 3,
+            pipeline: None,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

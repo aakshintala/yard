@@ -254,6 +254,38 @@ impl Store {
         Ok(decision)
     }
 
+    /// `yard ticket place`: append `ticket.placed` with `node`, `by` and
+    /// `decision`, after `check` reads the record, in one transaction. When
+    /// the open park is a `pipeline_changed` one the placement is its
+    /// remedy, and it is released in the same transaction, as a bare
+    /// unpark by `by` releases it.
+    pub fn place_ticket(
+        &self,
+        ticket: TicketId,
+        node: &str,
+        by: &str,
+        decision: &str,
+        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let tx = self.join()?;
+        let rows = self.events(ticket)?;
+        check(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let placed = Event::TicketPlaced {
+            node: node.to_string(),
+            by: by.to_string(),
+            decision: decision.to_string(),
+        };
+        let (name, payload) = placed.to_record()?;
+        let mut written = vec![self.append_event(ticket, &name, &payload)?];
+        if open_park(&rows) == Some(ParkReason::PipelineChanged) {
+            written.push(self.unpark(ticket, by, || Ok(()))?);
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(written)
+    }
+
     /// A bare `yard unpark`: append `unparked` by `by` (after
     /// `rounds.acknowledged` by `by` when the park it releases is a `round_limit`
     /// park, see [`round_limit_acknowledgement`]), with `ruling` the

@@ -142,3 +142,134 @@ fn yardd_refuses_to_start_on_a_time_zone_the_system_lacks() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A pipeline with one review, a code review: a ticket whose last node
+/// done is the default's behaviour review has lost it.
+const ONE_REVIEW: &str = r#"
+[pipeline.default.build]
+type = "job"
+brief = "build"
+done = "check"
+
+[pipeline.default.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.default.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "check"
+
+[pipeline.default.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.default.wait_ci]
+type = "wait_ci"
+pass = "review"
+
+[pipeline.default.review]
+type = "review"
+kind = "code"
+approved = "merge"
+findings = "fix"
+
+[pipeline.default.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "check"
+
+[pipeline.default.merge]
+type = "merge"
+"#;
+
+/// pipeline.md, P7: `yardd` refuses to start on a config whose pipelines
+/// would park an open ticket `pipeline_changed`, naming it, unless started
+/// with `--accept-pipeline-parks`.
+#[test]
+fn yardd_refuses_to_start_on_a_pipeline_that_would_park_an_open_ticket() {
+    use std::io::BufRead;
+    let dir = PathBuf::from("/tmp").join(format!("yardd-pipeline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    let text = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+        .replace(
+            "briefs = \"briefs\"",
+            &format!("briefs = {:?}", briefs.display().to_string()),
+        )
+        + ONE_REVIEW;
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let config = yard::config::Config::parse(&text, &dir).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let reviewed = serde_json::json!({
+        "job": 1, "review": 1, "commit": "c1", "findings": [], "kind": "behaviour",
+        "causes": [], "node": "behaviour_review", "outcome": "approved"
+    });
+    store
+        .append_event(ticket, "review.done", &reviewed)
+        .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--accept-pipeline-parks"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "t-1 (example/widgets): its last node behaviour_review is not in pipeline default"
+        ),
+        "{stderr}"
+    );
+
+    // Told to accept them, it starts, and says which will park.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .arg("--accept-pipeline-parks")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let _daemon = Daemon(child);
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let line = lines
+        .recv_timeout(Duration::from_secs(60))
+        .expect("yardd said nothing");
+    assert!(line.contains("will park pipeline_changed: t-1"), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

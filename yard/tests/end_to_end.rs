@@ -123,6 +123,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 3,
                 check_timeout: std::time::Duration::from_secs(1800),
+                pipelines: Default::default(),
             },
         }
     }
@@ -8946,6 +8947,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             merge: Default::default(),
             receipt_days: 0,
             check_timeout: std::time::Duration::from_secs(1800),
+            pipelines: Default::default(),
         },
     };
     conductor.run(ticket).unwrap()
@@ -14741,7 +14743,13 @@ fn a_merge_check_that_passes_on_the_merge_with_main_lets_the_pushed_head_merge()
 
     let checks = merge_checks(&world);
     assert_eq!(checks.len(), 1);
-    assert_eq!(checks[0].command.as_deref(), Some("scripts/merge-check.sh"));
+    assert_eq!(
+        checks[0]
+            .command
+            .as_ref()
+            .map(|command| command.run.as_str()),
+        Some("scripts/merge-check.sh")
+    );
     let jobs = world.store.jobs(ticket).unwrap();
     let ran_on: Vec<_> = jobs
         .iter()
@@ -14931,4 +14939,266 @@ fn a_merge_check_killed_at_its_timeout_takes_the_failed_check_on_the_merge_repai
         .unwrap();
     assert_eq!(failed.payload["running"][0], "store::slow");
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
+
+/// Today's default pipeline written as config, with a formatter's check,
+/// `format`, as a `command` node between the build and the check: its
+/// `fail` goes to the repair. `RECEIPT` is the node's `receipt` line.
+const FORMAT_PIPELINE: &str = r#"
+[pipeline.fmt]
+rounds_node = "fix"
+
+[pipeline.fmt.questions]
+type = "job"
+brief = "questions"
+done = "diagnose"
+
+[pipeline.fmt.diagnose]
+type = "job"
+brief = "diagnose"
+when = "diagnose_first"
+done = "build"
+
+[pipeline.fmt.build]
+type = "job"
+brief = "build"
+done = "format"
+
+[pipeline.fmt.format]
+type = "command"
+run = "cargo fmt --check"
+RECEIPT
+pass = "check"
+fail = "repair"
+
+[pipeline.fmt.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.fmt.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "format"
+
+[pipeline.fmt.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.fmt.wait_ci]
+type = "wait_ci"
+pass = "code_review"
+
+[pipeline.fmt.code_review]
+type = "review"
+kind = "code"
+approved = "behaviour_review"
+findings = "behaviour_review"
+
+[pipeline.fmt.behaviour_review]
+type = "review"
+kind = "behaviour"
+approved = "merge"
+findings = "fix"
+
+[pipeline.fmt.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "format"
+
+[pipeline.fmt.merge]
+type = "merge"
+"#;
+
+/// The repo's pipelines: `fmt`, its `format` node with `receipt` set as
+/// given.
+fn format_pipelines(receipt: bool) -> yard::conductor::pipeline_load::RepoPipelines {
+    let text = FORMAT_PIPELINE.replace("RECEIPT", &format!("receipt = {receipt}"));
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    }
+}
+
+/// Drive `ticket` on `pipelines`, with receipts on as [`drive_receipts`]
+/// has them, and `at_start` called as each job starts.
+fn drive_on(
+    world: &World,
+    ticket: TicketId,
+    pipelines: yard::conductor::pipeline_load::RepoPipelines,
+    at_start: &dyn Fn(JobKind),
+) -> Outcome {
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        at_start(kind);
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let mut conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.config.pipelines = pipelines;
+    drive_with(world, &conductor, ticket)
+}
+
+/// The record's node events and repairs, oldest first.
+fn nodes_done(world: &World, ticket: TicketId) -> Vec<String> {
+    world
+        .record(ticket)
+        .into_iter()
+        .filter(|name| {
+            name.starts_with("command.")
+                || name.starts_with("check.")
+                || name == "build.done"
+                || name == "fix.done"
+        })
+        .collect()
+}
+
+/// pipeline.md, P7: a formatter's check as a `command` node before the
+/// check runs on the build's head; its failure sends the build back to
+/// repair it, as a failed check does, and the repaired head runs it again
+/// before the check.
+#[test]
+fn a_formatter_s_check_before_the_check_runs_and_loops_to_a_repair_on_fail() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, check_ended("exit 1"));
+
+    assert_eq!(
+        drive_on(&world, ticket, format_pipelines(false), &|_| {}),
+        Outcome::Done
+    );
+
+    assert_eq!(
+        nodes_done(&world, ticket),
+        [
+            "build.done",
+            "command.failed",
+            "check.repaired",
+            "command.done",
+            "check.done"
+        ]
+    );
+    let checks = jobs_of(&world, JobKind::Check);
+    let runs: Vec<Option<String>> = checks
+        .iter()
+        .map(|spec| spec.command.as_ref().map(|command| command.run.clone()))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            Some("cargo fmt --check".to_string()),
+            Some("cargo fmt --check".to_string()),
+            None
+        ]
+    );
+    // The build is sent back to repair it: one repair, of the build.
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    let failed = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "command.failed")
+        .unwrap();
+    assert_eq!(failed.payload["node"], "format");
+    assert_eq!(failed.payload["outcome"], "fail");
+}
+
+/// A formatter that rewrites a file, though it exits 0, is `fail`, naming
+/// the file: a command must leave the worktree as it found it.
+#[test]
+fn a_formatter_that_rewrites_a_file_is_fail() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let checks = Cell::new(0);
+    let at_start = |kind| {
+        if kind == JobKind::Check {
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 {
+                world.git.touch();
+                world.git.set_uncommitted(&["src/lib.rs"]);
+            }
+        }
+    };
+
+    assert_eq!(
+        drive_on(&world, ticket, format_pipelines(false), &at_start),
+        Outcome::Done
+    );
+
+    let failed = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "command.failed")
+        .expect("a command.failed");
+    assert_eq!(failed.payload["files"], serde_json::json!(["src/lib.rs"]));
+    assert_eq!(
+        nodes_done(&world, ticket),
+        [
+            "build.done",
+            "command.failed",
+            "check.repaired",
+            "command.done",
+            "check.done"
+        ]
+    );
+}
+
+/// A `command` node without `receipt = true` runs again on a tree it has
+/// passed: a fix whose commit holds the build's files runs the formatter
+/// again, while the check takes its receipt. With `receipt = true` the
+/// formatter takes its receipt too.
+#[test]
+fn a_command_without_a_receipt_runs_again_on_a_tree_it_has_passed() {
+    for (receipt, runs) in [(false, 2), (true, 1)] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        one_finding(&world);
+        // The fix's commit holds the build's files.
+        world.git.set_tree("c2", "tree-c1");
+        assert_eq!(
+            drive_on(&world, ticket, format_pipelines(receipt), &|_| {}),
+            Outcome::Done
+        );
+        let formats = jobs_of(&world, JobKind::Check)
+            .into_iter()
+            .filter(|spec| spec.command.is_some())
+            .count();
+        assert_eq!(formats, runs, "receipt = {receipt}");
+        let done: Vec<serde_json::Value> = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "command.done")
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(done.len(), 2, "receipt = {receipt}");
+        assert_eq!(done[1]["commit"], "c2");
+        assert_eq!(done[1].get("receipt").is_some(), receipt, "{}", done[1]);
+        // The check took its receipt either way.
+        assert_eq!(
+            checks_done(&world, ticket)[1]["receipt"],
+            checks_done(&world, ticket)[0]["job"]
+        );
+    }
 }

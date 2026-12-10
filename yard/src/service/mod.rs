@@ -657,6 +657,7 @@ pub fn run_pass(
             docs,
             merge,
             receipt_days: config.repos.get(&repo).map_or(0, |repo| repo.receipt_days),
+            pipelines: config.repo_pipelines(&repo),
             merge_check: config
                 .repos
                 .get(&repo)
@@ -1393,6 +1394,13 @@ pub enum ServiceError {
     WorkerToken(String),
     #[error("review trust is on, and {0}")]
     ReviewTrust(String),
+    #[error(
+        "the configured pipelines would park {} open ticket(s) pipeline_changed; start with \
+         --accept-pipeline-parks to park them, or change the config first:\n{}",
+        .0.len(),
+        .0.join("\n")
+    )]
+    PipelineParks(Vec<String>),
     #[error("{0}")]
     TimeZone(String),
     #[error("{0}")]
@@ -1556,6 +1564,20 @@ struct Args {
     /// The config file.
     #[arg(long, env = "YARD_CONFIG")]
     config: PathBuf,
+    /// Start though the configured pipelines would park open tickets
+    /// `pipeline_changed`: each parks on its next pass, for a role to place
+    /// with `yard ticket place` (`docs/design/pipeline.md`).
+    #[arg(long)]
+    accept_pipeline_parks: bool,
+}
+
+/// The open tickets the configured pipelines would park `pipeline_changed`,
+/// one line each: `yardd` starts on none unless told to accept them.
+pub fn pipeline_parks(config: &Config, store: &Store) -> Result<Vec<String>, ServiceError> {
+    let parks = crate::conductor::pipeline_load::would_park(store, &|ticket| {
+        config.shape(ticket).pipeline
+    })?;
+    Ok(parks.iter().map(|park| park.line()).collect())
 }
 
 /// The state `yardd` starts with: its keys and, from `store`, a pause given
@@ -1598,6 +1620,15 @@ pub fn main() -> Result<(), ServiceError> {
         && let Some(why) = config.review_trust_refusal()
     {
         return Err(ServiceError::ReviewTrust(why));
+    }
+    let parks = pipeline_parks(&config, &store)?;
+    if !parks.is_empty() {
+        if !args.accept_pipeline_parks {
+            return Err(ServiceError::PipelineParks(parks));
+        }
+        for park in &parks {
+            eprintln!("yardd: will park pipeline_changed: {park}");
+        }
     }
     let shared = started(&config, &store, keys)?;
     // A host whose jobs run in a worker is reserved once its worker first
