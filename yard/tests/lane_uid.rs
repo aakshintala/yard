@@ -15,7 +15,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use yard::cli::check_perms::{self, Accounts, Outcome};
 use yard::config::Config;
@@ -38,13 +38,34 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// `command` run as `user` through `sudo -n`.
-fn as_user(user: &str, command: &[&str]) -> Output {
+fn sudo(user: &str, command: &[&str]) -> Output {
     Command::new("sudo")
         .args(["-n", "-u", user, "--"])
         .args(command)
         .output()
         .unwrap()
+}
+
+/// `command` run as `user` through `sudo -n`. Tests read a failed command
+/// as a denial, so first a control that `user` is really reached: `id -un`
+/// as `user` succeeds and prints `user`. When it does not, sudo itself
+/// refused (a password asked, no rule) and no command ran as `user`, so the
+/// test fails rather than passing on denials nothing was denied.
+fn as_user(user: &str, command: &[&str]) -> Output {
+    static REACHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut reached = REACHED.lock().unwrap_or_else(|poison| poison.into_inner());
+    if !reached.iter().any(|name| name == user) {
+        let id = sudo(user, &["id", "-un"]);
+        let name = String::from_utf8_lossy(&id.stdout);
+        assert!(
+            id.status.success() && name.trim() == user,
+            "cannot run as {user}: {}",
+            String::from_utf8_lossy(&id.stderr).trim()
+        );
+        reached.push(user.to_string());
+    }
+    drop(reached);
+    sudo(user, command)
 }
 
 fn text(output: &Output) -> String {
