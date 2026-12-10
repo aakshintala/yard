@@ -4386,7 +4386,7 @@ impl Conductor<'_> {
             ..spec.clone()
         };
         let picked = self.jobs.pick(spec);
-        self.track_harness(&ticket, spec.kind, spec.tier, picked.as_ref())?;
+        self.track_harness(&ticket)?;
         // Every entry of the list the ticket's marks pass over now, past the
         // one chosen too: the entry an earlier pass left a job's inputs
         // written for may sit after the one this pick takes.
@@ -4395,12 +4395,26 @@ impl Conductor<'_> {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
+                harness_gap,
                 ..
             }) => {
                 let why = no_entry(spec.kind, spec.tier, &skipped);
                 let log = format!("{}{why}", crate::store::NOT_STARTED);
                 self.store
                     .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
+                // Every entry passed over for a harness the host refuses or
+                // the ticket's marks: time does not cure that, so the ticket
+                // parks and its lane frees (`docs/design/models.md`, M6).
+                if harness_gap {
+                    let host = self.config.holder.strip_prefix("run@");
+                    let host = host.unwrap_or(&self.config.holder);
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::HostFit,
+                        seen: format!("host {host} can run no entry of the step: {why}"),
+                        logs: Vec::new(),
+                    }));
+                }
                 // An entry quota keeps out, or a review's family rule does,
                 // makes it a wait on quota (`docs/design/models.md`, section
                 // 4): a review with no family left waits as one with no
@@ -4512,36 +4526,15 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// Keep `host:<name>:harness` (D-164-1): a ticket marked `host:<name>`
-    /// whose `kind` job finds no harness entry that host can run holds it,
-    /// naming the step; a pick that finds one, or a ticket with no host
-    /// mark, lets go of any it held. Nothing parks and no lane is held: the
-    /// pass waits as for any job with no usable entry.
-    fn track_harness(
-        &self,
-        ticket: &Ticket,
-        kind: JobKind,
-        tier: Tier,
-        picked: Option<&crate::ports::job_runner::Pick>,
-    ) -> Result<(), StoreError> {
-        let gap = picked.is_some_and(|pick| pick.harness_gap);
-        let holds = match (&ticket.host_mark, gap) {
-            (Some(host), true) => Some(crate::store::harness_condition(host)),
-            _ => None,
-        };
+    /// Let go of any `host:<name>:harness` wait `ticket` holds (D-164-1).
+    /// A pick that finds no entry its host can run now parks the ticket
+    /// (`docs/design/models.md`, M6) instead of waiting, so no pass holds
+    /// one; a wait opened before that rule ends with the ticket's next pass.
+    fn track_harness(&self, ticket: &Ticket) -> Result<(), StoreError> {
         for held in self.store.conditions_held(ticket.id)? {
-            if held.ends_with(":harness") && Some(&held) != holds.as_ref() {
+            if crate::store::harness_host(&held).is_some() {
                 self.store.condition_release(&held, ticket.id)?;
             }
-        }
-        if let Some(name) = holds {
-            self.store.harness_hold(
-                &name,
-                ticket.id,
-                &kind.to_string(),
-                tier,
-                &ticket.not_harness,
-            )?;
         }
         Ok(())
     }

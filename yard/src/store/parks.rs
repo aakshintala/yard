@@ -202,6 +202,9 @@ impl ParkRouting {
                 "surveyor"
             }
             "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
+            // models.md M6: the host's harness refusals are the host
+            // role's to cure.
+            "host_fit" => self.alerts.host.as_str(),
             "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
@@ -1069,6 +1072,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "denied" => "A permission guard refused a command the job needed",
         "pass_failed" => "Yard itself failed three times on this",
         "host_lost" => "A host failed, not the change",
+        "host_fit" => "Its host can run no model entry of the next step",
         "workflow_edit" => "The change edits a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
         _ => "Work stopped and needs a decision",
@@ -1270,6 +1274,8 @@ mod tests {
             ("pass_failed", "switchyard"),
             ("host_lost", "switchyard"),
             ("workflow_edit", "switchyard"),
+            // `[alerts] host`, whose default is switchyard (models.md M6).
+            ("host_fit", "switchyard"),
         ];
         for (reason, expected) in table {
             let id = ticket(&store, reason, &[]).id;

@@ -8,6 +8,7 @@ use std::fmt;
 use crate::conductor::Wait;
 use crate::gauges::Limit;
 use crate::ports::HeldBy;
+use crate::ports::job_runner::JobKind;
 use crate::store::{Reason, Waiting};
 use crate::types::{Priority, TicketId, Timestamp};
 
@@ -201,6 +202,12 @@ pub enum Unplaced {
     NoHost {
         repo: String,
     },
+    /// Every host that would take the ticket can run no entry of `step`
+    /// (models.md M6): the hosts, each with why.
+    NoFit {
+        step: JobKind,
+        hosts: Vec<String>,
+    },
 }
 
 impl fmt::Display for Unplaced {
@@ -227,6 +234,11 @@ impl fmt::Display for Unplaced {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
             Unplaced::NoHost { repo } => write!(f, "no connected host lists {repo}"),
+            Unplaced::NoFit { step, hosts } => write!(
+                f,
+                "no host can run an entry of its {step} step: {}",
+                hosts.join(", ")
+            ),
         }
     }
 }
@@ -242,9 +254,10 @@ impl Unplaced {
                     Reason::Host
                 }
             },
-            Unplaced::OnlyMarked { .. } | Unplaced::Unread(_) | Unplaced::NoHost { .. } => {
-                Reason::Host
-            }
+            Unplaced::OnlyMarked { .. }
+            | Unplaced::Unread(_)
+            | Unplaced::NoHost { .. }
+            | Unplaced::NoFit { .. } => Reason::Host,
         }
     }
 
@@ -253,7 +266,7 @@ impl Unplaced {
         match self {
             Unplaced::Guard { host, .. } | Unplaced::Unread(host) => Some(host),
             Unplaced::HeldFor { marked, .. } => Some(marked),
-            Unplaced::OnlyMarked { .. } | Unplaced::NoHost { .. } => None,
+            Unplaced::OnlyMarked { .. } | Unplaced::NoHost { .. } | Unplaced::NoFit { .. } => None,
         }
     }
 

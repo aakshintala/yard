@@ -16,6 +16,7 @@
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | flywheel |
+//! | `fit:<step>` | a ready ticket no host can run the step of: each host refuses or the ticket's marks pass over every entry (models.md M6) | `[alerts] host` |
 //!
 //! Each alert to a role is the root of a topic, which `yardd` closes with
 //! the clearing line when the condition ends (console-api.md Amendment 15).
@@ -72,7 +73,7 @@ pub struct WaitStat {
 pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
     match name.split_once(':').map_or(name, |(kind, _)| kind) {
         "github" if name == "github" => ("switchyard", &["flywheel"]),
-        "host" | "ci" => ("switchyard", &[]),
+        "host" | "ci" | "fit" => ("switchyard", &[]),
         "main" | "quota" => ("flywheel", &[]),
         _ => ("owner", &[]),
     }
@@ -153,6 +154,12 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             "No entry of the {what} model list has quota to run, for {minutes} minutes; \
              {tickets} tickets wait."
         ),
+        "fit" => format!(
+            "No host can run the {what} step: each refuses the harness of, or the \
+             ticket's marks pass over, every entry of its list; {tickets} tickets stay \
+             ready. The cure is an entry on a harness a host runs, added to the list, or \
+             that harness on a host."
+        ),
         _ => String::new(),
     };
     let detail = detail.filter(|detail| !detail.is_empty());
@@ -182,6 +189,7 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "ci" => format!("The CI wait on {what}"),
         "ci-queued" => format!("The queued CI job on {what}"),
         "quota" => format!("The quota wait on the {what} list"),
+        "fit" => format!("A host fits the {what} step again: the wait"),
         _ => name.to_string(),
     };
     format!("Wait {name}: {what} cleared after {minutes} minutes.")
@@ -660,7 +668,7 @@ impl Store {
                 continue;
             }
             let after = match open.name.split_once(':') {
-                Some(("ci" | "ci-queued", _)) => 0,
+                Some(("ci" | "ci-queued" | "fit", _)) => 0,
                 _ => after_minutes,
             };
             if self.condition_alert(&open.name, after, None)? {
@@ -821,6 +829,7 @@ impl Store {
         match alert_kind(name) {
             Some(kind) => kind.role(alerts).to_string(),
             None if name.starts_with("host:") && !host_wait(name) => alerts.host.clone(),
+            None if name.starts_with("fit:") => alerts.host.clone(),
             None => condition_roles(name).0.to_string(),
         }
     }
