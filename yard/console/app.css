@@ -98,24 +98,27 @@ a { color: var(--owner); }
    An entry is the starter's mark, name and time, the root's text, and one line of the replies. */
 .chattools { display: flex; gap: 8px; flex: none; align-items: center; }
 .chat .trow.entry { margin: 0 0 6px; }
-.chat .t.e { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 12px; border: 0; border-radius: 10px; padding: 8px 10px; background: none; }
-.chat .t.e:hover { background: var(--ballast); }
-.chat .t.e[aria-current="true"] { background: var(--ballast); }
-.t.e .eb { display: block; min-width: 0; }
-.t.e .eh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-.t.e .eh time { position: static; font-size: 13px; color: var(--quiet); }
-.t.e .etext { display: block; margin-top: 3px; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.45; }
-.t.e .eseen, .t.e .eact { display: block; margin-top: 4px; font-size: 13px; color: var(--quiet); }
-.t.e .rl { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 14px; color: var(--quiet); }
-.t.e .rl .mark.sm { width: 20px; height: 20px; font-size: 11px; }
-.t.e .rl .rn { margin-left: 4px; }
-.t.e .rl.new { color: var(--ink); font-weight: 700; }
-.t.e .udot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--owner); margin-left: 4px; align-self: center; }
+.chat .ew { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 12px; border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+.chat .ew:hover, .chat .ew.cur { background: var(--ballast); }
+/* The entry's button is its header line; the root's Markdown stands beside it, outside it. */
+.chat .trow.entry .t.e, .chat .trow.entry .t.e:hover { display: block; width: 100%; border: 0; border-radius: 0; padding: 0; background: none; }
+.ew .eb { display: block; min-width: 0; }
+.ew .eh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.ew .eh time { position: static; font-size: 13px; color: var(--quiet); }
+.ew .etext { margin-top: 3px; overflow-wrap: anywhere; line-height: 1.45; }
+.ew .eseen, .ew .eact { display: block; margin-top: 4px; font-size: 13px; color: var(--quiet); }
+.ew .rl { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 14px; color: var(--quiet); }
+.ew .rl .mark.sm { width: 20px; height: 20px; font-size: 11px; }
+.ew .rl .rn { margin-left: 4px; }
+.ew .rl.new { color: var(--ink); font-weight: 700; }
+.ew .udot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--owner); margin-left: 4px; align-self: center; }
 .t.e.ask { box-shadow: none; }
 .etag { font-size: 12px; border-radius: 6px; padding: 0 6px; }
 .etag.ask { background: var(--lamp); color: #1C2A24; font-weight: 700; }   /* yellow: what the owner owes, and nothing else */
 .etag.done { border: 1px solid var(--rule); color: var(--quiet); }
-.trow.is-done .t.e { opacity: .6; }
+.trow.is-done .ew { opacity: .6; }
+.trow.entry.is-muted .ew > * { opacity: .78; }
+.trow.entry.is-muted .t.e, .trow.entry.is-muted .t.e > * { opacity: 1; }   /* dimmed once, by the entry */
 .showmore { display: block; margin: -4px 0 4px 52px; background: none; border: 0; padding: 4px 0; color: var(--owner); font-weight: 700; font-size: 14px; }
 .chat .older { display: block; margin: 0 auto 12px; }
 .chat .rowacts { bottom: auto; top: 6px; }
@@ -187,6 +190,7 @@ a { color: var(--owner); }
 .head { margin: 1px 0 0; font-size: 18px; line-height: 1.38; }
 .quote { margin: 4px 0 2px; padding: 2px 0 2px 10px; border-left: 3px solid var(--rule); color: var(--quiet); font-size: 14px; }
 .post .quote { max-width: 52ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.quote { display: block; width: 100%; min-height: 44px; background: none; border-top: 0; border-right: 0; border-bottom: 0; border-radius: 0; text-align: left; }
 .quoting { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 8px; }
 .x { background: none; border: 0; color: var(--quiet); font-size: 18px; min-width: 34px; min-height: 34px; }
 details { margin-top: 4px; }
@@ -494,7 +498,7 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .t .in { padding-right: 0; }
   .trow { overflow: hidden; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   .trow .t { background: #F2F4EF; z-index: 1; touch-action: pan-y; }
-  .chat .trow.entry .t.e { background: var(--sheet); }
+  .chat .trow.entry .ew { position: relative; z-index: 1; touch-action: pan-y; background: var(--sheet); }
   /* Show more stands above the swipe layer, opaque and full width so no action shows through, and slides with its entry. */
   .showmore { position: relative; z-index: 1; width: 100%; margin: -4px 0 0; padding: 4px 0 4px 52px; text-align: left; background: var(--sheet); }
   .chattools .new { min-height: 44px; }

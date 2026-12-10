@@ -232,9 +232,24 @@ pub enum Event {
     /// fix as the head's job, with a check repair of its own.
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun { commit: CommitSha },
-    /// `test` failed in CI on `commit` and passed when rerun.
+    /// `test` failed on `commit` and passed when rerun: in CI (`source`
+    /// `ci`, `host` `ci`) or in the local check on the worker `host`
+    /// (`source` `local`). A sighting written before these two fields was
+    /// CI's.
     #[serde(rename = "flake.seen")]
-    FlakeSeen { test: String, commit: CommitSha },
+    FlakeSeen {
+        test: String,
+        commit: CommitSha,
+        #[serde(default = "ci")]
+        host: String,
+        #[serde(default = "ci")]
+        source: String,
+        /// The local check job that showed it, so a pass that reads the same
+        /// job's result again does not count it twice, and one that reads
+        /// another job's counts it. Absent for CI's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<JobId>,
+    },
     /// A flake ticket was filed for `test`: it was seen a second time.
     #[serde(rename = "flake.filed")]
     FlakeFiled { test: String, ticket: TicketId },
@@ -676,6 +691,12 @@ impl Event {
             _ => Ok(event),
         }
     }
+}
+
+/// The host and source of a sighting CI made, and of one recorded before
+/// `flake.seen` named either.
+fn ci() -> String {
+    "ci".to_string()
 }
 
 #[cfg(test)]

@@ -691,6 +691,10 @@ pub fn run(
                 files,
             } = parse(body)?;
             let id = post_id(id)?;
+            // `reply_to` is named only after the Reply control, so it is the
+            // post the owner chose to quote; without it the reply answers the
+            // root and quotes nothing (console-cards.md, A quoted post).
+            let quote = reply_to;
             // The owner's reply to a done thread reopens it first, in this
             // write's transaction: the event, then the reply
             // (console-api.md, Amendment 2026-12-06 (10)).
@@ -711,20 +715,27 @@ pub fn run(
                 }
             };
             // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
-            let post = store.new_post_files(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: None,
-                    kind: PostKind::Reply,
-                    ticket: None,
-                    reply_to: Some(reply_to),
-                    body: text,
-                },
-                &tags,
-                &cc,
-                &files,
-                OWNER,
-            )?;
+            // The quote is stored in the reply's transaction.
+            let post = store.joined(|| -> Result<_, StoreError> {
+                let post = store.new_post_files(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: None,
+                        kind: PostKind::Reply,
+                        ticket: None,
+                        reply_to: Some(reply_to),
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                    &files,
+                    OWNER,
+                )?;
+                if let Some(quoted) = quote {
+                    store.quote_post(&post, quoted)?;
+                }
+                Ok(post)
+            })?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Reply sent to {}", post.addressee),

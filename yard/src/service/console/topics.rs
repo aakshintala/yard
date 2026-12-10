@@ -805,14 +805,42 @@ fn picked_up(post: &Post, topic: &Topic, pickups: &HashMap<i64, Vec<Pickup>>) ->
     (json!(list), all)
 }
 
+/// The most a quote line holds of the quoted post's headline or first line.
+const QUOTE_LINE_MAX: usize = 140;
+
+/// What `post` quotes, as a thread shows it: `{id, sender, line}`, the
+/// quoted post's sender and its headline or first line cut at 140 bytes;
+/// null when it quotes none (console-cards.md, A quoted post).
+fn quote_json(post: &Post, topic: &Topic, quotes: &HashMap<i64, i64>) -> Value {
+    let Some(quoted) = quotes.get(&post.id).and_then(|id| {
+        std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .find(|post| post.id == *id)
+    }) else {
+        return Value::Null;
+    };
+    let text = text_of(quoted);
+    let line = quoted
+        .headline
+        .as_deref()
+        .unwrap_or_else(|| first_line(&text));
+    json!({
+        "id": quoted.id,
+        "sender": quoted.sender,
+        "line": cut(line, QUOTE_LINE_MAX).0,
+    })
+}
+
 /// A post as a thread shows it. `answers` are the topic's answers, each
-/// with the question it answers; `pickups` the topic's pick-ups by post.
+/// with the question it answers; `pickups` the topic's pick-ups by post;
+/// `quotes` what each of its posts that quotes one quotes.
 fn post_json(
     post: &Post,
     answers: &[(i64, i64)],
     topic: &Topic,
     pickups: &HashMap<i64, Vec<Pickup>>,
     files: &[crate::store::FileRow],
+    quotes: &HashMap<i64, i64>,
 ) -> Value {
     let (picked, by_all) = picked_up(post, topic, pickups);
     let question = question_of(post);
@@ -832,6 +860,7 @@ fn post_json(
         "tags": post.tags,
         "cc": post.cc,
         "reply_to": post.reply_to,
+        "quote": quote_json(post, topic, quotes),
         "question": question.as_ref().map(question_json),
         "answered": answered,
         "to": question.as_ref().map(|_| post.addressee.clone()),
@@ -879,6 +908,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let mut value = thread_summary(store, roles, &thread)?;
     let answers = answers(&topic);
     let pickups = store.pickups_in(topic.root.id)?;
+    let quotes = store.quotes_in(topic.root.id)?;
     let ids: Vec<i64> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| post.id)
@@ -888,7 +918,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .chain(&topic.replies)
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
-            let mut value = post_json(post, &answers, &topic, &pickups, on);
+            let mut value = post_json(post, &answers, &topic, &pickups, on, &quotes);
             // A card from `yardd` stores a detail, empty when it has none:
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
@@ -984,7 +1014,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     // owner too (identities.md section 4a).
     let pending_answers = store.pending_answers()?.len();
     let needs_you = open.iter().filter(|thread| thread.owed()).count() + pending_answers;
-    let today = super::tickets::start_of_day(store.now());
+    let today = super::tickets::start_of_day(store);
     let merged_today = store
         .events_since(today)?
         .iter()

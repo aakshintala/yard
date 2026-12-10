@@ -788,6 +788,7 @@ mod tests {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
                 exit: "exit 1".to_string(),
+                flaky: Vec::new(),
                 running: Vec::new(),
                 base_timed_out: false,
             },
