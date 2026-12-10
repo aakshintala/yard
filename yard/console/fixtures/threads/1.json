@@ -85,6 +85,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": {
         "context": [
           "The eval needs one private repo per task, 22 in all.",

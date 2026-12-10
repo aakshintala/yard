@@ -31,8 +31,8 @@ use crate::ports::job_runner::{
 };
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReceiptKey,
-    ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
+    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, PostKind,
+    ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
     command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
@@ -1848,9 +1848,52 @@ impl Conductor<'_> {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let brief = self.with_earlier(brief, facts)?;
                 let (job, result) = job(JobKind::Diagnose, worktree, brief, Vec::new())?;
-                let JobOutput::Diagnosis(verdict) = result.output else {
+                let JobOutput::Diagnosis(mut verdict) = result.output else {
                     return Err(unusable(step, JobKind::Diagnose, result));
                 };
+                // A test the diagnosis wrote is read from the worktree, so a
+                // build on another host has it (review-rounds.md, 2e).
+                if let Diagnosis::Confirmed {
+                    written: true,
+                    test_patch,
+                    ..
+                } = &mut verdict
+                {
+                    let diff = self.git.worktree_diff(worktree)?;
+                    let lines = diff.lines().count();
+                    let fault = match lines {
+                        0 => Some(
+                            "said it wrote a test, and the worktree's diff is empty".to_string(),
+                        ),
+                        n if n > TEST_PATCH_LINES => Some(format!(
+                            "said it wrote one test, and the worktree's diff is {n} lines, \
+                             more than {TEST_PATCH_LINES}"
+                        )),
+                        _ => None,
+                    };
+                    if let Some(fault) = fault {
+                        return Err(Halt::Park(ParkReport {
+                            step,
+                            reason: ParkReason::JobFailed,
+                            seen: format!("the diagnose job {fault}"),
+                            logs: vec![result.log],
+                        }));
+                    }
+                    // The test must reach the wip ref, or a build on another
+                    // host starts without it.
+                    if let Some(failed) = self.store.held_event(ticket.id, WIP_FAILED) {
+                        let error = failed["error"].as_str().unwrap_or_default();
+                        return Err(Halt::Park(ParkReport {
+                            step,
+                            reason: ParkReason::JobFailed,
+                            seen: format!(
+                                "the diagnose job wrote a test, and saving the worktree failed: {error}"
+                            ),
+                            logs: vec![result.log],
+                        }));
+                    }
+                    *test_patch = Some(diff);
+                }
                 Event::Diagnosed {
                     job,
                     report: result.log,
@@ -2013,16 +2056,32 @@ impl Conductor<'_> {
                 }
                 // A check that changes a file, as one that rewrites a lock
                 // file, leaves no receipt: what it passed is not the tree.
-                if let Some(key) = receipt
-                    && !self.git.changed(worktree)?
-                {
+                let receipt = match receipt {
+                    Some(key) if !self.git.changed(worktree)? => Some(key),
+                    _ => None,
+                };
+                // A check that failed and passed its rerun passed: what
+                // failed is recorded as flaky with it (contracts.md). Its
+                // receipt follows the record, never comes before it: a pass
+                // that died between the two would find the receipt, and
+                // pass the check with its sightings lost.
+                let flakes = Self::local_flakes(ticket, state, &result);
+                let event = Event::Checked {
+                    job,
+                    commit: commit.clone(),
+                    receipt: None,
+                };
+                if !flakes.is_empty() {
+                    self.flakes_seen(ticket, &commit, &flakes, Seen::Local(job), Some(event))?;
+                    if let Some(key) = receipt {
+                        self.store.write_receipt(&key, job)?;
+                    }
+                    return Ok(());
+                }
+                if let Some(key) = receipt {
                     self.store.write_receipt(&key, job)?;
                 }
-                Event::Checked {
-                    job,
-                    commit,
-                    receipt: None,
-                }
+                event
             }
             Step::Push => {
                 let worktree = need(&facts.worktree, "a worktree")?;
@@ -2144,7 +2203,11 @@ impl Conductor<'_> {
                     }
                 }
                 if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
-                    self.passed_on_rerun(ticket, &commit, &facts.rerun_tests)?;
+                    let passed = Event::CiPassed {
+                        commit: commit.clone(),
+                    };
+                    let tests = &facts.rerun_tests;
+                    self.flakes_seen(ticket, &commit, tests, Seen::Ci, Some(passed))?;
                     return Ok(());
                 }
                 Event::CiPassed { commit }
@@ -3082,40 +3145,92 @@ impl Conductor<'_> {
         Ok(true)
     }
 
-    /// CI passed on a rerun of `commit`. Record each test that failed the
-    /// first attempt, file a flake ticket for each one seen before, and
-    /// record CI green: one transaction, so a pass that dies writes none of
-    /// it and the next pass counts no sighting twice. The earlier sightings
-    /// are read in that transaction too, so of two tickets' first sightings
-    /// the later one files.
-    fn passed_on_rerun(
+    /// `tests` failed on `commit` and passed when rerun, in CI or in the
+    /// local check (`seen`). Record each one's sighting, file a flake ticket
+    /// for each one seen before, open again one closed quiet, and append
+    /// `then`: one transaction, so a pass that dies writes none of it and
+    /// the next pass counts no sighting twice. The earlier sightings are read
+    /// in that transaction too, so of two tickets' first sightings the later
+    /// one files.
+    fn flakes_seen(
         &self,
         ticket: &Ticket,
         commit: &CommitSha,
         tests: &[String],
+        seen: Seen,
+        then_event: Option<Event>,
     ) -> Result<(), ConductorError> {
+        let (host, source, place, job) = match seen {
+            Seen::Ci => ("ci".to_string(), "ci", "in CI", None),
+            Seen::Local(job) => (
+                self.config.host.clone(),
+                "local",
+                "in the local check",
+                Some(job),
+            ),
+        };
         let mut file = Vec::new();
         let mut then = Vec::new();
         for test in tests {
             let body = format!(
-                "`{test}` failed in CI on {commit} for {} and passed when rerun. \
+                "`{test}` failed {place} on {commit} for {} and passed when rerun. \
                  It had done the same before, so it is flaky.",
                 ticket.id
             );
             file.push((
                 test.clone(),
-                filed(ticket, format!("Flaky test: {test}"), body),
+                filed(ticket, format!("{FLAKY_TITLE}{test}"), body),
             ));
-            let (test, commit) = (test.clone(), commit.clone());
-            then.push(row(&Event::FlakeSeen { test, commit })?);
+            then.push(row(&Event::FlakeSeen {
+                test: test.clone(),
+                commit: commit.clone(),
+                host: host.clone(),
+                source: source.to_string(),
+                job,
+            })?);
         }
-        then.push(row(&Event::CiPassed {
-            commit: commit.clone(),
-        })?);
+        if let Some(event) = then_event {
+            then.push(row(&event)?);
+        }
         let held = self.held(ticket.id);
         self.store
             .file_seen_before(held, "flake.seen", "flake.filed", &file, &then)?;
         Ok(())
+    }
+
+    /// What the repair brief says of each failed test with an open flake
+    /// ticket: the ticket and how often the test was seen flaky. It failed
+    /// its rerun too, so it is this change's to fix all the same.
+    fn known_flakes_note(&self, tests: &[String]) -> Result<String, ConductorError> {
+        let mut note = String::new();
+        for test in tests {
+            if let Some(open) = self.store.open_flake_ticket(test)? {
+                let seen = self.store.flake_sightings(test)?;
+                note.push_str(&format!(
+                    "\n`{test}` has an open flake ticket, {open}, seen flaky {seen} times. \
+                     It failed its rerun on this head too, so treat the failure as real.\n"
+                ));
+            }
+        }
+        Ok(note)
+    }
+
+    /// The flakes a local check's rerun showed: the tests that failed the
+    /// first run and passed the rerun, or, when a check whose failed tests
+    /// were not read passed its whole rerun, the check itself as
+    /// `check:<repo>`. Empty when the first run did not fail.
+    fn local_flakes(ticket: &Ticket, state: JobState, result: &JobResult) -> Vec<String> {
+        let JobOutput::Check { exit, flaky, .. } = &result.output else {
+            return Vec::new();
+        };
+        if CheckEnd::of(exit) != CheckEnd::Failed {
+            return Vec::new();
+        }
+        match (state, flaky.is_empty()) {
+            (_, false) => flaky.clone(),
+            (JobState::Succeeded, true) => vec![format!("check:{}", ticket.repo)],
+            _ => Vec::new(),
+        }
     }
 
     /// What a receipt for the check of `commit` on this host is keyed by:
@@ -3171,6 +3286,26 @@ impl Conductor<'_> {
             JobOutput::Check { exit, .. } => exit.as_str(),
             _ => "",
         };
+        // The tests that passed their rerun are flaky, whatever the ones
+        // that failed again lead to. A pass that died after recording them
+        // reads the same result again: a sighting this check job already
+        // has on the record is not counted twice, though the same test on
+        // the same head seen by another check job's rerun is a sighting of
+        // its own.
+        let flakes = Self::local_flakes(ticket, JobState::Failed, &result);
+        let recorded = self.events(ticket.id)?;
+        let flakes: Vec<String> = flakes
+            .into_iter()
+            .filter(|test| {
+                !recorded.iter().any(|event| {
+                    matches!(event, Event::FlakeSeen { test: seen, job: by, .. }
+                        if seen == test && *by == Some(job))
+                })
+            })
+            .collect();
+        if !flakes.is_empty() {
+            self.flakes_seen(ticket, &commit, &flakes, Seen::Local(job), None)?;
+        }
         let short = &commit.0[..commit.0.len().min(7)];
         let mut reason = ParkReason::JobFailed;
         let seen = match CheckEnd::of(exit) {
@@ -3437,6 +3572,7 @@ impl Conductor<'_> {
             None => brief,
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
+        let brief = format!("{brief}{}", self.known_flakes_note(&failure.tests)?);
         let spec = JobSpec {
             command: None,
             quota: Default::default(),
@@ -5674,6 +5810,7 @@ fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<String>) -> Stri
             line,
             test,
             command,
+            test_patch,
             ..
         }) => {
             let mut lines = vec![format!("Cause: `{file}:{line}`")];
@@ -5687,6 +5824,13 @@ fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<String>) -> Stri
                 "The reproduction above must pass when you are done; keep it as a test."
                     .to_string(),
             );
+            if let Some(patch) = test_patch {
+                lines.push(format!(
+                    "\nThe diagnosis wrote this test and saw it fail. Keep it and make it \
+                     pass; do not weaken it.\n\n```diff\n{}\n```",
+                    patch.trim_end()
+                ));
+            }
             format!("\n\n## Diagnosis\n\n{}", lines.join("\n"))
         }
         _ => String::new(),
@@ -5744,6 +5888,8 @@ fn diagnosis_of(form: &serde_json::Value) -> Option<Diagnosis> {
                 command: text(&reproduce["command"]),
                 local: reproduce["local"].as_bool()?,
                 ci_job: text(&reproduce["ci_job"]),
+                written: reproduce["written"].as_bool().unwrap_or(false),
+                test_patch: None,
             })
         }
         "not_found" => {
@@ -6122,6 +6268,14 @@ fn pr_branch(ticket: &Ticket, lane: &Worktree) -> String {
     ticket.branch.clone().unwrap_or_else(|| lane.branch.clone())
 }
 
+/// Where a flake was seen: in CI, or in the local check on this host.
+#[derive(Debug, Clone, Copy)]
+enum Seen {
+    Ci,
+    /// In the local check job `JobId`.
+    Local(JobId),
+}
+
 /// A failed check's suspects: its failed tests, then the ones still
 /// running when it was killed at its timeout.
 fn suspects(output: &JobOutput) -> Vec<String> {
@@ -6194,6 +6348,10 @@ fn branch_missing(step: Step, branch: &str) -> Halt {
         logs: Vec::new(),
     })
 }
+
+/// The most lines a diagnosis's test patch may hold: one test is never
+/// longer (review-rounds.md, section 2e).
+const TEST_PATCH_LINES: usize = 200;
 
 fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
     Halt::Park(ParkReport {

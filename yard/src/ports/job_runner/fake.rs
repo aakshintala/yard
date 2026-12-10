@@ -400,6 +400,8 @@ fn default_output(kind: JobKind) -> JobOutput {
             command: None,
             local: true,
             ci_job: None,
+            written: false,
+            test_patch: None,
         }),
         _ => JobOutput::None,
     }

@@ -160,6 +160,7 @@ async function refresh() {
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
       if (await syncChatOlder()) changed.push(true);
+      if (chatOlder.want != null) await loadBackTo();   // a quote pressed while the list could not load
       if (await syncListOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
@@ -629,7 +630,7 @@ async function syncListOlder() {
    time as the owner scrolls up; the box at the foot starts a thread there. From 900px, while a thread is open beside it,
    the same entries stand in the list column. */
 const chatView = (view = state.view) => view === "general" || view.startsWith("w/") || view.startsWith("dm/");
-const chatOlder = { topics: [], next: undefined, loading: null };
+const chatOlder = { topics: [], next: undefined, turn: Promise.resolve(), gen: 0, want: null };   // want: the thread whose row a quote press loads back to
 const chatTopics = d => (d ? chatOlder.topics.concat(d.topics) : []);
 const chatNext = d => (chatOlder.next === undefined ? d.next_before : chatOlder.next);
 const withBefore = (name, before) => `${name}${name.includes("?") ? "&" : "?"}before=${encodeURIComponent(before)}`;
@@ -640,45 +641,80 @@ async function chatPage(name, before) {
   if (FIXTURES && n.startsWith("topics?")) text = fixtureThreads(n, text);
   return JSON.parse(text);
 }
+/* The older pages have one owner (t-289): every change to them, a poll's re-read or a load of the page before, takes its
+   turn, so one runs at a time and each starts from what the one before left. A job resolves to the pages' new
+   { topics, next }, or null for no change; what it brings is dropped when the view changed while it ran (gen). True when
+   the pages changed. */
+function chatTurn(job) {
+  const gen = chatOlder.gen;   // the view this job was asked in, not the one current when its turn comes
+  const turn = chatOlder.turn.then(async () => {
+    if (chatOlder.gen !== gen) return false;
+    const got = await job();
+    if (!got || chatOlder.gen !== gen) return false;
+    const same = chatOlder.next === got.next && JSON.stringify(chatOlder.topics) === JSON.stringify(got.topics);
+    chatOlder.topics = got.topics; chatOlder.next = got.next;
+    return !same;
+  });
+  chatOlder.turn = turn.catch(() => {});
+  return turn;
+}
+// A new view starts a new turn: its jobs do not wait behind a load for the view left, whose page is dropped (gen).
+const resetChatOlder = () => { chatOlder.topics = []; chatOlder.next = undefined; chatOlder.gen++; chatOlder.want = null; chatOlder.turn = Promise.resolve(); };
 /* Older pages are read again on every poll, from the newest page's cursor down to the oldest held: a thread that starts
    shifts the newest page by one, and a reply, close or read in a held thread, here or on another device, changes its
    row without moving any cursor. True when the list changed. */
-async function syncChatOlder() {
-  const view = state.view, name = listSource(), first = chatView(view) ? data[name] : null;
-  if (!first || !chatOlder.topics.length) return false;
-  const held = chatOlder.next;
-  try {
-    const got = [];
-    let before = first.next_before, next = before;
-    while (before != null) {
-      const j = await chatPage(name, before);
-      got.unshift(...j.topics); next = before = j.next_before;
-      if (held != null && before != null && Number(before) <= Number(held)) break;
-    }
-    if (state.view !== view) return false;
-    const onFirst = new Set(first.topics.map(t => t.id));
-    const kept = got.filter(t => !onFirst.has(t.id));
-    const same = chatOlder.next === next && JSON.stringify(chatOlder.topics) === JSON.stringify(kept);
-    chatOlder.topics = kept; chatOlder.next = next;
-    return !same;
-  } catch (e) { errors[name] = e.message; return false; }
+function syncChatOlder() {
+  return chatTurn(async () => {
+    const name = listSource(), first = chatView() ? data[name] : null;
+    if (!first || !chatOlder.topics.length) return null;
+    const held = chatOlder.next;
+    try {
+      const got = [];
+      let before = first.next_before, next = before;
+      while (before != null) {
+        const j = await chatPage(name, before);
+        got.unshift(...j.topics); next = before = j.next_before;
+        if (held != null && before != null && Number(before) <= Number(held)) break;
+      }
+      const onFirst = new Set(first.topics.map(t => t.id));
+      return { topics: got.filter(t => !onFirst.has(t.id)), next };
+    } catch (e) { errors[name] = e.message; return null; }
+  });
 }
-/* The page before the oldest held: by "Load older threads", or by scrolling near the top. One at a time per view. */
+/* The page before the oldest held: by "Load older threads", by scrolling near the top, or by a quote press loading back.
+   A load whose cursor the pages have moved past by its turn, or by the time its page comes, changes nothing, so two
+   presses fetch the page once. The list is drawn again when it changed. */
 async function loadChatOlder(before) {
-  const view = state.view, name = listSource();
-  if (chatOlder.loading === view) return;
-  chatOlder.loading = view;
-  try {
-    const j = await chatPage(name, before);
-    if (state.view === view && String(chatNext(data[name] || {})) === String(before)) {
+  const name = listSource();
+  const changed = await chatTurn(async () => {
+    const at = () => data[name] && String(chatNext(data[name])) === String(before);
+    if (!at()) return null;
+    try {
+      const j = await chatPage(name, before);
+      if (listSource() !== name || !at()) return null;
       // A thread already shown is not shown twice; a page that brings nothing and moves no cursor changes nothing.
       const shown = new Set(chatTopics(data[name]).map(t => String(t.id))), fresh = j.topics.filter(t => !shown.has(String(t.id)));
-      if (!fresh.length && String(j.next_before) === String(before)) return;
-      chatOlder.topics = fresh.concat(chatOlder.topics); chatOlder.next = j.next_before;
-      render(); if (!state.open) renderPane();
-    }
-  } catch (err) { toast(`Could not load older threads: ${err.message}`); }
-  finally { if (chatOlder.loading === view) chatOlder.loading = null; }
+      if (!fresh.length && String(j.next_before) === String(before)) return null;
+      return { topics: fresh.concat(chatOlder.topics), next: j.next_before };
+    } catch (err) { toast(`Could not load older threads: ${err.message}`); return null; }
+  });
+  if (changed) { render(); if (!state.open) renderPane(); }
+  return changed;
+}
+/* A quote press in a chat's thread loads older pages until that thread's row is among them, so the list beside it, and
+   Back, show it. While the list has not loaded, the row stays wanted and the next poll loads back to it. */
+async function loadBackTo() {
+  const view = state.view;
+  while (chatOlder.want != null && state.view === view) {
+    const first = data[listSource()];
+    if (!first) return;
+    if (chatTopics(first).some(t => String(t.id) === chatOlder.want)) break;
+    const next = chatNext(first);
+    if (next == null) break;
+    // A load that changed nothing while the cursor stands still failed or found nothing: stop rather than ask again.
+    if (!await loadChatOlder(next) && String(chatNext(data[listSource()] || {})) === String(next)) break;
+  }
+  if (state.view === view) chatOlder.want = null;
 }
 /* Root texts the owner asked to see whole ("Show more"): the thread's own read holds it. */
 const wholeRoots = new Set();
@@ -686,7 +722,9 @@ const rootText = t => { const v = wholeRoots.has(String(t.id)) && data[`topics/$
 /* One entry: who started it and when, a "needs you" tag or "Done" beside the name, the root's text, cut at 600 bytes with
    "Show more", then one line of the replies: how many, the marks of up to three roles that replied, latest first, and
    the time of the last; bold with a dot while it holds unread posts. A thread with no reply has no such line. A done
-   entry is dimmed and never unread or tagged. */
+   entry is dimmed and never unread or tagged. The root is Markdown, as a post is, so it stands outside the entry's button
+   (a button holds no block or link); a press on it that is not on a link opens the thread (the click listener). A cut
+   root ends where markdown-it ends it, with no "…": Show more is the cue. */
 function entryHtml(t) {
   const done = t.state !== "open", ask = !done && owed(t), fresh = !done && unread(t);
   const cur = state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id);
@@ -697,9 +735,9 @@ function entryHtml(t) {
   const replies = t.replies > 0 ? `<span class="rl${fresh ? " new" : ""}">${(t.repliers || []).map(r => mark(r, true)).join("")}<span class="rn">${plural(t.replies, "reply", "replies")}</span> <span class="rt">last ${esc(when(t.last_at))}</span>${fresh ? `<i class="udot" aria-hidden="true"></i>${SR(". New replies")}` : ""}</span>` : "";
   const alone = fresh && !replies ? `<i class="udot" aria-hidden="true"></i>${SR(". New")}` : "";
   return `<div class="trow entry${done ? " is-done" : ""}${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
-    <button type="button" class="t e${ask ? " ask" : ""}${fresh ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>${mark(t.from)}<span class="eb">
-      <span class="eh"><b>${esc(nameOf(t.from))}</b> <time>${esc(when(t.at))}</time>${tag}${t.muted ? '<span class="mlabel">muted</span>' : ""}${alone}</span>
-      <span class="etext">${esc(root.text)}${root.more ? "…" : ""}</span>${seen}${replies}${act ? `<span class="eact">${act}</span>` : ""}</span></button>
+    <div class="ew${cur ? " cur" : ""}" data-entry="${esc(t.id)}">${mark(t.from)}<div class="eb">
+      <button type="button" class="t e${ask ? " ask" : ""}${fresh ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}><span class="eh"><b>${esc(nameOf(t.from))}</b> <time>${esc(when(t.at))}</time>${tag}${t.muted ? '<span class="mlabel">muted</span>' : ""}${alone}</span></button>
+      ${mdHtml(root.text, null, "etext")}${seen}${replies}${act ? `<span class="eact">${act}</span>` : ""}</div></div>
     ${root.more || wholeShown ? `<button type="button" class="showmore" data-whole="${esc(t.id)}" aria-expanded="${wholeShown}">${wholeShown ? "Show less" : "Show more"}</button>` : ""}
     ${done ? "" : `<span class="rowacts">${muteButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}`}</div>`;
 }
@@ -1153,20 +1191,24 @@ function postBar(p, ctx) {
   return `<div class="pbar" role="toolbar" aria-label="Actions on this post">${canReply(p, ctx && ctx.thread) ? barButton("reply", "Reply", `data-replyto="${id}"`) : ""}${barButton("copy", "Copy text", `data-copy="${id}"`)}${barButton("link", "Copy link", `data-copylink="${id}"`)}${barButton("dots", "More actions", `data-pmenu="${id}" aria-haspopup="menu" aria-expanded="${open}"`)}</div>`;
 }
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
-/* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to, a role's explicit quote.id names its quote; a role's bare reply_to names what it answers and draws nothing.
-   Nor when the quoted post (quote.id where the post has one, else reply_to) is the thread's root or the post drawn
-   directly above, event lines skipped: the reader already sees it. A Direct conversation has no root (D-363-1). */
+/* A quote line only when the writer chose to quote: the owner with the Reply control, a role with `yard post --quote`.
+   It is drawn from the post's `quote` alone, which yardd fills in; reply_to by itself draws nothing (console-cards.md, A
+   quoted post). Nor is it drawn when the quoted post is the thread's root or the post drawn directly above, event lines
+   skipped: the reader already sees it. A Direct conversation has no root (D-363-1). A reply whose body begins with a "> "
+   block quotes a passage, which is the quote the reader sees, so it draws none either (D-289-1). */
 function quotes(p, ctx) {
-  if (p.kind === "question" || p.kind === "answer") return null;
-  const id = p.quote && p.quote.id != null ? p.quote.id : p.sender === "owner" ? p.reply_to : null;
-  if (id == null) return null;
-  if (id === rootId(ctx.thread)) return null;
+  const q = p.quote;
+  if (!q || q.id == null || p.kind === "answer") return null;
+  if (/^> /.test(String(p.text || ""))) return null;
+  if (q.id === rootId(ctx.thread)) return null;
   const i = ctx.posts.indexOf(p);
   let above = null;
   for (let j = i - 1; j >= 0; j--) if (!isLine(ctx.posts[j])) { above = ctx.posts[j]; break; }
-  if (above && above.id === id) return null;
-  return ctx.posts.find(x => x.id === id) || null;
+  if (above && above.id === q.id) return null;
+  return q;
 }
+/* The quote line: the quoted post's sender and line; a press goes to that post (goToQuote). */
+const quoteHtml = q => q ? `<button type="button" class="quote" data-goquote="${esc(q.id)}" aria-label="Go to ${esc(nameOf(q.sender))}'s post: ${esc(q.line)}">${esc(nameOf(q.sender))}: ${esc(q.line)}</button>` : "";
 /* The owner's post carries one tick, beside its time: grey once stored, filled blue once every role that owes the next post has picked it up. */
 function tickHtml(p) {
   if (!Array.isArray(p.picked_up)) return "";
@@ -1223,7 +1265,7 @@ function postHtml(p, ctx, prev) {
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
   if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You marked this thread done" : `${esc(nameOf(p.sender))} marked this thread done`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
   const q = quotes(p, ctx), cont = inRun(p, prev), own = p.sender === "owner";
-  const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
+  const quote = quoteHtml(q);
   const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
   const name = `${esc(nameOf(p.sender))}${p.kind === "answer" ? " answered" : ""}`;
   const who = `<div class="who">${cont ? SR(name) : `<b>${name}</b>`} <time>${when(p.at)}</time>${own ? tickHtml(p) : ""}${tagged ? `<span class="tags">, ${tagged}</span>` : ""}</div>`;
@@ -1704,7 +1746,7 @@ function applyRoute({ view, open }) {
   closeMenu(false);
   state.jump = null;   // set at the end: the first drawing below opens the thread at its newest post
   const viewChanged = view !== state.view;
-  if (viewChanged) { state.view = view; window.scrollTo(0, 0); chatOlder.topics = []; chatOlder.next = undefined; resetListOlder(); }
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); resetChatOlder(); resetListOlder(); }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (viewChanged || !same) { stand.key = null; stand.behind = false; }
   if (!same) {
@@ -1766,8 +1808,19 @@ function answerRow(a) {
   const retract = `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`;
   const buttons = state === "pending" ? `<button type="button" class="send" data-confirm-answer="${esc(a.decision)}" aria-label="Confirm: ${esc(a.text)}">Confirm</button>${retract}`
     : state === "holds" ? `${retract}<button type="button" class="new" data-end-answer="${esc(a.decision)}" aria-label="End: ${esc(a.text)}">End</button>` : "";
-  return `<li data-state="${esc(state)}">${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${when(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}. ${LIFE_STATE[state] || ""}</p>
+  const thread = a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : "";
+  if (state === "pending") return confirmCard(a, buttons, thread);
+  return `<li data-state="${esc(state)}">${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${when(a.said_at)}${thread}. ${LIFE_STATE[state] || ""}</p>
       <dl>${terms}</dl>${buttons ? `<div class="linkrow">${buttons}</div>` : ""}</li>`;
+}
+/* The confirm card, for a pending record (console-api.md Amendment (8), D-284-1): five facts and no title. What was asked
+   leads; then the owner's words as recorded, what it covers, how long it lasts and the role that recorded it. A keep-list
+   item ends the covers line ("<covers>. Keep list: <item>."); with none, nothing is drawn for it. */
+function confirmCard(a, buttons, thread) {
+  const covers = [a.covers != null ? `${String(a.covers).trim().replace(/\.$/, "")}.` : "", a.keep_list ? `Keep list: ${a.keep_list}.` : ""].filter(Boolean).join(" ");
+  return `<li data-state="pending" class="confirm">${a.asked != null ? `<p class="asked">${esc(a.asked)}</p>` : ""}${mdHtml(a.text, null, "said")}
+      <dl class="kv"><dt>Covers</dt><dd>${esc(covers || "What was asked.")}</dd><dt>Lasts</dt><dd>${esc(lifeWords(a))}</dd><dt>Recorded by</dt><dd>${esc(nameOf(a.role))}, said ${when(a.said_at)}${thread}</dd></dl>
+      <div class="linkrow">${buttons}</div></li>`;
 }
 function systemHtml(d) {
   const l = d.launching, on = l.on, held = d.hosts.reduce((n, h) => n + h.lanes_held_parked, 0), merged = data.nav ? data.nav.merged_today : null;
@@ -2352,6 +2405,15 @@ function jumpTo() {
     if (el && el.classList) el.classList.toggle("marked", false);
   }, MARK_MS);
 }
+/* A press on a quote line. The quoted post is one of the open thread's own, so the page lands on it and marks it as a
+   post's address does (jumpTo); in a chat (Direct, a channel) the rows then load back to the thread's (loadBackTo). */
+function goToQuote(id) {
+  const o = state.open;
+  if (!o || o.kind !== "topic") return;
+  state.jump = { topic: String(o.id), post: Number(id) };
+  jumpTo();
+  if (chatView()) { chatOlder.want = String(o.id); loadBackTo(); }
+}
 const rowTopic = id => [data[listSource()], listOlder.name === listSource() ? listOlder : null, data[`topics/${id}`], { topics: chatOlder.topics }].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
 /* A title is one line of 1 to 120 bytes after trimming, as yardd takes it. */
 const titleOf = () => { const i = $("#rn-title"); return i ? i.value.trim() : ""; };
@@ -2701,7 +2763,11 @@ document.addEventListener("change", e => {
 });
 document.addEventListener("click", async e => {
   const b = e.target.closest("button, a");
-  if (!b) return;
+  if (!b) {   // an entry's root text, not on a link: opens the thread, unless the press selected text
+    const w = e.target.closest(".ew");
+    if (w && !(window.getSelection && String(window.getSelection()))) navigate(state.view, { kind: "topic", id: w.dataset.entry });
+    return;
+  }
   const d = b.dataset;
   if (d.fold !== undefined) { toggleFold(b); return; }
   if (d.go !== undefined) {
@@ -2711,6 +2777,7 @@ document.addEventListener("click", async e => {
     navigate(d.go, null); return;
   }
   if (d.back !== undefined) { navigate(state.view, null); return; }
+  if (d.goquote !== undefined) { goToQuote(d.goquote); return; }
   if (d.newest !== undefined) { toNewest(); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.jump) { e.preventDefault(); const p = $(`#${d.jump}`); if (p) p.scrollIntoView({ block: "start" }); return; }
@@ -2871,7 +2938,7 @@ function swipeEnd(dx, width) {
   return null;
 }
 let gesture = null;
-const slide = (row, x) => { for (const t of [row.querySelector(".t"), row.querySelector(".showmore")]) if (t) t.style.transform = x ? `translateX(${x}px)` : ""; };
+const slide = (row, x) => { for (const t of [row.querySelector(".ew") || row.querySelector(".t"), row.querySelector(".showmore")]) if (t) t.style.transform = x ? `translateX(${x}px)` : ""; };
 function unswipe(except) {
   for (const r of document.querySelectorAll(".trow[data-swiped]")) if (r !== except) { delete r.dataset.swiped; slide(r, 0); }
 }

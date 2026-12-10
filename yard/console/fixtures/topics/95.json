@@ -65,6 +65,7 @@
         ],
         "recommendation": "A. A flat battery costs more than a wait."
       },
+      "quote": null,
       "reply_to": null,
       "sender": "switchyard",
       "tags": [],
@@ -84,6 +85,7 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
+      "quote": null,
       "reply_to": 95,
       "sender": "owner",
       "tags": [],

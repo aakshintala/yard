@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Yard's own `check_tests`: runs again the failed tests named in its
+# arguments, from the repo root, as the local check's rerun and base run do.
+#   - a name with no space is a libtest name: `cargo test -- --exact <names>`
+#     in yard/;
+#   - a name with a space is the console's (`app.test.js: FAIL <name>` or
+#     `FAIL headless Chrome:`): console/check.sh runs again whole, since its
+#     tests cannot be picked one by one.
+# Its output keeps each runner's FAIL lines, so the repo's
+# failed_test_pattern list reads it as it reads the check.
+set -uo pipefail
+cd "$(dirname "$0")/../.." || exit 1
+
+libtest=()
+console=0
+for name in "$@"; do
+  case "$name" in
+    *" "*) console=1 ;;
+    *) libtest+=("$name") ;;
+  esac
+done
+
+status=0
+if [ "${#libtest[@]}" -gt 0 ]; then
+  (cd yard && cargo test -- --exact "${libtest[@]}") || status=$?
+fi
+if [ "$console" = 1 ]; then
+  bash yard/console/check.sh || status=$?
+fi
+exit "$status"
