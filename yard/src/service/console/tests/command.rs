@@ -164,10 +164,18 @@ fn mismatch(at: &str, socket: &Response, http: &Response) -> Option<String> {
         .zip(y)
         .position(|(p, q)| p != q)
         .unwrap_or(x.len().min(y.len()));
-    let near = |bytes: &[u8]| {
-        let from = first.saturating_sub(80);
-        let to = (first + 80).min(bytes.len());
-        String::from_utf8_lossy(&bytes[from.min(to)..to]).into_owned()
+    // 80 bytes before the differing byte and 80 after it, widened outward to
+    // whole characters so no byte is replaced.
+    let near = |text: &str| {
+        let mut from = first.saturating_sub(80).min(text.len());
+        let mut to = (first + 81).min(text.len());
+        while !text.is_char_boundary(from) {
+            from -= 1;
+        }
+        while !text.is_char_boundary(to) {
+            to += 1;
+        }
+        text[from..to].to_string()
     };
     Some(format!(
         "the answers differ: {at}\n\
@@ -176,16 +184,27 @@ fn mismatch(at: &str, socket: &Response, http: &Response) -> Option<String> {
          first difference at byte {first}:\n\
          socket near it: {}\n\
          http near it:   {}",
-        near(x),
-        near(y)
+        near(&a),
+        near(&b)
     ))
 }
 
 /// Records in `wrong` that the answers to `at` differ, first printing
 /// [`mismatch`]'s report so a failure in CI says why.
 fn compare(at: &str, socket: &Response, http: &Response, wrong: &mut Vec<String>) {
+    compare_to(&mut std::io::stderr(), at, socket, http, wrong);
+}
+
+/// [`compare`], printing to `out`.
+fn compare_to(
+    out: &mut impl std::io::Write,
+    at: &str,
+    socket: &Response,
+    http: &Response,
+    wrong: &mut Vec<String>,
+) {
     if let Some(report) = mismatch(at, socket, http) {
-        eprintln!("{report}");
+        writeln!(out, "{report}").unwrap();
         wrong.push(format!("{at}: socket {socket:?}, http {http:?}"));
     }
 }
@@ -198,6 +217,14 @@ fn a_command_answered_differently_prints_both_answers_and_fails() {
     let (socket, http) = (text("socket"), text("http"));
     let at = "[\"status\"] as lane";
     let report = mismatch(at, &socket, &http).unwrap();
+    let mut out = Vec::new();
+    let mut wrong = Vec::new();
+    compare_to(&mut out, at, &socket, &socket, &mut wrong);
+    assert!(out.is_empty() && wrong.is_empty());
+    compare_to(&mut out, at, &socket, &http, &mut wrong);
+    // What is printed is the whole report, before the failure below.
+    assert_eq!(String::from_utf8(out).unwrap(), format!("{report}\n"));
+    assert_eq!(wrong.len(), 1);
     let (a, b) = (flat(&socket), flat(&http));
     // `{"error":"` is 10 bytes, then the 100 `a`s: `s` and `h` differ next.
     let first = 110;
@@ -206,20 +233,32 @@ fn a_command_answered_differently_prints_both_answers_and_fails() {
     assert!(report.contains(&format!("http:   {b}\n")), "{report}");
     assert!(report.contains(&format!("at byte {first}:")), "{report}");
     assert!(
-        report.contains(&format!("socket near it: {}\n", &a[first - 80..first + 80])),
+        report.contains(&format!(
+            "socket near it: {}\n",
+            &a[first - 80..=first + 80]
+        )),
         "{report}"
     );
     assert!(
-        report.ends_with(&format!("http near it:   {}", &b[first - 80..first + 80])),
+        report.ends_with(&format!("http near it:   {}", &b[first - 80..=first + 80])),
         "{report}"
     );
     assert!(mismatch(at, &socket, &socket).is_none());
-    let mut wrong = Vec::new();
-    compare(at, &socket, &socket, &mut wrong);
-    assert!(wrong.is_empty());
-    compare(at, &socket, &http, &mut wrong);
     // The parity test's own assertion, unchanged.
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_context_around_a_difference_keeps_whole_characters() {
+    let text = |tail: &str| {
+        Response::Error(format!(
+            "{}{tail}{}",
+            "é".repeat(60),
+            "x".to_string() + &"ü".repeat(60)
+        ))
+    };
+    let report = mismatch("x", &text("a"), &text("b")).unwrap();
+    assert!(!report.contains('\u{fffd}'), "{report}");
 }
 
 #[test]
