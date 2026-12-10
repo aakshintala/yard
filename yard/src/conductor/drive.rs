@@ -79,6 +79,9 @@ pub struct Config {
     /// The repo's `check_timeout_secs`, named in a park on a check killed
     /// at it.
     pub check_timeout: Duration,
+    /// `[tickets] title_max`: the longest title yardd files, and past which
+    /// the question pass's note names a ticket's title as too long.
+    pub title_max: usize,
 }
 
 pub struct Conductor<'a> {
@@ -1736,7 +1739,7 @@ impl Conductor<'_> {
                 else {
                     return Err(unusable(step, JobKind::Questions, result));
                 };
-                let note = missing_parts_note(ticket, description);
+                let note = missing_parts_note(ticket, description, self.config.title_max);
                 let asked = Event::QuestionsAsked {
                     job,
                     questions,
@@ -2532,9 +2535,11 @@ impl Conductor<'_> {
                 let brief = format!(
                     "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
                      claims, one per finding it named (`fixed`, `not_a_defect` or `cannot`, \
-                     with its line), to check, not facts:\n\n{report}{}{}",
+                     with its line), to check, not facts:\n\n{report}{}{}\n\n## Title limit\n\n\
+                     Each title in `titles` is at most {} characters.",
                     unmatched_notes(&findings, facts),
                     unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
+                    self.config.title_max,
                 );
                 // A verify left behind by a pass that died judged the fix on
                 // the commit it started on: on another head, such as one
@@ -2555,6 +2560,7 @@ impl Conductor<'_> {
                     elsewhere,
                     reading,
                     quotes,
+                    titles,
                 } = result.output
                 else {
                     return Err(unusable(step, JobKind::Verify, result));
@@ -2586,15 +2592,40 @@ impl Conductor<'_> {
                     }
                 }
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
+                // A title key that names no pre-existing finding and no
+                // `elsewhere` string is ignored, and the verify's event
+                // records it (descriptions.md, section 7).
+                let max = self.config.title_max;
+                let stray: Vec<&str> = titles
+                    .keys()
+                    .filter(|key| match title_key(key) {
+                        Some(TitleKey::Finding(id)) => !preexisting.contains(&id),
+                        Some(TitleKey::Elsewhere(n)) => n >= elsewhere.len(),
+                        None => true,
+                    })
+                    .map(String::as_str)
+                    .collect();
+                let warning = (!stray.is_empty()).then(|| {
+                    format!(
+                        "`titles` names no pre-existing finding or `elsewhere` string: {}; \
+                         ignored",
+                        stray.join(", ")
+                    )
+                });
                 let preexisting: Vec<_> = findings
                     .iter()
                     .filter(|finding| preexisting.contains(&finding.id))
-                    .map(|finding| (finding.id, preexisting_ticket(ticket, finding)))
+                    .map(|finding| {
+                        let title = given_title(&titles, TitleKey::Finding(finding.id));
+                        (finding.id, preexisting_ticket(ticket, finding, title, max))
+                    })
                     .collect();
                 let elsewhere: Vec<_> = elsewhere
                     .into_iter()
-                    .map(|text| {
-                        let new = sighting_ticket(ticket, &text);
+                    .enumerate()
+                    .map(|(n, text)| {
+                        let title = given_title(&titles, TitleKey::Elsewhere(n));
+                        let new = sighting_ticket(ticket, &text, title, max);
                         (text, new)
                     })
                     .collect();
@@ -2617,6 +2648,7 @@ impl Conductor<'_> {
                         surveyor,
                         causes: causes.clone(),
                         node: Some(Pipeline::default_pipeline().verify_node(facts).to_string()),
+                        warning: warning.clone(),
                     }
                     .to_record()
                 };
@@ -5118,6 +5150,7 @@ impl Conductor<'_> {
                     causes,
                     elsewhere,
                     quotes,
+                    titles,
                     ..
                 }) => JobOutput::Verify {
                     reading: reading.filter(|_| !open.is_empty()),
@@ -5128,6 +5161,7 @@ impl Conductor<'_> {
                     causes,
                     elsewhere,
                     quotes,
+                    titles,
                 },
                 Ok(output) => output,
                 // Checked when the job ended: a form that no longer reads,
@@ -5671,23 +5705,43 @@ fn first_line(text: &str) -> &str {
 }
 
 /// The note a ticket's filer gets when the question pass finds its body
-/// missing a part it opens with (`docs/design/descriptions.md`, section 3):
-/// which part, and that the build goes on. `None` when nothing is missing.
-fn missing_parts_note(ticket: &Ticket, description: Description) -> Option<String> {
+/// missing a part it opens with (`docs/design/descriptions.md`, section 3),
+/// or when its title is longer than `title_max` (section 7), as an imported
+/// one may be: what is wrong, and that the build goes on. `None` when
+/// nothing is.
+fn missing_parts_note(
+    ticket: &Ticket,
+    description: Description,
+    title_max: usize,
+) -> Option<String> {
+    let mut lines = Vec::new();
     let missing = description.missing();
-    if missing.is_empty() {
+    if !missing.is_empty() {
+        let parts = missing
+            .iter()
+            .map(|part| format!("`## {part}`"))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        lines.push(format!(
+            "the question pass finds no {parts} part: what goes wrong today and what is \
+             different after, in words a reader who has not seen the code follows."
+        ));
+    }
+    let length = chars(&ticket.title);
+    if length > title_max {
+        lines.push(format!(
+            "its title is too long: {length} characters, over the limit of {title_max}. \
+             Retitle it with `yard ticket edit --title`."
+        ));
+    }
+    if lines.is_empty() {
         return None;
     }
-    let parts = missing
-        .iter()
-        .map(|part| format!("`## {part}`"))
-        .collect::<Vec<_>>()
-        .join(" and ");
     Some(format!(
-        "{} {}: the question pass finds no {parts} part: what goes wrong today and what \
-         is different after, in words a reader who has not seen the code follows. The \
-         build goes on; nothing parks.",
-        ticket.id, ticket.title
+        "{} {}: {} The build goes on; nothing parks.",
+        ticket.id,
+        ticket.title,
+        lines.join(" And ")
     ))
 }
 
@@ -6212,25 +6266,157 @@ fn filed(from: &Ticket, title: String, body: String) -> NewTicket {
     }
 }
 
-/// The ticket for a finding a verify found was there before this change.
-fn preexisting_ticket(from: &Ticket, finding: &Finding) -> NewTicket {
-    let first = finding.body.lines().next().unwrap_or_default();
+/// The ticket for a finding a verify found was there before this change,
+/// under the verify's `title` when it gives one that fits in `max`.
+fn preexisting_ticket(
+    from: &Ticket,
+    finding: &Finding,
+    title: Option<&str>,
+    max: usize,
+) -> NewTicket {
     let body = format!(
-        "A review of {} found this, and the scoped verify judged it is about behaviour \
-         that change did not introduce (finding {}):\n\n{}",
-        from.id, finding.id, finding.body
+        "{}\n\nA review of {} found this, and the scoped verify judged it is about \
+         behaviour that change did not introduce (finding {}).",
+        finding.body, from.id, finding.id
     );
-    filed(from, format!("Pre-existing: {first}"), body)
+    filed(from, filed_title(title, &finding.body, max), body)
 }
 
-/// The ticket for a defect a verify saw in code the fix did not touch.
-fn sighting_ticket(from: &Ticket, text: &str) -> NewTicket {
-    let first = text.lines().next().unwrap_or_default();
+/// The ticket for a defect a verify saw in code the fix did not touch,
+/// under the verify's `title` when it gives one that fits in `max`.
+fn sighting_ticket(from: &Ticket, text: &str, title: Option<&str>, max: usize) -> NewTicket {
     let body = format!(
-        "A scoped verify of {} saw this in code its fix did not touch:\n\n{text}",
+        "{text}\n\nA scoped verify of {} saw this in code its fix did not touch.",
         from.id
     );
-    filed(from, format!("Seen elsewhere: {first}"), body)
+    filed(from, filed_title(title, text, max), body)
+}
+
+/// What a `titles` key names, once its spelling is read: ` 14 ` is finding
+/// 14 and `elsewhere:00` is the first `elsewhere` string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TitleKey {
+    Finding(FindingId),
+    Elsewhere(usize),
+}
+
+fn title_key(key: &str) -> Option<TitleKey> {
+    match key.strip_prefix("elsewhere:") {
+        Some(n) => n.parse().ok().map(TitleKey::Elsewhere),
+        None => key
+            .trim()
+            .parse()
+            .ok()
+            .map(|id| TitleKey::Finding(FindingId(id))),
+    }
+}
+
+/// The title the verify gave for `wanted`, under whichever spelling of its
+/// key.
+fn given_title(
+    titles: &std::collections::BTreeMap<String, String>,
+    wanted: TitleKey,
+) -> Option<&str> {
+    titles
+        .iter()
+        .find(|(key, _)| title_key(key) == Some(wanted))
+        .map(|(_, title)| title.as_str())
+}
+
+/// The title yardd files a finding's `text` under: the verify's `given`
+/// title when it is one non-empty line of at most `max` characters, else
+/// one made from the text (descriptions.md, section 7, D-444-1).
+fn filed_title(given: Option<&str>, text: &str, max: usize) -> String {
+    match given.map(str::trim) {
+        Some(title)
+            if !title.is_empty() && !title.contains(char::is_control) && chars(title) <= max =>
+        {
+            title.to_string()
+        }
+        _ => fallback_title(text, max),
+    }
+}
+
+fn chars(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// A title made from a finding's `text`, at most `max` characters, never
+/// empty and never only `…`. Text that opens with `<path>:<line>` is
+/// `Review finding in <path>` when that fits; otherwise the prefix and its
+/// separator are dropped and the rest's first words are kept, cut before
+/// the word that would pass `max - 1` and ended with `…`. A first word
+/// that alone passes `max - 1` is cut inside.
+fn fallback_title(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let mut rest = text;
+    if let Some((path, after)) = path_line(text) {
+        let title = format!("Review finding in {path}");
+        if chars(&title) <= max {
+            return title;
+        }
+        rest = after;
+    }
+    let mut words: Vec<&str> = rest.split_whitespace().collect();
+    if words.is_empty() {
+        // A finding that is only a path: its own words.
+        words = text.split_whitespace().collect();
+    }
+    if words.is_empty() {
+        return "Review finding".chars().take(max.max(1)).collect();
+    }
+    let whole = words.join(" ");
+    if chars(&whole) <= max {
+        return whole;
+    }
+    let keep = max.saturating_sub(1).max(1);
+    let mut title = String::new();
+    for word in &words {
+        let next = match title.is_empty() {
+            true => chars(word),
+            false => chars(&title) + 1 + chars(word),
+        };
+        if next > keep {
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    if title.is_empty() {
+        title = words[0].chars().take(keep).collect();
+    }
+    title.push('…');
+    title
+}
+
+/// The path of text that opens `<path>:<line>` (a run of non-space
+/// characters without `:`, a colon, digits), and the text after that prefix
+/// and its separator: a range or column (`-40`, `:7`) and the `:`, `-`,
+/// `—` or `–` and spaces before the finding's words.
+fn path_line(text: &str) -> Option<(&str, &str)> {
+    let (path, after) = text.split_once(':')?;
+    if path.is_empty() || path.contains(char::is_whitespace) {
+        return None;
+    }
+    let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 {
+        return None;
+    }
+    let mut after = &after[digits..];
+    // A range or a column: `-40`, `:7`, `,12`.
+    loop {
+        let mut it = after.chars();
+        match (it.next(), it.next()) {
+            (Some('-' | ':' | ','), Some(c)) if c.is_ascii_digit() => {
+                after = after[1..].trim_start_matches(|c: char| c.is_ascii_digit());
+            }
+            _ => break,
+        }
+    }
+    let rest = after.trim_start_matches(|c: char| c.is_whitespace() || ":-—–".contains(c));
+    Some((path, rest))
 }
 
 /// The park for a ticket whose `branch` is gone from the remote: it never
@@ -6286,8 +6472,10 @@ fn ci_missing_cause(
 }
 
 /// The `ci_missing` park for a PR with no check at `commit`, when the window
-/// since its push, or since the latest unpark if that is later, has run out at
-/// `now`. The window is the store's clock against the record's stamps.
+/// since its push, the latest unpark or the PR's opening, whichever is
+/// latest, has run out at `now`. A `pull_request` run cannot start before the
+/// PR exists, so time before `open_pr.done` never counts. The window is the
+/// store's clock against the record's stamps.
 fn ci_missing_report(
     rows: &[EventRow],
     now: Timestamp,
@@ -6304,7 +6492,12 @@ fn ci_missing_report(
         .filter(|row| row.name == UNPARKED)
         .map(|row| row.at)
         .max();
-    let start = pushed_at.max(unparked_at)?;
+    let opened_at = rows
+        .iter()
+        .filter(|row| row.name == "open_pr.done")
+        .map(|row| row.at)
+        .max();
+    let start = pushed_at.max(unparked_at).max(opened_at)?;
     let waited = u64::try_from(now.0 - start.0).unwrap_or(0);
     let waited = Duration::from_millis(waited);
     if waited <= window {
@@ -6557,6 +6750,70 @@ fn answered_park(
 mod tests {
     use super::*;
 
+    /// descriptions.md, section 7 and D-444-1: a title yardd files is the
+    /// verify's when it fits, else `Review finding in <path>`, else the
+    /// text's own words cut at a word, else one over-long word cut inside;
+    /// never past `max` characters, never empty, never only `…`.
+    #[test]
+    fn a_filed_title_is_the_given_one_else_a_fallback_within_the_limit() {
+        let text = "src/widget.rs:12-40: the widget drops its fourth item";
+        assert_eq!(
+            filed_title(Some("A full widget refuses a fourth item"), text, 80),
+            "A full widget refuses a fourth item"
+        );
+        let long = "é".repeat(81);
+        for given in [
+            None,
+            Some(""),
+            Some("   "),
+            Some(long.as_str()),
+            Some("two\nlines"),
+        ] {
+            assert_eq!(
+                filed_title(given, text, 80),
+                "Review finding in src/widget.rs",
+                "{given:?}"
+            );
+        }
+        // Exactly at the limit, counted in characters, is taken.
+        let fits = "é".repeat(80);
+        assert_eq!(filed_title(Some(&fits), text, 80), fits);
+
+        // No `path:line` prefix: the words, cut before the one that would
+        // pass `max - 1`, ended with `…`.
+        let words = "the widget drops its fourth item when the list is full and nobody notices";
+        let title = fallback_title(words, 30);
+        assert_eq!(title, "the widget drops its fourth…");
+        assert!(title.chars().count() <= 30);
+        assert_eq!(fallback_title("short text", 30), "short text");
+
+        // A path too long for `Review finding in <path>`: the finding's own
+        // words, without the prefix and its separator.
+        let deep = format!(
+            "{}/widget.rs:7 — the widget drops its fourth item",
+            "d".repeat(80)
+        );
+        let title = fallback_title(&deep, 80);
+        assert_eq!(title, "the widget drops its fourth item");
+        let title = fallback_title(&deep, 20);
+        assert_eq!(title, "the widget drops…");
+        assert!(title.chars().count() <= 20);
+
+        // One over-long token, alone or as a finding that is only a path:
+        // cut inside it at `max - 1` and ended with `…`.
+        let token = "x".repeat(100);
+        let title = fallback_title(&token, 80);
+        assert_eq!(title, format!("{}…", "x".repeat(79)));
+        assert_eq!(title.chars().count(), 80);
+        let only_path = format!("{}:12", "p".repeat(100));
+        let title = fallback_title(&only_path, 80);
+        assert_eq!(title.chars().count(), 80);
+        assert!(title.starts_with("ppp") && title.ends_with('…'), "{title}");
+
+        // Never empty.
+        assert_eq!(fallback_title("  ", 80), "Review finding");
+    }
+
     /// After `--ran` the next job is told a role ran the command, and what
     /// it ran, and is told not to run it.
     #[test]
@@ -6609,6 +6866,32 @@ mod tests {
         ];
         assert_eq!(minute(wait_since(&rows)), Some(61));
         assert_eq!(wait_since(&[]), None);
+    }
+
+    /// t-293: a head pushed 70 minutes before its PR opens is not
+    /// `ci_missing` when the PR opens; the window runs from the opening.
+    #[test]
+    fn the_ci_missing_window_runs_from_the_pr_opening_not_the_push() {
+        let row = |seq: i64, name: &str, minute: i64| crate::store::EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload: serde_json::json!({ "commit": "ce9d75bd" }),
+            at: Timestamp(minute * 60_000),
+        };
+        let commit = CommitSha("ce9d75bd".to_string());
+        let window = Duration::from_secs(30 * 60);
+        let at = |minute: i64| Timestamp(minute * 60_000);
+        let rows = [
+            row(1, "push.done", 0),
+            row(2, UNPARKED, 0),
+            row(3, "open_pr.done", 70),
+        ];
+        assert!(ci_missing_report(&rows, at(70), &commit, window).is_none());
+        assert!(ci_missing_report(&rows, at(100), &commit, window).is_none());
+        let report = ci_missing_report(&rows, at(101), &commit, window).expect("parks");
+        assert_eq!(report.reason, ParkReason::CiMissing);
+        assert!(report.seen.contains("in 31 minutes"), "{}", report.seen);
     }
 
     /// worker.md 6b: a hold of `yardd`'s names its limit in the wait, a
