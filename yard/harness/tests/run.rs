@@ -105,6 +105,18 @@ fn a_clean_run_reports_the_harness_cost_and_carries_the_env() {
     assert!(stdin.contains("STATUS: NEEDS_CONTEXT."), "{stdin}");
 }
 
+/// A run that reported no usage has no cost: its zero counts are not priced
+/// into an estimate of $0, though its model has a price.
+#[test]
+fn a_run_with_no_usage_has_no_cost() {
+    let _serial = serial();
+    let dir = fake();
+    let done = harness::run(&spec(&dir), &Handle::default(), &mut |_| {});
+    assert_eq!(done.usage, Usage::default());
+    assert_eq!(done.cost_usd, None);
+    assert!(!done.cost_estimated);
+}
+
 /// A brief longer than an argument can be reaches the harness whole, and
 /// the effort of the entry is passed on.
 #[test]
