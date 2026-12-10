@@ -10608,16 +10608,22 @@ mod tests {
             started.iter().all(|kind| !unread.contains(kind)),
             "{started:?}"
         );
-        let last = world.store.events(TicketId(1)).unwrap().pop().unwrap();
-        assert!(!last.name.starts_with("park"), "{}", last.name);
-        // A second run stops at the same place, writing nothing.
+        // The ticket is at review now, with the whole record it has.
+        let record = world.store.events(TicketId(1)).unwrap();
+        let names: Vec<&str> = record.iter().map(|event| event.name.as_str()).collect();
+        assert!(
+            names.iter().all(|name| !name.starts_with("park")
+                && !name.starts_with("worktree.")
+                && !name.starts_with("tier.")
+                && !name.starts_with("review.")),
+            "{names:?}"
+        );
+        // A run of the ticket already at review stops at the same place,
+        // starting no job and writing nothing: not one event.
         let again = world.yard(&["run", "t-1", "--host", "lane-host"]);
         assert_eq!(again.unwrap_err().to_string(), message);
         assert_eq!(world.jobs.started().len(), started.len());
-        assert_eq!(
-            world.store.events(TicketId(1)).unwrap().pop().unwrap(),
-            last
-        );
+        assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
         let runs = world.store.runs(TicketId(1)).unwrap();
         assert_eq!(runs.last().unwrap().outcome.as_deref(), Some("needs_yardd"));
         assert_eq!(world.store.errors_in_a_row(TicketId(1), 0).unwrap(), 0);
