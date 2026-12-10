@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::describe;
 use super::event::{Event, Listed, Skipped};
 use super::evidence;
+use super::fix_quotes;
 use super::measure::measure;
 use super::pipeline::Pipeline;
 use super::position::{
@@ -1230,6 +1231,23 @@ impl Conductor<'_> {
         Ok(format!("{brief}{section}"))
     }
 
+    /// The latest verify quote, with its verify job, for each of `open`
+    /// that a verify of the ticket kept open with one (t-292).
+    fn verify_quotes(
+        &self,
+        ticket: TicketId,
+        open: &[FindingId],
+    ) -> Result<Vec<(FindingId, JobId, crate::ports::job_runner::Quote)>, ConductorError> {
+        let mut verifies = Vec::new();
+        for event in self.events(ticket)? {
+            if let Event::Verified { job, open, .. } = event {
+                let form = self.store.handoff(job)?.map(|handoff| handoff.form);
+                verifies.push((job, open, form));
+            }
+        }
+        Ok(fix_quotes::latest_quotes(&verifies, open))
+    }
+
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
         let rows = crate::store::counting(self.store.events(ticket)?, self.store.review_trusted()?);
         let read = |row| {
@@ -2443,6 +2461,10 @@ impl Conductor<'_> {
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);
+                // Under each finding a verify kept open, that verify's file,
+                // line and `why`, as it wrote them (t-292).
+                let quotes = self.verify_quotes(ticket.id, &sent)?;
+                let findings = fix_quotes::with_quotes(findings, &quotes);
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
                 // The head is where the worktree is, not what the record says:
                 // a crash after the commit leaves nothing to commit on the
@@ -2487,6 +2509,19 @@ impl Conductor<'_> {
                 // noted and left out.
                 let mut evidence_notes = Vec::new();
                 let mut events = Vec::new();
+                // A claim that answers a verify's reason as not fixed or
+                // already fixed and quotes none of it is a smell (D-292-1).
+                for (finding, line, why) in
+                    fix_quotes::unquoted_answers(&form_claims(&form), &quotes)
+                {
+                    events.push(Event::PipelineSmell {
+                        job,
+                        finding,
+                        smell: fix_quotes::WHY_NOT_QUOTED.to_string(),
+                        line,
+                        why,
+                    });
+                }
                 for (finding, text) in form_evidence(&form) {
                     match sent.contains(&finding) {
                         true => events.push(Event::FindingEvidence { job, finding, text }),

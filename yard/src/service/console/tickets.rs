@@ -887,6 +887,9 @@ fn step_text(event: &Event) -> Option<String> {
         }
         Event::Fixed { round, .. } => format!("Fixed, round {round}"),
         Event::FindingEvidence { finding, .. } => format!("Evidence given for finding {finding}"),
+        Event::PipelineSmell { finding, .. } => {
+            format!("Fix answered finding {finding} without quoting the verify's reason")
+        }
         Event::Verified { open, .. } => match open.len() {
             0 => "Verified".to_string(),
             n => format!("Verified: {} open", plural(n, "finding")),
