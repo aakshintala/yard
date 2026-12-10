@@ -292,6 +292,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The state if no one holds it now, for a test that checks the lock is
+    /// held across a read.
+    #[cfg(test)]
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+        self.state.try_lock().ok()
+    }
+
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);

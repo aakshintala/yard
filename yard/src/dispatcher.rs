@@ -2025,6 +2025,19 @@ pub fn host_lanes(
     shared: &Shared,
     host: &str,
 ) -> Result<LaneUse, StoreError> {
+    host_lanes_between(store, config, shared, host, || {})
+}
+
+/// [`host_lanes`] calling `between` after each read, so a test can try to
+/// change what the count reads at the points a split read would let go of
+/// the state lock.
+fn host_lanes_between(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    mut between: impl FnMut(),
+) -> Result<LaneUse, StoreError> {
     let state = shared.lock();
     // A claim on this host whose pass runs on another counts there only.
     let held: Vec<TicketId> = store
@@ -2034,13 +2047,17 @@ pub fn host_lanes(
             !state.running.contains(id) || state.on_host.get(id).is_none_or(|on| on == host)
         })
         .collect();
+    between();
     let running = state
         .running
         .iter()
         .filter(|id| state.on_host.get(id).unwrap_or(&config.service.host) == host)
         .copied()
         .collect();
-    lanes_in_use(store, &held, &running, &state.harness_resumed, None)
+    between();
+    let lanes = lanes_in_use(store, &held, &running, &state.harness_resumed, None);
+    between();
+    lanes
 }
 
 /// A host's tickets as the lane cap counts them.
@@ -5198,6 +5215,28 @@ mod tests {
             [vec![a], vec![a], vec![], vec![b], vec![b]],
             "a one-lane host counted as using more than one lane"
         );
+    }
+
+    /// t-336 (P-1190): no one can change the claims, the running set or the
+    /// resumed marks between the reads of one [`host_lanes`] count: at each
+    /// point between them the state lock is still held. A count that read
+    /// the claims and the marks under separate holds would let a handover
+    /// in, and this fails.
+    #[test]
+    fn a_lane_count_holds_the_state_lock_across_all_its_reads() {
+        let (config, shared, store, _id, _name, host, _dir) =
+            claimed_harness_waiter("harness-lock-across");
+        let mut points = 0;
+        let used = host_lanes_between(&store, &config, &shared, &host, || {
+            points += 1;
+            assert!(
+                shared.try_lock().is_none(),
+                "the state lock was free at read {points}"
+            );
+        })
+        .unwrap();
+        assert_eq!(points, 3);
+        assert!(used.taking.is_empty());
     }
 
     /// Every lane of `host` but `free` held by a filler ticket.
