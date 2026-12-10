@@ -396,6 +396,10 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .sysgrid ul { list-style: none; margin: 10px 0 0; padding: 0; }
 .sysgrid li { padding: 8px 0; border-top: 1px solid var(--rule); }
 .sysgrid li p { color: var(--quiet); margin: 2px 0 6px; }
+/* The confirm card (console-api.md Amendment (8)): yellow at its edge while it waits on the owner; facts read left to right. */
+.sysgrid li.confirm { padding-left: 12px; box-shadow: inset 4px 0 0 var(--lamp); }
+.sysgrid li.confirm .asked { color: var(--ink); font-weight: 700; margin: 0 0 6px; }
+.sysgrid li.confirm dl.kv { margin: 0 0 8px; } .sysgrid li.confirm dl.kv dd { font-weight: 400; text-align: left; }
 .screen .lede { color: var(--quiet); margin: 0 0 26px; max-width: 60ch; }
 .banner { background: var(--ballast); border-radius: 10px; padding: 14px 16px; margin: 0 0 14px; max-width: 980px; display: flex; gap: 12px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .banner p { margin: 0; } .banner .q { color: var(--quiet); }

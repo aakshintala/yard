@@ -1420,8 +1420,8 @@ Sketch: `console-cards-sketch.html`.
 
 | Card | Rule |
 |---|---|
-| An answered question | Replaces the answered row of Amendment (7). The card keeps every option. The one chosen is marked "You chose" and the others are dimmed and cannot be pressed. The yellow edge goes, and the card's label reads "Answered <time>" |
-| Confirm what you said | The card for a `pending` record of identities.md section 4a: the title, the owner's words as recorded, who asked and where, how long it lasts and the keep-list item. "Confirm" and "Not what I said", which retracts the record |
+| An answered question | Replaced by "Answered" in Amendment 2026-12-07 (20)'s question card: the card folds to one row, a tick, the question, the chosen option and "Show", which unfolds the whole card. No yellow edge |
+| Confirm what you said | The card for a `pending` record of identities.md section 4a, from `recorded_answers[]`, with five facts and no separate title: what was asked (`asked`), which leads the card; the owner's words as recorded (`text`); what it covers (`covers`); how long it lasts (`life`, with `until` or `ends_when`); and the role that recorded it (`role`). When the record has `keep_list`, the covers line ends with it: "<covers>. Keep list: <item>."; with none, nothing is drawn for it (D-284-1). "Confirm" and "Not what I said", which retracts the record |
 | Permission | The card for a `permission` post (harness.md, Amendment 2026-12-05): "<Role> wants to run a command", the role's `reason` as plain text under "<Role> says", the harness tool and its input, cut at 2,000 bytes with "Show all", and how long it has waited. The input is text a model wrote: it is drawn as plain text in a code block, escaped, and never passes through the Markdown renderer, so nothing in it can show as bold, a link or a control. When secret removal took values out, the card says "<n> values hidden: Allow runs the full command". "Allow once" and "Deny"; Deny opens a one-line note, which may be empty. When the same tool and input was asked before in the last 7 days the card says "Asked <n> times this week. A standing rule is yours to add in the harness's settings", and offers no control for it |
 | A permission answered or expired | The card stays in the thread without its buttons, reading "Allowed <time>", "Denied <time>" with the note, or "Not answered <time>", which is not shown as a deny. A thread with an expired card stays in Needs you until the owner opens it |
 | Where they show | In the thread, and the thread is in Needs you while the card waits. A permission card sorts first in Needs you |
@@ -1439,7 +1439,7 @@ Sketch: `console-cards-sketch.html`.
 Depends on 33 and Identities 20.
 
 Done when:
-- [ ] An answered question shows every option, the chosen one marked and the rest dimmed and inert, with no yellow edge (test).
+- [ ] An answered question folds to one row, as Amendment 2026-12-07 (20) "Answered" gives it: a tick, the question, the chosen option, and Show, which unfolds the whole card; no yellow edge (test). This replaces the earlier "rest dimmed and inert" form.
 - [ ] The confirm card shows the five facts and both buttons act as ruled (test at 390px).
 
 ### 35. The permission card

@@ -1341,18 +1341,52 @@ test("Answers recorded for you lists each with its words, who and when; Not what
   assert.equal(page.document.title, `(${fixture("nav.json").needs_you}) Yard`, "the title counts what nav counts")
 });
 
-test("a pending answer shows what was asked, the words, what it covers, its life and who recorded it, with Confirm and Not what I said", async () => {
+/* ---------- Console 34: answered questions and the confirm card ---------- */
+test("the confirm card at 390px: what was asked leads, then the words, what it covers with its keep-list item, its life and who recorded it; Confirm and Not what I said send their writes", async () => {
+  const posts = [];
+  const page = await liveAt("#system", posts, undefined, { wide: false, now: 1796211000000 + 864e5 });   // the day after it was said: the time shows whatever the year
+  const html = page.el("#thread").innerHTML;
+  const card = html.split("<li ").find(li => li.includes('"D-131-1"')) || "";
+  assert.match(card, /^data-state="pending" class="confirm"><p class="asked">May I rotate the deploy key for the docs repo\?<\/p><div class="said md"><p>Yes, rotate the deploy key\.<\/p>\s*<\/div>\s*<dl class="kv"><dt>Covers<\/dt><dd>rotating the docs repo&#39;s deploy key, once\. Keep list: credentials\.<\/dd><dt>Lasts<\/dt><dd>Once<\/dd><dt>Recorded by<\/dt><dd>Coordinator, said [^<]*\d\d:\d\d<\/dd><\/dl>/,
+    "five facts in order, asked first with no other title; the keep-list item ends the covers line");
+  assert.deepEqual([...card.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map(m => m[1]), ["Confirm", "Not what I said"]);
+  assert.doesNotMatch(card, /<dt>Keep|<dt>Asked|<dt>For/, "no sixth fact");
+  // With no keep-list item the covers line is the covers alone, and nothing is drawn for the item.
+  const plain = page.run(`answerRow(${JSON.stringify({ ...fixture("system.json").recorded_answers[0], keep_list: null, covers: "merging t-9." })})`);
+  assert.match(plain, /<dt>Covers<\/dt><dd>merging t-9\.<\/dd>/);
+  assert.doesNotMatch(plain, /Keep list/);
+
+  await page.click({ dataset: { confirmAnswer: "D-131-1" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.equal(posts.length, 0, "nothing goes out before the sheet's confirm");
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts, [["auth/challenge", "/api/decisions/D-131-1/confirm", false], ["api/decisions/D-131-1/confirm", {}, true]], "Confirm is a one-use write");
+  posts.length = 0;
+  await page.click({ dataset: { retract: "D-131-1" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.equal(posts.length, 0);
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts, [["api/decisions/D-131-1/retract", {}, false]], "Not what I said retracts, a session write");
+});
+
+test("an answered question is one row with no yellow edge: a tick, the question, the chosen option and Show, which unfolds the whole card", async () => {
+  const page = await at("#w/fiber-cutover/topic/30", { wide: false });
+  const q = postOf(page.el("#thread").innerHTML, 34);
+  assert.match(q, /<section class="question done folded"[^>]*><div class="qrow"><span class="qtick" role="img" aria-label="Answered">[^]*?<p class="head">[^<]+<\/p><span class="qchip">A\. Move now with 2 workers<\/span><button type="button" class="qshow" data-unfold="34" aria-expanded="false">Show<\/button><\/div>/);
+  assert.doesNotMatch(q, /owed|class="opt|data-pick/, "folded: no yellow edge, no option, nothing to press");
+  await page.click({ dataset: { unfold: "34" } });
+  const open = postOf(page.el("#posts").innerHTML, 34);
+  assert.doesNotMatch(open, /owed|data-pick/, "unfolded: still no yellow edge or answer buttons");
+  assert.equal((open.match(/class="opt/g) || []).length, page.run(`data["topics/30"].posts.find(p => p.id === 34).question.options.length`), "every option shows");
+  assert.match(open, /aria-expanded="true">Hide</);
+});
+
+test("a pending answer's confirm card and the other recorded answers show the buttons their state allows", async () => {
   const posts = [];
   const page = await liveAt("#system", posts);
   const html = page.el("#thread").innerHTML;
   const row = id => html.split("<li ").find(li => li.includes(`"${id}"`)) || "";
   const pending = row("D-131-1");
-  assert.match(pending, /Yes, rotate the deploy key\./);
-  assert.match(pending, /Recorded by Coordinator/);
-  assert.match(pending, /<dt>Asked<\/dt><dd>May I rotate the deploy key for the docs repo\?<\/dd>/);
-  assert.match(pending, /<dt>Covers<\/dt><dd>rotating the docs repo&#39;s deploy key, once<\/dd>/);
-  assert.match(pending, /<dt>Lasts<\/dt><dd>Once<\/dd>/);
-  assert.match(pending, /<dt>Keep-list<\/dt><dd>credentials<\/dd>/);
   assert.match(pending, /data-confirm-answer="D-131-1"/);
   assert.match(pending, /data-retract="D-131-1"/);
   assert.doesNotMatch(pending, /data-end-answer/, "a pending record is confirmed or retracted, not ended");
