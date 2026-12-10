@@ -1081,6 +1081,16 @@ fn system_lists_live_passkeys_newest_first_with_their_kind() {
     assert_eq!(passkeys[1]["created_at"], world.store.now().0);
     assert!(passkeys[1]["last_used_at"].is_i64(), "{passkeys}");
     assert!(passkeys[0]["last_used_at"].is_null());
+    // Each is addressed by its row id, which `POST /api/passkeys/{id}` takes (D-326-3).
+    let ids: Vec<i64> = world
+        .store
+        .owner_credentials()
+        .unwrap()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(passkeys[0]["id"], ids[1]);
+    assert_eq!(passkeys[1]["id"], ids[0]);
 
     let id = world.store.owner_credentials().unwrap()[1].id;
     world.store.revoke_owner_credential(id, "admin").unwrap();

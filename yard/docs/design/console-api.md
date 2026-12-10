@@ -334,6 +334,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` 
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push | not stored yet |
 | `backup.nightly_ok` | bool or null | Whether it worked | not stored yet |
+| `passkeys[].id` | integer | The passkey's row id, as `POST /api/passkeys/{id}` takes it; no key material (D-326-3) | owner_credentials.id |
 | `passkeys[].label` | string | The passkey's label | owner_credentials.label; live passkeys only, newest first |
 | `passkeys[].kind` | `built_in`, `separate`, `unknown` | Built into the device it was made on, or a separate key or another device | the transports stored in owner_credentials.passkey at enrolment: `built_in` when they include `internal`, `separate` for any others (a phone used through the hybrid flow included), `unknown` when it holds none |
 | `passkeys[].created_at` | ms | When it was registered | owner_credentials.created_at |
@@ -1864,7 +1865,7 @@ Each row opens a screen of its own.
 | `GET /api/tickets/{id}` | Gains `work_group`, the name of its group as System reads it; `journey[]`: `{stage, state, at, since, times, line, link, jobs, checks}` with `state` one of `done`, `now`, `todo`, `jobs[]` as `{step, model, host, state, started_at, ended_at}` and `checks[]` as `{name, state, since}`; `holds_up`: the count of open tickets it blocks; `done_when_met`: a list of booleans beside `done_when`, or `null` when no review recorded them |
 | Tickets | A ticket may carry `work`, the slug of a piece of work: `yard ticket file --work <slug>`, `yard ticket edit --work <slug>`. It is optional and nothing requires it |
 | `POST /api/topics` | The body gains `"ticket": "t-<n>"` or `null`: the thread is about that ticket and is listed on it, as a thread a role opened with a ticket is. 404 for an unknown ticket |
-| `GET /api/settings` | New. `operating[]`: `{key, value, default, bound, set_by, why, at}`; `kept[]`: `{key, value}` for the kept settings the console shows. No secret is in it |
+| `GET /api/settings` | New. `operating[]`: `{key, value, default, bound, set_by, why, at}`; `kept[]`: `{key, value}` for the kept settings the console shows; `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses, which the Files row reads as "<used> of <limit> used" (D-326-2). No secret is in it |
 | `POST /api/settings` | New, a session write: `{"key", "value", "why"}`, or `{"key", "clear": true, "why"}`. `why` is required in both, as `yard set` requires it. Refused as `yard set` refuses, with the same words |
 | `POST /api/passkeys/{id}` | New, a session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
 | Config | `[console] quota_warn_pct`, an operating setting: 1 to 100, default 20 |

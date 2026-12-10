@@ -266,21 +266,13 @@ fn channel(nav: &Nav, work: Option<&str>) -> String {
     }
 }
 
-/// The header: "Yard", the status line under it and, under 900 points, Settings beside it.
-fn header(home: &Home, settings: bool, k: &Kit) -> El {
+/// The header: "Yard" and the status line under it.
+fn header(home: &Home, k: &Kit) -> El {
     let title = text("Yard")
         .font(k.ty.body_medium)
         .color(k.c.text_base)
         .key("home-title");
-    let top = match settings {
-        true => row()
-            .w_full()
-            .center_y()
-            .child(title.grow(1.0))
-            .child(bar_button("home-settings", "Settings", super::settings::open, k)),
-        false => title,
-    };
-    let mut out = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(2.0).child(top);
+    let mut out = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(2.0).child(title);
     if let Read::Ready(Lists { system, .. }) = &home.read {
         out = out.child(match system {
             Some(s) => text(status(s))
@@ -657,7 +649,8 @@ fn go_home(st: &mut State) {
     drop(st.nav.pop_to_root_at(st.clock));
 }
 
-/// The bottom bar: Home, System and the button that starts a new thread.
+/// The bottom bar: Home, System, the button that starts a new thread, and Settings
+/// (Amendment 2026-12-08 (21)).
 fn bar(k: &Kit) -> El {
     col()
         .w_full()
@@ -678,7 +671,9 @@ fn bar(k: &Kit) -> El {
                         .on_press(open_stub("New thread".into()))
                         .build(k)
                         .key("bar-new"),
-                ),
+                )
+                .child(el().grow(1.0))
+                .child(bar_button("bar-settings", "Settings", super::settings::open, k)),
         )
 }
 
@@ -697,19 +692,6 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
     )
 }
 
-/// The iPhone's one row at the foot of Home, which opens About; the Mac opens it from the menu.
-fn about_row(device: &Device, k: &Kit) -> Option<El> {
-    device.phone.then(|| {
-        row().w_full().px(16.0).pb(8.0).child(
-            Button::new("About")
-                .variant(ButtonVariant::Ghost)
-                .on_press(open_about)
-                .build(k)
-                .key("about-row"),
-        )
-    })
-}
-
 /// Home under 900 points: the header, the list of the card, Roles and Channels, and the bar.
 pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
@@ -721,13 +703,11 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .child(channels(&lists.nav, k)),
         _ => unreachable!("not_ready covers the other reads"),
     });
-    // The About row is the last thing in the scrolling list, below the last section.
-    let body = col().w_full().child(body).children(about_row(device, k));
     col()
         .key("home")
         .w_full()
         .h_full()
-        .child(header(home, true, k))
+        .child(header(home, k))
         .children(warning(device, k))
         .child(list(home, body))
         .child(bar(k))
@@ -766,7 +746,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
         .key("home")
         .h_full()
         .fill(k.c.bg_base)
-        .child(header(home, false, k))
+        .child(header(home, k))
         .children(warning(device, k))
         .child(list(home, body))
         .child(

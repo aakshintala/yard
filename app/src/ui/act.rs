@@ -1,0 +1,173 @@
+//! The stopping controls (console-api.md Amendment (13)): Restart a role, Stop a lane and Restart
+//! the workers. Each row of Settings opens this sheet, which says what the control does and
+//! asks for what it acts on; nothing is sent until Confirm is pressed.
+
+use rune::{El, ScrollSpec, TextEdit, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, TextInput};
+
+use super::settings::{self, line, note};
+use super::{Device, Screen, State, home};
+use crate::client::picture::WriteError;
+use crate::client::settings::{self as client, Stop};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopping {
+    Role,
+    Lane,
+    Workers,
+}
+
+impl Stopping {
+    fn title(self) -> &'static str {
+        match self {
+            Stopping::Role => "Restart a role",
+            Stopping::Lane => "Stop a lane",
+            Stopping::Workers => "Restart yardd's workers",
+        }
+    }
+
+    /// The page's own words for the sheet.
+    fn about(self) -> &'static str {
+        match self {
+            Stopping::Role => "Stops the role's current session. It starts again the next time something is addressed to it. Nothing on the board is lost. Lanes keep running.",
+            Stopping::Lane => "The lane's current job is cancelled and the ticket is parked with the reason \"stopped by you\". Its worktree and PR stay.",
+            Stopping::Workers => "The worker process on each connected lane host restarts itself. Running jobs keep running: they outlive the worker, which picks them up again when it reconnects. A host that is not connected is named in the answer. The store is not touched.",
+        }
+    }
+}
+
+pub struct Act {
+    pub which: Stopping,
+    /// What it can act on, as `(id, label)`: the roles, or the tickets in flight.
+    pub choices: Vec<(String, String)>,
+    pub pick: Option<String>,
+    pub why: TextEdit,
+    pub busy: bool,
+    pub line: Option<String>,
+}
+
+pub fn open(st: &mut State, which: Stopping) {
+    let choices = match which {
+        Stopping::Role => home::nav(st).map_or_else(Vec::new, |n| {
+            n.direct.iter().map(|d| (d.role.clone(), home::name(&d.role))).collect()
+        }),
+        Stopping::Lane => settings::last(st).1.map_or_else(Vec::new, |s| {
+            s.running.iter().map(|r| (r.ticket.clone(), format!("{} {}", r.ticket, r.title))).collect()
+        }),
+        Stopping::Workers => Vec::new(),
+    };
+    let act = Act { which, choices, pick: None, why: TextEdit::default(), busy: false, line: None };
+    super::push(st, Screen::Act(act));
+}
+
+fn find(st: &mut State) -> Option<&mut Act> {
+    st.screens.iter_mut().find_map(|(_, s)| match s {
+        Screen::Act(a) => Some(a),
+        _ => None,
+    })
+}
+
+/// What Confirm would send, once everything it needs is given.
+fn ready(a: &Act) -> Option<Stop> {
+    match a.which {
+        Stopping::Role => a.pick.clone().map(Stop::RestartRole),
+        Stopping::Lane => {
+            let why = a.why.text.trim();
+            (!why.is_empty()).then_some(())?;
+            Some(Stop::StopLane { ticket: a.pick.clone()?, why: why.to_owned() })
+        }
+        Stopping::Workers => Some(Stop::RestartWorkers),
+    }
+}
+
+fn confirm(st: &mut State) {
+    let Some(a) = find(st).filter(|a| !a.busy) else {
+        return;
+    };
+    let Some(stop) = ready(a) else {
+        a.line = Some(match a.which {
+            Stopping::Lane if a.pick.is_some() => "Say why you are stopping it".into(),
+            _ => "Pick one first".into(),
+        });
+        return;
+    };
+    a.busy = true;
+    a.line = Some("Sending".into());
+    settings::send(st, move |f, o| client::stop(f, o, &stop), landed);
+}
+
+fn landed(st: &mut State, answer: Result<String, WriteError>) {
+    if let Some(a) = find(st) {
+        a.busy = false;
+        a.line = Some(settings::said(answer, "Done"));
+    }
+}
+
+pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
+    let mut body = col().w_full().pt(8.0).pb(16.0).child(note(a.which.about(), k));
+    if a.which != Stopping::Workers {
+        if a.choices.is_empty() {
+            body = body.child(note("Nothing to pick", k));
+        }
+        for (id, label) in &a.choices {
+            let picked = a.pick.as_deref() == Some(id.as_str());
+            let held = id.clone();
+            let shown = if picked { format!("✓ {label}") } else { label.clone() };
+            body = body.child(line(format!("pick-{id}"), &shown, None, false, k).on_press(
+                move |st: &mut State| {
+                    if let Some(a) = find(st) {
+                        a.pick = Some(held.clone());
+                    }
+                },
+            ));
+        }
+    }
+    if a.which == Stopping::Lane {
+        body = body.child(
+            col()
+                .w_full()
+                .px(16.0)
+                .gap(4.0)
+                .child(
+                    TextInput::new(&a.why)
+                        .label("Why are you stopping it?")
+                        .width(None)
+                        .read_only(a.busy)
+                        .on_edit(|st: &mut State| match st.top_mut() {
+                            Screen::Act(a) => &mut a.why,
+                            _ => unreachable!("the field is drawn only on its screen"),
+                        })
+                        .build(k)
+                        .key("act-why"),
+                )
+                .child(
+                    text("Flywheel is told, and the ticket's record keeps it.")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                ),
+        );
+    }
+    let variant = match a.which {
+        Stopping::Role => ButtonVariant::Contrast,
+        _ => ButtonVariant::Danger,
+    };
+    body = body.child(
+        row().px(16.0).pt(12.0).child(
+            Button::new("Confirm")
+                .variant(variant)
+                .disabled(a.busy)
+                .on_press(confirm)
+                .build(k)
+                .key("act-confirm"),
+        ),
+    );
+    if let Some(l) = &a.line {
+        body = body.child(note(l.clone(), k).key("act-line"));
+    }
+    col()
+        .key("act")
+        .w_full()
+        .h_full()
+        .child(settings::head(a.which.title(), back, k))
+        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+}

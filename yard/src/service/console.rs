@@ -993,6 +993,7 @@ impl Console {
             .iter()
             .map(|credential| {
                 json!({
+                    "id": credential.id,
                     "label": credential.label,
                     "kind": passkey::kind(&credential.passkey),
                     "created_at": credential.created_at.0,

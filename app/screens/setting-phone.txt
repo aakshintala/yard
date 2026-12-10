@@ -1,0 +1,13 @@
+setting "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "limits.pass_errors" 79 14 295 21 bg=#e0e0e0 ink=#202020
+setting-value "" 16 56 316 28 bg=#e0e0e0 ink=#202020
+- "5" 24 62 300 16 bg=#e0e0e0 ink=#202020 label="Value"
+setting-bound "1 to 20" 340 64 34 12 bg=#e0e0e0 ink=#606060
+setting-why "" 16 92 358 28 bg=#e0e0e0 ink=#808080
+setting-set "" 16 128 44 24 bg=#e0e0e0 ink=#202020 label="Set"
+- "Set" 28 130 20 20 bg=#e0e0e0 ink=#202020
+setting-clear "" 68 128 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
+- "Use the default" 80 130 95 20 bg=#e0e0e0 ink=#202020
+- "Default 3" 16 160 358 12 bg=#e0e0e0 ink=#606060

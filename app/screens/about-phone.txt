@@ -1,48 +1,57 @@
-home "" 0 0 390 844 bg=#c0c0c0 ink=#202020
-home-title "Yard" 16 14 283 21 bg=#c0c0c0 ink=#202020
-home-settings "" 299 12 75 24 bg=#c0c0c0 ink=#202020 label="Settings"
-- "Settings" 311 14 51 20 bg=#c0c0c0 ink=#202020
-home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 38 358 12 bg=#c0c0c0 ink=#604000
-home-list "" 0 58 390 733 bg=#c0c0c0 ink=#202020
-needs-you "" 12 62 366 158 bg=#c0a0a0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 74 226 20 bg=#c0a0a0 ink=#202020
-- "Switchyard in General" 62 96 226 12 bg=#c0a0a0 ink=#404040
-- "2 Dec 05:40" 298 85 64 12 bg=#c0a0a0 ink=#606060
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 62 124 229 20 bg=#c0a0a0 ink=#202020
-- "Surveyor in General" 62 146 229 12 bg=#c0a0a0 ink=#404040
-- "2 Dec 13:35" 301 135 61 12 bg=#c0a0a0 ink=#606060
-- "t-38 parked twice on the same step: merge conflict after updating from main." 62 174 229 20 bg=#c0a0a0 ink=#202020
-- "Flywheel in General" 62 196 229 12 bg=#c0a0a0 ink=#404040
-- "2 Dec 13:55" 301 185 61 12 bg=#c0a0a0 ink=#606060
-- "Roles" 0 220 390 32 bg=#c0c0c0 ink=#606060
-- "Coordinator" 48 261 311 20 bg=#c0c0c0 ink=#202020
-- "1" 369 265 5 12 bg=#c0c0c0 ink=#202020
-- "Surveyor" 48 299 326 20 bg=#c0c0c0 ink=#202020
-- "Flywheel" 48 337 326 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 375 326 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 413 326 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 442 390 32 bg=#e0e0e0 ink=#202020
-- "#" 16 482 22 20 bg=#e0e0e0 ink=#606060
-- "General" 48 482 311 20 bg=#e0e0e0 ink=#202020
-- "1" 369 486 5 12 bg=#c0c0c0 ink=#202020
-- "◇" 16 518 22 20 bg=#c0c0c0 ink=#606060
-- "Identities" 48 518 311 20 bg=#c0c0c0 ink=#202020
-- "1" 369 522 5 12 bg=#c0c0c0 ink=#202020
-- "◇" 16 554 22 20 bg=#c0c0c0 ink=#606060
-- "Eval" 48 554 311 20 bg=#c0c0c0 ink=#202020
-- "1" 369 558 5 12 bg=#c0c0c0 ink=#202020
-- "◇" 16 590 22 20 bg=#c0c0c0 ink=#606060
-- "Fiber cutover" 48 590 326 20 bg=#c0c0c0 ink=#202020
-- "◇" 16 626 22 20 bg=#c0c0c0 ink=#606060
-- "Release notes" 48 626 326 20 bg=#c0c0c0 ink=#202020
-- "≈" 16 662 22 20 bg=#c0c0c0 ink=#606060
-- "Flaky tests" 48 662 326 20 bg=#c0c0c0 ink=#202020
-about-row "" 16 706 61 24 bg=#c0c0c0 ink=#202020 label="About"
-- "About" 28 708 37 20 bg=#c0c0c0 ink=#202020
-home-bar "" 0 792 390 52 bg=#c0c0c0 ink=#202020
-- "Home" 28 808 37 20 bg=#c0c0c0 ink=#202020
-- "System" 154 808 46 20 bg=#c0c0c0 ink=#202020
-- "New thread" 290 808 72 20 bg=#c0c0c0 ink=#202020
+settings "" 0 0 390 844 bg=#c0c0c0 ink=#202020
+back "" 16 12 55 24 bg=#c0c0c0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#c0c0c0 ink=#202020
+- "Settings" 79 14 295 21 bg=#c0c0c0 ink=#202020
+settings-list "" 0 48 390 755 bg=#c0c0c0 ink=#202020
+- "This device and your others" 0 48 390 32 bg=#c0c0c0 ink=#606060
+- "laptop" 16 90 277 20 bg=#c0c0c0 ink=#202020
+- "Never used" 301 94 60 12 bg=#c0c0c0 ink=#404040
+- "›" 369 90 5 20 bg=#c0c0c0 ink=#606060
+- "phone" 16 130 222 20 bg=#c0c0c0 ink=#202020
+- "Last used 2 Dec 13:43" 246 134 115 12 bg=#c0c0c0 ink=#404040
+- "›" 369 130 5 20 bg=#c0c0c0 ink=#606060
+- "Add a device" 16 170 345 20 bg=#c0c0c0 ink=#202020
+- "›" 369 170 5 20 bg=#c0c0c0 ink=#606060
+- "What you see" 0 200 390 32 bg=#c0c0c0 ink=#606060
+- "Notifications" 16 242 345 20 bg=#c0c0c0 ink=#202020
+- "›" 369 242 5 20 bg=#c0c0c0 ink=#606060
+- "Hidden channels" 16 282 345 20 bg=#c0c0c0 ink=#202020
+- "›" 369 282 5 20 bg=#c0c0c0 ink=#606060
+settings-picture "" 0 312 390 40 bg=#c0c0c0 ink=#202020 label="Your picture"
+- "Your picture" 16 322 345 20 bg=#c0c0c0 ink=#202020
+- "›" 369 322 5 20 bg=#c0c0c0 ink=#606060
+- "How Yard runs" 0 352 390 32 bg=#e0e0e0 ink=#202020
+- "Models" 16 394 286 20 bg=#e0e0e0 ink=#202020
+- "2 settings" 310 398 51 12 bg=#e0e0e0 ink=#404040
+- "›" 369 394 5 20 bg=#c0c0c0 ink=#606060
+- "Limits and timeouts" 16 434 286 20 bg=#e0e0e0 ink=#202020
+- "4 settings" 310 438 51 12 bg=#e0e0e0 ink=#404040
+- "›" 369 434 5 20 bg=#c0c0c0 ink=#606060
+- "Files" 16 474 228 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 1 GB used" 252 478 109 12 bg=#e0e0e0 ink=#404040
+- "›" 369 474 5 20 bg=#c0c0c0 ink=#606060
+- "Roles" 16 514 345 20 bg=#c0c0c0 ink=#202020
+- "›" 369 514 5 20 bg=#c0c0c0 ink=#606060
+- "The record" 0 544 390 32 bg=#c0c0c0 ink=#606060
+- "Answers recorded for you" 16 586 330 20 bg=#c0c0c0 ink=#202020
+- "4" 354 590 7 12 bg=#c0c0c0 ink=#404040
+- "›" 369 586 5 20 bg=#c0c0c0 ink=#606060
+- "Backups" 16 626 250 20 bg=#c0c0c0 ink=#202020
+- "Last 2 Dec 14:00" 274 630 87 12 bg=#c0c0c0 ink=#404040
+- "›" 369 626 5 20 bg=#c0c0c0 ink=#606060
+- "Stopping things" 0 656 390 32 bg=#c0c0c0 ink=#606060
+- "Restart a role" 16 698 345 20 bg=#c0c0c0 ink=#202020
+- "›" 369 698 5 20 bg=#c0c0c0 ink=#606060
+- "Stop a lane" 16 738 345 20 bg=#c0c0c0 ink=#802020
+- "›" 369 738 5 20 bg=#c0c0c0 ink=#606060
+- "Restart the workers" 16 778 345 20 bg=#c0c0c0 ink=#802020
+- "›" 369 778 5 20 bg=#c0c0c0 ink=#606060
+settings-foot "" 0 804 390 40 bg=#c0c0c0 ink=#202020
+settings-version "" 16 812 85 24 bg=#c0c0c0 ink=#202020 label="Yard 7.8.9"
+- "Yard 7.8.9" 28 814 61 20 bg=#c0c0c0 ink=#202020
+settings-yardd "yardd 0.1.0" 109 818 56 12 bg=#c0c0c0 ink=#404040
+settings-address "" 248 812 126 24 bg=#c0c0c0 ink=#202020 label="Change address"
+- "Change address" 260 814 102 20 bg=#c0c0c0 ink=#202020
 - "About Yard" 47 367 278 16 bg=#e0e0e0 ink=#202020
 about-version "Version 7.8.9" 47 401 296 20 bg=#e0e0e0 ink=#202020
 about-commit "Commit abc123def456" 47 429 296 20 bg=#e0e0e0 ink=#202020

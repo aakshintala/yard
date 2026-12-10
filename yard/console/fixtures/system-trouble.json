@@ -114,12 +114,14 @@
   },
   "passkeys": [
     {
+      "id": 2,
       "label": "laptop",
       "kind": "separate",
       "created_at": 1796200000000,
       "last_used_at": null
     },
     {
+      "id": 1,
       "label": "phone",
       "kind": "built_in",
       "created_at": 1795900000000,

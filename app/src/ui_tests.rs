@@ -184,7 +184,6 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "try-again",
         "change-address",
         "profile-warning",
-        "about-row",
         "about",
         "about-version",
         "about-commit",
@@ -201,10 +200,29 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "main",
         "rail",
         "side-system",
-        "home-settings",
+        "bar-settings",
         "side-settings",
         "settings",
         "settings-picture",
+        "settings-list",
+        "settings-foot",
+        "settings-version",
+        "settings-yardd",
+        "settings-address",
+        "section",
+        "setting",
+        "setting-value",
+        "setting-bound",
+        "setting-refused",
+        "setting-why",
+        "setting-set",
+        "setting-clear",
+        "setting-line",
+        "passkey",
+        "act",
+        "act-why",
+        "act-confirm",
+        "act-line",
         "picture",
         "picture-now",
         "picture-choose",
@@ -620,13 +638,31 @@ fn commit_line() -> String {
     "Commit abc123def456".to_owned()
 }
 
-#[test]
-fn about_opens_from_the_foot_of_home_on_the_iphone() {
-    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
-    assert!(has(&rt, "about-row"));
-    assert!(!has(&rt, "about-version"));
-    rt.click("about-row");
+/// Settings, opened from the bottom bar, with its reads landed.
+pub(crate) fn settings_open(rt: &mut Runtime<State>) {
+    rt.click("bar-settings");
     rt.frame(1.0 / 60.0);
+    until(
+        rt,
+        |st| matches!(st.top(), ui::Screen::Settings(s) if s.read.is_some()),
+    );
+}
+
+/// Opens About from the app's version at the foot of Settings.
+fn about_from_settings(rt: &mut Runtime<State>) {
+    settings_open(rt);
+    rt.click("settings-version");
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn about_opens_from_the_version_at_the_foot_of_settings_and_not_from_home() {
+    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
+    assert!(
+        !texts(&rt).contains(&"About".to_owned()),
+        "no About row on Home"
+    );
+    about_from_settings(&mut rt);
     let shown = texts(&rt);
     assert!(shown.contains(&version_line()), "{shown:?}");
     assert!(shown.contains(&commit_line()), "{shown:?}");
@@ -638,42 +674,8 @@ fn about_opens_from_the_foot_of_home_on_the_iphone() {
 }
 
 #[test]
-fn the_about_row_scrolls_with_home_below_the_last_section() {
-    // Short enough that the Roles and Channels run past the bottom of the screen.
-    let short = (PHONE.0, 400.0);
-    let mut rt = runtime_with(
-        &Arc::new(Fake::console()),
-        kept(KEPT),
-        Device {
-            phone: true,
-            ..device(short, Profile::None)
-        },
-        short,
-    );
-    rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
-    let list = rect(&rt, "home-list");
-    let about = rect(&rt, "about-row");
-    let last = rt
-        .elements()
-        .into_iter()
-        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("channel-")))
-        .map(|e| e.rect[1] + e.rect[3])
-        .fold(0.0, f32::max);
-    assert!(
-        last > list[1] + list[3],
-        "the sections must overflow the list"
-    );
-    assert!(
-        about[1] >= last,
-        "About at {about:?} is above the last channel's foot {last}"
-    );
-}
-
-#[test]
 fn on_the_mac_about_opens_from_the_menu_not_from_home() {
     let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), MAC);
-    assert!(!has(&rt, "about-row"));
     // The menu item's action.
     rt.update(|st, _| ui::open_about(st));
     rt.frame(1.0 / 60.0);
@@ -685,8 +687,7 @@ fn on_the_mac_about_opens_from_the_menu_not_from_home() {
 fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
     let mut rt = home_with(Profile::None, PHONE);
     assert!(!has(&rt, "profile-warning"));
-    rt.click("about-row");
-    rt.frame(1.0 / 60.0);
+    about_from_settings(&mut rt);
     assert!(texts(&rt).contains(&version_line()));
     assert!(!has(&rt, "about-profile"));
 }
@@ -695,8 +696,7 @@ fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
 fn a_profile_that_cannot_be_read_says_so_and_home_does_not_warn() {
     let mut rt = home_with(Profile::Unreadable, PHONE);
     assert!(!has(&rt, "profile-warning"));
-    rt.click("about-row");
-    rt.frame(1.0 / 60.0);
+    about_from_settings(&mut rt);
     assert!(texts(&rt).contains(&"Profile: could not be read".to_owned()));
 }
 

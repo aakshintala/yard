@@ -1,0 +1,19 @@
+act "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Stop a lane" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "The lane's current job is cancelled and the ticket is parked with the reason \"stopped by you\". Its worktree and PR stay." 0 56 390 76 bg=#e0e0e0 ink=#606060
+- "✓ t-41 Console 45: System: what is running" 16 142 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 142 5 20 bg=#e0e0e0 ink=#808080
+- "t-49 Console 46: System: the page" 16 182 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 182 5 20 bg=#e0e0e0 ink=#808080
+- "t-39 Retry the flaky upload test" 16 222 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 222 5 20 bg=#e0e0e0 ink=#808080
+- "t-44 Lane cap per host" 16 262 345 20 bg=#e0e0e0 ink=#202020
+- "›" 369 262 5 20 bg=#e0e0e0 ink=#808080
+act-why "" 16 292 358 28 bg=#e0e0e0 ink=#202020
+- "wrong plan" 24 298 342 16 bg=#e0e0e0 ink=#202020 label="Why are you stopping it?"
+- "Flywheel is told, and the ticket's record keeps it." 16 324 358 12 bg=#e0e0e0 ink=#606060
+act-confirm "" 16 348 74 24 bg=#e0e0e0 ink=#a04040 label="Confirm"
+- "Confirm" 28 350 50 20 bg=#e0e0e0 ink=#a04040
+act-line "Say why you are stopping it" 0 372 390 36 bg=#e0e0e0 ink=#606060

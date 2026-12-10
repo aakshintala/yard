@@ -39,11 +39,15 @@ macro_rules! screens {
 }
 
 screens! {
+    Act: act,
     Channel: channel,
     Field: field,
     Home: home,
     Needs: needs,
+    Passkey: passkey,
     Picture: picture,
+    Section: section,
+    Setting: setting,
     Settings: settings,
     Stub: stub,
     Thread: thread,
@@ -68,8 +72,8 @@ const LEFT: f32 = 300.0;
 /// What the app knows of the device it runs on.
 #[derive(Clone)]
 pub struct Device {
-    /// The iPhone, where About opens from a row at the foot of Home; on the Mac it opens from the
-    /// app's menu.
+    /// The iPhone, where the number keyboard is used; About opens from the version at the foot
+    /// of Settings on both, and on the Mac from the app's menu too.
     pub phone: bool,
     /// The profile the app was installed with.
     pub profile: Profile,
@@ -376,8 +380,8 @@ fn run<T: Send + 'static>(
     .is_ok()
 }
 
-/// Opens the About sheet: from the app's menu on the Mac, from Home's foot on the iPhone, and
-/// from Home's warning.
+/// Opens the About sheet: from the app's menu on the Mac, from the version at the foot of
+/// Settings, and from Home's warning.
 pub fn open_about(st: &mut State) {
     st.about = true;
 }
@@ -554,6 +558,12 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
         app = app.menu_item(MenuItem::about("About Yard", |st: &mut State, _| {
             open_about(st)
         }));
+        let comma = "cmd+comma".parse().expect("a shortcut Rune knows");
+        app = app.menu_item(
+            MenuItem::new("Settings…", settings::open_from_menu)
+                .id("settings")
+                .key_equivalent(comma),
+        );
     }
     let handle = app.handle();
     let ready = handle.clone();
