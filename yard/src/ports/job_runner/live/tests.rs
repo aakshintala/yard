@@ -1663,6 +1663,32 @@ fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
     assert!(!token.exists());
 }
 
+/// Once a supervisor is found dead, a token file that cannot be removed is
+/// tried again at every poll, not once a [`super::LIVENESS`]: only the
+/// probe of the supervisor is throttled.
+#[test]
+fn a_dead_supervisors_token_removal_is_retried_every_poll() {
+    let setup = Setup::new("lost-token-polls");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, key);
+    let dir = setup.root.join(format!("state/{key}"));
+    let token = dir.join(super::builtin::TOKEN_FILE);
+    fs::create_dir_all(token.join("held")).unwrap();
+
+    let before = super::builtin::failed_removals(&dir);
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_millis(400)).unwrap(),
+        None
+    );
+    let tries = super::builtin::failed_removals(&dir) - before;
+    assert!(tries > 5, "{tries} removals tried in 400 ms");
+}
+
 /// A token file the supervisor could not remove when its run ended holds
 /// the job: each wait tries the removal again and reads the job as still
 /// running, not as an error, and the job is taken as ended, with the end the

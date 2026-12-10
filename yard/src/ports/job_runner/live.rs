@@ -1097,6 +1097,9 @@ impl LiveJobRunner {
         // starts `ps`, at most once a [`LIVENESS`].
         let begun = Instant::now();
         let mut ask_alive = AskAlive::default();
+        // Once the supervisor is found dead it stays dead: the probe is not
+        // throttled again, so a token file's removal is retried every poll.
+        let mut dead = false;
         loop {
             let kept = if let Some(ended) = read(&exit)? {
                 match builtin::remove_token(&dir) {
@@ -1111,7 +1114,7 @@ impl LiveJobRunner {
                     self.end(key, &lock, "stopped", "the job was stopped")?;
                     return Ok(Some("stopped".to_string()));
                 }
-                if !ask_alive.due(begun.elapsed()) || alive(&lock) {
+                if !dead && (!ask_alive.due(begun.elapsed()) || alive(&lock)) {
                     let now = Instant::now();
                     if now >= until {
                         return Ok(None);
@@ -1119,6 +1122,7 @@ impl LiveJobRunner {
                     thread::sleep(POLL.min(until - now));
                     continue;
                 }
+                dead = true;
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
                     match builtin::remove_token(&dir) {
