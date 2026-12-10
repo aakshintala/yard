@@ -37,6 +37,9 @@ reads! {
     topics,
 }
 
+/// Builds a body from the time a write arrived, in milliseconds since 1970 UTC.
+type AfterWrite = std::sync::Arc<dyn Fn(i64) -> String + Send + Sync>;
+
 enum Mode {
     /// Serves the fixtures by path, and 404 for anything else.
     Console,
@@ -60,8 +63,9 @@ pub struct Fake {
     /// A write that is lost: `Some(true)` is stored and never answered, `Some(false)` never
     /// reaches the console.
     lost: Mutex<Option<bool>>,
-    /// What a stored write changes: each body is served at its path from then on.
-    after: Mutex<Vec<(String, String)>>,
+    /// What a stored write changes: each body, built from the time the write arrived, is served
+    /// at its path from then on.
+    after: Mutex<Vec<(String, AfterWrite)>>,
 }
 
 impl Fake {
@@ -106,13 +110,14 @@ impl Fake {
         *self.lost.lock().unwrap() = Some(stored);
     }
 
-    /// From now on, when a write is stored serve `body` at `path`, as the console's list would
-    /// then read.
-    pub fn after_write(&self, path: &str, body: impl Into<String>) {
+    /// From now on, when a write is stored serve `body(at)` at `path`, as the console's list would
+    /// then read. `at` is when the write arrived, so a row stamped from it is never before the
+    /// send that made it, however long the test took to get there.
+    pub fn after_write(&self, path: &str, body: impl Fn(i64) -> String + Send + Sync + 'static) {
         self.after
             .lock()
             .unwrap()
-            .push((path.to_owned(), body.into()));
+            .push((path.to_owned(), std::sync::Arc::new(body)));
     }
 
     /// Every write: its method, URL and body.
@@ -219,8 +224,11 @@ impl Fetch for Fake {
             .lock()
             .unwrap()
             .push((method, url.to_owned(), body.to_vec()));
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
         for (path, body) in self.after.lock().unwrap().clone() {
-            self.serve(&path, body);
+            self.serve(&path, body(at));
         }
         if lost.is_some() {
             return Err(NoAnswer);

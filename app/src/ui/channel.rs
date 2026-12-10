@@ -1486,16 +1486,22 @@ mod tests {
 
     // A send that got no answer (D-298-1).
 
-    /// Sends "hi" from the eval page with the answer to the write lost.
-    fn lost_send(stored: bool, list: Vec<Value>) -> (Arc<Fake>, Runtime<State>) {
+    /// Sends "hi" from the eval page with the answer to the write lost. The list reads
+    /// `list(at)`: when stored, `at` is when the write arrived, else now.
+    fn lost_send(
+        stored: bool,
+        list: impl Fn(i64) -> Vec<Value> + Send + Sync + 'static,
+    ) -> (Arc<Fake>, Runtime<State>) {
         let fake = Arc::new(Fake::console());
         let mut rt = eval_page(&fake);
         fake.lose_writes(stored);
         if stored {
-            let body = json!({ "topics": list }).to_string();
-            fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+            fake.after_write(EVAL, move |at| {
+                let body = json!({ "topics": list(at) }).to_string();
+                crate::fixtures::topics::page(&body, "work=eval")
+            });
         } else {
-            serve_eval(&fake, list);
+            serve_eval(&fake, list(now_ms()));
         }
         compose_and_send(&mut rt, "hi");
         (fake, rt)
@@ -1509,8 +1515,7 @@ mod tests {
 
     #[test]
     fn a_send_lost_after_yardd_stored_it_clears_the_draft_and_shows_one_post() {
-        let at = now_ms() + 60_000;
-        let (fake, mut rt) = lost_send(true, vec![started(500, "#eval hi", at)]);
+        let (fake, mut rt) = lost_send(true, |at| vec![started(500, "#eval hi", at)]);
         until(&mut rt, |st| {
             settled(st)
                 && st.screens.iter().any(|(_, s)| {
@@ -1525,7 +1530,7 @@ mod tests {
 
     #[test]
     fn a_send_lost_before_yardd_stored_it_keeps_the_draft_under_a_line_and_sends_again_on_a_press() {
-        let (fake, mut rt) = lost_send(false, vec![]);
+        let (fake, mut rt) = lost_send(false, |_| vec![]);
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
@@ -1541,7 +1546,7 @@ mod tests {
 
     #[test]
     fn an_identical_post_from_before_the_send_does_not_count() {
-        let (_fake, mut rt) = lost_send(false, vec![started(400, "#eval hi", 1_000_000_000_000)]);
+        let (_fake, mut rt) = lost_send(false, |_| vec![started(400, "#eval hi", 1_000_000_000_000)]);
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
@@ -1554,11 +1559,14 @@ mod tests {
         let mut rt = eval_page(&fake);
         fake.lose_writes(true);
         let full = format!("#eval {long}");
-        let mut row = started(500, &full, now_ms() + 60_000);
-        row["root_text"] = full[..600].into();
-        row["root_more"] = true.into();
-        let body = json!({ "topics": [row] }).to_string();
-        fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        fake.after_write(EVAL, move |at| {
+            // Stamped when the write arrives, so never before the send.
+            let mut row = started(500, &full, at);
+            row["root_text"] = full[..600].into();
+            row["root_more"] = true.into();
+            let body = json!({ "topics": [row] }).to_string();
+            crate::fixtures::topics::page(&body, "work=eval")
+        });
         let mut thread: Value = serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
         thread["id"] = 500.into();
         thread["posts"][0]["text"] = format!("#eval {root}").into();
