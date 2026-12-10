@@ -5071,7 +5071,7 @@ pub fn wait_output(
 ) -> Result<Output, CliError> {
     let timeout = timeout.map(Duration::from_secs);
     let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
-    store.pick_up_for(
+    store.pick_up_for_wait(
         for_name,
         &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
     )?;
@@ -12608,6 +12608,41 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
                 at: Timestamp(1_000)
             }]
         );
+    }
+
+    #[test]
+    fn a_wait_for_a_role_records_its_pick_up_by_the_role_or_admin_and_not_by_another() {
+        let (store, clock) = crate::store::testing::store();
+        let pace = Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let note = store
+            .new_post(&board_post("owner", "flywheel", "look"))
+            .unwrap();
+        let mut store = store;
+        // Another role's wait, or a lane's, records nothing.
+        for caller in ["switchyard", "lane:t-1", "owner"] {
+            store.set_caller(Some(caller));
+            wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
+            assert!(store.pickups_in(note.id).unwrap().is_empty(), "{caller}");
+        }
+        // The role's own wait records it.
+        store.set_caller(Some("flywheel"));
+        wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
+        assert_eq!(
+            store.pickups_in(note.id).unwrap()[&note.id][0].role,
+            "flywheel"
+        );
+        // So does admin's, as a role's session calls as admin.
+        let second = store
+            .new_post(&board_post("owner", "flywheel", "again"))
+            .unwrap();
+        store.set_caller(Some("admin"));
+        wait_output(&store, &pace, "flywheel", note.id, Some(0), &mut || false).unwrap();
+        let picked = store.pickups_in(second.id).unwrap();
+        assert_eq!(picked[&second.id].len(), 1);
+        assert_eq!(picked[&second.id][0].role, "flywheel");
     }
 
     /// The owner's reply to a keep-list question from `yardd` is posted as
