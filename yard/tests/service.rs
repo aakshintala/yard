@@ -11012,7 +11012,10 @@ fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_park_a
     world.clock.advance(WAIT);
     world.tick();
     // It goes on as on any day: its failed checks are rerun, not waited on.
-    assert_eq!(world.lanes.github.lock().unwrap().reruns(), [head.clone()]);
+    assert_eq!(
+        world.lanes.github.lock().unwrap().reruns(),
+        std::slice::from_ref(&head)
+    );
     assert_ne!(waits_with(&world, a).0, "main_red");
     // The rerun fails too: it parks `ci_failed` for flywheel, as on a green
     // day, and never waits on the release run or on main.
