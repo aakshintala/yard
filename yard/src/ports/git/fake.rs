@@ -116,6 +116,8 @@ pub struct FakeGit {
     remerge: RefCell<Option<Remerge>>,
     /// The diff of the branch against main, as `diff_stat` gives it.
     diff_stat: RefCell<String>,
+    /// The worktree's diff against its head, as `worktree_diff` gives it.
+    worktree_diff: RefCell<String>,
     /// What the next `locate` answers; `Here` when unset.
     locate: RefCell<Option<Located>>,
     /// The `start` each `locate` was called with, in order.
@@ -185,6 +187,7 @@ impl FakeGit {
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
             fail_diff_stat: Cell::new(false),
+            worktree_diff: RefCell::new(String::new()),
             worktrees: Cell::new(0),
             fresh: Cell::new(0),
             existing: RefCell::new(Vec::new()),
@@ -456,6 +459,11 @@ impl FakeGit {
     /// What `diff_stat` returns from now on.
     pub fn set_diff_stat(&self, stat: &str) {
         *self.diff_stat.borrow_mut() = stat.to_string();
+    }
+
+    /// What `worktree_diff` returns from now on. Empty by default.
+    pub fn set_worktree_diff(&self, diff: &str) {
+        *self.worktree_diff.borrow_mut() = diff.to_string();
     }
 
     /// Whether a conflicted merge is in progress in the worktree.
@@ -829,6 +837,10 @@ impl Git for FakeGit {
     /// The fake keeps no file contents: one line naming what is changed.
     fn uncommitted(&self, _worktree: &Worktree) -> Result<String, PortError> {
         Ok(" M src/lib.rs".to_string())
+    }
+
+    fn worktree_diff(&self, _worktree: &Worktree) -> Result<String, PortError> {
+        Ok(self.worktree_diff.borrow().clone())
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {

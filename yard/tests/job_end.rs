@@ -862,6 +862,8 @@ fn a_diagnosis_ends_through_the_tool_and_the_build_reads_its_handoff() {
             command: None,
             local: true,
             ci_job: None,
+            written: false,
+            test_patch: None,
         })
     );
     let started = world.jobs.started();
@@ -875,6 +877,168 @@ fn a_diagnosis_ends_through_the_tool_and_the_build_reads_its_handoff() {
         assert!(build.brief.contains(part), "{part}: {}", build.brief);
     }
     assert!(!build.brief.contains("Found it."), "{}", build.brief);
+}
+
+/// A confirmed diagnosis form that names `widget::drops_fourth_item`;
+/// `written` says the job wrote that test.
+fn confirmed_form(written: bool) -> String {
+    let mut form = json!({
+        "verdict": "confirmed",
+        "symptoms": "A full widget drops its fourth item.",
+        "cause": "push ignores the capacity check.",
+        "file": "src/widget.rs",
+        "line": 42,
+        "reproduce": {"test": "widget::drops_fourth_item", "command": null, "local": true, "ci_job": null},
+    });
+    if written {
+        form["reproduce"]["written"] = json!(true);
+    }
+    form.to_string()
+}
+
+/// A diff that adds one test to `src/widget.rs`.
+const ONE_TEST: &str = "diff --git a/src/widget.rs b/src/widget.rs
+--- a/src/widget.rs
++++ b/src/widget.rs
+@@ -50,0 +51,5 @@
++#[test]
++fn drops_fourth_item() {
++    let widget = Widget::full();
++    assert_eq!(widget.push(4), Err(Full));
++}
+";
+
+/// A bug ticket whose diagnosis ends with `form` and whose worktree then
+/// holds `diff`; the build and the reviews end well after it.
+fn diagnosed(name: &str, form: String, diff: &str) -> (World, TicketId, Report) {
+    let world = World::new(name);
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    world.git.set_worktree_diff(diff);
+    world.ends_with(JobKind::Diagnose, ticket, "done", form);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let report = world.run(ticket);
+    (world, ticket, report)
+}
+
+/// review-rounds.md section 2e: a diagnosis that wrote its test records the
+/// worktree's diff as `test_patch`, its job's wip save follows it, and the
+/// build brief quotes the patch with the line that says to keep it. A new
+/// file shows in the diff the same way (`worktree_diff` in the live git).
+#[test]
+fn a_diagnosis_that_wrote_its_test_records_the_patch_and_saves_the_wip() {
+    let (world, ticket, report) = diagnosed("written", confirmed_form(true), ONE_TEST);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let done = world.named(ticket, "diagnose.done");
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0]["written"], true);
+    assert_eq!(done[0]["test_patch"], ONE_TEST);
+    let job = done[0]["job"].as_i64().unwrap();
+    let saved = world.named(ticket, "wip.saved");
+    assert!(
+        saved.iter().any(|wip| wip["after_job"] == job),
+        "no wip.saved after the diagnose job {job}: {saved:?}"
+    );
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    for part in [
+        "The diagnosis wrote this test and saw it fail. Keep it and make it pass; do not weaken it.",
+        "+fn drops_fourth_item() {",
+    ] {
+        assert!(build.brief.contains(part), "{part}: {}", build.brief);
+    }
+}
+
+/// Section 2e: a diagnosis that says it wrote a test and left an empty
+/// diff, or one over 200 lines, fails: it parks `job_failed` with no
+/// `diagnose.done` and no build.
+#[test]
+fn a_written_test_with_an_empty_or_long_diff_fails_the_diagnosis() {
+    let long: String = (0..201).map(|n| format!("+line {n}\n")).collect();
+    for (name, diff, said) in [
+        (
+            "written-empty",
+            String::new(),
+            "the worktree's diff is empty",
+        ),
+        (
+            "written-long",
+            long,
+            "the worktree's diff is 201 lines, more than 200",
+        ),
+    ] {
+        let (world, ticket, report) = diagnosed(name, confirmed_form(true), &diff);
+
+        let Outcome::Park(park) = report.outcome else {
+            panic!("{name}: expected a park: {report:?}");
+        };
+        assert_eq!(park.reason, ParkReason::JobFailed, "{name}");
+        assert_eq!(park.step, Step::Diagnose, "{name}");
+        assert!(park.seen.contains(said), "{name}: {}", park.seen);
+        assert!(world.named(ticket, "diagnose.done").is_empty(), "{name}");
+        let started = world.jobs.started();
+        assert!(!started.iter().any(|s| s.kind == JobKind::Build), "{name}");
+    }
+}
+
+/// Section 2e: a diff of exactly 200 lines is one test's.
+#[test]
+fn a_written_test_of_200_lines_is_recorded() {
+    let diff: String = (0..200).map(|n| format!("+line {n}\n")).collect();
+    let (world, ticket, report) = diagnosed("written-200", confirmed_form(true), &diff);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.named(ticket, "diagnose.done")[0]["test_patch"], diff);
+}
+
+/// Section 2e: a verdict without `written` reads no diff and records no
+/// patch, whatever the worktree holds, and the build brief is as before.
+#[test]
+fn a_verdict_without_written_records_no_patch() {
+    let (world, ticket, report) = diagnosed("not-written", confirmed_form(false), ONE_TEST);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let done = world.named(ticket, "diagnose.done");
+    assert!(done[0].get("written").is_none(), "{:?}", done[0]);
+    assert!(done[0].get("test_patch").is_none(), "{:?}", done[0]);
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(
+        !build.brief.contains("The diagnosis wrote this test"),
+        "{}",
+        build.brief
+    );
+}
+
+/// Section 2e: `yard job end` refuses a `written` test with a non-null
+/// `command`, naming the field, and records no diagnosis.
+#[test]
+fn a_written_test_with_a_command_is_refused() {
+    let world = World::new("written-command");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    let mut form: serde_json::Value = serde_json::from_str(&confirmed_form(true)).unwrap();
+    form["reproduce"]["command"] = json!("cargo test widget");
+    let form = form.to_string();
+    let refused = Arc::new(std::sync::Mutex::new(None));
+    let (open, seen) = (world.opener(), refused.clone());
+    world.jobs.on_start(JobKind::Diagnose, move |key| {
+        let error = open()
+            .end_job_with_form(ticket, Some(key), key, "done", &form)
+            .unwrap_err();
+        *seen.lock().unwrap() = Some(error.to_string());
+    });
+
+    world.run(ticket);
+
+    let refused = refused.lock().unwrap().clone().expect("the job ended");
+    assert!(
+        refused.contains("`reproduce.command`: must be null with `written`"),
+        "{refused}"
+    );
+    assert!(world.named(ticket, "diagnose.done").is_empty());
 }
 
 /// P3: a diagnosis that found no cause ends `done` with what it ruled out,
