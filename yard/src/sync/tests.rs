@@ -1022,6 +1022,26 @@ fn a_comment_by_a_login_outside_the_team_reaches_triage_bot_or_not() {
 }
 
 #[test]
+fn a_comment_yard_wrote_itself_is_not_relayed_as_outside() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    run_poll(&store, &github);
+    github.add_comment(
+        IssueNumber(1),
+        comment(1, "yard-app[bot]", "<!-- yard:resolution t-1 -->\n\nClosed: not planned."),
+    );
+    assert!(run_poll(&store, &github).topics.is_empty());
+    // A comment by anyone else on the same issue is still relayed.
+    github.add_comment(IssueNumber(1), comment(2, "stranger", "Why closed?"));
+    let topics = run_poll(&store, &github).topics;
+    assert_eq!(topics.len(), 1);
+    let body = store.post(topics[0]).unwrap().body;
+    assert!(body.contains("Why closed?"));
+    assert!(!body.contains("Closed: not planned."));
+}
+
+#[test]
 fn text_written_over_after_triage_is_shown_to_triage_and_out_of_briefs() {
     let (store, _clock) = store();
     let github = FakeGitHub::new();
