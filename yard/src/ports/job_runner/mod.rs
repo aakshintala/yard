@@ -376,6 +376,20 @@ pub struct Usage {
 // A cost is read from JSON, which has no NaN.
 impl Eq for Usage {}
 
+impl Usage {
+    /// Where the cost came from, as the job's row keeps it in
+    /// `cost_source`: `none` when there is no cost, so a job with no cost
+    /// says so, `estimated` when the runner estimated it, `reported`
+    /// otherwise.
+    pub fn cost_source(&self) -> &'static str {
+        match (self.cost_usd, self.cost_estimated) {
+            (None, _) => "none",
+            (Some(_), Some(true)) => "estimated",
+            (Some(_), _) => "reported",
+        }
+    }
+}
+
 /// A Verifier's evidence that a finding it keeps open still stands: `line`,
 /// quoted from `file` at the commit it verified, still shows the defect, and
 /// `why` says why the fix's named test does not cover it.
@@ -425,6 +439,12 @@ pub enum JobOutput {
         /// commit does not hold, is unverified (D-203-1).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         quotes: Vec<(FindingId, Quote)>,
+        /// The title for each ticket filed from this verify: `"<finding
+        /// id>"` for a finding in `preexisting`, `"elsewhere:<index>"` for an
+        /// `elsewhere` string, counted from 0 (descriptions.md, section 7).
+        /// A title missing, empty or too long falls back when filed.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        titles: std::collections::BTreeMap<String, String>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found

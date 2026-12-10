@@ -474,11 +474,17 @@ impl Listener {
             loop {
                 match read_message(reader, MAX_LINE).map_err(|e| e.to_string())? {
                     None => return Err("the worker closed the connection".to_string()),
-                    Some(Message::Heartbeat { seq, .. }) => {
+                    Some(Message::Heartbeat { seq, gauges, .. }) => {
                         connection
                             .send(&Message::HeartbeatAck { seq })
                             .map_err(|e| e.to_string())?;
                         self.shared.workers.ack(host);
+                        // As the main loop does: the worker's first reading
+                        // often comes now, and the host takes no work
+                        // until it is read.
+                        if gauges.is_some() {
+                            self.shared.slots(host).set_gauges(gauges);
+                        }
                     }
                     Some(Message::Reply { id: got, .. }) if got == id => break,
                     Some(Message::Error { id: got, error }) if got == id => {
