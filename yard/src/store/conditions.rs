@@ -107,6 +107,15 @@ pub fn harness_host(name: &str) -> Option<&str> {
     name.strip_prefix("host:")?.strip_suffix(":harness")
 }
 
+/// Clears `flag` when dropped, on every return path of the post that set it.
+struct ResetFlag<'a>(&'a std::cell::Cell<bool>);
+
+impl Drop for ResetFlag<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 /// Minutes from `since` to `now`, never below zero.
 fn minutes(since: i64, now: i64) -> i64 {
     (now - since).max(0) / 60_000
@@ -1003,6 +1012,10 @@ impl Store {
         let (role, also) = self.condition_roles_now(name);
         let role = role.as_str();
         let mut first = 0;
+        // `fit:<step>` names each host and the harness it refuses: the post
+        // redactor's host mask would read "[host]" for each (models.md M6).
+        self.keep_hosts.set(name.starts_with("fit:"));
+        let _reset = ResetFlag(&self.keep_hosts);
         for to in std::iter::once(role).chain(also.iter().copied()) {
             let reply_to = match alert {
                 Some(alert) if to != role => self.alert_copy(alert, to)?,
@@ -1129,6 +1142,45 @@ mod tests {
                 .condition_alert("ci-queued:r", 0, Some("down again"))
                 .unwrap()
         );
+    }
+
+    /// models.md M6: the `fit:<step>` alert names each host. The post
+    /// redactor masks configured host names in every other post.
+    #[test]
+    fn the_fit_alert_names_the_hosts_the_post_redactor_would_mask() {
+        let (store, _) = store();
+        let store = store.with_redactor(crate::ports::github::redact::Known::new(
+            vec![],
+            None,
+            vec!["lane-host".to_string()],
+        ));
+        let a = ticket(&store, "a", &[]).id;
+        let detail = "lane-host: review: codex (this host refuses harness codex)";
+        store.condition_hold("fit:review", a).unwrap();
+        assert!(
+            store
+                .condition_alert("fit:review", 0, Some(detail))
+                .unwrap()
+        );
+        let alerts = posts_to(&store, "switchyard");
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert!(alerts[0].body.contains(detail), "{}", alerts[0].body);
+
+        // Any other post still has the host masked, including the next
+        // one the alert's own write made.
+        let note = store
+            .new_post(&crate::store::posts::NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("all".to_string()),
+                kind: PostKind::Note,
+                ticket: None,
+                reply_to: None,
+                body: "see lane-host".to_string(),
+            })
+            .unwrap();
+        assert_eq!(note.body, "see [host]");
+        // The clearing note names no host and closes the topic.
+        assert!(store.condition_release("fit:review", a).unwrap());
     }
 
     #[test]
