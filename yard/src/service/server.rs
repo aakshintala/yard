@@ -1517,8 +1517,13 @@ pub fn status(
     for (ticket, (repo, why)) in &state.unplaced {
         text += &format!("\nunplaced: {ticket} ({repo}): {why}");
     }
-    for (step, count) in &costless {
-        text += &format!("\njobs_without_cost: {step}\t{count}");
+    for (step, runners) in &costless {
+        for (runner, jobs) in runners {
+            text += &format!(
+                "\njobs_without_cost: {step}\t{runner}\t{} without cost ({} before cost_source)",
+                jobs.count, jobs.before_source
+            );
+        }
     }
     for (step, count) in &at_zero {
         text += &format!("\njobs_at_zero: {step}\t{count}");

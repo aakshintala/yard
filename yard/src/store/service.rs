@@ -27,6 +27,18 @@ pub struct Spend {
     pub estimated_usd: f64,
 }
 
+/// The ended jobs of one step and runner that recorded no cost: all of
+/// them, and how many of those ended before `cost_source` was kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct Costless {
+    pub count: i64,
+    pub before_source: i64,
+}
+
+/// [`Costless`] jobs by step, then runner.
+pub type CostlessJobs =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, Costless>>;
+
 /// What a ticket's model jobs cost, as the spend brake counts it
 /// (`docs/design/models.md`, section 3): each job's recorded cost, and a
 /// started job with none at [`JobCostMedians::of`] its step and tier.
@@ -292,21 +304,37 @@ impl Store {
     }
 
     /// How many ended jobs that started recorded no cost, by step (job
-    /// kind). The spend brake counts such a job at a median, and as $0 when
-    /// its step has no job with a cost, so this is the blind spot made
-    /// visible. A check is not a model job, and a job never started (no
-    /// handle) is left out.
-    pub fn jobs_without_cost(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+    /// kind), then by runner: the harness on the job's row, `unknown` when
+    /// it has none. The spend brake counts such a job at a median, and as $0
+    /// when its step has no job with a cost, so this is the blind spot made
+    /// visible. A job ended before `cost_source` existed is counted too, and
+    /// apart in `before_source`. A check is not a model job, and a job never
+    /// started (no handle) is left out.
+    pub fn jobs_without_cost(&self) -> Result<CostlessJobs, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT jobs.kind, COUNT(*) FROM jobs
+            "SELECT jobs.kind, COALESCE(jobs.harness, 'unknown'), COUNT(*),
+                    SUM(jobs.cost_source IS NULL)
+             FROM jobs
              WHERE jobs.kind != ?1 AND jobs.state IS NOT NULL
                AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL
-             GROUP BY jobs.kind",
+             GROUP BY 1, 2",
         )?;
         let check = super::text(&JobKind::Check)?;
-        let counts = statement
-            .query_map([check], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
+        let mut counts = CostlessJobs::new();
+        let rows = statement.query_map([check], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                Costless {
+                    count: row.get(2)?,
+                    before_source: row.get(3)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (step, runner, costless) = row?;
+            counts.entry(step).or_default().insert(runner, costless);
+        }
         Ok(counts)
     }
 

@@ -2118,10 +2118,11 @@ fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
 }
 
 /// A job with no cost is counted at a median, or as $0 when its step has
-/// none, so `yard status` shows how many jobs of each step recorded no cost,
+/// none, so `yard status` shows how many jobs of each step and runner
+/// recorded no cost (t-456: those ended before `cost_source` apart),
 /// and how many of them the brake counts as $0.
 #[test]
-fn status_shows_the_jobs_without_cost_per_step() {
+fn status_shows_the_jobs_without_cost_per_step_and_runner() {
     let world = World::new("status-costless");
     let empty = world.ask(&["status"]);
     assert_eq!(empty.value["jobs_without_cost"], json!({}));
@@ -2143,17 +2144,55 @@ fn status_shows_the_jobs_without_cost_per_step() {
         .finish_job(job.id, JobState::Failed, "not started", None)
         .unwrap();
     world.store.end_run(run, "done").unwrap();
+    // A build on `fiber` that reported no usage, and a costless build ended
+    // before `cost_source` was kept.
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    for _ in 0..2 {
+        let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        world.store.set_job_handle(job.id, "job").unwrap();
+        let usage = Usage {
+            harness: Some("fiber".to_string()),
+            ..Usage::default()
+        };
+        world
+            .store
+            .finish_job_using(job.id, JobState::Failed, "lost", None, &usage)
+            .unwrap();
+    }
+    world.store.end_run(run, "done").unwrap();
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    let source: Vec<Option<String>> = db
+        .prepare("SELECT cost_source FROM jobs WHERE harness = 'fiber'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(source, vec![Some("none".to_string()); 2]);
+    db.execute(
+        "UPDATE jobs SET cost_source = NULL WHERE id = (SELECT MAX(id) FROM jobs WHERE harness = 'fiber')",
+        [],
+    )
+    .unwrap();
 
     let status = world.ask(&["status"]);
     assert_eq!(
         status.value["jobs_without_cost"],
-        json!({"build": 2, "diagnose": 1})
+        json!({
+            "build": {
+                "unknown": {"count": 2, "before_source": 0},
+                "fiber": {"count": 2, "before_source": 1},
+            },
+            "diagnose": {"unknown": {"count": 1, "before_source": 0}},
+        })
     );
     // The two builds have a costed build to take a median from; both
     // diagnoses have none.
     assert_eq!(status.value["jobs_at_zero"], json!({"diagnose": 2}));
     assert!(
-        status.text.contains("jobs_without_cost: build\t2"),
+        status
+            .text
+            .contains("jobs_without_cost: build\tfiber\t2 without cost (1 before cost_source)"),
         "{}",
         status.text
     );
