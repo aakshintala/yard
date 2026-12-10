@@ -1275,7 +1275,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", |_| with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         type_reply(&mut rt, "Yes");
         rt.click("send");
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
@@ -1362,7 +1362,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", |_| with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         rt.update(|st, _| {
             set_draft(st, "Yes");
             send(st, 10);
