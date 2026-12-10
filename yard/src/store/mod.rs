@@ -439,6 +439,9 @@ pub struct Store {
     /// dispatcher last said: an alert to a role it cannot start is not
     /// reachable through an activation ([`Store::set_runner_up`]).
     runner_up: std::cell::Cell<bool>,
+    /// Whether the post being written keeps configured host names: set
+    /// around an alert whose subject is the hosts.
+    keep_hosts: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -580,6 +583,7 @@ impl Store {
             clock,
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: ParkRouting::default(),
             hints: Default::default(),
             redactor: None,
@@ -1173,6 +1177,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -1502,6 +1507,7 @@ mod tests {
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
