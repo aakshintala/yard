@@ -4001,8 +4001,9 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded(
     );
     // Not retried: the park is the pass's end, and only one rerun was asked.
     assert!(world.github.reruns().is_empty());
-    // A refused rerun leaves the red check for the owner too.
-    assert_eq!(owner_alerts(&world).len(), 1);
+    // A refused rerun parks `ci_failed` like any red check: the park goes to
+    // the role that takes it, not to the owner.
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
     assert!(
         !world
             .record(ticket)
