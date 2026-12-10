@@ -340,6 +340,7 @@ What the conductor does with it. After a `confirmed` verdict with `written`, the
 - An empty diff fails the parse: the job said it wrote a test and did not.
 - A diff of more than 200 lines fails the parse. One test is never that long.
 - Otherwise the diff is recorded on `diagnose.done` as `test_patch`, and the job's wip save (parks.md section 3, `save_wip`) pushes it to `refs/yard/wip/<branch>`, so a worktree made later on another host starts with the test. If the diagnose step does not save today, this adds it.
+- When that save fails (`wip.failed`), the diagnosis fails the parse too: the test would not reach another host, and a failed save with no `test_patch` recorded is the same loss.
 
 The build brief's diagnosis section quotes `test_patch` and says: "The diagnosis wrote this test and saw it fail. Keep it and make it pass; do not weaken it." The build commits it with the fix.
 

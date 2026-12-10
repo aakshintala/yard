@@ -123,6 +123,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 3,
                 check_timeout: std::time::Duration::from_secs(1800),
+                title_max: 80,
             },
         }
     }
@@ -1239,6 +1240,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -1309,6 +1311,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -1402,6 +1405,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -1497,6 +1501,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     // Round 1's verify quotes a line its commit holds; round 2's repeats a
     // line the fix replaced; the retry closes the finding.
@@ -1520,6 +1525,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6592,6 +6598,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6639,6 +6646,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6699,6 +6707,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6753,6 +6762,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6968,6 +6978,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         preexisting: vec![FindingId(1)],
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6991,6 +7002,253 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
             .title
             .contains("the widget crashes on an empty list")
     );
+}
+
+/// A behaviour review that finds `texts`, then a verify that judges every
+/// one pre-existing, sees `elsewhere` and gives `titles`.
+fn verify_files(world: &World, texts: &[&str], elsewhere: &[&str], titles: &[(&str, &str)]) {
+    let review = JobOutput::Review {
+        findings: texts
+            .iter()
+            .map(|text| (text.to_string(), Cause::Implementation))
+            .collect(),
+    };
+    world
+        .jobs
+        .script(JobKind::Behaviour, JobState::Succeeded, review);
+    let verify = JobOutput::Verify {
+        quotes: Vec::new(),
+        reading: None,
+        open: Vec::new(),
+        new: Vec::new(),
+        surveyor: Vec::new(),
+        preexisting: (1..=texts.len() as i64).map(FindingId).collect(),
+        causes: Vec::new(),
+        elsewhere: elsewhere.iter().map(|text| text.to_string()).collect(),
+        titles: titles
+            .iter()
+            .map(|(key, title)| (key.to_string(), title.to_string()))
+            .collect(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, verify);
+}
+
+/// The titles of the tickets after the first, as filed.
+fn filed_titles(world: &World) -> Vec<String> {
+    let tickets = world.store.list_tickets().unwrap();
+    tickets[1..]
+        .iter()
+        .map(|ticket| ticket.title.clone())
+        .collect()
+}
+
+/// descriptions.md, section 7: yardd files a pre-existing finding and an
+/// `elsewhere` string under the titles the verify gave, with the finding's
+/// text first in the body; a title key naming neither is ignored and the
+/// verify's event records it.
+#[test]
+fn a_verify_s_titles_name_the_tickets_it_files() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    verify_files(
+        &world,
+        &["src/widget.rs:4: the widget crashes on an empty list"],
+        &["src/list.rs:9: the list loses its last item"],
+        &[
+            ("1", "An empty widget no longer crashes"),
+            ("elsewhere:0", "A list keeps its last item"),
+            ("99", "Nothing"),
+            ("elsewhere:5", "Nothing either"),
+        ],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    assert_eq!(
+        filed_titles(&world),
+        [
+            "An empty widget no longer crashes",
+            "A list keeps its last item"
+        ]
+    );
+    let tickets = world.store.list_tickets().unwrap();
+    assert!(
+        tickets[1]
+            .body
+            .starts_with("src/widget.rs:4: the widget crashes on an empty list"),
+        "{}",
+        tickets[1].body
+    );
+    assert!(
+        tickets[2]
+            .body
+            .starts_with("src/list.rs:9: the list loses its last item"),
+        "{}",
+        tickets[2].body
+    );
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    assert!(warning.contains("99, elsewhere:5"), "{warning}");
+    let started = world.jobs.started();
+    let verify = started.iter().find(|s| s.kind == JobKind::Verify).unwrap();
+    assert!(
+        verify
+            .brief
+            .contains("Each title in `titles` is at most 80 characters."),
+        "{}",
+        verify.brief
+    );
+}
+
+/// A missing, an empty and an over-long title each fall back: to `Review
+/// finding in <path>` for text with a `path:line` prefix, to the text's
+/// words cut at a word otherwise, within `title_max` characters, and the
+/// verify is not failed.
+#[test]
+fn a_missing_empty_or_long_title_falls_back_within_the_limit() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let words = "the widget drops its fourth item whenever the list it was handed is \
+                 already full and nobody is told";
+    let long = "é".repeat(81);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: the widget crashes on an empty list",
+            words,
+        ],
+        &["src/list.rs:9-12: the list loses its last item", words],
+        &[("2", ""), ("elsewhere:0", &long), ("elsewhere:1", "  ")],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let cut = "the widget drops its fourth item whenever the list it was handed is already…";
+    assert_eq!(
+        filed_titles(&world),
+        [
+            "Review finding in src/widget.rs",
+            cut,
+            "Review finding in src/list.rs",
+            cut
+        ]
+    );
+    assert!(cut.chars().count() <= 80);
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    assert!(verified.payload.get("warning").is_none(), "{verified:?}");
+}
+
+/// A `titles` key spelled ` 1 ` or `elsewhere:00` names its finding: its
+/// title is used and no warning is recorded. A title with a carriage return
+/// is not one line and falls back.
+#[test]
+fn a_title_key_is_read_whatever_its_spelling_and_a_title_is_one_line() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: the widget crashes on an empty list",
+            "src/gadget.rs:8: the gadget hangs",
+        ],
+        &["src/list.rs:9: the list loses its last item"],
+        &[
+            (" 1 ", "An empty widget no longer crashes"),
+            ("2", "first\rsecond"),
+            ("elsewhere:00", "A list keeps its last item"),
+        ],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    assert_eq!(
+        filed_titles(&world),
+        [
+            "An empty widget no longer crashes",
+            "Review finding in src/gadget.rs",
+            "A list keeps its last item"
+        ]
+    );
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    assert!(verified.payload.get("warning").is_none(), "{verified:?}");
+}
+
+/// An imported ticket keeps a title over `title_max`; its question pass
+/// sends the filer a note naming the title as too long, and the build goes
+/// on.
+#[test]
+fn an_imported_ticket_with_a_long_title_gets_a_note_naming_it() {
+    let world = World::new();
+    let title = "w".repeat(81);
+    let new = NewTicket {
+        github_issue: Some(IssueNumber(7)),
+        repo: REPO.to_string(),
+        title: title.clone(),
+        body: "## Problem\n\nA.\n\n## After this\n\nB.\n\n## Done when\n\n- [ ] C.".to_string(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let ticket = world
+        .store
+        .new_ticket_by(Some("surveyor"), &new)
+        .unwrap()
+        .id;
+    description_is(&world, Description::Ok, None);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert!(world.job_kinds().contains(&JobKind::Build));
+    let posts = posts_on(&world, ticket);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].addressee, "surveyor");
+    let body = &posts[0].body;
+    assert!(body.contains(&title), "{body}");
+    assert!(body.contains("title is too long: 81 characters"), "{body}");
+    assert!(body.contains("limit of 80"), "{body}");
+    assert!(!body.contains("## Problem"), "{body}");
+
+    // A missing part and a long title go in one post.
+    let new = NewTicket {
+        github_issue: Some(IssueNumber(8)),
+        ..new
+    };
+    let both = world
+        .store
+        .new_ticket_by(Some("surveyor"), &new)
+        .unwrap()
+        .id;
+    description_is(&world, Description::After, None);
+    assert_eq!(world.run(both), done());
+    let posts = posts_on(&world, both);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(
+        posts[0].body.contains("`## After this`"),
+        "{}",
+        posts[0].body
+    );
+    assert!(posts[0].body.contains("too long"), "{}", posts[0].body);
 }
 
 /// Each job's model and family are recorded when it starts, and a review is
@@ -8960,6 +9218,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             merge: Default::default(),
             receipt_days: 0,
             check_timeout: std::time::Duration::from_secs(1800),
+            title_max: 80,
         },
     };
     conductor.run(ticket).unwrap()
@@ -9506,6 +9765,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs

@@ -24,6 +24,8 @@
     "owner",
     "design"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 85,
   "last_from": "owner",
@@ -41,6 +43,7 @@
       "tags": [],
       "cc": [],
       "reply_to": 80,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,

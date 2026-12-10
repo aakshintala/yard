@@ -89,6 +89,8 @@ A ticket started while main is red is cut from main's head, as on any day. Cutti
 
 The fix does not wait for a lane behind the cap. A `fixes_main` ticket may start on a host whose lanes are full by the cap a role set, one such ticket per repo at a time, as long as the host stays at or under the worker's `capacity` (worker.md section 6). On a host already at `capacity` it takes the next lane that frees. Placement counts this: of the hosts that serve the repo, one with a free lane comes first, then one the fix may start on over its cap, then the rest.
 
+A ticket released from a `workflow_edit` park does not wait for a lane behind the cap either. When the unpark finds the held head on the remote and records `push.done` before `unparked`, and no pass has run since, the ticket may start over the cap a role set on a host under its worker's `capacity`, on the same terms as the fix: its next pass opens the PR, and a role that pushed the head by hand has nothing left to do (t-293 waited 70 minutes for a lane to open its PR). Placement ranks such a host as it does one for the fix. An unpark with no `push.done` before it waits for a lane as any unparked ticket does.
+
 Two kinds of ticket should not start on a red main, and yard cannot tell either: one whose files overlap the fix's, and a release. A role puts a hold on such a ticket (move.md section 3) while main is red. The report a red main sends names the fix ticket when one is marked, so a role has what it needs to compare.
 
 When main turns green the waiting merges go as they would have, in the order the conductor reaches them; nothing new orders them (section 3).
@@ -188,6 +190,7 @@ Blocked by O3.
 - [ ] While main is red, a pushed head whose failed checks are all, by name, among the failed checks of main's newest red commit that are in the repo's `main_checks`, gets no fix round and no `ci_failed` park: the ticket waits with `main_red`. A head that fails only a check outside `main_checks` gets a fix round, though that check also fails on main. When main is green the conductor merges main into the branch and waits for the checks again. A head with a failed check that passed on main goes to a fix round as today.
 - [ ] While main is red a fix job's brief names main's red commit and failing checks; `STATUS: BLOCKED main_red: <text>` from it makes the ticket wait with `main_red`, counts no round, and the local check runs again after main is green and merged in.
 - [ ] While its repo's main is red, one `fixes_main` ticket per repo may start on a host whose lanes are at the cap a role set, when the host is under its worker's `capacity`; at `capacity` it waits for a lane.
+- [ ] A ticket unparked from a `workflow_edit` park with `push.done` recorded before the `unparked` may start on a host at the cap a role set, under its worker's `capacity`. Test: with the host's lanes taken, it starts on the next tick and an unpark with no push recorded does not.
 - [ ] O3's test that an unmarked urgent ticket does not start on a red main is changed to assert that it starts and its merge waits.
 - [ ] `yard status` and the console say that main is red and merges are held, not that work is held; `yardd`'s headline for a main turning red reads "Main is red, so merges are held".
 - [ ] contracts.md's Service line on a red main is rewritten to this, and spec.md's where it says launches stop.

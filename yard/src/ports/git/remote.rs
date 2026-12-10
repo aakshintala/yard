@@ -260,6 +260,10 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Uncommitted { worktree })
     }
 
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::WorktreeDiff { worktree })
+    }
+
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
         let paths = paths.to_vec();
         self.in_worktree(worktree, |worktree| GitCall::OnMain { worktree, paths })
