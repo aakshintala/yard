@@ -5567,6 +5567,7 @@ fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            merge_lock_lease: env.config.merge_lock_lease(),
             check_timeout: env.config.repos.get(&repo).map_or_else(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
@@ -5617,6 +5618,9 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
+        Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {
+            format!("{holder} holds {repo}'s merge lock: one merge at a time")
+        }
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
         Wait::NoTools(host) => {

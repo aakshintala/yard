@@ -30,6 +30,13 @@ pub enum HeldBy {
     },
     /// A merge held while the repo's main is red.
     MainRed,
+    /// A merge held while another ticket's pass holds the repo's merge
+    /// lock (contracts.md, the merge step; t-473): `repo`, and `holder`,
+    /// the ticket holding it. A hold, never a refusal.
+    MergeLock {
+        repo: String,
+        holder: crate::types::TicketId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

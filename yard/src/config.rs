@@ -26,6 +26,11 @@ pub struct Config {
     /// every step, so it must outlast the longest job.
     #[serde(default = "default_lease_secs")]
     pub lease_secs: u64,
+    /// How long a repo's merge lock lasts without renewal (contracts.md,
+    /// the merge step; t-473). Its holder renews it at a third of this, so
+    /// a dead holder frees the repo within one lease. From 15 to 600.
+    #[serde(default = "default_merge_lock_lease_secs")]
+    pub merge_lock_lease_secs: u64,
     /// Root of the clones, one per repo at `<clones>/owner/name`, each with
     /// an `origin` remote.
     pub clones: PathBuf,
@@ -2347,6 +2352,10 @@ fn default_lease_secs() -> u64 {
     2 * 60 * 60
 }
 
+fn default_merge_lock_lease_secs() -> u64 {
+    60
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("config {path}: {source}")]
@@ -2907,6 +2916,12 @@ impl Config {
                 serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
             })?;
         }
+        if !(15..=600).contains(&config.merge_lock_lease_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "merge_lock_lease_secs is {}: it is from 15 to 600",
+                config.merge_lock_lease_secs
+            )));
+        }
         if !(1..=90).contains(&config.store.wait_days) {
             return Err(serde::de::Error::custom(format!(
                 "[store] wait_days is {}: it is from 1 to 90",
@@ -3067,6 +3082,10 @@ impl Config {
 
     pub fn lease(&self) -> Duration {
         Duration::from_secs(self.lease_secs)
+    }
+
+    pub fn merge_lock_lease(&self) -> Duration {
+        Duration::from_secs(self.merge_lock_lease_secs)
     }
 
     /// The roles a tools deploy's note and alerts go to: `[tools] notify`,
@@ -4425,6 +4444,28 @@ mod tests {
         let zero = full.replace("absent_minutes = 30", "absent_minutes = 0");
         let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
         assert!(error.contains("absent_minutes"), "{error}");
+    }
+
+    #[test]
+    fn merge_lock_lease_secs_defaults_to_60_and_takes_15_to_600() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.merge_lock_lease(), Duration::from_secs(60));
+        for (secs, ok) in [(14, false), (15, true), (600, true), (601, false)] {
+            let text = full.replace(
+                "merge_lock_lease_secs = 60",
+                &format!("merge_lock_lease_secs = {secs}"),
+            );
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.merge_lock_lease_secs == secs, "{secs}"),
+                Err(error) => {
+                    assert!(
+                        !ok && error.to_string().contains("merge_lock_lease_secs"),
+                        "{secs}"
+                    )
+                }
+            }
+        }
     }
 
     #[test]

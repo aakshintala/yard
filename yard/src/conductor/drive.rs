@@ -76,6 +76,9 @@ pub struct Config {
     /// The repo's `merge_check`: a command the merge step runs on the
     /// pushed head merged with main before it merges. `None`: none runs.
     pub merge_check: Option<String>,
+    /// How long the repo's merge lock lasts without renewal; renewed at a
+    /// third of it. Taken only when `merge_check` is set (t-473).
+    pub merge_lock_lease: Duration,
     /// The repo's `check_timeout_secs`, named in a park on a check killed
     /// at it.
     pub check_timeout: Duration,
@@ -180,6 +183,50 @@ impl<E: Into<ConductorError>> From<E> for Halt {
     fn from(error: E) -> Halt {
         Halt::Error(error.into())
     }
+}
+
+/// A repo's merge lock, held by this pass from before the merge check until
+/// the merge call returns or fails (contracts.md, the merge step; t-473).
+/// Dropping it releases the lock, on every way out of the step; a pass that
+/// dies leaves it to its lease.
+struct MergeLock<'a> {
+    store: &'a Store,
+    repo: &'a str,
+    ticket: TicketId,
+    holder: &'a str,
+    lease: Duration,
+}
+
+impl MergeLock<'_> {
+    /// Renew the lease. False when it ran out, or another ticket took it.
+    fn renew(&self) -> Result<bool, StoreError> {
+        self.store
+            .renew_merge_lock(self.repo, self.ticket, self.holder, self.lease)
+    }
+}
+
+impl Drop for MergeLock<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self
+            .store
+            .release_merge_lock(self.repo, self.ticket, self.holder)
+        {
+            eprintln!(
+                "yardd: releasing {}'s merge lock on {}: {error}; its lease ends it",
+                self.ticket, self.repo
+            );
+        }
+    }
+}
+
+/// The wait for a repo's merge lock that `holder` holds: a hold, retried at
+/// a third of the lease, never a refusal.
+fn merge_lock_wait(repo: &str, holder: TicketId, lease: Duration) -> Halt {
+    let held_by = crate::ports::HeldBy::MergeLock {
+        repo: repo.to_string(),
+        holder,
+    };
+    Halt::Wait(Step::Merge, Wait::Held(lease / 3, held_by))
 }
 
 /// The wait a rate limit from `port` is: GitHub's, which can be an outage,
@@ -1301,6 +1348,26 @@ impl Conductor<'_> {
                 }
             },
         )
+    }
+
+    /// Take the repo's merge lock for this pass, or the wait on the ticket
+    /// that holds it.
+    fn merge_lock<'a>(&'a self, ticket: &'a Ticket) -> Result<MergeLock<'a>, Halt> {
+        let lease = self.config.merge_lock_lease;
+        let holder = &self.config.holder;
+        if let Some(other) = self
+            .store
+            .take_merge_lock(&ticket.repo, ticket.id, holder, lease)?
+        {
+            return Err(merge_lock_wait(&ticket.repo, other, lease));
+        }
+        Ok(MergeLock {
+            store: self.store,
+            repo: &ticket.repo,
+            ticket: ticket.id,
+            holder,
+            lease,
+        })
     }
 
     fn held(&self, ticket: TicketId) -> Held<'_> {
@@ -2583,6 +2650,15 @@ impl Conductor<'_> {
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
+                // One merge at a time per repo that sets `merge_check`: the
+                // check and the merge call run under the repo's merge lock,
+                // so no other yard merge lands between them (t-473). A
+                // ticket that finds it held waits, and its next pass reads
+                // main and checks again.
+                let lock = match &self.config.merge_check {
+                    Some(_) => Some(self.merge_lock(ticket)?),
+                    None => None,
+                };
                 let mut checked_base = None;
                 if let Some(command) = &self.config.merge_check {
                     // The merge call guards the PR head only, not the base the
@@ -2615,6 +2691,21 @@ impl Conductor<'_> {
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
                 }
+                // A lock whose lease ran out may be another's by now: this
+                // pass does not merge, and takes its turn again.
+                if let Some(lock) = &lock
+                    && !lock.renew()?
+                {
+                    let lease = self.config.merge_lock_lease;
+                    // Nobody else took it: the wait names this ticket, and
+                    // the next pass takes it again.
+                    let holder = self.store.merge_lock_holder(&ticket.repo)?;
+                    return Err(merge_lock_wait(
+                        &ticket.repo,
+                        holder.unwrap_or(ticket.id),
+                        lease,
+                    ));
+                }
                 let commit = match github.merge(&ticket.repo, pr, head) {
                     Err(PortError::NotMergeable { message, .. }) => {
                         let event = Event::MergeRefused {
@@ -2627,6 +2718,7 @@ impl Conductor<'_> {
                     }
                     merged => merged?,
                 };
+                drop(lock);
                 Event::Merged { pr, commit }
             }
             Step::AfterMerge => return self.after_merge(ticket, facts),
@@ -4688,9 +4780,19 @@ impl Conductor<'_> {
         let key = job.key.clone();
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
+        // The merge check renews the repo's merge lock too, at a third of
+        // its lease; one lost meanwhile is found before the merge call.
+        let merge_lock = match (step, &self.config.merge_check) {
+            (Step::Merge, Some(_)) => Some(self.store.ticket(spec.ticket)?.repo),
+            _ => None,
+        };
         let state = loop {
             let (holder, lease) = (&self.config.holder, self.config.lease);
-            match self.jobs.wait_for(&handle, lease / 2)? {
+            let slice = match merge_lock {
+                Some(_) => (lease / 2).min(self.config.merge_lock_lease / 3),
+                None => lease / 2,
+            };
+            match self.jobs.wait_for(&handle, slice)? {
                 Some(state) => break state,
                 // The host marks are read at every renewal, so a mark set,
                 // changed or cleared while the job runs ends the pass at the
@@ -4711,7 +4813,14 @@ impl Conductor<'_> {
                         }
                         Err(other) => return Err(other.into()),
                     },
-                } => {}
+                } =>
+                {
+                    if let Some(repo) = &merge_lock {
+                        let lease = self.config.merge_lock_lease;
+                        self.store
+                            .renew_merge_lock(repo, spec.ticket, holder, lease)?;
+                    }
+                }
                 None => Err(StoreError::ClaimLost {
                     ticket: spec.ticket,
                     holder: holder.clone(),

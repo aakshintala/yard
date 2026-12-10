@@ -366,6 +366,87 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Take `repo`'s merge lock for `ticket`'s pass under `holder`, for
+    /// `lease` (contracts.md, the merge step; t-473). Atomic, as a claim is:
+    /// of two callers, one takes it. `None` when it is now this pass's;
+    /// otherwise the ticket that holds it live. A lock whose lease ran out
+    /// is dead and is replaced, and one the same ticket left (its pass died)
+    /// is taken again: the ticket's claim keeps a second pass of it out.
+    pub fn take_merge_lock(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Result<Option<TicketId>, StoreError> {
+        let now = self.now();
+        let tx = self.transaction()?;
+        let live: Option<i64> = tx
+            .query_row(
+                "SELECT ticket_id FROM merge_locks
+                 WHERE repo = ?1 AND expires_at > ?2 AND ticket_id != ?3",
+                params![repo, now.0, ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(other) = live {
+            return Ok(Some(TicketId(other)));
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO merge_locks (repo, ticket_id, holder, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![repo, ticket.0, holder, now.plus(lease).0],
+        )?;
+        tx.commit()?;
+        Ok(None)
+    }
+
+    /// Extend `ticket`'s live merge lock on `repo` to `lease` from now, as
+    /// [`Store::renew_claim`] does a claim. False, and nothing changed, when
+    /// its lease ran out or another ticket's lock replaced it.
+    pub fn renew_merge_lock(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Result<bool, StoreError> {
+        let now = self.now();
+        let changed = self.conn.execute(
+            "UPDATE merge_locks SET expires_at = ?5
+             WHERE repo = ?1 AND ticket_id = ?2 AND holder = ?3 AND expires_at > ?4",
+            params![repo, ticket.0, holder, now.0, now.plus(lease).0],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// The ticket holding `repo`'s merge lock live, when one does.
+    pub fn merge_lock_holder(&self, repo: &str) -> Result<Option<TicketId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT ticket_id FROM merge_locks WHERE repo = ?1 AND expires_at > ?2",
+                params![repo, self.now().0],
+                |row| row.get(0).map(TicketId),
+            )
+            .optional()?)
+    }
+
+    /// Give up `ticket`'s merge lock on `repo`. Does nothing when another
+    /// ticket's lock replaced it.
+    pub fn release_merge_lock(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        holder: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM merge_locks WHERE repo = ?1 AND ticket_id = ?2 AND holder = ?3",
+            params![repo, ticket.0, holder],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -374,6 +455,69 @@ mod tests {
     use crate::store::testing::{store, ticket};
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    /// t-473: one ticket at a time holds a repo's merge lock; the lease
+    /// frees a dead holder's, and two repos' locks are apart.
+    #[test]
+    fn a_merge_lock_is_one_tickets_per_repo_until_released_or_its_lease_ends() {
+        let (store, clock) = store();
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        let (repo, other) = ("example/widgets", "example/gadgets");
+
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@a", LEASE).unwrap(),
+            None
+        );
+        // The second ticket waits on the first, in this repo only.
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", LEASE).unwrap(),
+            Some(first)
+        );
+        assert_eq!(
+            store
+                .take_merge_lock(other, second, "run@b", LEASE)
+                .unwrap(),
+            None
+        );
+        // Renewed, the lock outlives its first lease.
+        clock.advance(LEASE / 2);
+        assert!(store.renew_merge_lock(repo, first, "run@a", LEASE).unwrap());
+        assert!(
+            !store
+                .renew_merge_lock(repo, second, "run@b", LEASE)
+                .unwrap()
+        );
+        clock.advance(LEASE / 2 + Duration::from_secs(1));
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", LEASE).unwrap(),
+            Some(first)
+        );
+        // Released, the next ticket takes it.
+        store.release_merge_lock(repo, first, "run@a").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", LEASE).unwrap(),
+            None
+        );
+        // A holder that dies frees the lock when its lease ends, and finds
+        // it gone when it comes back.
+        clock.advance(LEASE + Duration::from_secs(1));
+        assert!(
+            !store
+                .renew_merge_lock(repo, second, "run@b", LEASE)
+                .unwrap()
+        );
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@a", LEASE).unwrap(),
+            None
+        );
+        // A late release by the dead holder leaves the new lock alone.
+        store.release_merge_lock(repo, second, "run@b").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", LEASE).unwrap(),
+            Some(first)
+        );
+    }
 
     /// identities.md section 3, D-162-1: the claim itself holds the host
     /// marks, in its own transaction, so a mark cleared or changed after

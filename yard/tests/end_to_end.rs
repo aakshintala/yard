@@ -122,6 +122,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 3,
+                merge_lock_lease: std::time::Duration::from_secs(60),
                 check_timeout: std::time::Duration::from_secs(1800),
             },
         }
@@ -8760,6 +8761,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             docs: Default::default(),
             merge: Default::default(),
             receipt_days: 0,
+            merge_lock_lease: std::time::Duration::from_secs(60),
             check_timeout: std::time::Duration::from_secs(1800),
         },
     };
@@ -14473,14 +14475,7 @@ fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
 
 /// The world's conductor with the repo's `merge_check` set.
 fn merge_checked(world: &World) -> Conductor<'_> {
-    let conductor = world.conductor("lane-a");
-    Conductor {
-        config: Config {
-            merge_check: Some("scripts/merge-check.sh".to_string()),
-            ..conductor.config.clone()
-        },
-        ..conductor
-    }
+    merge_checked_as(world, "lane-a")
 }
 
 /// Main moves on, as `merge`, after the claim found it in the branch.
@@ -14495,6 +14490,166 @@ fn merge_checks(world: &World) -> Vec<JobSpec> {
         .into_iter()
         .filter(|spec| spec.command.is_some())
         .collect()
+}
+
+/// [`merge_checked`] claiming as `holder`.
+fn merge_checked_as<'a>(world: &'a World, holder: &str) -> Conductor<'a> {
+    let conductor = world.conductor(holder);
+    Conductor {
+        config: Config {
+            merge_check: Some("scripts/merge-check.sh".to_string()),
+            ..conductor.config.clone()
+        },
+        ..conductor
+    }
+}
+
+const MERGE_LOCK: Duration = Duration::from_secs(60);
+
+fn repo_of(world: &World, ticket: TicketId) -> String {
+    world.store.ticket(ticket).unwrap().repo
+}
+
+/// A wait at the merge step on `repo`'s merge lock, held by `holder`.
+fn waits_on_merge_lock(outcome: &Outcome, repo: &str, holder: TicketId) -> bool {
+    matches!(
+        outcome,
+        Outcome::Wait {
+            step: Step::Merge,
+            on: Wait::Held(_, yard::ports::HeldBy::MergeLock { repo: held, holder: by }),
+        } if held == repo && *by == holder
+    )
+}
+
+/// t-473: two tickets merging into one repo at once run their check and
+/// merge one after the other. The second waits, with no check run, no
+/// refusal and no park, then reads main and checks once the first merged.
+#[test]
+fn two_tickets_merging_into_one_repo_check_and_merge_one_after_the_other() {
+    let world = World::new();
+    let first = world.ticket(TicketKind::Task, &[]);
+    let second = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, first);
+    assert_eq!(repo_of(&world, second), repo);
+    // The first ticket's pass has taken the lock and is in its check.
+    assert_eq!(
+        world
+            .store
+            .take_merge_lock(&repo, first, "lane-b", MERGE_LOCK)
+            .unwrap(),
+        None
+    );
+
+    let outcome = drive_with(&world, &merge_checked(&world), second);
+    assert!(waits_on_merge_lock(&outcome, &repo, first), "{outcome:?}");
+    assert!(merge_checks(&world).is_empty());
+    let record = world.record(second);
+    for name in ["merge.done", "merge.refused", "parked"] {
+        assert!(!record.contains(&name.to_string()), "{record:?}");
+    }
+
+    // The first merges, and its lock goes with the merge call.
+    assert_eq!(
+        drive_with(&world, &merge_checked_as(&world, "lane-b"), first),
+        Outcome::Done
+    );
+    assert_eq!(merge_checks(&world).len(), 1);
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+
+    // Then the second checks against main as it is now, and merges.
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), second),
+        Outcome::Done
+    );
+    assert_eq!(merge_checks(&world).len(), 2);
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+}
+
+/// t-473: a holder that dies leaves its lock to its lease, which frees it.
+#[test]
+fn a_merge_lock_whose_holder_died_is_free_when_its_lease_ends() {
+    let world = World::new();
+    let dead = world.ticket(TicketKind::Task, &[]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world
+        .store
+        .take_merge_lock(&repo, dead, "lane-b", MERGE_LOCK)
+        .unwrap();
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+    assert!(waits_on_merge_lock(&outcome, &repo, dead), "{outcome:?}");
+
+    world.clock.advance(MERGE_LOCK + Duration::from_secs(1));
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+    assert_eq!(merge_checks(&world).len(), 1);
+}
+
+/// t-473: a lock on another repo holds no merge here.
+#[test]
+fn tickets_in_two_repos_do_not_wait_on_each_others_merge_lock() {
+    let world = World::new();
+    let other = world.ticket(TicketKind::Task, &[]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .take_merge_lock("example/elsewhere", other, "lane-b", MERGE_LOCK)
+        .unwrap();
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+    assert_eq!(merge_checks(&world).len(), 1);
+}
+
+/// t-473: a pass whose lease ran out during its check does not merge: it
+/// takes its turn again, and merges on that turn.
+#[test]
+fn a_merge_check_that_outlives_its_merge_lock_does_not_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    // The local check, then the merge check: the second outlives the lease.
+    for _ in 0..2 {
+        let clock = world.clock.clone();
+        world.jobs.on_start(JobKind::Check, move |_| {
+            clock.advance(MERGE_LOCK + Duration::from_secs(1))
+        });
+    }
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+    assert!(waits_on_merge_lock(&outcome, &repo, ticket), "{outcome:?}");
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+    // Main did not move, so the merge checked is the same commit and the
+    // check that passed on it answers again; a moved main is a new commit
+    // and a fresh check.
+    assert_eq!(merge_checks(&world).len(), 1);
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// t-473: with no `merge_check` the merge step takes no lock.
+#[test]
+fn with_no_merge_check_the_merge_step_takes_no_lock() {
+    let world = World::new();
+    let other = world.ticket(TicketKind::Task, &[]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world
+        .store
+        .take_merge_lock(&repo, other, "lane-b", MERGE_LOCK)
+        .unwrap();
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
 }
 
 #[test]
