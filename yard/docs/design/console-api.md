@@ -294,7 +294,7 @@ The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`
 
 ### GET /api/system
 
-Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` nothing wrong, `system-paused.json` paused, `system-trouble.json` every trouble System names, and `system-quota.json` a subscription under `quota_warn_pct` (Amendment 13).
+Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose tickets wait for a lane, `system-quiet.json` nothing wrong, `system-paused.json` paused, `system-trouble.json` every trouble System names, a host not connected and a silent role among them, and `system-quota.json` a subscription under `[console] quota_warn_pct` (Amendment 13).
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -306,6 +306,12 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` 
 | `hosts[].builds_busy` | integer | Build slots in use | memory: the build cap's count |
 | `hosts[].gauges` | object or null | The host's latest reading of its guarded disks (`disks[]`: `path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`), its memory (`memory`: `total_mb`, `avail_mb`), `mem_pressure`, and its floors (`min_avail_mem_pct`, `max_mem_pressure`); `null` before its first reading | memory: the worker's heartbeat, or yardd's own reading for a host that runs in process (repos.md section 5) |
 | `hosts[].past` | string[] | The guards the host is past by that reading, `disk` and `memory`: it takes no new ticket and starts no build | memory: the reading against its floors |
+| `hosts[].connected` | bool | The host can take calls: a host inside `yardd` always, a worker's while it is connected (Amendment 23) | memory: the worker's connection |
+| `hosts[].since` | ms or null | Read with `connected`: when it connected, or when it went away. A host inside `yardd` is connected since this run started (`up_since`); a worker that has not connected in this run of `yardd` has none | memory |
+| `hosts[].jobs` | integer or null | The host's job slots: its job cap in effect (worker.md section 6a); `null` for no cap | memory: the job slots' cap |
+| `hosts[].jobs_busy` | integer | Job slots in use | memory: the job slots' count |
+| `hosts[].waiting.lanes`, `hosts[].waiting.builds`, `hosts[].waiting.jobs` | integer, integer, integer | Tickets whose open row of `ticket_waits` names this host with reason `lane_cap`, `build_slot` or `job_cap`. A row with no host counts on no host | ticket_waits |
+| `hosts[].worker` | object or null | `{version, threads}`: the worker's version and the `test_threads` its latest `capacity` gave (`threads` null until one does). For a host not connected, the last it sent; `null` if it never sent one in this run. A host inside `yardd` gives `yardd`'s version and its own `test_threads` | memory: the worker's `register` and `capacity`; configuration |
 | `launching.on` | bool | Launching is on | memory (pause state) |
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
@@ -313,11 +319,12 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` 
 | `merging.now` | integer | Tickets at the merge step | the events: in-flight tickets whose position, with no PR read, runs or waits at `merge` |
 | `merging.waiting` | integer | Tickets whose reviews all approve and that wait on CI before the merge step | the events: in-flight tickets at the CI wait whose position would be `merge` were CI green on their head |
 | `stuck` | integer | Running jobs that started over an hour ago | jobs: no `state` yet, `started_at` over an hour before now |
-| `waiting[].ticket` | string | A ticket that waits on someone: parked, or open with a blocker that is not closed. A ticket parked and blocked appears once, as parked | parks, deps |
+| `waiting[].ticket` | string | A ticket that waits on someone: parked, or open with a blocker that is not closed; or a ready ticket with no lane (Amendment 23). A ticket parked and blocked appears once, as parked | parks, deps, the ready list |
 | `waiting[].title` | string | Its title | tickets.title |
-| `waiting[].kind` | `owner`, `role`, `blocker` | `owner` when the park's taker is `owner`, `role` when it is a role, `blocker` for a ticket that is not parked and has an open blocker. Ordered `owner` first, then `role`, then `blocker`, oldest first in each; the page counts the three kinds itself | parks, deps |
-| `waiting[].on` | string | The taker's name, or the open blockers' ids joined with ", " | the park topic's addressee, deps |
-| `waiting[].since` | ms | When the park was written, or when the ticket was filed for a blocker | the park's run of stops, tickets.created_at |
+| `waiting[].kind` | `owner`, `role`, `blocker`, `ready` | `owner` when the park's taker is `owner`, `role` when it is a role, `blocker` for a ticket that is not parked and has an open blocker, `ready` for a ready ticket (open, no open blocker, no live claim, no hold) not parked. Ordered `owner` first, then `role`, then `blocker`, then `ready`, oldest first in each; the page counts the kinds itself | parks, deps |
+| `waiting[].on` | string or null | The taker's name, or the open blockers' ids joined with ", "; for `ready`, the host its open wait names, null with none | the park topic's addressee, deps, ticket_waits.host |
+| `waiting[].since` | ms | When the park was written, or when the ticket was filed for a blocker; for `ready`, when its open wait opened, else when it was filed | the park's run of stops, tickets.created_at, ticket_waits.started_at |
+| `waiting[].why` | object or null | Why it has not started: its open row of `ticket_waits`, `{reason, host, cause, detail, since}` as the ticket read's `waiting` gives it; null with none, as for a ready ticket before its first tick ("Not looked at yet") | ticket_waits |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
 | `mains[].note` | string or null | "main is red, so merges are held" while main is red; `null` while it is green | memory (red-main state) |
@@ -369,11 +376,13 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, `system-quiet.json` 
 | `roles_running[].topic` | integer or null | The thread it works in, as its root post: its subject's topic, the topic of its subject post, or its park's thread; `null` for an activation no thread started | activations.subject |
 | `roles_running[].title` | string or null | That thread's title; `null` with no thread | posts |
 | `roles_running[].since` | ms | When it started | activations.started_at |
-| `merged_today.count` | integer | Tickets merged today, from midnight on yardd's clock (its local time zone) | `merge.done` events |
-| `merged_today.latest` | object or null | The latest of them; `null` with none | as above |
-| `merged_today.latest.ticket`, `merged_today.latest.title`, `merged_today.latest.at` | string, string, ms | Its id, its title and when it merged | `merge.done`, tickets.title |
-| `quota_warn_pct` | integer | `[console] quota_warn_pct` (1 to 100, default 20): under this percent left, System names the subscription that runs out first | configuration |
 | `version` | string | The version of `yardd` | the build |
+| `up_since` | ms or null | When this run of `yardd` started; null before any run is recorded (Amendment 23) | yardd_runs.started_at |
+| `deployed` | object or null | `{at}`: when the running version was deployed, the `started_at` of the earliest run with that version (D-489-1); null as `up_since` | yardd_runs.version, yardd_runs.started_at |
+| `db_bytes` | integer | The database's size in bytes | the store's pages |
+| `silent[].role` | string | A silent role (Amendment 23, "A silent role"): a post it owes on, in an open thread, has waited longer than `[console] silent_minutes`. Oldest first | posts, topic_members |
+| `silent[].since` | ms | When the oldest post it owes on was written | posts.at |
+| `start_command` | string or null | `[console] start_command`, the command that starts `yardd`; null with none set, and the page then names no command | configuration |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 
@@ -2895,7 +2904,7 @@ This replaces Amendment 13's System table, except its "Trouble" and "Not here" r
 | The status sentence | One sentence led by its status mark. Running with no trouble: "Yard is running." With trouble: "Yard is running, with <n> things to watch", and with one, a colon and that one's sentence. Paused: "Yard is paused: <who> paused it <why>. Nothing new starts; running jobs finish.", with Resume beside it |
 | The vitals | One line under it, each a status mark and a few words: how long `yardd` has been up; main, "main green" or "main red in <repo>"; the backup's age, watch past 24 hours and bad past 36 or failed; "<n> machines connected", or "<k> of <n> machines connected" as bad; and, only when there is one, "<role> silent <time>" as watch. An item and its mark never part at a wrap |
 | A silent role | A role is silent while a post it owes on has waited longer than `[console] silent_minutes` (an operating setting, 10 to 1440, default 120). The time shown is the oldest such post's age |
-| The facts line | Quiet: the version, when and by whom it was deployed, and the database's size |
+| The facts line | Quiet: "<version>, deployed <time>, <size>": the version, when it was deployed, and the database's size. No doc records who deploys `yardd`, so it names no one (D-489-1) |
 | Needs attention | A card of rows, worst first: each trouble (Amendment 13), each subscription that runs out before its reset, and each host whose lanes are all taken while tickets wait. A row holds its mark, what is wrong, and one line of what is being done or what it holds up, and opens its ticket, thread or section. With none: "Nothing needs attention." Nothing here reaches Inbox |
 | Machines | A table, one row per host: Machine, Lanes, Builds, Jobs, Disk, Memory, Worker. Lanes, Builds and Jobs are a dot per slot, filled when in use and a ring when free, with no figures; the cell's accessible name and tooltip give them, "<u> of <c> lanes in use, <n> tickets waiting". Filled dots are the good colour, full or not. They turn the watch colour only while tickets wait for that resource, with "+<n> waiting" after them. Disk and Memory are a status mark and "<n> GB free": bad past the host's floor (`hosts[].past`), watch within twice it. Worker is the worker's version and thread count, and when `hosts[].worker_token` is not null (identities.md, ticket 22) its line with the watch mark, or the bad mark once expired |
 | A machine not connected | Its row holds the bad mark, its name and "not connected since <time>" across its cells; the vitals count it; and Needs attention has a row for it saying what its lanes hold up |
@@ -2903,7 +2912,7 @@ This replaces Amendment 13's System table, except its "Trouble" and "Not here" r
 | Fuel | A heading with "<k> of <n> run out before their reset". One row per subscription: its name; "<n>% left"; a runway; the outcome; and "resets <day>". Rows are ordered by what will be left at reset, least first |
 | The runway | A bar from now to the reset. Where the quota lasts, it is filled to the end in the good colour and the outcome reads "lasts, <n>% to spare". Where it runs out, it is filled in the watch colour to that moment, hatched from there to the end, with the watch mark at the break, and the outcome reads "runs out <day and part of day>, <n> days early" in the watch ink. "now" and "reset" are written under the first row's bar only. The row's tooltip gives the burn rate. With too few readings the row has no runway and no outcome |
 | `yardd` not answering | When a read fails, the page keeps its last read. The sentence is bad: "yardd is not answering since <time of the first failed read>. Nothing is running." The vitals become "Last known at <time>" and the last readings with the last-known mark, in the quiet colour, without the uptime or a silent role. Under them: "Start it on <host> with `<command>`. The <n> running jobs pick up where they left off.", the command from `[console] start_command` (a kept setting; with none the line names no command). Needs attention is not drawn. Machines, Work and Fuel keep their last values, dimmed, each summary ending "as of <time>" |
-| The read | `GET /api/system` gains `up_since`; `deployed: {at, by}`; `db_bytes`; `silent: [{role, since}]`; `start_command`; on each of `hosts[]`, `connected`, `since`, `jobs`, `jobs_busy`, `waiting: {lanes, builds, jobs}` and `worker: {version, threads}`; and on each of `waiting[]`, `why`. `merged_today` and `quota_warn_pct` go |
+| The read | `GET /api/system` gains `up_since`, this run's `started_at`; `deployed: {at}`, the `started_at` of the earliest run with the running version, which `yardd_runs` (worker.md 6b) now records as `version` when a run starts; `db_bytes`; `silent: [{role, since}]`; `start_command`, null with none set; on each of `hosts[]`, `connected`, `since` (when it connected, or when it went away), `jobs` (its job slots), `jobs_busy`, `waiting: {lanes, builds, jobs}` (distinct tickets whose open `ticket_waits` row names the host with reason `lane_cap`, `build_slot` or `job_cap`; a row with no host counts on none) and `worker: {version, threads}` (for a host not connected, the last it sent, null if never); and on each of `waiting[]`, `why`: the ticket's open `ticket_waits` row, `{reason, host, cause, detail, since}`, which the page words from worker.md 6b's reasons, null before its first tick ("Not looked at yet"). `merged_today` and `quota_warn_pct` go (D-489-1) |
 
 Rejected: a bar for every reading. Slots are counted things and read faster as dots, and a disk needs a number, not a shape. Rejected: the count beside the dots. The dots are the count. Rejected: marking a full set of lanes as a warning. Full lanes are what a busy yard looks like, and the warning is tickets waiting. Rejected: showing the last readings as current while `yardd` is down. A green "main green" beside "not answering" claims what the page cannot know.
 

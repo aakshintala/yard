@@ -345,6 +345,19 @@ pub struct Workers {
     /// The address each host's worker last connected from, kept after it
     /// drops: a `yard wait` from there is on that host.
     addrs: Mutex<HashMap<String, String>>,
+    /// When each host's live connection was inserted, in ms since the epoch.
+    up: Mutex<HashMap<String, i64>>,
+    /// What each host's worker last sent of itself in this run, kept after
+    /// it drops: `worker` on `GET /api/system`.
+    sent: Mutex<HashMap<String, WorkerSent>>,
+}
+
+/// A worker's version, from its `register`, and its `test_threads`, from
+/// its latest `capacity` (`None` until one gives it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerSent {
+    pub version: String,
+    pub threads: Option<u32>,
 }
 
 impl Default for Workers {
@@ -357,6 +370,8 @@ impl Default for Workers {
             started: now_ms(),
             registration: Mutex::new(()),
             addrs: Mutex::default(),
+            up: Mutex::default(),
+            sent: Mutex::default(),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
         }
@@ -386,6 +401,44 @@ impl Workers {
             Some(_) => None,
             None => self.lock_down().get(host).copied(),
         }
+    }
+
+    /// When `host`'s live connection was inserted, in ms since the epoch;
+    /// `None` while it is not connected.
+    pub fn connected_since(&self, host: &str) -> Option<i64> {
+        self.get(host)?;
+        self.up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+            .copied()
+    }
+
+    fn lock_sent(&self) -> MutexGuard<'_, HashMap<String, WorkerSent>> {
+        self.sent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note the version `host`'s worker gave in its `register`.
+    pub fn note_version(&self, host: &str, version: &str) {
+        let mut sent = self.lock_sent();
+        let entry = sent.entry(host.to_string()).or_insert(WorkerSent {
+            version: String::new(),
+            threads: None,
+        });
+        entry.version = version.to_string();
+    }
+
+    /// Note the `test_threads` of `host`'s worker's latest `capacity`.
+    pub fn note_threads(&self, host: &str, threads: Option<u32>) {
+        if let Some(entry) = self.lock_sent().get_mut(host) {
+            entry.threads = threads;
+        }
+    }
+
+    /// What `host`'s worker last sent of itself in this run, connected or
+    /// not; `None` if it never registered.
+    pub fn sent(&self, host: &str) -> Option<WorkerSent> {
+        self.lock_sent().get(host).cloned()
     }
 
     /// The lock that orders a worker's registration (its stop list, its
@@ -468,6 +521,10 @@ impl Workers {
             return false;
         }
         self.lock_down().remove(&connection.host);
+        self.up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(connection.host.clone(), now_ms());
         if let Some(addr) = connection.peer_ip() {
             self.addrs
                 .lock()

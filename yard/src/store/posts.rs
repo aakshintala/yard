@@ -2136,6 +2136,15 @@ pub struct Unstarted {
     pub since: Timestamp,
 }
 
+/// A role that owes a post longer than `[console] silent_minutes`:
+/// `silent[]` on `GET /api/system`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Silent {
+    pub role: String,
+    /// When the oldest post it owes on was written.
+    pub since: Timestamp,
+}
+
 /// The first line of `yardd`'s alert to the owner that `repo`'s main is
 /// red: how the thread is found to close when main turns green.
 pub fn red_main_title(repo: &str) -> String {
@@ -2630,6 +2639,30 @@ impl Store {
         Ok(unstarted)
     }
 
+    /// The roles of `roles` that are silent (console-api.md Amendment 23,
+    /// "A silent role"): a post a role owes on, in an open topic, has waited
+    /// longer than `minutes`. `since` is the oldest such post's time. Oldest
+    /// first, then by name; a role owing nothing so old is left out.
+    pub fn silent(&self, roles: &[&str], minutes: u32) -> Result<Vec<Silent>, StoreError> {
+        let cut = self.now().0 - i64::from(minutes) * 60_000;
+        let mut silent = Vec::new();
+        for role in roles {
+            let oldest = self
+                .open_topics(role)?
+                .iter()
+                .filter_map(|topic| topic.owed_since(role).map(|post| post.at))
+                .min();
+            if let Some(since) = oldest.filter(|since| since.0 < cut) {
+                silent.push(Silent {
+                    role: role.to_string(),
+                    since,
+                });
+            }
+        }
+        silent.sort_by(|a, b| (a.since, &a.role).cmp(&(b.since, &b.role)));
+        Ok(silent)
+    }
+
     /// Every post from `since` on, whoever it is for, oldest first.
     pub fn posts_since(&self, since: Timestamp) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
@@ -3090,6 +3123,59 @@ mod tests {
             .unwrap();
         assert_eq!(store.post(made.id).unwrap(), made);
         assert!(matches!(store.post(42), Err(StoreError::NoPost(42))));
+    }
+
+    /// A role is silent while a post it owes on has waited longer than the
+    /// minutes given; `since` is the oldest such post (console-api.md
+    /// Amendment 23, "A silent role").
+    #[test]
+    fn a_role_is_silent_once_a_post_it_owes_on_waits_longer_than_the_minutes() {
+        let (store, clock) = store();
+        let minute = std::time::Duration::from_secs(60);
+        let roles = ["surveyor", "flywheel"];
+        let first = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "look at t-3"))
+            .unwrap();
+        clock.advance(minute * 30);
+        let later = store
+            .new_post(&post("owner", "surveyor", PostKind::Note, "and t-4"))
+            .unwrap();
+        // flywheel was asked and answered: it owes nothing.
+        let asked = store
+            .new_post(&post("owner", "flywheel", PostKind::Note, "t-5?"))
+            .unwrap();
+        store
+            .new_post(&reply("flywheel", asked.id, "on it"))
+            .unwrap();
+        clock.advance(minute * 89);
+        // 119 minutes on the oldest: not yet silent at 120.
+        assert_eq!(store.silent(&roles, 120).unwrap(), []);
+        clock.advance(minute * 2);
+        let silent = Silent {
+            role: "surveyor".to_string(),
+            since: first.at,
+        };
+        assert_eq!(
+            store.silent(&roles, 120).unwrap(),
+            std::slice::from_ref(&silent)
+        );
+        // The bound is the one given: at 10 minutes, already silent.
+        assert_eq!(store.silent(&roles, 10).unwrap(), [silent]);
+        // Answering the oldest leaves the later one, 91 minutes old.
+        store
+            .new_post(&reply("surveyor", first.id, "looked"))
+            .unwrap();
+        assert_eq!(store.silent(&roles, 120).unwrap(), []);
+        assert_eq!(
+            store.silent(&roles, 90).unwrap(),
+            [Silent {
+                role: "surveyor".to_string(),
+                since: later.at,
+            }]
+        );
+        // A closed thread owes nothing.
+        store.close_topic(later.id, "owner", None).unwrap();
+        assert_eq!(store.silent(&roles, 10).unwrap(), []);
     }
 
     #[test]

@@ -365,6 +365,12 @@ worker_token_days = 30
 # Under this percent left, System names the subscription that runs out
 # first. 1 to 100.
 # quota_warn_pct = 20
+# Minutes a post a role owes on may wait before System calls the role
+# silent. 10 to 1440.
+# silent_minutes = 120
+# The command that starts yardd, which System shows while yardd is not
+# answering. With none, System names no command.
+# start_command = "systemctl --user start yardd"
 # Files on a post: the largest file and the most files/ holds, in bytes,
 # and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
 # json, text; default all).

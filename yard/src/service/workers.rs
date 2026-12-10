@@ -191,7 +191,7 @@ impl Listener {
         // The place is held until the token is proven or the peer is
         // refused and closed.
         let mut review_hash = None;
-        let (host, jobs, pinned, tools) = match read_message(&mut reader, MAX_REGISTER) {
+        let (host, jobs, pinned, tools, version) = match read_message(&mut reader, MAX_REGISTER) {
             Ok(Some(message)) => match self.check(&message) {
                 Ok(host) => match message {
                     Message::Register {
@@ -199,14 +199,15 @@ impl Listener {
                         token,
                         pinned,
                         tools,
+                        version,
                         ..
                     } => {
                         if host == REVIEW_WORKER {
                             review_hash = Some(super::actor::hash(&token));
                         }
-                        (host, jobs, pinned, tools)
+                        (host, jobs, pinned, tools, version)
                     }
-                    _ => (host, Vec::new(), false, None),
+                    _ => (host, Vec::new(), false, None, String::new()),
                 },
                 Err(refusal) => {
                     eprintln!("yardd: refused a worker: {}", refusal.detail);
@@ -295,8 +296,12 @@ impl Listener {
         if !self.shared.workers.insert(connection.clone()) {
             return refuse(format!("a worker for {host} is already connected"));
         }
+        self.shared.workers.note_version(&host, &version);
         drop(registering);
         for message in early {
+            if let Message::Capacity { test_threads, .. } = &message {
+                self.shared.workers.note_threads(&host, *test_threads);
+            }
             connection.receive(message);
         }
         if !review {
@@ -341,6 +346,9 @@ impl Listener {
                 }
                 Ok(Some(message)) => {
                     let capacity = matches!(message, Message::Capacity { .. });
+                    if let Message::Capacity { test_threads, .. } = &message {
+                        self.shared.workers.note_threads(&host, *test_threads);
+                    }
                     connection.receive(message);
                     if capacity && !review {
                         self.apply_ceiling(&host);

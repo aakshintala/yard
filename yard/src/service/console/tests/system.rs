@@ -162,13 +162,20 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
         value["waiting"],
         json!([
             {"ticket": on_owner.to_string(), "title": "On the owner", "kind": "owner",
-             "on": "owner", "since": owner_since},
+             "on": "owner", "since": owner_since, "why": null},
             {"ticket": on_role.to_string(), "title": "On a role", "kind": "role",
-             "on": "surveyor", "since": role_since},
+             "on": "surveyor", "since": role_since, "why": null},
             {"ticket": both.to_string(), "title": "Parked and blocked", "kind": "role",
-             "on": "flywheel", "since": both_since},
+             "on": "flywheel", "since": both_since, "why": null},
             {"ticket": blocked.to_string(), "title": "Blocked", "kind": "blocker",
-             "on": format!("{blocker}, {other}"), "since": blocked_since},
+             "on": format!("{blocker}, {other}"), "since": blocked_since, "why": null},
+            // The blockers are ready, with no lane, and not looked at yet.
+            {"ticket": blocker.to_string(), "title": "Blocker", "kind": "ready",
+             "on": null, "since": world.store.ticket(blocker).unwrap().created_at.0,
+             "why": null},
+            {"ticket": other.to_string(), "title": "Other blocker", "kind": "ready",
+             "on": null, "since": world.store.ticket(other).unwrap().created_at.0,
+             "why": null},
         ])
     );
 
@@ -182,7 +189,11 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
         .iter()
         .map(|w| w["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(kinds, ["owner", "role", "role"]);
+    assert_eq!(
+        kinds,
+        ["owner", "role", "role", "ready"],
+        "the blocked one is ready now"
+    );
 }
 
 /// What the socket answers `argv` from yardd's own uid.
@@ -241,18 +252,18 @@ fn launching_since_is_set_by_yard_pause_kept_by_a_second_and_cleared_by_a_resume
 
 /// `running[]` holds each ticket taking a lane, parked ones left out, with
 /// its group by the rule: its piece of work, else its title's words before
-/// its number, else its repo. `merged_today` counts today's merges and
-/// names the latest; `quota_warn_pct` and `version` are served.
+/// its number, else its repo. `version` is served; `merged_today` and
+/// `quota_warn_pct` are not (Amendment 23).
 #[test]
-fn api_system_says_what_runs_by_group_and_what_merged_today() {
+fn api_system_says_what_runs_by_group() {
     let world = world("system-running", Duration::from_secs(5));
     let fixture: Value =
         serde_json::from_str(include_str!("../../../../console/fixtures/system.json")).unwrap();
     let value = json_of(&world, "/api/system");
     assert_eq!(value["running"], json!([]));
     assert_eq!(value["roles_running"], json!([]));
-    assert_eq!(value["merged_today"], json!({"count": 0, "latest": null}));
-    assert_eq!(value["quota_warn_pct"], 20);
+    assert_eq!(value.get("merged_today"), None);
+    assert_eq!(value.get("quota_warn_pct"), None);
     assert_eq!(value["version"], crate::worker::protocol::VERSION);
 
     // A numbered title, with a job running.
@@ -291,13 +302,12 @@ fn api_system_says_what_runs_by_group_and_what_merged_today() {
         .append_event(stopped, "parked", &payload)
         .unwrap();
 
-    // Two merges today: the later is the latest.
+    // Two merges today.
     world
         .store
         .append_event(plain, "merge.done", &json!({}))
         .unwrap();
     world.clock.advance(Duration::from_secs(60));
-    let merged_at = world.store.now().0;
     world
         .store
         .append_event(numbered, "merge.done", &json!({}))
@@ -336,17 +346,7 @@ fn api_system_says_what_runs_by_group_and_what_merged_today() {
         3,
         "the parked ticket is left out: {running:?}"
     );
-    assert_eq!(
-        value["merged_today"],
-        json!({"count": 2, "latest": {"ticket": numbered.to_string(),
-               "title": "Console 45: System: what is running", "at": merged_at}})
-    );
     same_fields(&value["running"], &fixture["running"], "system.running");
-    same_fields(
-        &value["merged_today"],
-        &fixture["merged_today"],
-        "system.merged_today",
-    );
 }
 
 /// `yard ticket file` (`new`) and `yard ticket edit` take `--work` and
@@ -442,8 +442,9 @@ fn ticket_file_and_edit_take_work_and_refuse_an_unknown_slug() {
 }
 
 /// The System fixtures hold the states the page draws: quiet, paused, every
-/// trouble, and a subscription under the warn value; each has the served
-/// read's fields.
+/// trouble with a host not connected and a silent role, a host with tickets
+/// waiting for a lane, and a subscription under the warn value; each has the
+/// served read's fields, and none `merged_today` or `quota_warn_pct`.
 #[test]
 fn the_system_fixtures_hold_each_state() {
     let world = world("system-fixtures", Duration::from_secs(5));
@@ -471,13 +472,55 @@ fn the_system_fixtures_hold_each_state() {
     ] {
         same_fields(&served, fixture, name);
     }
-    let warn = |d: &Value| {
-        d["quota"]
-            .as_array()
-            .unwrap()
+    let warn =
+        |d: &Value| {
+            d["quota"].as_array().unwrap().iter().any(|q| {
+                q["left"].as_u64().unwrap() < u64::from(crate::config::DEFAULT_QUOTA_WARN_PCT)
+            })
+        };
+    let hosts = |d: &Value| d["hosts"].as_array().unwrap().clone();
+    for (name, fixture) in [
+        ("system", &busy),
+        ("system-quiet", &quiet),
+        ("system-paused", &paused),
+        ("system-trouble", &trouble),
+        ("system-quota", &quota),
+    ] {
+        for gone in ["merged_today", "quota_warn_pct"] {
+            assert_eq!(fixture.get(gone), None, "{name} holds {gone}");
+        }
+    }
+    // Quiet and paused: every host connected, no role silent.
+    for d in [&quiet, &paused] {
+        assert!(hosts(d).iter().all(|h| h["connected"] == true));
+        assert_eq!(d["silent"], json!([]));
+    }
+    // A host not connected, with when it went and the last it sent, and a
+    // silent role.
+    let gone: Vec<Value> = hosts(&trouble)
+        .into_iter()
+        .filter(|h| h["connected"] == false)
+        .collect();
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert!(gone[0]["since"].is_i64() && gone[0]["worker"]["version"].is_string());
+    assert_eq!(trouble["silent"][0]["role"], "surveyor");
+    // A host with tickets waiting for a lane, and those tickets' why.
+    assert!(
+        hosts(&busy)
             .iter()
-            .any(|q| q["left"].as_i64().unwrap() < d["quota_warn_pct"].as_i64().unwrap())
-    };
+            .any(|h| h["waiting"]["lanes"].as_u64().unwrap() > 0)
+    );
+    let ready: Vec<&Value> = busy["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["kind"] == "ready")
+        .collect();
+    assert!(ready.iter().any(|w| w["why"]["reason"] == "lane_cap"));
+    assert!(
+        ready.iter().any(|w| w["why"].is_null()),
+        "one not looked at yet"
+    );
     let wrong = |d: &Value| {
         d["stuck"] != 0
             || d["conditions"] != json!([])
@@ -543,4 +586,191 @@ fn the_system_fixtures_hold_each_state() {
     assert!(kinds.contains(&&json!("unstarted")) && kinds.contains(&&json!("untriaged")));
     // A subscription under the warn value, nothing else wrong.
     assert!(warn(&quota) && !wrong(&quota));
+}
+
+/// Amendment 23's read (D-489-1): this run's start and the deploy of its
+/// version, the database's size, a silent role by `[console] silent_minutes`,
+/// `[console] start_command`, and on each host its connection, job slots,
+/// the tickets waiting on it and its worker; each waiting ticket's `why`.
+#[test]
+fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
+    use crate::ports::job_runner::remote::Connection;
+    use crate::store::{Reason, Waiting};
+    let world = world_with(
+        "system-read",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net"),
+    );
+    let minute = Duration::from_secs(60);
+    // A second host, with a worker.
+    let mut config = world.config.clone();
+    let mut mac = config.hosts["lane-host"].clone();
+    mac.worker_token = Some(std::path::PathBuf::from("mac.token"));
+    config.hosts.insert("mac".to_string(), mac);
+    let console = |config: &crate::config::Config| Console {
+        config: config.clone(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    let read = |config: &crate::config::Config| console(config).system().unwrap();
+
+    // Before any run, no run to read; and no command is set.
+    let value = read(&config);
+    assert_eq!(value["up_since"], Value::Null);
+    assert_eq!(value["deployed"], Value::Null);
+    assert_eq!(value["start_command"], Value::Null);
+    assert!(value.get("start_command").is_some());
+
+    // Three runs: an older version, then this one twice.
+    world.store.start_yardd_run_of("0.9.0").unwrap();
+    world.clock.advance(minute);
+    world.store.start_yardd_run_of("1.0.0").unwrap();
+    let deployed = world.store.now().0;
+    world.clock.advance(minute);
+    world.store.start_yardd_run_of("1.0.0").unwrap();
+    let up = world.store.now().0;
+    world.store.yardd_ticked().unwrap();
+
+    // Ready tickets: two refused a lane on lane-host, one a build slot, one a
+    // job slot, one a lane with no host named, and one not looked at yet.
+    let wait = |title: &str, waiting: Option<Waiting>| {
+        let id = ticket(&world, title, &[]);
+        if let Some(waiting) = waiting {
+            world.store.wait_set(id, &waiting).unwrap();
+        }
+        id
+    };
+    let lane = || {
+        Waiting::new(Reason::LaneCap)
+            .on("lane-host")
+            .cause("unplaced")
+    };
+    let first = wait("First", Some(lane()));
+    let since = world.store.now().0;
+    wait("Second", Some(lane()));
+    wait(
+        "Build",
+        Some(
+            Waiting::new(Reason::BuildSlot)
+                .on("lane-host")
+                .cause("full"),
+        ),
+    );
+    wait(
+        "Job",
+        Some(Waiting::new(Reason::JobCap).on("lane-host").cause("placed")),
+    );
+    let nowhere = wait(
+        "Nowhere",
+        Some(Waiting::new(Reason::LaneCap).cause("unplaced")),
+    );
+    world.clock.advance(minute);
+    let fresh = wait("Fresh", None);
+
+    // The owner asks surveyor something, and 61 minutes pass.
+    let asked = world
+        .store
+        .new_post(&crate::store::NewPost {
+            sender: "owner".to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: crate::store::PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: "look at the lanes".to_string(),
+        })
+        .unwrap();
+    world.clock.advance(minute * 61);
+
+    let value = read(&config);
+    assert_eq!(value["up_since"], up);
+    assert_eq!(value["deployed"], json!({"at": deployed}));
+    assert!(value["db_bytes"].as_i64().unwrap() > 0);
+    for gone in ["merged_today", "quota_warn_pct"] {
+        assert_eq!(value.get(gone), None, "{gone}");
+    }
+    // Not silent yet at the default, 120 minutes.
+    assert_eq!(value["silent"], json!([]));
+
+    let host = |value: &Value, name: &str| -> Value {
+        value["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let lane_host = host(&value, "lane-host");
+    assert_eq!(lane_host["connected"], true);
+    assert_eq!(lane_host["since"], up, "inside yardd: up since this run");
+    assert_eq!(lane_host["jobs"], 2, "the lane cap, with no jobs set");
+    assert_eq!(lane_host["jobs_busy"], 0);
+    assert_eq!(
+        lane_host["waiting"],
+        json!({"lanes": 2, "builds": 1, "jobs": 1})
+    );
+    assert_eq!(
+        lane_host["worker"],
+        json!({"version": crate::worker::protocol::VERSION, "threads": 4})
+    );
+    // A worker that never connected: not connected, no time, nothing sent.
+    let mac = host(&value, "mac");
+    assert_eq!(mac["connected"], false);
+    assert_eq!(mac["since"], Value::Null);
+    assert_eq!(mac["worker"], Value::Null);
+    assert_eq!(mac["waiting"], json!({"lanes": 0, "builds": 0, "jobs": 0}));
+
+    // Each ready ticket is waiting, with its open row as why.
+    let waiting = value["waiting"].as_array().unwrap();
+    let entry = |id: TicketId| {
+        waiting
+            .iter()
+            .find(|w| w["ticket"] == id.to_string())
+            .unwrap_or_else(|| panic!("{id} in {waiting:?}"))
+            .clone()
+    };
+    assert_eq!(waiting.len(), 6, "{waiting:?}");
+    assert_eq!(entry(first)["kind"], "ready");
+    assert_eq!(entry(first)["on"], "lane-host");
+    assert_eq!(
+        entry(first)["why"],
+        json!({"reason": "lane_cap", "host": "lane-host", "cause": "unplaced",
+               "detail": null, "since": since})
+    );
+    assert_eq!(entry(nowhere)["on"], Value::Null);
+    assert_eq!(entry(nowhere)["why"]["host"], Value::Null);
+    assert_eq!(entry(fresh)["why"], Value::Null, "not looked at yet");
+
+    // With silent_minutes at 60 and a start command set, both are read.
+    let mut set = config.clone();
+    let kept = set.console.as_mut().unwrap();
+    kept.silent_minutes = 60;
+    kept.start_command = Some("systemctl --user start yardd".to_string());
+    let value = read(&set);
+    assert_eq!(
+        value["silent"],
+        json!([{"role": "surveyor", "since": asked.at.0}])
+    );
+    assert_eq!(value["start_command"], "systemctl --user start yardd");
+
+    // The worker connects and sends its version and threads, then goes.
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("mac", tcp.accept().unwrap().0));
+    let workers = &world.shared.workers;
+    assert!(workers.insert(connection.clone()));
+    workers.note_version("mac", crate::worker::protocol::VERSION);
+    workers.note_threads("mac", Some(3));
+    let sent = json!({"version": crate::worker::protocol::VERSION, "threads": 3});
+    let mac = host(&read(&config), "mac");
+    assert_eq!(mac["connected"], true);
+    let connected = mac["since"].as_i64().unwrap();
+    assert_eq!(mac["worker"], sent);
+    workers.remove(&connection);
+    let mac = host(&read(&config), "mac");
+    assert_eq!(mac["connected"], false);
+    assert!(mac["since"].as_i64().unwrap() >= connected, "when it went");
+    assert_eq!(mac["worker"], sent, "the last it sent");
 }
