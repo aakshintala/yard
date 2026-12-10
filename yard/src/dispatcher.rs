@@ -881,7 +881,7 @@ impl Dispatcher {
             }
         }
         // In start order (`docs/design/order.md`, section 3).
-        let ready = self.store.ready_ordered(&self.config.milestones())?;
+        let ready = self.store.ready_ordered()?;
         waiting.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
         let ordered = self.lane_order(waiting, &ready)?;
         let keys: BTreeMap<TicketId, LaneKey> =
@@ -1178,8 +1178,9 @@ impl Dispatcher {
     }
 
     /// `waiting`, the tickets that need a lane to start, in the order lanes
-    /// go to them (worker.md section 6a): by effective priority, a red
-    /// main's fix first within it; then a ticket already placed, and not
+    /// go to them (worker.md section 6a): urgent first, a red main's fix
+    /// first within it; then by effective milestone rank for the rest, then
+    /// `normal` before `low` (order.md section 3); then a ticket already placed, and not
     /// parked, ahead of one not yet placed, whether its claim is live or
     /// lapsed, the one that has waited longest first (since its last
     /// unpark, else its placement); then the unplaced in `waiting`'s own
@@ -1192,7 +1193,7 @@ impl Dispatcher {
         ready: &[(Ticket, crate::store::Effective)],
     ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
         let effective = self.store.effective_priorities()?;
-        let milestones = self.store.effective_milestones(&self.config.milestones())?;
+        let milestones = self.store.effective_milestones()?;
         let mut keyed = Vec::new();
         for (at, (id, host)) in waiting.into_iter().enumerate() {
             let events = self.store.events(id)?;

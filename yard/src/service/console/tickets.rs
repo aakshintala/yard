@@ -333,6 +333,7 @@ fn summary(read: &Read) -> Value {
         "tone": tone,
         // A ticket a self-improvement run filed carries `improve`.
         "labels": read.ticket.labels,
+        "milestone": read.ticket.milestone,
     })
 }
 
@@ -393,6 +394,7 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         "park": park(read),
         "question": question,
         "decisions": decisions,
+        "threads": threads(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
         // Why it waits now (worker.md section 6b), or null.
         "waiting": store
@@ -403,6 +405,29 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
         value.extend(fields);
     }
     Ok(value)
+}
+
+/// The threads with a post naming the ticket (console-api.md, Amendment
+/// 22, "Channels are not tied to tickets"), oldest first: each one's root,
+/// title and place, which is `#<slug>` for a channel, the role's name for a
+/// Direct thread (no channel, the owner and one role), else `General`.
+fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
+    store
+        .topics_naming(ticket)?
+        .into_iter()
+        .map(|root| {
+            let topic = store.topic(root)?;
+            let place = match store.work_of(root)? {
+                Some(work) => format!("#{}", work.slug),
+                None => match topic.members.as_slice() {
+                    [a, b] if a == "owner" => b.clone(),
+                    [a, b] if b == "owner" => a.clone(),
+                    _ => "General".to_string(),
+                },
+            };
+            Ok(json!({ "topic": root, "title": topic.title(), "place": place }))
+        })
+        .collect()
 }
 
 /// `owner/name` → `name`.

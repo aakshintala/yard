@@ -4,7 +4,8 @@
 use super::actor::{Actor, role_of};
 use crate::cli::{
     ActivationCommand, Command, CommitmentCommand, FileCommand, JobCommand, JournalCommand,
-    LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand,
+    LessonCommand, MilestoneCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand,
+    UnparkArgs, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -392,6 +393,18 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("answer a ticket's questions"),
         },
+        // `docs/contracts.md`: any role or admin orders the milestones; a
+        // lane never does. Anyone may read the order.
+        Command::Milestone {
+            command: MilestoneCommand::Rank { .. },
+        } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("rank a milestone: only a role or admin orders milestones"),
+        },
+        Command::Milestone {
+            command: MilestoneCommand::List { .. },
+        } => Ok(()),
         Command::Settle { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -809,6 +822,9 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Lane { .. }
             | Command::Caps { .. }
             | Command::Decision { .. }
+            | Command::Milestone {
+                command: MilestoneCommand::Rank { .. }
+            }
             | Command::Answer {
                 owner_said: Some(_),
                 ..
@@ -1248,6 +1264,21 @@ mod tests {
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
         row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");
+        // Any role or admin orders milestones; a lane never.
+        row(
+            &["milestone", "rank", "v1", "1", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        assert!(always_applied(&command(&[
+            "milestone",
+            "rank",
+            "v1",
+            "1",
+            "--why",
+            "W"
+        ])));
+        row(&["milestone", "list"], &facts, "yyyyyyyy-");
         row(&["pause"], &facts, "yyyyy----");
         row(&["resume"], &facts, "yyyyy----");
         row(&["resume", "--why", "W"], &facts, "yyyyy----");

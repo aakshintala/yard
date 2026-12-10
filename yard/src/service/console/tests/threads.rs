@@ -2480,3 +2480,61 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
     let newest = direct["topics"][0]["last_at"].clone();
     assert_eq!(last_at("surveyor"), newest, "{direct}");
 }
+
+/// Amendment 22, "Channels are not tied to tickets": a ticket read lists
+/// each thread with a post naming `t-<n>`, once, with its title and place.
+#[test]
+fn a_ticket_read_lists_the_threads_that_name_it() {
+    let world = world("ticket-threads", Duration::from_secs(5));
+    let ticket = super::tickets::ticket_n(&world, 45, "example/yard", "A ticket", "", None);
+    open_work(&world, "eval", None);
+    let channel = placed(
+        &world,
+        "surveyor",
+        "all",
+        "eval",
+        None,
+        "About t-45: the fix",
+    );
+    let direct = world
+        .store
+        .new_post(&post(
+            "flywheel",
+            "owner",
+            PostKind::Note,
+            None,
+            "A look at (t-45).",
+        ))
+        .unwrap()
+        .id;
+    reply(&world, "owner", direct, "Still t-45.");
+    // A longer number, or the name inside a word, is not the ticket.
+    placed(
+        &world,
+        "surveyor",
+        "all",
+        "eval",
+        None,
+        "About t-451 and xt-45",
+    );
+    let general = world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "all",
+            PostKind::Note,
+            None,
+            "t-45, then t-46",
+        ))
+        .unwrap()
+        .id;
+    let read = json_of(&world, &format!("/api/tickets/{ticket}"));
+    assert_eq!(
+        read["threads"],
+        json!([
+            {"topic": channel, "title": "About t-45: the fix", "place": "#eval"},
+            {"topic": direct, "title": "A look at (t-45).", "place": "flywheel"},
+            {"topic": general, "title": "t-45, then t-46", "place": "General"},
+        ])
+    );
+}

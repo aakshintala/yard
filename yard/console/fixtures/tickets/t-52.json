@@ -1,6 +1,7 @@
 {
   "after": null,
   "decisions": [],
+  "threads": [],
   "done_when": [
     "An hourly copy lands on the second disk",
     "A torn copy is impossible: the copy uses VACUUM INTO",
@@ -108,5 +109,6 @@
   "findings": [],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
   "waiting": null
 }

@@ -596,3 +596,24 @@ fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
     assert!(skipped.note.unwrap().starts_with("not applicable"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_milestones_list_in_the_config_is_named_as_no_longer_read() {
+    let dir = temp_dir("milestones");
+    let path = install(&dir);
+    let mut config = Config::load(&path).unwrap();
+    assert!(
+        !all_checks(&config)
+            .iter()
+            .any(|c| c.name.contains("milestones"))
+    );
+    config.repos.get_mut("example/widgets").unwrap().milestones = vec!["v1".to_string()];
+    let checks = all_checks(&config);
+    let check = checks
+        .iter()
+        .find(|check| check.name == "[repos.\"example/widgets\"] milestones")
+        .unwrap();
+    assert_eq!(check.problem, None);
+    assert!(check.note.as_deref().unwrap().starts_with("no longer read"));
+    let _ = fs::remove_dir_all(&dir);
+}

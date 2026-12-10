@@ -1482,7 +1482,7 @@ fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
     let ready = |world: &World| -> Vec<(TicketId, String)> {
         let ordered = world
             .store
-            .ready_ordered(&yard::store::Milestones::new())
+            .ready_ordered()
             .unwrap();
         ordered
             .into_iter()
@@ -1647,6 +1647,35 @@ fn with_one_lane_the_ticket_in_the_earlier_milestone_starts_whatever_the_ids() {
             .unwrap()
             .contains(&later)
     );
+}
+
+/// D-451-1: an urgent ticket in a later milestone starts before a normal
+/// one in an earlier; a new rank is read at the next tick and stops no
+/// running ticket.
+#[test]
+fn urgent_goes_before_the_milestone_and_a_new_rank_applies_at_the_next_tick() {
+    let mut world = World::with("milestone-rank", |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1)
+    });
+    world.pending_ci();
+    let earlier = world.ticket("earlier", TicketKind::Task);
+    let urgent = world.ticket("urgent", TicketKind::Task);
+    let later = world.ticket("later", TicketKind::Task);
+    world.store.set_milestone(earlier, Some("v1")).unwrap();
+    world.store.set_milestone(urgent, Some("v2")).unwrap();
+    world.store.set_milestone(later, Some("v2")).unwrap();
+    set_priority(&world, urgent, "urgent", Some("a user is down"));
+    assert_eq!(world.tick(), [urgent]);
+    world
+        .store
+        .rank_milestone(None, "v2", 1, "surveyor", "v2 ships first")
+        .unwrap();
+    // The running ticket keeps its lane.
+    assert_eq!(world.tick(), []);
+    assert!(world.store.held_by("run@lane-host").unwrap().contains(&urgent));
+    park(&world, urgent, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [later]);
 }
 
 #[test]

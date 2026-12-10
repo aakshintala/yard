@@ -36,14 +36,16 @@ Rejected: a numbered rank. The roles that order the work today use a release, a 
 
 ## 3. The order
 
-The dispatcher takes the ready tickets of each repo in this order:
+The dispatcher takes the ready tickets of each repo in this order (D-451-1, DECISION-C77-2):
 
-1. Effective priority: `urgent`, then `normal`, then `low`.
-2. Among `urgent` tickets, the time `urgent` was set, earliest first. A ticket that inherits `urgent` takes the time of the ticket it inherits from, the earliest when there are several. So two tickets marked one after the other start in the order they were marked, whatever their ids. While a repo's main is red, a ticket marked as its fix (section 4) comes before every other urgent ticket, and two marked tickets come in the order each mark was set.
-3. Effective milestone: the position of the ticket's milestone in `[repos."<owner>/<name>"] milestones`, a list in release order. A ticket with no milestone, or one not on the list, comes after every listed one. With no list, this key is skipped.
+1. Effective priority `urgent` first. Among `urgent` tickets, the time `urgent` was set, earliest first. A ticket that inherits `urgent` takes the time of the ticket it inherits from, the earliest when there are several. So two tickets marked one after the other start in the order they were marked, whatever their ids, and whatever their milestones. While a repo's main is red, a ticket marked as its fix (section 4) comes before every other urgent ticket, and two marked tickets come in the order each mark was set.
+2. Effective milestone: the rank of the ticket's milestone in the store's `milestones` table, per repo (console-api.md Amendment 25; `yard milestone rank`, `yard milestone list`). A ticket with no milestone comes after every ranked one. A milestone a ticket names for the first time is ranked last. A new rank applies at the next tick and stops no running ticket.
+3. Effective priority `normal`, then `low`.
 4. Id, lowest first.
 
-The effective priority of a ticket is the highest of its own and that of every open ticket it blocks, through any number of edges. The effective milestone is the earliest in the same set. Both are computed when the ready list is read and stored nowhere, so closing the urgent ticket, or removing the edge, lowers its blockers at the next tick, and adding the edge again raises them.
+No label orders anything. A lane given to a ticket that waits for one (worker.md section 6a) still goes by priority first, so a `normal` ticket in a later milestone takes a lane before a `low` one in an earlier; a `low` ticket starts only when no other ticket of its repo is ready (section 2).
+
+The effective priority of a ticket is the highest of its own and that of every open ticket it blocks, through any number of edges. The effective milestone is the earliest-ranked in the same set. Both are computed when the ready list is read and stored nowhere, so closing the urgent ticket, or removing the edge, lowers its blockers at the next tick, and adding the edge again raises them.
 
 Example: t-59 (normal) is ready. t-132 (urgent) waits on t-140 (normal), which is ready. The ready list is t-140, then t-59, because t-140 blocks an urgent ticket. When t-140 closes, t-132 is ready and is first. Had the edge been removed, or t-132 closed, while t-140 was still waiting, t-140 would be `normal` again and sort after t-59.
 
@@ -121,11 +123,11 @@ Rejected: importing a later milestone's tickets as `low`. The milestone key of s
 | Where | Change |
 |---|---|
 | contracts.md Store | Tickets gain `priority` (`urgent`, `normal`, `low`; default `normal`), `priority_by`, `priority_why`, `fixes_main` |
-| contracts.md Store | The ready list is ordered by effective priority, the time `urgent` was set, effective milestone, id |
+| contracts.md Store | The ready list is ordered by urgent first and the time `urgent` was set, effective milestone rank, `normal` before `low`, id (D-451-1) |
 | contracts.md Service | A red main holds merges and no start; it does not hold the merge of a ticket marked `fixes_main` in that repo. A head whose failed checks all fail on main waits `main_red` and gets no fix round; a fix job may end `BLOCKED main_red`. A `fixes_main` ticket may start over a host's lane cap, under the worker's `capacity` |
 | contracts.md Events | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`} |
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
-| contracts.md Configuration | `[repos."<owner>/<name>"] milestones`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels` |
+| contracts.md Configuration | `[repos."<owner>/<name>"] milestones` (D-451-1: read once, to seed the `milestones` table, then no longer read); `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels` |
 | identities.md section 1 | `ticket priority` and `ticket fixes-main` are in every role's shared set; a lane token is refused |
 | console-api.md | `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` and `fixes_main` on a ticket; `POST /api/tickets/{id}/priority`; `urgent[]` and `waited_long[]` on `GET /api/system` |
 
@@ -146,7 +148,7 @@ Rejected: importing a later milestone's tickets as `low`. The milestone key of s
 
 Blocked by move.md ticket V1.
 
-- [ ] `[repos."<owner>/<name>"] milestones` is read; a name listed twice fails the config load.
+- [ ] `[repos."<owner>/<name>"] milestones` is read; a name listed twice fails the config load. (Replaced by D-451-1: the list seeds the `milestones` table once, a name listed twice loads, and `yard doctor` says the key is no longer read.)
 - [ ] The milestone key is added to the order where section 3 puts it, after the time `urgent` was set and before id; with no list the key is skipped.
 - [ ] Tests: of two normal tickets the one in the earlier milestone starts first whatever the ids; a ticket with no milestone starts after every listed one; a ticket with no milestone that blocks a milestone ticket sorts with that milestone; an urgent ticket with no milestone starts before a normal ticket in the first milestone.
 
