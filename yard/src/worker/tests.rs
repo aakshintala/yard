@@ -4460,6 +4460,41 @@ fn a_failed_removal_of_a_forgotten_worktree_ends_the_registration_and_the_next_o
 }
 
 #[test]
+fn a_heartbeat_during_forgotten_worktree_cleanup_sets_the_hosts_gauges() {
+    let dir = temp_dir("removal-gauges");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let ticket = forgotten_ticket(&config);
+
+    let mut worker = register_raw(&dir, &addr);
+    let id = removal_call(&mut worker, ticket);
+    // The worker's immediate first heartbeat arrives while yardd waits on
+    // the removal.
+    let reading = crate::gauges::Gauges {
+        min_avail_mem_pct: 10,
+        ..Default::default()
+    };
+    worker.send(&Message::Heartbeat {
+        seq: 1,
+        running: 0,
+        gauges: Some(reading.clone()),
+    });
+    let ack = worker.recv("heartbeat_ack");
+    assert!(matches!(ack, Message::HeartbeatAck { seq: 1 }), "{ack:?}");
+    worker.send(&Message::Reply {
+        id,
+        ok: serde_json::Value::Null,
+    });
+    wait_until("the registration to complete", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    let slots = shared.slots("lane-host");
+    assert!(!slots.unread(), "the heartbeat's gauges were dropped");
+    assert_eq!(slots.gauges(), Some(reading));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn forget_waits_for_a_registration_in_progress_and_then_refuses_because_the_worker_is_connected() {
     use crate::service::hosts::forget;
     let dir = temp_dir("forget-registering");
@@ -8842,6 +8877,51 @@ fn a_runner_ends_an_old_empty_lock_job_as_lost() {
     let exit = at.join("exit");
     wait_until("the lost job's exit", || exit.exists());
     assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A heartbeat that read the jobs while one ran, held until that job's
+/// `finished` has gone, does not count it when it is sent after.
+#[test]
+fn a_heartbeat_read_before_a_finished_and_sent_after_it_does_not_count_the_job() {
+    let dir = temp_dir("beat-across-finished");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    let (built, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    *worker.hold_beat.lock().unwrap() = Some((built, released));
+    let key = "t-1-check-1000-1";
+    // The job stays up until the test makes `release`, not for a time.
+    let mut order = check_order(&lane);
+    order.check.as_mut().unwrap().check =
+        "touch ran; while [ ! -e release ]; do sleep 0.05; done".to_string();
+    let reply = launched(&mut yardd, 1, key, order);
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+    held.recv_timeout(Duration::from_secs(30))
+        .expect("a heartbeat to read the job running");
+    wait_until("the job to run", || lane.join("ran").exists());
+    let lock = fs::read_to_string(worker.config.state.join(key).join("lock")).unwrap();
+    let pid: libc::pid_t = lock.split_whitespace().next().unwrap().parse().unwrap();
+    // SAFETY: kill takes plain integers; the pid is the job's supervisor.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    yardd.until("the job to finish", |line| match line {
+        Message::Finished { key: got, .. } if got == key => Some(()),
+        _ => None,
+    });
+    release.send(()).unwrap();
+    fs::write(lane.join("release"), "").unwrap();
+    let running = yardd.until("the held heartbeat", |line| match line {
+        Message::Heartbeat { running, .. } => Some(running),
+        _ => None,
+    });
+    assert_eq!(
+        running, 0,
+        "a heartbeat sent after the finish counted the job"
+    );
+    yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
 

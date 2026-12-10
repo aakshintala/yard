@@ -38,13 +38,28 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// `command` run as `user` through `sudo -n`.
-fn as_user(user: &str, command: &[&str]) -> Output {
+fn sudo(user: &str, command: &[&str]) -> Output {
     Command::new("sudo")
         .args(["-n", "-u", user, "--"])
         .args(command)
         .output()
         .unwrap()
+}
+
+/// `command` run as `user` through `sudo -n`. Tests read a failed command
+/// as a denial, so every call first runs a control that `user` is really reached: `id -un`
+/// as `user` succeeds and prints `user`. When it does not, sudo itself
+/// refused (a password asked, no rule) and no command ran as `user`, so the
+/// test fails rather than passing on denials nothing was denied.
+fn as_user(user: &str, command: &[&str]) -> Output {
+    let id = sudo(user, &["id", "-un"]);
+    let name = String::from_utf8_lossy(&id.stdout);
+    assert!(
+        id.status.success() && name.trim() == user,
+        "cannot run as {user}: {}",
+        String::from_utf8_lossy(&id.stderr).trim()
+    );
+    sudo(user, command)
 }
 
 fn text(output: &Output) -> String {

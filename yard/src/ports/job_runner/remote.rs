@@ -644,6 +644,10 @@ impl JobRunner for ReviewRouter<'_> {
         self.lanes.ends_through_tool(kind)
     }
 
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.lanes.reads_result(kind)
+    }
+
     /// A check runs on the ticket's host, so its receipt key is the lane
     /// runner's: isolating reviews leaves check receipts as they were.
     fn check_command(&self) -> Option<Vec<String>> {
