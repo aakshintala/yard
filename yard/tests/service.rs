@@ -418,7 +418,9 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     assert_eq!(world.tick(), [c, d]);
     let status = world.ask(&["status"]);
     assert!(
-        status.text.contains("\nparked: t-1, t-2"),
+        status
+            .text
+            .contains("\nparked: 2\nholding a lane while parked: t-1, t-2\n"),
         "{}",
         status.text
     );
@@ -436,7 +438,38 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     assert_eq!(world.tick(), [d, a]);
     let status = world.ask(&["status"]);
     assert!(
-        status.text.contains("\nparked: t-2, t-3"),
+        status
+            .text
+            .contains("\nparked: 2\nholding a lane while parked: t-2, t-3\n"),
+        "{}",
+        status.text
+    );
+}
+
+/// `yard status` counts every park on its `parked:` line and names the
+/// parked tickets this host still holds on a line of their own.
+#[test]
+fn status_counts_every_park() {
+    let mut world = World::new("parks-count");
+    world.pending_ci();
+    let status = world.ask(&["status"]);
+    assert!(status.text.contains("\nparked: none\n"), "{}", status.text);
+    assert!(!status.text.contains("holding a lane"), "{}", status.text);
+
+    let held = world.ticket("held", TicketKind::Task);
+    assert_eq!(world.tick(), [held]);
+    park(&world, held, "job_failed");
+    let [b, c] = ["b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    park(&world, b, "questions");
+    park(&world, c, "ci_failed");
+
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"].as_array().unwrap().len(), 3);
+    assert_eq!(status.value["parked"], json!([held.to_string()]));
+    assert!(
+        status.text.contains(&format!(
+            "\nparked: 3\nholding a lane while parked: {held}\n"
+        )),
         "{}",
         status.text
     );
