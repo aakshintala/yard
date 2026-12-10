@@ -14,7 +14,11 @@ use crate::store::{FileKind, FileRow, Store, StoreError};
 
 impl Console {
     /// Whether the request carries a live session.
-    fn signed_in(&self, store: &Store, request: &Request<'_>) -> Result<bool, StoreError> {
+    pub(super) fn signed_in(
+        &self,
+        store: &Store,
+        request: &Request<'_>,
+    ) -> Result<bool, StoreError> {
         let hash = request
             .session
             .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));

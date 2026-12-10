@@ -376,6 +376,24 @@ impl Topic {
         })
     }
 
+    /// Whether `name` owed the next post in this topic just after post
+    /// `id`, as the topic stood then; false when `id` is not in it.
+    pub fn owed_at(&self, id: i64, name: &str) -> bool {
+        let upto = match id == self.root.id {
+            true => 0,
+            false => match self.replies.iter().position(|post| post.id == id) {
+                Some(index) => index + 1,
+                None => return false,
+            },
+        };
+        Topic::new(
+            self.root.clone(),
+            self.replies[..upto].to_vec(),
+            self.members.clone(),
+        )
+        .owed_by(name)
+    }
+
     /// The roles that owed the next post once the post `id` was written: who
     /// [`owing`] names for the topic as it stood at that post, by the same
     /// rule as `owes`, with `all` read as the members in a topic of two
@@ -2585,6 +2603,24 @@ impl Store {
             }
         }
         Ok(unstarted)
+    }
+
+    /// Every post with an id above `id`, oldest first.
+    pub fn posts_after(&self, id: i64) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts WHERE id > ?1 ORDER BY id"
+        ))?;
+        let rows = statement.query_map([id], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The newest post's id; 0 on an empty board.
+    pub fn last_post_id(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM posts", [], |row| {
+                row.get(0)
+            })?)
     }
 
     /// Every post from `since` on, whoever it is for, oldest first.

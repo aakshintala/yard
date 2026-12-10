@@ -963,6 +963,7 @@ fn a_session_that_ends_after_admission_writes_nothing() {
                 session: Some(&phone.session),
                 fetch: (None, None),
                 file_name: None,
+                visible: None,
                 bearer: false,
                 body: signed_body.as_bytes(),
             })
@@ -1015,6 +1016,11 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         file_script_hosts: vec!["cdnjs.cloudflare.com".to_string()],
         time_zone: None,
         app_ids: Vec::new(),
+        push_hosts: crate::config::DEFAULT_PUSH_HOSTS
+            .iter()
+            .map(|h| h.to_string())
+            .collect(),
+        push_contact: None,
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));

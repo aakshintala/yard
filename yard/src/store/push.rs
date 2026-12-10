@@ -1,0 +1,202 @@
+//! The devices notifications go to and the owner's switches
+//! (docs/design/console-api.md, Amendment 2026-12-05 (9)). The key pair that
+//! signs the sends is a file ([`crate::push::PushKey`]), never a row.
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Store, StoreError};
+use crate::types::Timestamp;
+
+/// A device was subscribed.
+pub const PUSH_SUBSCRIBED: &str = "push.subscribed";
+/// A device was removed: by the owner, by a "gone" answer or by a rotate.
+pub const PUSH_REMOVED: &str = "push.removed";
+/// A send to a device failed.
+pub const PUSH_FAILED: &str = "push.failed";
+
+/// One subscribed device. `endpoint`, `p256dh` and `auth` are what the
+/// browser handed over; the endpoint is never shown in a read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushDevice {
+    pub id: i64,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub label: String,
+    pub added_at: Timestamp,
+    pub last_sent_at: Option<Timestamp>,
+    pub failing_since: Option<Timestamp>,
+}
+
+/// The four switches, under More, "Notifications".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushSwitches {
+    pub permission: bool,
+    pub needs_you: bool,
+    pub alerts: bool,
+    pub replies: bool,
+}
+
+impl Default for PushSwitches {
+    fn default() -> Self {
+        PushSwitches {
+            permission: true,
+            needs_you: true,
+            alerts: true,
+            replies: false,
+        }
+    }
+}
+
+const COLUMNS: &str = "id, endpoint, p256dh, auth, label, added_at, last_sent_at, failing_since";
+
+fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
+    Ok(PushDevice {
+        id: row.get(0)?,
+        endpoint: row.get(1)?,
+        p256dh: row.get(2)?,
+        auth: row.get(3)?,
+        label: row.get(4)?,
+        added_at: Timestamp(row.get(5)?),
+        last_sent_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
+        failing_since: row.get::<_, Option<i64>>(7)?.map(Timestamp),
+    })
+}
+
+impl Store {
+    /// Store a device, or relabel and rekey the one with this endpoint.
+    /// Returns its id.
+    pub fn add_push_device(
+        &self,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        label: &str,
+        by: &str,
+    ) -> Result<i64, StoreError> {
+        let id: i64 = self.conn.query_row(
+            "INSERT INTO push_subscriptions (endpoint, p256dh, auth, label, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (endpoint) DO UPDATE SET
+                 p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label,
+                 failing_since = NULL
+             RETURNING id",
+            params![endpoint, p256dh, auth, label, self.now().0],
+            |row| row.get(0),
+        )?;
+        self.audit_push(by, PUSH_SUBSCRIBED, json!({ "device": id, "label": label }))?;
+        Ok(id)
+    }
+
+    /// Remove device `id`; false when no device has it.
+    pub fn remove_push_device(&self, id: i64, by: &str, why: &str) -> Result<bool, StoreError> {
+        let removed = self
+            .conn
+            .execute("DELETE FROM push_subscriptions WHERE id = ?1", [id])?
+            > 0;
+        if removed {
+            self.audit_push(by, PUSH_REMOVED, json!({ "device": id, "why": why }))?;
+        }
+        Ok(removed)
+    }
+
+    /// Remove every device, as a new key pair does. Returns how many.
+    pub fn remove_push_devices(&self, by: &str, why: &str) -> Result<usize, StoreError> {
+        let mut removed = 0;
+        for device in self.push_devices()? {
+            removed += usize::from(self.remove_push_device(device.id, by, why)?);
+        }
+        Ok(removed)
+    }
+
+    /// Every device, oldest first.
+    pub fn push_devices(&self) -> Result<Vec<PushDevice>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM push_subscriptions ORDER BY id"
+        ))?;
+        let rows = statement.query_map([], device)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Device `id`, if it is still subscribed.
+    pub fn push_device(&self, id: i64) -> Result<Option<PushDevice>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM push_subscriptions WHERE id = ?1"),
+                [id],
+                device,
+            )
+            .optional()?)
+    }
+
+    /// A send to device `id` reached its push service.
+    pub fn push_sent(&self, id: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE push_subscriptions SET last_sent_at = ?2, failing_since = NULL WHERE id = ?1",
+            params![id, self.now().0],
+        )?;
+        Ok(())
+    }
+
+    /// A send to device `id` failed with `status`, or with no answer.
+    pub fn push_failed(&self, id: i64, status: Option<u16>) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE push_subscriptions SET failing_since = COALESCE(failing_since, ?2)
+             WHERE id = ?1",
+            params![id, self.now().0],
+        )?;
+        self.audit_push(
+            crate::store::YARDD,
+            PUSH_FAILED,
+            json!({ "device": id, "status": status }),
+        )
+    }
+
+    /// The owner's four switches.
+    pub fn push_switches(&self) -> Result<PushSwitches, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT permission, needs_you, alerts, replies FROM push_settings WHERE id = 1",
+            [],
+            |row| {
+                Ok(PushSwitches {
+                    permission: row.get(0)?,
+                    needs_you: row.get(1)?,
+                    alerts: row.get(2)?,
+                    replies: row.get(3)?,
+                })
+            },
+        )?)
+    }
+
+    /// Set the four switches.
+    pub fn set_push_switches(&self, switches: PushSwitches) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE push_settings SET permission = ?1, needs_you = ?2, alerts = ?3, replies = ?4
+             WHERE id = 1",
+            params![
+                switches.permission,
+                switches.needs_you,
+                switches.alerts,
+                switches.replies
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn audit_push(
+        &self,
+        by: &str,
+        action: &str,
+        subject: serde_json::Value,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
+            params![by, action, subject.to_string(), self.now().0],
+        )?;
+        Ok(())
+    }
+}

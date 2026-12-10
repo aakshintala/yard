@@ -117,6 +117,46 @@ pub fn owner_command(
     }
 }
 
+/// `yard push rotate` (console-api.md, Amendment 2026-12-05 (9)): a new key
+/// pair for notifications, and every subscribed device removed. Admin only.
+/// The key's private half is in no output.
+pub fn push_command(
+    command: &crate::cli::PushCommand,
+    caller: &Caller,
+    store: &Store,
+    config: &crate::config::Config,
+) -> Result<Output, CliError> {
+    if caller.token.is_rejected() {
+        return Err(CliError::Service("unauthorized".to_string()));
+    }
+    if caller.actor != Actor::Admin {
+        return Err(CliError::Service(
+            "only admin rotates the push key".to_string(),
+        ));
+    }
+    match command {
+        crate::cli::PushCommand::Rotate => {
+            let removed = crate::push::rotate(config, store, &caller.actor.name())
+                .map_err(CliError::Service)?;
+            let key = crate::push::PushKey::open(&crate::push::key_path(config))
+                .map_err(|error| CliError::Service(format!("the push key: {error}")))?;
+            Ok(Output {
+                value: serde_json::json!({
+                    "fingerprint": key.fingerprint(),
+                    "removed": removed,
+                }),
+                text: format!(
+                    "A new push key, {}; {removed} device(s) removed: each turns notifications on again",
+                    key.fingerprint()
+                ),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -205,5 +245,42 @@ mod tests {
             owner_command(&blank, &admin, &store),
             Err(CliError::Usage(_))
         ));
+    }
+
+    /// `yard push rotate`: admin only; a new key, every device removed, and
+    /// no private byte in what it prints.
+    #[test]
+    fn push_rotate_is_admins_and_makes_a_new_key_and_removes_every_device() {
+        let dir = crate::testing::TempDir::new("owner", "push-rotate");
+        let config =
+            crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        let store =
+            Store::open(&config.database, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
+        let path = crate::push::key_path(&config);
+        let old = crate::push::PushKey::open(&path).unwrap().fingerprint();
+        store
+            .add_push_device("https://web.push.apple.com/a", "k", "a", "phone", "owner")
+            .unwrap();
+        let rotate = crate::cli::PushCommand::Rotate;
+        let error = push_command(
+            &rotate,
+            &caller(Actor::Identity("flywheel".into())),
+            &store,
+            &config,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("only admin"), "{error}");
+        let output = push_command(&rotate, &caller(Actor::Admin), &store, &config).unwrap();
+        assert_eq!(output.value["removed"], 1);
+        assert_ne!(output.value["fingerprint"], old);
+        assert!(store.push_devices().unwrap().is_empty());
+        let private = std::fs::read(&path).unwrap();
+        let hex: String = private.iter().map(|b| format!("{b:02x}")).collect();
+        let shown = format!("{}{}", output.text, output.value);
+        assert!(!shown.contains(&hex));
+        use base64::Engine as _;
+        assert!(
+            !shown.contains(&base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&private))
+        );
     }
 }
