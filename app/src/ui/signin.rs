@@ -1,0 +1,476 @@
+//! The sign-in sheet (app.md, Sign-in). A write that answers 401 `sign_in` opens it; "Sign in"
+//! signs in with the passkey, keeps the session's token in the Keychain and sends the refused
+//! write once more, by itself, once. "Cancel" closes it and the write shows "Not sent: sign in to
+//! Yard first".
+
+use std::sync::Arc;
+
+use rune::{El, LiveRegion, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+
+use super::State;
+use crate::client::auth::{self, Failed};
+
+/// Where the session's token is kept in the Keychain; its account is the console's origin.
+pub const SERVICE: &str = "dev.yard.app.session";
+
+/// What a refused write does once the sheet is done: with `true` it is sent once more, with
+/// `false` it shows "Not sent: sign in to Yard first".
+pub type Again = Box<dyn FnOnce(&mut State, bool) + Send>;
+
+/// The sheet's state.
+#[derive(Default)]
+pub struct SignIn {
+    pub open: bool,
+    /// Signing in: the device's prompt is up, or `yardd` is asked.
+    pub busy: bool,
+    /// Why the last sign-in did not give a session.
+    pub failed: Option<Failed>,
+    /// The writes refused for want of a session, each sent once more after sign-in.
+    waiting: Vec<Again>,
+}
+
+/// A write answered 401 `sign_in`: the sheet opens, and `again` runs when it closes. With no
+/// window to show it on, the write is not sent.
+pub fn refused(st: &mut State, again: Again) {
+    if st.handle.is_none() {
+        return again(st, false);
+    }
+    st.signin.waiting.push(again);
+    if !st.signin.open {
+        st.signin.open = true;
+        st.signin.busy = false;
+        st.signin.failed = None;
+    }
+}
+
+/// Reads the token kept for the kept origin and gives it to the client; a token kept for
+/// another origin is not sent.
+pub fn restore(st: &mut State) {
+    let Some(origin) = st.kept() else {
+        return;
+    };
+    let keychain = st.keychain.clone();
+    super::run(
+        st,
+        move |fetch| {
+            let kept = keychain.read(SERVICE).ok().flatten();
+            let token = kept
+                .filter(|c| c.account() == origin)
+                .and_then(|c| String::from_utf8(c.secret().to_vec()).ok());
+            fetch.set_token(token);
+        },
+        |_, (), _| {},
+    );
+}
+
+fn sign_in(st: &mut State, tx: &mut Tx) {
+    if st.signin.busy || st.signin.failed == Some(Failed::NoPasskey) {
+        return;
+    }
+    let Some(origin) = st.kept() else {
+        return;
+    };
+    st.signin.busy = true;
+    st.signin.failed = None;
+    let passkey = Arc::clone(&st.passkey);
+    let keychain = st.keychain.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| {
+        let token = auth::sign_in(fetch, &*passkey, &origin)?;
+        // A Keychain that refuses still leaves the session for this run.
+        if let Err(e) = keychain.write(SERVICE, &origin, token.as_bytes()) {
+            eprintln!("yard: the session was not kept: {e}");
+        }
+        fetch.set_token(Some(token));
+        Ok(())
+    };
+    if !super::run(st, work, landed) {
+        landed(st, Err(Failed::Unreachable), tx);
+    }
+}
+
+fn landed(st: &mut State, answer: Result<(), Failed>, tx: &mut Tx) {
+    st.signin.busy = false;
+    match answer {
+        Ok(()) => {
+            st.signin.open = false;
+            st.signin.failed = None;
+            for again in std::mem::take(&mut st.signin.waiting) {
+                again(st, true);
+            }
+        }
+        Err(failed) => {
+            if st.signin.open {
+                tx.announce(failed.line(), LiveRegion::Assertive);
+            }
+            st.signin.failed = Some(failed);
+        }
+    }
+}
+
+fn cancel(st: &mut State) {
+    st.signin.open = false;
+    st.signin.failed = None;
+    for again in std::mem::take(&mut st.signin.waiting) {
+        again(st, false);
+    }
+}
+
+/// The sheet, over whatever is drawn.
+pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
+    let s = &st.signin;
+    let mut body = col().gap(12.0).px(16.0).pb(16.0).child(
+        text("Use your passkey to continue.")
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .wrap()
+            .key("signin-ask"),
+    );
+    if let Some(failed) = &s.failed {
+        body = body.child(
+            text(failed.line())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .wrap()
+                .live_region(LiveRegion::Assertive)
+                .key("signin-line"),
+        );
+    }
+    let mut buttons = row().gap(8.0);
+    if s.failed != Some(Failed::NoPasskey) {
+        buttons = buttons.child(
+            Button::new("Sign in")
+                .variant(ButtonVariant::Contrast)
+                .disabled(s.busy)
+                .on_press_tx(sign_in)
+                .build(k)
+                .key("signin-go"),
+        );
+    }
+    buttons = buttons.child(
+        Button::new("Cancel")
+            .on_press(cancel)
+            .build(k)
+            .key("signin-cancel"),
+    );
+    Dialog::new("signin", "Sign in to Yard")
+        .open(s.open)
+        .width(width.min(400.0) - 32.0)
+        .fit()
+        .close_button(false)
+        .click_outside(false)
+        .child(body.child(buttons))
+        .on_close(cancel)
+        .build(k, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rune::{Key, Runtime};
+
+    use super::*;
+    use crate::fixtures::{Fake, Passkeys};
+    use crate::ui::{Screen, thread};
+    use crate::ui_tests::{
+        KEPT, PHONE, has, home_settled, kept, press, read, runtime, texts, until,
+    };
+
+    const OPTIONS: &str = r#"{"publicKey":{"challenge":"c-login","rpId":"yard.example.ts.net"}}"#;
+    const NOT_SENT: &str = "Not sent: sign in to Yard first";
+
+    /// A console with a passkey, whose session is the token sign-in gives, and the app on a
+    /// thread whose reply box holds `hello`.
+    fn console() -> Arc<Fake> {
+        let fake = Arc::new(Fake::console());
+        fake.answer_auth("/auth/login/options", 200, OPTIONS);
+        fake.answer_auth(
+            "/auth/login",
+            200,
+            r#"{"ok":true,"text":"Signed in with phone","token":"tok-1","expires_at":1}"#,
+        );
+        fake.require_session("tok-1");
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent"}"#);
+        fake
+    }
+
+    fn app(fake: &Arc<Fake>, passkey: &Arc<Passkeys>) -> Runtime<State> {
+        let mut rt = runtime(fake, kept(KEPT), PHONE);
+        let passkey = Arc::clone(passkey);
+        rt.update(move |st, _| st.passkey = passkey);
+        rt
+    }
+
+    /// Opens thread 10, types `hello` and presses Send.
+    fn send(rt: &mut Runtime<State>) {
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(rt, home_settled);
+        rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Opened".into()));
+        until(rt, |st| matches!(st.top(), Screen::Thread(t) if t.idle()));
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top_mut() {
+                t.draft = rune::TextEdit::new("hello");
+            }
+        });
+        rt.update(|st, _| thread::send(st, 10));
+    }
+
+    fn replies(fake: &Fake) -> usize {
+        fake.written()
+            .iter()
+            .filter(|w| w.1.ends_with("/api/topics/10/reply"))
+            .count()
+    }
+
+    fn draft(rt: &mut Runtime<State>) -> String {
+        read(rt, |st| match st.top() {
+            Screen::Thread(t) => t.draft.text.clone(),
+            _ => String::new(),
+        })
+    }
+
+    fn error(rt: &mut Runtime<State>) -> Option<String> {
+        read(rt, |st| match st.top() {
+            Screen::Thread(t) => t.error().map(str::to_owned),
+            _ => None,
+        })
+    }
+
+    fn open(st: &State) -> bool {
+        st.signin.open
+    }
+
+    #[test]
+    fn a_refused_write_opens_the_sheet() {
+        let fake = console();
+        let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
+        send(&mut rt);
+        until(&mut rt, open);
+        let shown = texts(&rt);
+        for line in [
+            "Sign in to Yard",
+            "Use your passkey to continue.",
+            "Sign in",
+            "Cancel",
+        ] {
+            assert!(shown.contains(&line.to_owned()), "{line} in {shown:?}");
+        }
+        assert!(!shown.contains(&NOT_SENT.to_owned()));
+    }
+
+    #[test]
+    fn sign_in_keeps_the_token_and_sends_the_write_once_more() {
+        let fake = console();
+        let passkey = Arc::new(Passkeys::signing());
+        let mut rt = app(&fake, &passkey);
+        send(&mut rt);
+        until(&mut rt, open);
+        rt.click("signin-go");
+        until(&mut rt, |st| !open(st) && draft_empty(st));
+        assert_eq!(passkey.asked(), ["c-login"]);
+        assert_eq!(fake.token().as_deref(), Some("tok-1"));
+        // The refused reply, then the one sent by itself, which carried the token.
+        assert_eq!(replies(&fake), 2);
+        let last = fake.heads().last().cloned().unwrap();
+        assert!(last.contains(&("Authorization".into(), "Bearer tok-1".into())));
+        let kept = read(&mut rt, |st| st.keychain.read(SERVICE).unwrap().unwrap());
+        assert_eq!((kept.account(), kept.secret()), (KEPT, &b"tok-1"[..]));
+        assert_eq!(error(&mut rt), None);
+    }
+
+    fn draft_empty(st: &State) -> bool {
+        matches!(st.top(), Screen::Thread(t) if t.draft.text.is_empty())
+    }
+
+    #[test]
+    fn the_kept_token_is_sent_after_a_restart() {
+        let fake = console();
+        let passkey = Arc::new(Passkeys::signing());
+        let mut rt = app(&fake, &passkey);
+        let keychain = read(&mut rt, |st| st.keychain.clone());
+        keychain.write(SERVICE, KEPT, b"tok-1").unwrap();
+        rt.update(|st, _| restore(st));
+        until(&mut rt, |_| fake.token().is_some());
+        assert_eq!(fake.token().as_deref(), Some("tok-1"));
+        // A token kept for another console is not sent to this one.
+        keychain
+            .write(SERVICE, "https://other.example", b"tok-9")
+            .unwrap();
+        rt.update(|st, _| restore(st));
+        until(&mut rt, |_| fake.token().is_none());
+    }
+
+    #[test]
+    fn a_second_refusal_after_sign_in_sends_nothing_more() {
+        let fake = console();
+        // The console takes the sign-in but not the token it gave.
+        fake.require_session("another");
+        let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
+        send(&mut rt);
+        until(&mut rt, open);
+        rt.click("signin-go");
+        until(&mut rt, |st| !open(st) && error_is(st, NOT_SENT));
+        assert_eq!(replies(&fake), 2, "sent once more, once");
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(replies(&fake), 2);
+        assert!(!read(&mut rt, open), "the sheet does not open again");
+        assert_eq!(draft(&mut rt), "hello");
+    }
+
+    fn error_is(st: &State, line: &str) -> bool {
+        matches!(st.top(), Screen::Thread(t) if t.error() == Some(line))
+    }
+
+    #[test]
+    fn cancel_keeps_the_draft_and_says_not_sent() {
+        let fake = console();
+        let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
+        send(&mut rt);
+        until(&mut rt, open);
+        assert_eq!(
+            error(&mut rt),
+            None,
+            "the line shows only once the sheet is done"
+        );
+        rt.click("signin-cancel");
+        rt.frame(1.0 / 60.0);
+        assert!(!read(&mut rt, open));
+        assert_eq!(error(&mut rt).as_deref(), Some(NOT_SENT));
+        assert_eq!(draft(&mut rt), "hello");
+        assert_eq!(replies(&fake), 1);
+    }
+
+    /// Presses "Sign in" and waits for the sheet's line.
+    fn failed_with(fake: &Arc<Fake>, passkey: Passkeys) -> (Runtime<State>, String) {
+        let mut rt = app(fake, &Arc::new(passkey));
+        send(&mut rt);
+        until(&mut rt, open);
+        rt.click("signin-go");
+        until(&mut rt, |st| st.signin.failed.is_some());
+        let line = read(&mut rt, |st| st.signin.failed.as_ref().unwrap().line());
+        assert!(read(&mut rt, open), "the sheet stays");
+        assert!(texts(&rt).contains(&line), "{line} is shown");
+        assert_eq!(error(&mut rt), None);
+        assert_eq!(replies(fake), 1, "nothing is sent again");
+        (rt, line)
+    }
+
+    #[test]
+    fn a_cancelled_prompt_leaves_the_sheet_with_its_line() {
+        let fake = console();
+        let (mut rt, line) = failed_with(&fake, Passkeys::cancelling());
+        assert_eq!(line, "Sign-in was cancelled.");
+        assert!(has(&rt, "signin-go"), "Sign in can be pressed again");
+        // Pressed again with the device now signing, the write goes.
+        rt.update(|st, _| {
+            st.passkey = Arc::new(Passkeys::signing());
+        });
+        rt.click("signin-go");
+        until(&mut rt, |st| !open(st) && draft_empty(st));
+        assert_eq!(replies(&fake), 2);
+    }
+
+    #[test]
+    fn with_no_passkey_registered_sign_in_is_not_offered() {
+        let fake = console();
+        fake.answer_auth(
+            "/auth/login/options",
+            409,
+            r#"{"ok":false,"error":"no passkey"}"#,
+        );
+        let (rt, line) = failed_with(&fake, Passkeys::signing());
+        assert_eq!(
+            line,
+            "No passkey is registered for Yard. Register one in the console first."
+        );
+        assert!(!has(&rt, "signin-go"));
+        assert!(has(&rt, "signin-cancel"));
+    }
+
+    #[test]
+    fn a_busy_console_says_try_again() {
+        let fake = console();
+        fake.answer_auth("/auth/login/options", 503, "{}");
+        let (rt, line) = failed_with(&fake, Passkeys::signing());
+        assert_eq!(
+            line,
+            "Yard cannot sign you in right now. Try again in a moment."
+        );
+        assert!(has(&rt, "signin-go"));
+    }
+
+    #[test]
+    fn an_unreachable_console_names_the_tailnet() {
+        let fake = console();
+        let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
+        send(&mut rt);
+        until(&mut rt, open);
+        fake.fall_silent();
+        rt.click("signin-go");
+        until(&mut rt, |st| st.signin.failed.is_some());
+        assert!(
+            texts(&rt).contains(
+                &"Cannot reach Yard. Check that this device is on the tailnet.".to_owned()
+            )
+        );
+    }
+
+    /// Finds the node of the accessibility tree named `name` with `role`.
+    fn node(tree: &serde_json::Value, name: &str, role: &str) -> Option<serde_json::Value> {
+        if tree["name"] == name && tree["role"] == role {
+            return Some(tree.clone());
+        }
+        tree["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| node(c, name, role))
+    }
+
+    #[test]
+    fn a_failure_line_is_announced() {
+        let fake = console();
+        let (rt, line) = failed_with(&fake, Passkeys::cancelling());
+        let tree = rt.accessibility_json();
+        let live = |n: Option<serde_json::Value>| {
+            n.is_some_and(|n| n["states"].to_string().contains("live-assertive"))
+        };
+        assert!(
+            live(node(&tree, &line, "label")),
+            "the line is a live region: {tree}"
+        );
+        assert!(
+            live(node(&tree, &line, "status")),
+            "the line is announced: {tree}"
+        );
+    }
+
+    #[test]
+    fn the_buttons_are_reached_by_the_keyboard() {
+        let fake = console();
+        let mut rt = app(&fake, &Arc::new(Passkeys::cancelling()));
+        send(&mut rt);
+        until(&mut rt, open);
+        let focused = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.focused)
+                .and_then(|e| e.key)
+        };
+        let mut reached = Vec::new();
+        for _ in 0..4 {
+            press(&mut rt, Key::Tab);
+            reached.extend(focused(&rt));
+        }
+        assert!(reached.iter().any(|k| k == "signin-go"), "{reached:?}");
+        assert!(reached.iter().any(|k| k == "signin-cancel"), "{reached:?}");
+        // Space on the focused "Sign in" signs in.
+        while focused(&rt).as_deref() != Some("signin-go") {
+            press(&mut rt, Key::Tab);
+        }
+        press(&mut rt, Key::Text(" ".into()));
+        until(&mut rt, |st| st.signin.failed.is_some());
+    }
+}

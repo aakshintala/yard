@@ -84,8 +84,19 @@ pub(crate) fn write(
     url: &str,
     body: &[u8],
 ) -> Result<Written, WriteError> {
+    write_with(fetch, method, url, body, &[])
+}
+
+/// As [`write`], with `headers` added: a signed write's challenge or assertion.
+pub(crate) fn write_with(
+    fetch: &dyn Fetch,
+    method: Method,
+    url: &str,
+    body: &[u8],
+    headers: &[(&str, &str)],
+) -> Result<Written, WriteError> {
     let answer = fetch
-        .send(method, url, body)
+        .send_with(method, url, body, headers)
         .map_err(|NoAnswer| WriteError::NoAnswer)?;
     if answer.status == 401 {
         return Err(WriteError::SignIn);

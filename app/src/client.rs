@@ -3,6 +3,7 @@
 //! holding its `get` and the types of the fields the app draws.
 
 // The reads. A new read adds one line here.
+pub mod auth;
 pub mod direct;
 pub mod nav;
 pub mod needs_you;
@@ -58,32 +59,37 @@ pub trait Fetch: Send + Sync {
     }
 
     /// Sends `body` with `method`, as `application/json` for [`Method::Json`] and
-    /// `application/octet-stream` otherwise, and reads the JSON answer. A console that takes no
-    /// writes never answers.
-    fn send(&self, _method: Method, _url: &str, _body: &[u8]) -> Result<Answer, NoAnswer> {
+    /// `application/octet-stream` otherwise, and reads the JSON answer.
+    fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+        self.send_with(method, url, body, &[])
+    }
+
+    /// As [`Fetch::send`], with `headers` added: a signed write's challenge or assertion, and the
+    /// `Origin` of a sign-in. A console that takes no writes never answers.
+    fn send_with(
+        &self,
+        _method: Method,
+        _url: &str,
+        _body: &[u8],
+        _headers: &[(&str, &str)],
+    ) -> Result<Answer, NoAnswer> {
         Err(NoAnswer)
     }
+
+    /// Sets the console session's token, sent as `Authorization: Bearer` on the requests that
+    /// need a signed-in session, or drops it with `None`. An empty one is none.
+    fn set_token(&self, _token: Option<String>) {}
 }
 
 /// The real client: `GET` with a [`LIMIT`] on the whole request, and the console session's token
 /// for the requests that need a signed-in session.
 pub struct Http(ureq::Agent, RwLock<Option<String>>);
 
-/// Where the token comes from until the app's own sign-in keeps one in the Keychain (app.md,
-/// ticket 3, which calls [`Http::set_token`]).
-pub const TOKEN_ENV: &str = "YARD_SESSION_TOKEN";
-
 impl Http {
-    /// A client with the session token the environment names ([`TOKEN_ENV`]), if any.
+    /// A client with no session: sign-in gives it one, or the one kept in the Keychain
+    /// (`ui::signin`).
     pub fn new() -> Http {
-        let http = Http::unsigned();
-        http.set_token(std::env::var(TOKEN_ENV).ok());
-        http
-    }
-
-    /// Sets the session token, or drops it with `None`. An empty one is none.
-    pub fn set_token(&self, token: Option<String>) {
-        *self.1.write().unwrap() = token.filter(|t| !t.is_empty());
+        Http::unsigned()
     }
 
     /// `Authorization: Bearer <token>` for a request that needs a signed-in session: pictures
@@ -137,12 +143,20 @@ impl Fetch for Http {
         Ok(Bytes { status, body })
     }
 
-    fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+    fn set_token(&self, token: Option<String>) {
+        *self.1.write().unwrap() = token.filter(|t| !t.is_empty());
+    }
+
+    fn send_with(
+        &self,
+        method: Method,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+    ) -> Result<Answer, NoAnswer> {
         const KIND: &str = "application/octet-stream";
         let sent = match method {
-            Method::Post | Method::Json => self
-                .session(self.0.post(url))
-                .header("Accept", "application/json")
+            Method::Post | Method::Json => add(self.session(self.0.post(url)), headers)
                 .header(
                     "Content-Type",
                     match method {
@@ -151,9 +165,7 @@ impl Fetch for Http {
                     },
                 )
                 .send(body),
-            Method::Delete => self
-                .session(self.0.delete(url))
-                .header("Accept", "application/json")
+            Method::Delete => add(self.session(self.0.delete(url)), headers)
                 .header("Content-Type", KIND)
                 .call(),
         };
@@ -162,6 +174,17 @@ impl Fetch for Http {
         let body = res.body_mut().read_to_string().unwrap_or_default();
         Ok(Answer { status, body })
     }
+}
+
+/// `request` with `headers` and `Accept: application/json`.
+fn add<B>(
+    mut request: ureq::RequestBuilder<B>,
+    headers: &[(&str, &str)],
+) -> ureq::RequestBuilder<B> {
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    request.header("Accept", "application/json")
 }
 
 /// Why a read failed.

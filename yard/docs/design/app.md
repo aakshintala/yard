@@ -70,7 +70,31 @@ The app signs in with the passkey the console already holds. Reads need no sign-
 - That file is normally fetched through the platform maker's servers, which cannot reach a console on a tailnet. The app's entitlement names the console's host with `?mode=developer`, which makes the device fetch it directly. Apple's documentation: "only apps that you sign with a development profile can use developer mode, and users must opt-in on any device they use." This is why the app is installed signed for development.
 - The device must be on the tailnet to fetch that file and to sign in. A notification still arrives off it, since the push service is not on the tailnet.
 - Both capabilities the app needs, push and associated domains, need a paid Apple developer membership; a free team has neither.
-- Not confirmed, and ticket 3 confirms each first: that the Mac behaves as the iPhone does here (its developer mode is switched on with `swcutil developer-mode`, which needs an administrator); what origin the device writes into the assertion; and whether an associated domain may name a port. If it may not, the file is served on port 443 of the console's host.
+- The sign-in requests (`/auth/login/options`, `/auth/login`) carry no token, so they are held to the `Origin` rule: the app sends `Origin` set to the kept console origin. It drops any token it holds before signing in, since a token that is no longer a live session is refused on every request.
+- The token is kept in the Keychain under the service `dev.yard.app.session`, with the console's origin as its account. At launch, and when the address changes, the app sends the token kept for that origin, and none when the token was kept for another.
+
+### What each device does
+
+Filled from Apple's documentation (D-296-1). Each line is rewritten "seen on <device>" once the owner has signed in on it.
+
+- iPhone: developer mode for associated domains works for an app signed with a development profile, once switched on under Settings, Developer, Associated Domains Development. From documentation, not tried.
+- Mac: developer mode works the same way, and is switched on with `sudo swcutil developer-mode -e true`. That needs an administrator, so it is the owner's own act. From documentation, not tried.
+- Port: the entry names a host and no port, so the console is served on port 443 of its host (`tailscale serve`); the install script refuses a `console_host` with a port. From documentation, not tried.
+- Origin in the assertion: the device writes `https://<rp id>`, the console's origin on port 443, into the assertion's client data, which is what `yardd` checks. From documentation, not tried.
+
+Owner step: the owner signs in once on each device. On the Mac, the owner first runs `sudo swcutil developer-mode -e true`. If the Mac does not sign in, the iPhone's part merges alone and the Mac's sheet reads "Sign-in on this Mac is not ready yet. Use the console in a browser to write.", with one button, "Close".
+
+### The sign-in sheet
+
+- It opens when a write is answered 401 `sign_in`. Title "Sign in to Yard", the line "Use your passkey to continue.", and the buttons "Sign in" and "Cancel".
+- "Sign in" asks `POST /auth/login/options` and then the device. (D-296-1 named `POST /auth/challenge`, which needs a live session and so cannot start one.)
+- The owner cancels the device's prompt: the sheet stays, with "Sign-in was cancelled."
+- 409: "No passkey is registered for Yard. Register one in the console first.", and "Sign in" is not offered.
+- 503: "Yard cannot sign you in right now. Try again in a moment."
+- No answer: "Cannot reach Yard. Check that this device is on the tailnet."
+- Success: the sheet closes and the write that was refused is sent once more, by itself, once. If that is also refused, nothing is sent again and "Not sent: sign in to Yard first" shows.
+- "Cancel": the sheet closes, the draft is kept, and "Not sent: sign in to Yard first" shows. That line shows in no other case.
+- Each failure line is announced to VoiceOver when it appears. The sheet's buttons are reached by the keyboard on the Mac.
 
 Rejected: opening the console's sign-in page inside the app. A passkey prompt in an embedded page is the same check, with a web view added.
 

@@ -25,12 +25,15 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # The content hash `yardd` names a picture by is the SHA-256 of its bytes; a picture is checked
 # against it before it is kept. ureq's TLS already builds it.
 ring = "0.17"
+# A passkey's fields are base64url, and a signed write's assertion header base64 (console-api.md,
+# Passkey). ureq already builds it.
+base64 = "0.23"
 
-# The Mac's open panel and the iPhone's photo library (`src/platform/`), through the Objective-C
+# The Mac's open panel, the iPhone's photo library and the passkey (`src/platform/`), through the Objective-C
 # runtime. Rune's own open panel (`native-file-dialog`) does not build at this pin.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSURL", "NSError", "NSArray", "NSItemProvider", "block2"] }
+objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSURL", "NSError", "NSArray", "NSItemProvider", "NSData", "block2"] }
 block2 = "0.6"
 
 # Cargo does not inherit a dependency's patches: Rune's README lists these, at the same commit.

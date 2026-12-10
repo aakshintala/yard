@@ -1,12 +1,57 @@
 //! Calls to Apple APIs (app.md, Where the code lives). The rest of the app is plain Rust.
 
+use std::sync::Arc;
+
 use rune::{AppHandle, FileDialogOptions, Tx};
+use serde_json::Value;
 
 // A test answers Rune's scripted dialog in their place.
 #[cfg(all(target_os = "ios", not(test)))]
 mod ios;
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac;
+// A test sets a fake passkey in its place.
+#[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+mod passkey;
+
+/// Why the device gave no passkey assertion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasskeyError {
+    /// The owner closed the device's prompt.
+    Cancelled,
+    /// The device could not ask, or failed; the words say how.
+    Failed(String),
+}
+
+/// The device's passkey. Given the WebAuthn request options `yardd` sends (the `publicKey`
+/// object), it asks the owner for their face, finger or PIN and gives the assertion as the page's
+/// `PublicKeyCredential.toJSON()` does. It blocks until the owner answers: call it off the UI
+/// thread.
+pub trait Passkey: Send + Sync {
+    fn get(&self, options: &Value) -> Result<Value, PasskeyError>;
+}
+
+/// A device with no passkey: Linux, and a run with no window.
+pub struct NoPasskey;
+
+impl Passkey for NoPasskey {
+    fn get(&self, _options: &Value) -> Result<Value, PasskeyError> {
+        Err(PasskeyError::Failed(
+            "this device cannot use a passkey".into(),
+        ))
+    }
+}
+
+/// The passkey of this device: AuthenticationServices on the Mac and the iPhone, reached on the
+/// UI thread through `handle`, and [`NoPasskey`] elsewhere, under test and with no window.
+pub fn passkey<S: 'static>(handle: Option<&AppHandle<S>>) -> Arc<dyn Passkey> {
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+    if let Some(handle) = handle {
+        return Arc::new(passkey::Device::new(handle.clone()));
+    }
+    let _ = handle;
+    Arc::new(NoPasskey)
+}
 
 /// What the picker gave: the file's bytes, `None` when the owner cancelled, or why none came.
 pub type Picked = Result<Option<Vec<u8>>, String>;

@@ -468,6 +468,12 @@ fn pick(st: &mut State, named: Named) {
 
 /// Sends the box: starts the thread its picks give, then reads the list again.
 fn send(st: &mut State) {
+    send_as(st, false);
+}
+
+/// Sends the box; `again` when it is the one sent by itself after sign-in, which is not sent a
+/// third time.
+fn send_as(st: &mut State, again: bool) {
     let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
         return;
     };
@@ -490,13 +496,13 @@ fn send(st: &mut State) {
     let text = new.text.clone();
     let spawned = rune::task::spawn("new-thread", move || {
         let sent = topics::start(&*fetch, &origin, &new);
-        handle.update(move |st, _| sent_landed(st, &place, text, since, sent));
+        handle.update(move |st, _| sent_landed(st, &place, text, since, sent, again));
     });
     if spawned.is_err() {
         // The box is read-only while it sends, so it still holds what was to be sent.
         let held = find(st).map(|c| (c.place.clone(), c.draft.new_thread().text));
         if let Some((place, text)) = held {
-            sent_landed(st, &place, text, since, Err(WriteError::NoAnswer));
+            sent_landed(st, &place, text, since, Err(WriteError::NoAnswer), again);
         }
     }
 }
@@ -507,6 +513,7 @@ fn sent_landed(
     text: String,
     since: i64,
     sent: Result<(), WriteError>,
+    again: bool,
 ) {
     let Some(c) = find(st).filter(|c| c.place == *place) else {
         return;
@@ -527,6 +534,19 @@ fn sent_landed(
                 check: Check::Reading,
             });
             load(st, None);
+        }
+        Err(WriteError::SignIn) if !again => {
+            let place = place.clone();
+            super::signin::refused(
+                st,
+                Box::new(move |st, signed| {
+                    if signed {
+                        send_as(st, true);
+                    } else if let Some(c) = find(st).filter(|c| c.place == place) {
+                        c.line = Some(WriteError::SignIn.line());
+                    }
+                }),
+            );
         }
         Err(e) => c.line = Some(e.line()),
     }
@@ -1062,6 +1082,9 @@ mod tests {
         press(&mut rt, Key::End);
         typed(&mut rt, "hi");
         rt.click("compose-send");
+        // The sign-in sheet opens; Cancel gives the line (app.md, Sign-in).
+        until(&mut rt, |st| st.signin.open);
+        rt.click("signin-cancel");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.line.is_some()));
         assert!(texts(&rt).contains(&"Not sent: sign in to Yard first".to_owned()));
         // yardd answered: the refusal is certain, so there is nothing to check and Send stays.
