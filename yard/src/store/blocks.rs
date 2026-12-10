@@ -15,7 +15,7 @@ use crate::types::{TicketId, Timestamp};
 /// A row of `ticket_blocks`: `(ticket, blocked_by, started_at, ended_at)`.
 pub type BlockRow = (TicketId, TicketId, Timestamp, Option<Timestamp>);
 
-pub(super) const MIGRATION: &str = "202612101000_ticket_blocks";
+pub(super) const MIGRATION: &str = "202612102330_ticket_blocks";
 
 /// One blocking ticket's line of `blocked[]`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
