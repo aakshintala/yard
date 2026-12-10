@@ -120,7 +120,7 @@ impl Setup {
         LiveConfig {
             builds: None,
             yard: yard_binary(),
-            path: Some(path.unwrap()),
+            path: path.unwrap(),
             check_env: Vec::new(),
             state: self.root.join("state"),
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
@@ -515,6 +515,32 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// D-474-1: without `yard job end` (a `--direct` run), a review, verify or
+/// diagnose gives no result, so the conductor starts none; yardd's runner,
+/// whose jobs run the tool, reads every kind.
+#[test]
+fn a_runner_without_the_tool_reads_no_review_verify_or_diagnose() {
+    let setup = Setup::new("reads-result");
+    let direct = setup.runner();
+    for kind in [
+        JobKind::Review,
+        JobKind::Behaviour,
+        JobKind::Verify,
+        JobKind::Diagnose,
+    ] {
+        assert!(!direct.reads_result(kind), "{kind:?}");
+        assert!(setup.runner().through_tool().reads_result(kind), "{kind:?}");
+    }
+    for kind in [
+        JobKind::Build,
+        JobKind::Fix,
+        JobKind::Check,
+        JobKind::Questions,
+    ] {
+        assert!(direct.reads_result(kind), "{kind:?}");
+    }
 }
 
 #[test]
@@ -4963,7 +4989,7 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
         "CARGO_BUILD_JOBS=2",
     ];
     let path = OsString::from("/pinned");
-    let values = super::check_env_values(entries.into_iter(), Some(&path));
+    let values = super::check_env_values(entries.into_iter(), &path);
     assert_eq!(
         values,
         [
@@ -4971,6 +4997,14 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
             ("CARGO_BUILD_JOBS", OsString::from("2"))
         ]
     );
+}
+
+/// settings.md: `PATH` is `[jobs] path` alone; a `PATH=...` entry does not move it.
+#[test]
+fn a_check_env_path_assignment_does_not_override_the_jobs_path() {
+    let path = OsString::from("/pinned");
+    let values = super::check_env_values(["PATH", "PATH=/other/bin"].into_iter(), &path);
+    assert_eq!(values, [("PATH", OsString::from("/pinned"))]);
 }
 
 /// repos.md section 5: with a build cap the check gets `RUST_TEST_THREADS`

@@ -678,6 +678,7 @@ impl Server {
                 })
             }
             Command::Status { role: None, .. } => self.status(),
+            Command::Settings => self.settings(),
             Command::Job {
                 command: JobCommand::End { outcome, job, .. },
             } => {
@@ -1282,6 +1283,17 @@ impl Server {
             notes: Vec::new(),
         })
     }
+
+    fn settings(&self) -> Result<Output, CliError> {
+        let (value, text) = settings(&self.config, &self.shared);
+        Ok(Output {
+            value,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
 }
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
@@ -1381,6 +1393,81 @@ fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> Option<u32> 
         .get(name)
         .and_then(|connection| connection.capacity())
         .and_then(|capacity| capacity.test_threads)
+}
+
+/// The `yard settings` payload and its text: per host in the config's
+/// order, then the review worker while it is connected, whether it runs in
+/// `yardd` or is connected, its worker's version and ceilings as its
+/// `register` and latest `capacity` gave them, and its `test_threads`
+/// (`docs/design/settings.md`, "Worker files"). A worker not connected has
+/// no version or ceilings to show.
+pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
+    let count = |n: Option<u32>| n.map_or("none".to_string(), |n| n.to_string());
+    let mut hosts = Vec::new();
+    let mut lines = Vec::new();
+    let review = crate::store::REVIEW_WORKER;
+    let names = config
+        .host_order()
+        .into_iter()
+        .map(String::as_str)
+        .chain(shared.workers.get(review).map(|_| review));
+    for name in names {
+        let test_threads = test_threads_of(config, shared, name);
+        let threads = test_threads.map_or("unknown".to_string(), |n| n.to_string());
+        if name != review && !config.remote(name) {
+            hosts.push(json!({
+                "name": name,
+                "in_process": true,
+                "connected": true,
+                "version": crate::worker::protocol::VERSION,
+                "test_threads": test_threads,
+            }));
+            lines.push(format!(
+                "host {name}: runs in yardd, version {}; test_threads {threads}",
+                crate::worker::protocol::VERSION
+            ));
+            continue;
+        }
+        let Some(connection) = shared.workers.get(name) else {
+            hosts.push(json!({
+                "name": name,
+                "in_process": false,
+                "connected": false,
+                "test_threads": test_threads,
+            }));
+            lines.push(format!(
+                "host {name}: not connected; test_threads {threads}"
+            ));
+            continue;
+        };
+        let version = connection.version();
+        let capacity = connection.capacity();
+        let ceilings = capacity
+            .as_ref()
+            .map(|c| json!({"lanes": c.lanes, "builds": c.builds, "jobs": c.jobs}));
+        hosts.push(json!({
+            "name": name,
+            "in_process": false,
+            "connected": true,
+            "version": version,
+            "ceilings": ceilings,
+            "test_threads": test_threads,
+        }));
+        let ceilings = match &capacity {
+            Some(c) => format!(
+                "ceilings lanes {}, builds {}, jobs {}",
+                count(c.lanes),
+                count(c.builds),
+                count(c.jobs)
+            ),
+            None => "ceilings not yet sent".to_string(),
+        };
+        lines.push(format!(
+            "host {name}: connected, worker version {}; {ceilings}; test_threads {threads}",
+            version.as_deref().unwrap_or("unknown"),
+        ));
+    }
+    (json!({"hosts": hosts}), lines.join("\n"))
 }
 
 /// The `yard status` payload and its text: launching, red mains, running
@@ -1738,6 +1825,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Pause { .. }
         | Command::Resume { .. }
         | Command::Caps { .. }
+        | Command::Settings
         | Command::Status { .. }
         | Command::Read(_)
         | Command::Close { .. }

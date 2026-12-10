@@ -10168,6 +10168,68 @@ fn status_shows_each_hosts_test_threads() {
     assert_eq!(here["test_threads"], json!(4));
 }
 
+/// settings.md, "Worker files": `yard settings` prints, per host, the
+/// worker's version and ceilings as it registered them and the host's
+/// `test_threads`; a host in `yardd` gives yardd's own version and the
+/// config's `test_threads`, and a worker not connected has neither version
+/// nor ceilings.
+#[test]
+fn settings_prints_each_hosts_worker_version_ceilings_and_test_threads() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let world = two_hosts("settings-hosts", |text| text);
+    let host = |world: &World, name: &str| {
+        let settings = world.ask(&["settings"]);
+        let hosts = settings.value["hosts"].as_array().unwrap().clone();
+        let entry = hosts.into_iter().find(|h| h["name"] == name).unwrap();
+        (entry, settings.text)
+    };
+    let (far, text) = host(&world, "far-host");
+    assert_eq!(far["connected"], json!(false));
+    assert!(
+        text.contains("host far-host: not connected; test_threads unknown"),
+        "{text}"
+    );
+
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    connection.set_version("9.8.7");
+    assert!(world.shared.workers.insert(connection.clone()));
+    connection.receive(Message::Capacity {
+        lanes: Some(2),
+        builds: Some(1),
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: Some(3),
+    });
+    let (far, text) = host(&world, "far-host");
+    assert_eq!(far["version"], json!("9.8.7"));
+    assert_eq!(
+        far["ceilings"],
+        json!({"lanes": 2, "builds": 1, "jobs": null})
+    );
+    assert_eq!(far["test_threads"], json!(3));
+    assert!(
+        text.contains(
+            "host far-host: connected, worker version 9.8.7; ceilings lanes 2, builds 1, \
+             jobs none; test_threads 3"
+        ),
+        "{text}"
+    );
+
+    let (here, text) = host(&world, "lane-host");
+    assert_eq!(here["in_process"], json!(true));
+    assert_eq!(here["test_threads"], json!(4));
+    assert!(
+        text.contains("host lane-host: runs in yardd, version "),
+        "{text}"
+    );
+}
+
 /// worker.md section 6a (D-340-2): `yardd` keeps the waiting set in memory,
 /// so after a restart it is empty and a free job slot goes to the first
 /// ticket to ask, though an urgent one that has not asked yet ranks above it.
