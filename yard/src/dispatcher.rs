@@ -1657,7 +1657,9 @@ pub fn placement(
     let awaiting = shared.lock().awaiting.clone();
     // Where the ticket is placed already: a guard that holds it there holds
     // this ticket, which the condition counts.
-    let placed_on = pinned(&store.events(ticket.id)?, config);
+    let events = store.events(ticket.id)?;
+    let placed_on = pinned(&events, config);
+    let released = released_workflow_edit(store, ticket.id, &events)?;
     let mut best: Option<(i64, String)> = None;
     let mut barred = false;
     // The best of the hosts past a guard, which are offered no ticket.
@@ -1694,8 +1696,9 @@ pub fn placement(
         // cap that it may not, but not one with a lane free.
         let score = match free <= 0
             && !repo_full
-            && may_pass_cap(config, shared, ticket, &in_flight, host, used, lanes)
-        {
+            && may_pass_cap(
+                config, shared, ticket, released, &in_flight, host, used, lanes,
+            ) {
             true => 1,
             false => free * 2,
         };
@@ -1776,6 +1779,13 @@ pub fn admit(
     asked: Option<&str>,
     medians: &mut Medians,
 ) -> Result<Result<String, String>, StoreError> {
+    // `admit` is where a pass is asked for (`yard run`, `yard run --host`):
+    // a ticket roles work by hand is refused here even with a close pending.
+    // Only the tick's own close pass goes past the mark, through `admission`
+    // (parks.md, "Tickets no lane works").
+    if let Some(bar) = crate::store::run_bar(&store.ticket(id)?) {
+        return Ok(Err(Refusal::RunMarked(bar).to_string()));
+    }
     Ok(admission(store, config, lanes, shared, id, asked, medians)?.map_err(|why| why.to_string()))
 }
 
@@ -1799,6 +1809,14 @@ pub fn admission(
         return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
+    // A ticket roles work by hand starts no pass of work (parks.md, "Tickets
+    // no lane works"); the tick's close of it goes on, as on any other. An
+    // explicit run is refused in [`admit`], close or no close.
+    if let Some(bar) = crate::store::run_bar(&ticket)
+        && !store.close_requested()?.contains(&id)
+    {
+        return Ok(Err(Refusal::RunMarked(bar)));
+    }
     let events = store.events(id)?;
     let host = match (pinned(&events, config), asked) {
         (Some(pinned), Some(asked)) if pinned != asked => {
@@ -1883,7 +1901,10 @@ pub fn admission(
         // The fix for a red main does not wait behind the cap a role set:
         // one per repo may start over it, while the host is under its
         // worker's `capacity` (`docs/design/order.md`, section 4).
-        let over_cap = may_pass_cap(config, shared, &ticket, &in_flight, &host, used, lanes);
+        let released = released_workflow_edit(store, id, &events)?;
+        let over_cap = may_pass_cap(
+            config, shared, &ticket, released, &in_flight, &host, used, lanes,
+        );
         if used >= lanes as usize && !closing && !over_cap {
             return Ok(Err(Refusal::LaneCap { host, lanes }));
         }
@@ -1941,25 +1962,56 @@ pub fn admission(
     Ok(Ok(host))
 }
 
-/// Whether `ticket`, the fix for its repo's red main, may take a lane on
-/// `host` over the cap a role set: its repo's main is red, no other marked
-/// ticket of the repo is in flight, and the host's `used` lanes are under its
-/// worker's `capacity` (`docs/design/order.md`, section 4).
+/// Whether `ticket` may take a lane on `host` over the cap a role set, while
+/// the host's `used` lanes are under its worker's `capacity`
+/// (`docs/design/order.md`, section 4): it is the fix for its repo's red main
+/// and no other marked ticket of the repo is in flight, or it is `released`
+/// from a `workflow_edit` park ([`released_workflow_edit`]), whose next pass
+/// publishes a head the role already pushed.
+#[allow(clippy::too_many_arguments)]
 fn may_pass_cap(
     config: &Config,
     shared: &Shared,
     ticket: &Ticket,
+    released: bool,
     in_flight: &[(String, Ticket)],
     host: &str,
     used: usize,
     lanes: u32,
 ) -> bool {
-    ticket.fixes_main
+    let fix = ticket.fixes_main
         && shared.lock().red.contains(&ticket.repo)
         && !in_flight.iter().any(|(_, other)| {
             other.id != ticket.id && other.repo == ticket.repo && other.fixes_main
-        })
-        && used < capacity(config, shared, host).unwrap_or(lanes) as usize
+        });
+    (fix || released) && used < capacity(config, shared, host).unwrap_or(lanes) as usize
+}
+
+/// Whether the ticket's last stop is a `workflow_edit` park that an unpark
+/// released with the role's push recorded (`push.done` between the two), and
+/// no pass has run since: the head is on the remote, and the pass that
+/// follows opens the PR. It waits for no lane the cap holds back
+/// (`docs/design/order.md`, section 4).
+fn released_workflow_edit(
+    store: &Store,
+    id: TicketId,
+    events: &[EventRow],
+) -> Result<bool, StoreError> {
+    let Some(stop) = events
+        .iter()
+        .rposition(|event| STOPS.contains(&event.name.as_str()))
+    else {
+        return Ok(false);
+    };
+    let after = &events[stop + 1..];
+    let Some(unpark) = after.iter().position(|event| event.name == UNPARKED) else {
+        return Ok(false);
+    };
+    Ok(events[stop].payload["reason"] == "workflow_edit"
+        && after[..unpark]
+            .iter()
+            .any(|event| event.name == "push.done")
+        && !store.ran_after(id, after[unpark].seq)?)
 }
 
 /// The most lanes `host` can run, whatever cap a role set: its worker's
