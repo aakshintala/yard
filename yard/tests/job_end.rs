@@ -752,9 +752,7 @@ fn fix_why_round(name: &str, why: &str, answer: &str, smell: bool) {
         JobKind::Fix,
         ticket,
         "done",
-        fix(
-            json!({"F-1": {"claim": "not_a_defect", "line": answer}}),
-        ),
+        fix(json!({"F-1": {"claim": "not_a_defect", "line": answer}})),
     );
     world.verify_closes(ticket);
 
