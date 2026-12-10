@@ -1523,6 +1523,18 @@ then = { park = "owner" }
         store.now().0
     }
 
+    /// An issue's title is GitHub's: the import keeps one over `[tickets]
+    /// title_max` (descriptions.md, section 7).
+    #[test]
+    fn an_issue_with_a_title_over_title_max_is_imported_with_it() {
+        let (store, _) = store();
+        let github = FakeGitHub::new();
+        let title = "w".repeat(120);
+        github.add_issue(issue(40, &title, &["ready-for-agent"], "Do it."));
+        run(&store, &github, &[], false);
+        assert_eq!(ticket(&store, 40).title, title);
+    }
+
     #[test]
     fn an_issue_matching_a_date_rule_gets_a_hold() {
         let (store, _) = store();

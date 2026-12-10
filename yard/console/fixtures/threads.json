@@ -26,6 +26,8 @@
         "coordinator",
         "owner"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 1,
       "last_from": "coordinator",
@@ -66,6 +68,8 @@
         "flywheel",
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 18,
       "last_from": "design",
@@ -111,6 +115,8 @@
         "coordinator",
         "design"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 38,
       "last_from": "owner",
@@ -160,6 +166,8 @@
         "switchyard",
         "flywheel"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": 2,
       "last_id": 52,
       "last_from": "switchyard",
@@ -196,6 +204,8 @@
       "members": [
         "flywheel"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": 1,
       "last_id": 55,
       "last_from": "flywheel",
@@ -229,6 +239,8 @@
       "members": [
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": 2,
       "last_id": 58,
       "last_from": "coordinator",
@@ -267,6 +279,8 @@
         "surveyor",
         "flywheel"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 62,
       "last_from": "flywheel",
@@ -304,6 +318,10 @@
         "flywheel",
         "surveyor"
       ],
+      "root_tags": [
+        "flywheel"
+      ],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 71,
       "last_from": "flywheel",
@@ -340,6 +358,8 @@
         "owner",
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 77,
       "last_from": "owner",
@@ -376,6 +396,8 @@
         "owner",
         "design"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 82,
       "last_from": "owner",
@@ -414,6 +436,8 @@
         "owner",
         "design"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 85,
       "last_from": "owner",
@@ -454,6 +478,8 @@
         "owner",
         "coordinator"
       ],
+      "root_tags": [],
+      "triage_note": false,
       "sightings_7d": null,
       "last_id": 91,
       "last_from": "coordinator",

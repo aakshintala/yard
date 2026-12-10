@@ -1055,7 +1055,14 @@ impl Gated<'_> {
     /// Fail as a lost claim when the ticket's record shows a park or a spend
     /// stop with no release after it, as the owner's Stop leaves it: the pass
     /// finds the ticket stopped, with no park of its own and no error count.
+    /// A ticket marked `run` starts no job either (parks.md, "Tickets no
+    /// lane works").
     fn not_stopped(&self, ticket: TicketId) -> Result<(), PortError> {
+        match self.store.ticket(ticket) {
+            Ok(row) if row.run_mark => return Err(self.lost(ticket)),
+            Ok(_) => {}
+            Err(error) => return Err(failed(format!("reading the ticket: {error}"))),
+        }
         match self.store.events(ticket) {
             Ok(events) if stopped(&events).is_none() => Ok(()),
             Ok(_) => Err(self.lost(ticket)),
@@ -1211,6 +1218,10 @@ impl JobRunner for Gated<'_> {
 
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.jobs.ends_through_tool(kind)
+    }
+
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.jobs.reads_result(kind)
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
@@ -1928,6 +1939,41 @@ mod tests {
         assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
         assert_eq!(slots.in_use(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// parks.md, "Tickets no lane works": once a ticket is marked `run`, the
+    /// gate starts no job of it, of any kind, though the pass began before
+    /// the mark.
+    #[test]
+    fn a_ticket_marked_run_starts_no_job_of_any_kind() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(4);
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        store.set_run_mark(id, false, "surveyor").unwrap();
+        // The pass's claim is live: only the mark can stop each start. (A
+        // close claim is the one the mark leaves alone.)
+        store.claim_for_close(id, HOLDER, LEASE).unwrap();
+        assert!(store.holds_claim(id, HOLDER).unwrap());
+        let gate = gate(&jobs, &slots, &store, FOREVER);
+        for kind in [
+            JobKind::Diagnose,
+            JobKind::Questions,
+            JobKind::Build,
+            JobKind::Check,
+            JobKind::Review,
+            JobKind::Behaviour,
+            JobKind::Fix,
+            JobKind::Verify,
+        ] {
+            let lost = gate.start("k", &spec(kind)).unwrap_err();
+            assert!(
+                matches!(lost, PortError::ClaimLost { .. }),
+                "{kind}: {lost:?}"
+            );
+        }
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
+        assert_eq!(slots.in_use(), 0);
     }
 
     /// The gate passes the runner's model through, so a job started behind

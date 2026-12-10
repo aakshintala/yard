@@ -2950,6 +2950,11 @@ impl<'a> Rest<'a> {
                 phase: self.state.phase.clone(),
                 session_id: self.state.session_id.clone(),
                 compactions: self.state.compactions.clone(),
+                usage: self
+                    .state
+                    .observed_usage()
+                    .map(crate::Usage::from)
+                    .unwrap_or_default(),
             }));
         }
     }

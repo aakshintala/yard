@@ -52,7 +52,9 @@ function fixtureTopics(name, text) {
   const page = ts.slice(0, PAGE);
   return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_post : null });
 }
-const isDirect = t => !t.work && t.members.length === 2 && t.members.includes(OWNER);
+/* Direct: no work, the owner and one role. A triage note (sent with no role named) whose root tags a role is General: tagging
+   the triage role, its addressee, adds no member (t-439). A thread sent to a role stays Direct whatever it tags. */
+const isDirect = t => !t.work && t.members.length === 2 && t.members.includes(OWNER) && !(t.triage_note && (t.root_tags || []).some(n => n !== OWNER));
 const owed = t => t.state === "open" && t.owes.includes(OWNER);
 function fixtureThreads(name, text) {
   const q = new URLSearchParams(name.split("?")[1]), st = q.get("state") || "open";

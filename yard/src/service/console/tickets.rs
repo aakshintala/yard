@@ -406,6 +406,11 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
     }
+    // Roles work it by hand, no lane (parks.md, "Tickets no lane works");
+    // absent when unmarked.
+    if ticket.run_mark {
+        value["run"] = json!(true);
+    }
     Ok(value)
 }
 
