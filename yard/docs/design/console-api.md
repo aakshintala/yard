@@ -3032,3 +3032,98 @@ Done when:
 - [ ] `yard milestone list` prints the order with open and done counts (test).
 - [ ] The dispatcher's order follows a new rank at its next tick, and a running ticket is not stopped (test).
 - [ ] `milestone.ranked` is appended with its fields, and contracts.md names the table, the two commands and the event.
+
+## Amendment 2026-12-10 (26): sessions
+
+The session log (harness.md, section 3) keeps what each run of a session was told, what it wrote and the commands it ran. The owner read it by command only. This amendment puts it on the console: a ticket's runs on its page, one run on a page of its own, and a search over every run, as Amendment (11) said session logs would be added, as a kind. D-225-1 settled the three choices below.
+
+| Decision | Chosen | Rejected |
+|---|---|---|
+| Search | Sessions is a third kind in the search panel of Amendment (11). The kind chip gains "Sessions". The place and sender chips do not apply to a session hit: with Sessions the only kind chosen they are not drawn, and with all kinds they narrow threads and tickets only. So `GET /api/sessions/search` keeps `q` and `limit` and takes no other parameter | A search of its own with chips for a ticket, a role and a time. It is a second search box for the owner to learn, and the three chips are already the command's flags |
+| Where a run is reached | From its ticket's page, and any run through search; a run found by search opens the same run page | A list of runs on a role's page. A role's activations are already listed there, and search finds a role's run by its words |
+| A run that has not ended | The page reads the events after the last it holds on each refresh, as the ticket page reads its current stage, and appends them. A reader at the end stays at the end; a reader scrolled up is not moved | A Refresh control: one more thing to press, for a page the poll already keeps current |
+
+These three reads want a reader, unlike the console's others: the owner's console session, or a job's bearer token, which the readers of harness.md section 3 then apply. Without one the answer is 401 `sign_in`, and the page offers Sign in in that place, never "Could not reach yardd".
+
+### GET /api/tickets/{id}/sessions
+
+A ticket's runs, newest first. Fixture: `fixtures/tickets/*/sessions.json`. 401 with no reader; 403 for a reader the store refuses, such as a job of another ticket.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `ticket` | string | `t-<n>` | |
+| `runs[].id` | integer | The run's number; its page is `#<view>/s/<id>` | session_runs.id |
+| `runs[].job` | string | The job's key | session_runs.job |
+| `runs[].session_id` | string or null | The harness's session id | session_runs.session_id |
+| `runs[].ticket` | string or null | `t-<n>` | session_runs.ticket |
+| `runs[].role` | string or null | The role, for an activation | session_runs.role |
+| `runs[].kind` | string | The job's kind: `build`, `fix`, `review`, `activation`, `helper` and the rest | session_runs.kind |
+| `runs[].side` | string or null | `author` or `review`, for a ticket's job | session_runs.side |
+| `runs[].outside` | bool | Whether the ticket holds outside text | session_runs.outside |
+| `runs[].harness`, `runs[].model` | string or null | Which harness ran it, on which model | session_runs |
+| `runs[].started_at` | ms | When its first event was written | session_runs.started_at |
+| `runs[].ended_at` | ms or null | When its `end` event was written; `null` while it runs | session_runs.ended_at |
+| `runs[].removed` | integer | Secrets removed from its events | session_runs.removed |
+| `runs[].events` | integer | Events stored | session_runs.events |
+| `runs[].pruned_at` | ms or null | When its events were deleted by age (`[session_log] keep_days`); the row stays | session_runs.pruned_at |
+
+On the ticket page, a "Sessions" card under Decisions lists them, one row each: the kind, "review" for a review-side run, the model, when it started and "running" or when it ended, and the count of events. A row opens the run's page. With no run the card says "No sessions yet."
+
+### GET /api/sessions/{run}/events
+
+One run and its events, oldest first. Fixture: `fixtures/sessions/*/events.json`. `after=<n>` gives the events numbered above `n` only; the run is always given whole. 404 for no such run; 403 for a run the reader may not read.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `run` | object | The run, with the fields of `runs[]` above | session_runs |
+| `run.id`, `run.kind`, `run.started_at`, `run.events` | integer, string, ms, integer | As above | session_runs |
+| `run.ended_at` | ms or null | `null` while it runs: the page reads again with `after` on each refresh | session_runs.ended_at |
+| `events[].run` | integer | The run's number | session_events.run |
+| `events[].n` | integer | Its number in the run, from 0 | session_events.n |
+| `events[].at` | ms | When it was written | session_events.at |
+| `events[].kind` | `told`, `said`, `tool`, `compacted`, `usage`, `end` | harness.md section 3 | session_events.kind |
+| `events[].text` | string | What the session was told, what it said, a tool's input, or the harness's own error or limit message at the end | session_events.text |
+| `events[].meta` | object | The rest of the event: for a tool its `name`, `result` (its first lines), `failed` and `left_out` (bytes cut); for `compacted`, `before` and `after`; for `usage`, the four token counts; for `end`, `status`, `ended`, `limit` and `retries`; and `removed`, the secrets removed from it, when any were. A job reading its own ticket's run gets a tool's `name` alone | session_events.meta |
+
+The run's page has a header "Session <id>", then one line: its ticket's id as a link to the ticket, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; and the count of secrets removed, when any were. Then its events in order, each with its time:
+
+- Told: "Told", and the text whole, as plain text.
+- Said: "Said", and the text whole, as plain text.
+- Tool: the tool's name, "failed" when it failed, its input in the fixed-width face, its result's first lines under it, and "<n> bytes left out" when the cut left any.
+- Compacted: "Context compacted", with the sizes before and after when the harness gave them.
+- Usage: one quiet line of the four token counts.
+- End: "Ended", the status, the limit when one stopped it, the retries when there were any, and the harness's message.
+
+Nothing in an event is drawn as Markdown or as a link: its text is what a session was given or wrote, and can be outside text. A run whose events were deleted by age says so in place of its events.
+
+While `ended_at` is `null` the page asks `after=<the last n it holds>` on each refresh and appends what comes. When the end of the events was in view before the append it is in view after it; otherwise the reader's place does not move. Once `ended_at` is set the page stops asking.
+
+### GET /api/sessions/search
+
+Events whose text holds every word, newest first, in the runs the reader may read. Fixture: `fixtures/sessions/search.json`. `q`, the words, is required: 400 without it. `limit` caps the hits, 50 by default. No other parameter: the place and sender chips do not narrow session hits.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `hits[].run` | integer | The run; the hit opens its page | session_events.run |
+| `hits[].n` | integer | The event's number; the page opens at it | session_events.n |
+| `hits[].kind` | string | The event's kind | session_events.kind |
+| `hits[].ticket` | string or null | The run's ticket | session_runs.ticket |
+| `hits[].title` | string or null | That ticket's title; `null` for a run with no ticket | tickets.title |
+| `hits[].role` | string or null | The run's role, for an activation | session_runs.role |
+| `hits[].at` | ms | When the event was written | session_events.at |
+| `hits[].snippet` | string | The matching text, each word found between `[` and `]` | session_events_fts |
+
+A session hit's row in the search panel: the ticket's id and title, or the role's name for a run with no ticket; the event's kind; when; and the snippet, with the found words bold. It opens the run's page at event `n`, scrolled to it and marked. The keys of Amendment (11) work on these rows as on the others: Down from the box to the rows, Up and Down through them, Return opens, Escape closes. The query rules of Amendment (11) hold: asked 200 ms after the last key, under 2 bytes asks nothing, and an answer to an older query is dropped.
+
+Until ticket 42 builds the panel's other kinds, the panel holds Sessions alone: "Search" in the left column, or Command-K (Control-K off the Mac), opens it in the list column, with the kind chip reading Sessions and no place or sender chip. Ticket 42 adds Conversations and Tickets beside it.
+
+### 78. Sessions on the console
+
+Harness H11; after H8.
+
+Done when:
+- [ ] This section, and the fixtures for its three reads.
+- [ ] The ticket page lists its runs; a row opens the run's page (tests).
+- [ ] The run's page draws each kind of event as ruled; a run that has not ended reads `after` the last event it holds and appends, keeping a reader at the end at the end and leaving one scrolled up in place (tests).
+- [ ] Search finds sessions as a kind; a hit opens the run at its event; an answer to an older query is dropped (tests).
+- [ ] A 401 on any of the three offers Sign in, and is not "Could not reach yardd" (test).
