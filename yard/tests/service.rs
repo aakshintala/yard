@@ -1317,6 +1317,133 @@ fn on_a_red_main_a_marked_ticket_merges_and_an_unmarked_urgent_one_starts_and_wa
     assert_eq!(world.last_event(urgent), "after_merge.done");
 }
 
+/// Hold `ticket`'s merge, by flywheel, for `why`.
+fn merge_hold(world: &World, ticket: TicketId, why: &str) -> Output {
+    let ticket = ticket.to_string();
+    let args = [
+        "ticket",
+        "hold",
+        &ticket,
+        "--merge-only",
+        "--why",
+        why,
+        "--by",
+        "flywheel",
+    ];
+    world.ask(&args)
+}
+
+/// move.md section 3, Merge holds: a merge-held ticket runs every step up to
+/// its merge and waits there, keeping its lane, unparked; only
+/// `--merge-only --clear` releases it, and the next pass merges it.
+#[test]
+fn a_merge_held_ticket_reaches_its_merge_and_waits_until_the_hold_is_cleared() {
+    let mut world = World::new("merge-hold");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    // Set on a running ticket: it stops nothing that runs.
+    let shown = merge_hold(&world, a, "wait for a measured week");
+    assert_eq!(shown.value["merge_hold"]["by"], "flywheel");
+    assert_eq!(shown.value["merge_hold"]["why"], "wait for a measured week");
+    assert!(shown.notes.is_empty(), "{:?}", shown.notes);
+
+    pr_green(&world, a);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    // Every step up to the merge ran; the merge waits, with the hold as why.
+    assert_eq!(world.last_event(a), "review.done");
+    let waiting = world.store.open_wait(a).unwrap().unwrap();
+    assert_eq!(waiting.reason, "merge");
+    assert_eq!(waiting.cause.as_deref(), Some("merge_hold"));
+    assert_eq!(
+        waiting.detail.as_deref(),
+        Some("held by flywheel: wait for a measured week")
+    );
+    assert!(world.store.parks().unwrap().is_empty());
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["merge_held"][0]["ticket"], json!(a));
+    assert_eq!(status.value["merge_held_lanes"], 1);
+    assert!(
+        status
+            .text
+            .contains(&format!("merge held: {a} (1 lanes held by merge holds)")),
+        "{}",
+        status.text
+    );
+    assert_eq!(status.value["parked"], json!([]));
+
+    // A later pass still waits; a plain --clear leaves the merge hold.
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(a), "review.done");
+    world.ask(&["ticket", "hold", &a.to_string(), "--clear"]);
+    assert!(world.store.merge_hold(a).unwrap().is_some());
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(a), "review.done");
+
+    let cleared = world.ask(&[
+        "ticket",
+        "hold",
+        &a.to_string(),
+        "--merge-only",
+        "--clear",
+        "--by",
+        "flywheel",
+    ]);
+    assert_eq!(cleared.value["merge_hold"], json!(null));
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(a), "after_merge.done");
+    let events = world.store.events(a).unwrap();
+    let holds: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "ticket.merge_hold")
+        .map(|event| event.payload.clone())
+        .collect();
+    assert_eq!(
+        holds,
+        [
+            json!({"by": "flywheel", "set": true, "why": "wait for a measured week"}),
+            json!({"by": "flywheel", "set": false, "why": null}),
+        ]
+    );
+}
+
+/// move.md section 3: the merge hold wins over the `fixes_main` pass through
+/// a red main, and is the reason the ticket shows.
+#[test]
+fn a_merge_held_fix_does_not_merge_through_a_red_main() {
+    let mut world = World::new("merge-hold-fix");
+    world.pending_ci();
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    let shown = merge_hold(&world, fix, "measure first");
+    assert_eq!(shown.notes.len(), 1, "{:?}", shown.notes);
+    assert!(shown.notes[0].contains("a red main stays red"));
+    world.clock.advance(WAIT);
+    assert!(world.tick().contains(&fix));
+    pr_green(&world, fix);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(fix), "review.done");
+    assert!(hold_passed(&world, fix).is_empty());
+    let waiting = world.store.open_wait(fix).unwrap().unwrap();
+    assert_eq!(waiting.cause.as_deref(), Some("merge_hold"));
+}
+
+/// A plain hold still keeps a ticket from running at all.
+#[test]
+fn a_start_hold_still_keeps_a_ticket_from_running() {
+    let mut world = World::new("start-hold");
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "hold", &a.to_string(), "--until", "2099-01-01"]);
+    assert!(world.tick().is_empty());
+    assert!(world.store.events(a).unwrap().is_empty());
+}
+
 #[test]
 fn a_marked_ticket_starts_over_a_full_cap_under_the_hosts_capacity_and_merges_while_red() {
     // The host may run three; a role set two, and both are taken.

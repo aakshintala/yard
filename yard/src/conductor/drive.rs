@@ -2643,6 +2643,13 @@ impl Conductor<'_> {
                 return Ok(());
             }
             Step::Merge => {
+                // A merge hold wins over every other rule at merge, the
+                // `fixes_main` pass through a red main included (move.md,
+                // section 3): the ticket keeps its place and waits.
+                if let Some(hold) = self.store.merge_hold(ticket.id)? {
+                    let held = format!("held by {}: {}", hold.by, hold.why);
+                    return Err(Halt::Wait(Step::Merge, Wait::MergeHeld(held)));
+                }
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);

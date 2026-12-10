@@ -95,6 +95,14 @@ When main turns green the waiting merges go as they would have, in the order the
 
 Rejected: keeping the hold on starts. It idles every lane for a break that is often one test, and the work it would have stopped is checked again against a green main before it can merge. Rejected: stopping or parking a running ticket to free a lane for the fix; section 3's rule stands, and the fix has a lane over the cap. Rejected: letting every `urgent` ticket merge through a red main. The hold exists so that nothing lands on a base that cannot be checked; one named exception is the way out, and a level many tickets carry would be a bypass.
 
+### Waits at merge
+
+A ticket that reaches its merge waits there, keeping its lane, while any of these applies; when several do, it shows the first as its reason:
+
+1. A merge hold (move.md, section 3, Merge holds). It always wins: a `fixes_main` ticket with one does not merge through a red main or a red release run.
+2. A red main, which a `fixes_main` ticket passes as above.
+3. A red release run (the amendment below), which a `fixes_main` ticket passes too.
+
 ## 5. The import
 
 With move.md's import, a ticket's priority comes from its issue's labels and milestone:
