@@ -1576,6 +1576,10 @@ impl JobRunner for Hooked<'_> {
         self.inner.check_command()
     }
 
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.inner.reads_result(kind)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         let handle = self.inner.start(key, spec)?;
         (self.started)(spec.kind)?;
@@ -6877,6 +6881,68 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     assert!(bodies.iter().all(|(_, body)| !body.contains("## Evidence")));
 }
 
+/// D-474-1: a direct run at the verify of a fix that changed no file stops
+/// before the step writes the evidence to the PR body.
+#[test]
+fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![(
+            "src/widget.rs:9: a fifth item is dropped".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let started = |kind| {
+        if kind == JobKind::Fix {
+            world.git.leave_unchanged();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    world.jobs.unread(&[JobKind::Verify]);
+
+    let stopped = conductor.run(ticket);
+
+    assert!(
+        matches!(
+            stopped,
+            Err(ConductorError::NeedsYardd {
+                step: Step::Verify,
+                ..
+            })
+        ),
+        "{stopped:?}"
+    );
+    assert!(world.github.bodies().is_empty());
+    let before = world.store.events(ticket).unwrap();
+    world.git.locate_next(Located::Missing);
+    world.github.fail_next_set_pr_body();
+    assert!(matches!(
+        conductor.run(ticket),
+        Err(ConductorError::NeedsYardd { .. })
+    ));
+    assert_eq!(world.store.events(ticket).unwrap(), before);
+    assert!(
+        world
+            .jobs
+            .started()
+            .iter()
+            .all(|spec| spec.kind != JobKind::Verify)
+    );
+}
+
 /// A pass that dies after the fix job's commit and before `fix.done` leaves
 /// nothing to commit. The resumed pass takes the head from the worktree, so
 /// the fix commit is pushed and the verify gets a diff, not an empty range.
@@ -9182,6 +9248,14 @@ fn a_moved_head_on_a_conflicting_pr_parks_before_main_is_merged() {
 
 /// Run one ticket to done with `deep_paths` as the repo's deep prefixes.
 fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> Report {
+    try_run_with_deep_paths(world, ticket, deep_paths).unwrap()
+}
+
+fn try_run_with_deep_paths(
+    world: &World,
+    ticket: TicketId,
+    deep_paths: &[&str],
+) -> Result<Report, ConductorError> {
     let conductor = Conductor {
         store: &world.store,
         github: &world.github,
@@ -9207,7 +9281,89 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             title_max: 80,
         },
     };
-    conductor.run(ticket).unwrap()
+    conductor.run(ticket)
+}
+
+/// A ticket a `--direct`-style runner has taken to review: its jobs give no
+/// review, verify or diagnose result, so the run stopped there (D-474-1).
+fn direct_at_review(world: &World) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.unread(&[
+        JobKind::Diagnose,
+        JobKind::Review,
+        JobKind::Behaviour,
+        JobKind::Verify,
+    ]);
+    let stopped = world.conductor("lane-a").run(ticket);
+    assert!(
+        matches!(
+            stopped,
+            Err(ConductorError::NeedsYardd {
+                step: Step::Review,
+                ..
+            })
+        ),
+        "{stopped:?}"
+    );
+    ticket
+}
+
+fn assert_needs_yardd_at_review(result: Result<Report, ConductorError>) {
+    assert!(
+        matches!(
+            result,
+            Err(ConductorError::NeedsYardd {
+                step: Step::Review,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_direct_run_at_review_with_a_worktree_to_reroot_leaves_the_record_as_it_is() {
+    let world = World::new();
+    let ticket = direct_at_review(&world);
+    let before = world.store.events(ticket).unwrap();
+    let started = world.jobs.started().len();
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    world.git.locate_next(Located::Rerooted {
+        worktree: Worktree {
+            path: "/elsewhere/worktrees/example/widgets/t-1".into(),
+            branch: recorded.branch,
+        },
+        commit: sha("c9"),
+    });
+
+    assert_needs_yardd_at_review(world.conductor("lane-a").run(ticket));
+
+    assert_eq!(world.store.events(ticket).unwrap(), before);
+    assert_eq!(world.jobs.started().len(), started);
+}
+
+#[test]
+fn a_direct_run_at_review_with_no_worktree_to_find_does_not_park() {
+    let world = World::new();
+    let ticket = direct_at_review(&world);
+    let before = world.store.events(ticket).unwrap();
+    world.git.locate_next(Located::Missing);
+
+    assert_needs_yardd_at_review(world.conductor("lane-a").run(ticket));
+
+    assert_eq!(world.store.events(ticket).unwrap(), before);
+}
+
+#[test]
+fn a_direct_run_at_review_under_a_deep_path_does_not_raise_the_tier() {
+    let world = World::new();
+    let ticket = direct_at_review(&world);
+    let before = world.store.events(ticket).unwrap();
+    world.git.set_changed_paths(&["yard/src/store/mod.rs"]);
+
+    assert_needs_yardd_at_review(try_run_with_deep_paths(&world, ticket, &["yard/src/store"]));
+
+    assert_eq!(world.store.events(ticket).unwrap(), before);
 }
 
 #[test]
