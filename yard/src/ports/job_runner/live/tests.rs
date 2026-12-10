@@ -120,7 +120,10 @@ cancel)
     if [ ! -f "$dir/$2.stuck" ]; then rm -f "$dir/$2.running"; fi
     ;;
 watch)
-    if [ -f "$dir/$2.running" ]; then echo '{"status":"RUNNING"}'; exit 1; fi
+    if [ -f "$dir/$2.running" ]; then
+        if [ -f "$dir/$2.run_record" ]; then cat "$dir/$2.run_record"; else echo '{"status":"RUNNING"}'; fi
+        exit 1
+    fi
     if [ -f "$dir/$2.exit2" ]; then echo "delegate: unknown job" >&2; exit 2; fi
     if [ -f "$dir/$2.record" ]; then cat "$dir/$2.record"; exit 0; fi
     cat "$dir/delegate.record"
@@ -960,6 +963,61 @@ fn a_resume_stopped_before_its_id_was_saved_is_still_found_by_the_old_jobs_recor
             unknown: 0
         })
     );
+}
+
+/// F-2048: an activation (9) stopped after `delegate resume` made the new job
+/// and before it linked the old one to it, and before its shim saved the id,
+/// has only a try on file and `supersededBy` is not there yet. The new job
+/// carries activation 8's tag, and 8's end neither cancels nor counts it: its
+/// own record says it was resumed from the job 9 tried.
+#[test]
+fn a_resume_not_yet_linked_or_saved_is_not_the_first_activations_to_cancel() {
+    let setup = Setup::new("delegated-resume-unlinked");
+    let runner = setup.runner();
+    setup.record("DONE", "Read the diff.");
+    fs::write(setup.bin("job-5.tag"), "activation:8").unwrap();
+    fs::write(
+        setup.bin("job-5.record"),
+        r#"{"status":"DONE","tag":"activation:8","result":{"usage":{"inputTokens":1000,"outputTokens":200}}}"#,
+    )
+    .unwrap();
+    fs::write(setup.bin("job-6.tag"), "activation:8").unwrap();
+    fs::write(setup.bin("job-6.running"), "").unwrap();
+    fs::write(
+        setup.bin("job-6.run_record"),
+        r#"{"status":"RUNNING","resumedFrom":"job-5"}"#,
+    )
+    .unwrap();
+    // 9's shim wrote its try and nothing after; job-5's record has no link.
+    let key = "t-0-activation-1000-9";
+    let shim = setup.root.join(format!("state/{key}/delegated"));
+    fs::create_dir_all(&shim).unwrap();
+    fs::write(
+        shim.join("real"),
+        setup.bin("delegate").to_string_lossy().as_ref(),
+    )
+    .unwrap();
+    fs::write(shim.join("resuming"), "job-5\n").unwrap();
+    let first = JobHandle("t-0-activation-1000-8".to_string());
+    let ended = runner
+        .end_delegated("activation:8", std::slice::from_ref(&first), true)
+        .unwrap();
+    assert!(!setup.bin("job-6.cancelled").exists());
+    assert!(setup.bin("job-6.running").exists());
+    assert_eq!(
+        ended,
+        Some(crate::store::Delegated {
+            jobs: 1,
+            tokens: 1200,
+            unknown: 0
+        })
+    );
+    // 9's own end has it.
+    let second = JobHandle(key.to_string());
+    runner
+        .end_delegated("activation:9", std::slice::from_ref(&second), true)
+        .unwrap();
+    assert!(setup.bin("job-6.cancelled").exists());
 }
 
 /// F-2049: an activation (9) whose attempt to resume a helper failed, and
