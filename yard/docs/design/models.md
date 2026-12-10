@@ -251,6 +251,9 @@ Section 3 takes a host's refused harnesses out of a step's list, and section 4 m
 | Ending that park | `yard ticket mark <ticket> host:<name>` to a host that fits moves it and unparks it (parks.md section 3). So does a config change after which the host fits: the dispatcher unparks it at the next tick |
 | A mixed case | Some entries refused and at least one out of quota: section 4's wait, since time can cure it |
 | The lane | A wait under section 4 holds no lane, as section 4 says. A `no_model` wait that keeps its lane is a defect against that row |
+| Where fit reads | The candidate host's own `refuse_harness` and the ticket's marks, whatever review trust routes a review, behaviour or verify job to: fit never reads the review worker's refusals. Nothing about where a review runs changes |
+| The diagnosis | Fit reads the `deep` list for the diagnosis of a ticket whose diagnosis a role ran again (`yard diagnose again`), as the pass does, and the ordinary list otherwise. A `host_fit` park at that step ends only when the list the pass will walk fits |
+| Keeping the lane given up | A ticket whose wait held no lane keeps it given up until admission lets it in: a refusal that replaces the wait's row (`lane_cap`, `paused`) holds no lane either, so the ticket never runs over the cap |
 
 The config this guards against is still wrong. A list whose every entry is on one harness leaves a host that refuses the harness with no work, and the cure is a list entry or the harness on that host. The alert says so.
 

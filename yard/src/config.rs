@@ -198,7 +198,8 @@ impl Default for SessionLog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreSettings {
-    /// Days a closed row of `ticket_waits` or `condition_spans` is kept:
+    /// Days a closed row of `ticket_waits`, `condition_spans` or
+    /// `ticket_blocks` is kept:
     /// from 1 to 90, the longest window `GET /api/rounds` takes.
     #[serde(default = "default_wait_days")]
     pub wait_days: u32,
