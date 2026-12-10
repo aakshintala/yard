@@ -115,6 +115,12 @@ pub struct WorkerConfig {
     /// worktrees, where its `git` calls run.
     pub clones: PathBuf,
     pub worktrees: PathBuf,
+    /// The `PATH` every job and check on this host runs with, and a bare
+    /// harness program is looked up on. Required and not empty: nothing of
+    /// the worker's or the runner's own `PATH` reaches a job (settings.md,
+    /// "What a check runs with").
+    #[serde(default)]
+    pub path: String,
     /// Optional: this host's own ceiling on lanes and on builds. Absent is
     /// no ceiling; `yardd` takes the lower of this and its own cap.
     #[serde(default)]
@@ -281,6 +287,11 @@ impl WorkerConfig {
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<WorkerConfig, toml::de::Error> {
         let mut config: WorkerConfig = toml::from_str(text)?;
+        if config.path.is_empty() {
+            return Err(serde::de::Error::custom(crate::config::no_jobs_path(
+                "path",
+            )));
+        }
         for path in [
             &mut config.token_file,
             &mut config.yard,
@@ -336,7 +347,7 @@ impl WorkerConfig {
             builds: None,
             lease: Some(self.lease()),
             yard: self.yard.clone(),
-            path: None,
+            path: self.path.clone().into(),
             state: self.state.clone(),
             briefs: PathBuf::new(),
             models: Default::default(),

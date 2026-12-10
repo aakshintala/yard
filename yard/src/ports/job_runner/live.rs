@@ -235,9 +235,10 @@ impl Model {
 pub struct LiveConfig {
     /// The `yard` binary, run as `yard supervise` to launch each job.
     pub yard: PathBuf,
-    /// The `PATH` model jobs and the check run with: this process's own
-    /// when `None`.
-    pub path: Option<OsString>,
+    /// The `PATH` model jobs and the check run with: `[jobs] path`, or the
+    /// worker's own file's `path`. Nothing of this process's own `PATH`
+    /// reaches a job.
+    pub path: OsString,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
     /// The installed brief templates, one `<kind>.md` per model job kind.
@@ -620,17 +621,20 @@ fn read(path: &Path) -> Result<Option<String>, PortError> {
 /// The environment a check gets from its `check_env` entries, after the
 /// built-in names: an entry `NAME` passes on the worker's own `NAME`, when it
 /// has one, and `NAME=value` sets it, so a host's entry, which comes later,
-/// overrides the repo's. `path` stands for `PATH`.
+/// overrides the repo's. `path` stands for `PATH`: this process's own is
+/// never passed on.
 fn check_env_values<'a>(
     entries: impl Iterator<Item = &'a str>,
-    path: Option<&OsString>,
+    path: &OsString,
 ) -> Vec<(&'a str, std::ffi::OsString)> {
     let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
     for entry in entries {
         let (name, value) = match entry.split_once('=') {
+            // `PATH` is `[jobs] path` alone: an assignment cannot move it.
+            Some(("PATH", _)) => continue,
             Some((name, value)) => (name, Some(value.into())),
-            None => match (entry, path) {
-                ("PATH", Some(path)) => (entry, Some(path.into())),
+            None => match entry {
+                "PATH" => (entry, Some(path.into())),
                 _ => (entry, std::env::var_os(entry)),
             },
         };
@@ -776,9 +780,9 @@ impl LiveJobRunner {
         &self.config.state
     }
 
-    /// The `PATH` model jobs and the check run with, when one is configured.
-    pub fn path(&self) -> Option<&std::ffi::OsStr> {
-        self.config.path.as_deref()
+    /// The `PATH` model jobs and the check run with.
+    pub fn path(&self) -> &std::ffi::OsStr {
+        &self.config.path
     }
 
     fn dir(&self, key: &str) -> PathBuf {
@@ -900,9 +904,7 @@ impl LiveJobRunner {
         if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
             command.arg("--send-socket").arg(sends.join(key));
         }
-        if let Some(path) = &self.config.path {
-            command.env("PATH", path);
-        }
+        command.env("PATH", &self.config.path);
         self.git_env(&mut command)?;
         for (name, value) in &order.env {
             command.env(name, value);
@@ -927,13 +929,8 @@ impl LiveJobRunner {
         if fs::symlink_metadata(&link).is_err() {
             return;
         }
-        let base = self
-            .config
-            .path
-            .clone()
-            .or_else(|| std::env::var_os("PATH"))
-            .unwrap_or_default();
-        let paths = std::iter::once(link.join("bin")).chain(std::env::split_paths(&base));
+        let paths =
+            std::iter::once(link.join("bin")).chain(std::env::split_paths(&self.config.path));
         if let Ok(path) = std::env::join_paths(paths) {
             command.env("PATH", path);
         }
@@ -989,7 +986,7 @@ impl LiveJobRunner {
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
         let mut env = HashMap::new();
-        for (name, value) in check_env_values(names, self.config.path.as_ref()) {
+        for (name, value) in check_env_values(names, &self.config.path) {
             command.env(name, &value);
             env.insert(name, value);
         }
