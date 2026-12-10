@@ -89,6 +89,8 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             "held": [],
             "unseen_secs": 7 * DAY / 1000,
             "held_from": 1_000_000 + DAY,
+            "blocked": [],
+            "blocked_from": 1_000_000 + DAY,
         })
     );
     // A wider window takes in the old ticket's note.
@@ -113,12 +115,38 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             "held": [],
             "unseen_secs": 30 * DAY / 1000,
             "held_from": 1_000_000 + 8 * DAY - 30 * DAY,
+            // The blocked record starts when its table was added.
+            "blocked": [],
+            "blocked_from": 1_000_000,
         })
     );
     for bad in ["days=0", "days=91", "days=x"] {
         let answer = get(world.addr, &format!("/api/rounds?{bad}"));
         assert_eq!(status(&answer), "400", "{bad}");
     }
+}
+
+#[test]
+fn the_rounds_report_gives_blocked_time_by_the_ticket_that_blocks() {
+    let world = world("rounds-blocked", Duration::from_secs(5));
+    const MINUTE: i64 = 60 * 1000;
+    let blocker = filed(&world, "flywheel", "Blocker");
+    let waiting = filed(&world, "flywheel", "Waiting");
+    world.store.block(waiting, blocker).unwrap();
+    at(&world, 1_000_000 + 90 * MINUTE);
+    let report = json_of(&world, "/api/rounds");
+    assert_eq!(
+        report["blocked"],
+        json!([{
+            "ticket": blocker.to_string(),
+            "title": "Blocker",
+            "state": "open",
+            "tickets": 1,
+            "total_secs": 90 * 60,
+            "sole_secs": 90 * 60,
+        }])
+    );
+    assert_eq!(report["blocked_from"], 1_000_000);
 }
 
 /// A review on `id` that records one finding per cause, under a claim the

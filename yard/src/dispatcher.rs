@@ -316,9 +316,10 @@ impl Dispatcher {
         }
     }
 
-    /// Once a day, delete the closed rows of `condition_spans` and
-    /// `ticket_waits` older than `[store] wait_days` and move each report's
-    /// cut forward (D-158-1, worker.md section 6b).
+    /// Once a day, delete the closed rows of `condition_spans`,
+    /// `ticket_waits` and `ticket_blocks` older than `[store] wait_days` and
+    /// move each report's cut forward (D-158-1, worker.md section 6b, parks.md
+    /// section 5a).
     fn delete_old_spans(&mut self, now: Timestamp) {
         let day = Duration::from_secs(24 * 60 * 60);
         let since = self.clock.monotonic();
@@ -330,7 +331,8 @@ impl Dispatcher {
         let pruned = self
             .store
             .prune_condition_spans(before)
-            .and_then(|_| self.store.prune_waits(before));
+            .and_then(|_| self.store.prune_waits(before))
+            .and_then(|_| self.store.prune_blocks(before));
         match pruned {
             Ok(_) => self.last_span_delete = Some(since),
             Err(error) => eprintln!("yardd: deleting old wait spans: {error}"),

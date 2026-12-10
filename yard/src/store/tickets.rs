@@ -563,6 +563,7 @@ impl Store {
                 "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
                 [ticket.id.0, blocker.0],
             )?;
+            self.open_block(ticket.id, *blocker)?;
         }
         // Made in yard and not internal: it gets an issue on the next sync
         // (`docs/design/move.md`, section 5).
@@ -1532,6 +1533,7 @@ impl Store {
             "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
             [ticket.0, by.0],
         )?;
+        self.open_block(ticket, by)?;
         // A blocked ticket waits on no limit (worker.md section 6b).
         if blocker.state == TicketState::Open {
             self.end_open_wait(ticket)?;
@@ -1543,13 +1545,15 @@ impl Store {
     /// Remove the edge "`ticket` is blocked by `by`". Removing an edge that
     /// does not exist changes nothing.
     pub fn unblock(&self, ticket: TicketId, by: TicketId) -> Result<(), StoreError> {
-        self.ticket(ticket)?;
-        self.ticket(by)?;
-        self.conn.execute(
-            "DELETE FROM deps WHERE ticket_id = ?1 AND blocked_by = ?2",
-            [ticket.0, by.0],
-        )?;
-        Ok(())
+        self.joined(|| {
+            self.ticket(ticket)?;
+            self.ticket(by)?;
+            self.conn.execute(
+                "DELETE FROM deps WHERE ticket_id = ?1 AND blocked_by = ?2",
+                [ticket.0, by.0],
+            )?;
+            self.end_block(ticket, by)
+        })
     }
 
     /// Finish a merged ticket: close it, append the event `event` builds from
@@ -1595,6 +1599,7 @@ impl Store {
         // no `unparked`) has no park left to take.
         self.close_park(id, "closed: the ticket closed")?;
         self.end_open_wait(id)?;
+        self.end_blocks_of(id)?;
         let unblocked = {
             let mut statement = tx.prepare(
                 "SELECT deps.ticket_id FROM deps

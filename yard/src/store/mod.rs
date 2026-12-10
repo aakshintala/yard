@@ -6,6 +6,7 @@
 mod activations;
 pub mod alerts;
 mod archive;
+mod blocks;
 mod brief_facts;
 pub mod cards;
 mod claims;
@@ -97,6 +98,7 @@ pub use activations::{
     WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
+pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
@@ -621,6 +623,9 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
+                if *name == blocks::MIGRATION {
+                    self.backfill_blocks()?;
+                }
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],
