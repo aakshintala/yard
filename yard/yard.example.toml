@@ -40,6 +40,13 @@ check_tests = "cargo test -- --exact"
 # The same for a test still running when the check is killed at its timeout;
 # unset, libtest's `test <name> has been running for over 60 seconds`.
 # running_test_pattern = '^\s*SLOW \[[^\]]*\] (?:\S+ )?(\S+)$'
+# Optional: a command run at the merge step, before the merge call, on the
+# pushed head merged with the base branch as fetched then. It runs as the
+# check does (a build slot, check_env, check_timeout_secs) and is meant to
+# take seconds. A failure sends the lane's last build or fix job back once
+# with its output, then parks job_failed. Unset, none runs. Yard's own repo:
+#   merge_check = "sh yard/scripts/merge-check.sh"
+# merge_check = "scripts/merge-check.sh"
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
 # it ends the ticket's `sighting` hold. Default none.
 # sighting_logins = ["tester"]

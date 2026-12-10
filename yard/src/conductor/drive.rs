@@ -29,6 +29,7 @@ use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
     JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
+use crate::store::reviewer_forms;
 use crate::store::{
     Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReceiptKey,
     ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
@@ -72,6 +73,9 @@ pub struct Config {
     /// How many days a passed check's receipt answers a check of the same
     /// tree on this host; 0 uses none (pipeline.md section 5).
     pub receipt_days: u32,
+    /// The repo's `merge_check`: a command the merge step runs on the
+    /// pushed head merged with main before it merges. `None`: none runs.
+    pub merge_check: Option<String>,
     /// The repo's `check_timeout_secs`, named in a park on a check killed
     /// at it.
     pub check_timeout: Duration,
@@ -1356,6 +1360,151 @@ impl Conductor<'_> {
         }
     }
 
+    /// Run the repo's `merge_check` on the pushed head merged with main as
+    /// fetched now, before the merge call. `true` when it passed: the
+    /// worktree is back at the pushed head and the merge goes on.
+    ///
+    /// A failure is a failed check on the merge with main (contracts.md):
+    /// a merge it made is recorded as `wait_ci.merged_main_before_rerun`,
+    /// then `merge_check.failed`, then `check.failed`, so the lane's last
+    /// build or fix job is sent back with the command's output, once for
+    /// this merge; with that repair spent, or no job's head, it parks
+    /// `job_failed`. A merge that conflicts goes to the merge repair. `false`
+    /// when an event was appended and the pass ends.
+    fn merge_check(
+        &self,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        pushed: &CommitSha,
+        command: &str,
+    ) -> Result<bool, Halt> {
+        let worktree = need(&facts.worktree, "a worktree")?;
+        // A merge of main a pass made for an earlier merge check and died
+        // before dropping is dropped: main is merged again as it stands now.
+        // Any other commit is someone's, which the reviews must see.
+        let current = self.git.current_head(worktree)?;
+        if &current != pushed {
+            if !self.git.is_main_merge(worktree, &current, pushed)? {
+                self.append(ticket.id, &Event::WorktreeMoved { commit: current })?;
+                return Ok(false);
+            }
+            self.git.reset(worktree, pushed)?;
+        }
+        let (commit, base) = match self.git.merge_main(worktree)? {
+            MergeMain::UpToDate => (pushed.clone(), None),
+            MergeMain::Merged(commit) => {
+                let parents = self.git.parents(worktree, &commit)?;
+                let base = parents.get(1).cloned().unwrap_or_else(|| commit.clone());
+                (commit, Some(base))
+            }
+            MergeMain::Conflict { main, paths } => {
+                self.start_merge_repair(ticket.id, main, paths)?;
+                return Ok(false);
+            }
+        };
+        let spec = JobSpec {
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            token: None,
+            ticket: ticket.id,
+            ticket_kind: ticket.kind,
+            kind: JobKind::Check,
+            worktree: worktree.path.clone(),
+            brief: String::new(),
+            revision: ticket.revision,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: self.tier(ticket.id, Step::Merge)?,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            builds: None,
+            command: Some(command.to_string()),
+        };
+        let (job, state, result, _) =
+            self.run_job(Step::Merge, run, &spec, Some(&commit), false)?;
+        if state != JobState::Failed {
+            // Passed: the merge is GitHub's to make, of the pushed head.
+            if base.is_some() {
+                self.git.reset(worktree, pushed)?;
+            }
+            return Ok(true);
+        }
+        let exit = match &result.output {
+            JobOutput::Check { exit, .. } => exit.as_str(),
+            _ => "",
+        };
+        let short = &commit.0[..commit.0.len().min(7)];
+        if !matches!(
+            CheckEnd::of(exit),
+            CheckEnd::Passed | CheckEnd::Failed | CheckEnd::TimedOut
+        ) {
+            if base.is_some() {
+                self.git.reset(worktree, pushed)?;
+            }
+            let exit = match exit {
+                "" => "no exit recorded",
+                exit => exit,
+            };
+            return Err(Halt::Park(ParkReport {
+                step: Step::Merge,
+                reason: ParkReason::JobFailed,
+                seen: format!(
+                    "the merge check on {short} did not run to a result: {exit}; no repair job started"
+                ),
+                logs: vec![result.log],
+            }));
+        }
+        let output = last_lines(&read_report(&result.log), MERGE_CHECK_LINES);
+        let mut rows = Vec::new();
+        if base.is_some() {
+            rows.push(row(&Event::MainMergedBeforeRerun {
+                commit: commit.clone(),
+            })?);
+            if let Some(resolved) = self.merge_resolved(worktree, &commit)? {
+                rows.push(row(&resolved)?);
+            }
+        }
+        rows.push(row(&Event::MergeCheckFailed {
+            commit: commit.clone(),
+            base: base.clone(),
+            output: output.clone(),
+        })?);
+        // A merge of main is the lane's last build or fix job's to answer
+        // for, with one repair of its own; on the pushed head as it is, the
+        // round's repair, when the head is a job's and that is not spent.
+        let repairable = base.is_some() || (facts.head_job.is_some() && !facts.repaired);
+        if repairable {
+            // A check killed at its timeout keeps the tests still running.
+            let (tests, running) = failure_of(&result.output);
+            rows.push(row(&Event::CheckFailed {
+                job,
+                commit,
+                tests,
+                running,
+                log: result.log,
+            })?);
+            self.store.append_held_all(self.held(ticket.id), &rows)?;
+            return Ok(false);
+        }
+        self.store.append_held_all(self.held(ticket.id), &rows)?;
+        Err(Halt::Park(ParkReport {
+            step: Step::Merge,
+            reason: ParkReason::JobFailed,
+            seen: format!(
+                "the merge check failed on {short}, with its one repair spent or no build or fix \
+                 job's head to send back:\n{}",
+                last_lines(&output, MERGE_CHECK_SEEN_LINES)
+            ),
+            logs: vec![result.log],
+        }))
+    }
+
     /// Record that merging `main` conflicted in `files`, with the ticket's
     /// newest job, so the repair adopts only a job started after it.
     fn start_merge_repair(
@@ -1493,6 +1642,7 @@ impl Conductor<'_> {
         // since this pass started, and a step may launch more than one job.
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
+                command: None,
                 quota: Default::default(),
                 not_harness: Vec::new(),
                 head: None,
@@ -1754,6 +1904,7 @@ impl Conductor<'_> {
                     return Ok(self.append(ticket.id, &event)?);
                 }
                 let spec = JobSpec {
+                    command: None,
                     quota: Default::default(),
                     not_harness: Vec::new(),
                     head: None,
@@ -2103,6 +2254,7 @@ impl Conductor<'_> {
             Step::Review => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let commit = need(&facts.head, "a commit")?.clone();
+                let brief = format!("{brief}\n\n{}", self.author_claims(ticket)?);
                 // The code review, then the behaviour review: one per pass
                 // of the loop, each recorded with its findings.
                 // Then the review of a merge of main's resolution, when one
@@ -2132,6 +2284,7 @@ impl Conductor<'_> {
                             sections.push(resolution_section(ticket, resolved, &resolution));
                         }
                         let spec = JobSpec {
+                            command: None,
                             quota: Default::default(),
                             not_harness: Vec::new(),
                             head: None,
@@ -2315,8 +2468,9 @@ impl Conductor<'_> {
                         .join("\n"),
                 };
                 let findings = self.store.open_findings(ticket.id)?;
+                let claims = self.author_claims(ticket)?;
                 let brief = format!(
-                    "{brief}\n\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
+                    "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
                      claims, one per finding it named (`fixed`, `not_a_defect` or `cannot`, \
                      with its line), to check, not facts:\n\n{report}{}{}",
                     unmatched_notes(&findings, facts),
@@ -2429,10 +2583,38 @@ impl Conductor<'_> {
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
+                let mut checked_base = None;
+                if let Some(command) = &self.config.merge_check {
+                    // The merge call guards the PR head only, not the base the
+                    // check read. The base is read before the check and again
+                    // right before the merge call (below); a move in between
+                    // is a wait, and the next pass checks the merge with the
+                    // new base. The sliver after the second read is GitHub's.
+                    let before = github.base_head(&ticket.repo)?;
+                    if !self.merge_check(ticket, run, facts, head, command)? {
+                        return Ok(());
+                    }
+                    checked_base = Some(before);
+                }
                 github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
                 // A 405 clears on its own often enough (a check still due, main
                 // merged at the same moment, a branch behind under a strict
                 // ruleset) that it is a wait, not a pass error (#172).
+                if let Some(before) = checked_base {
+                    let after = github.base_head(&ticket.repo)?;
+                    if before != after {
+                        let message = "the base branch moved after the merge check; \
+                                       the merge is checked again against it"
+                            .to_string();
+                        let event = Event::MergeRefused {
+                            commit: head.clone(),
+                            message: message.clone(),
+                            count: facts.merge_refusals + 1,
+                        };
+                        self.append(ticket.id, &event)?;
+                        return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
+                    }
+                }
                 let commit = match github.merge(&ticket.repo, pr, head) {
                     Err(PortError::NotMergeable { message, .. }) => {
                         let event = Event::MergeRefused {
@@ -3155,6 +3337,7 @@ impl Conductor<'_> {
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let spec = JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -3278,6 +3461,7 @@ impl Conductor<'_> {
             None => {
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
+                    command: None,
                     quota: Default::default(),
                     not_harness: Vec::new(),
                     head: None,
@@ -4329,6 +4513,21 @@ impl Conductor<'_> {
         Ok(started)
     }
 
+    /// The author's claims a review or verify of `ticket` is sent: the
+    /// newest author handoff's four fields, and a bug's diagnosis
+    /// (`docs/design/pipeline.md`, section 3).
+    fn author_claims(&self, ticket: &Ticket) -> Result<String, StoreError> {
+        let author = self.store.newest_author_handoff(ticket.id)?;
+        let diagnosis = match ticket.kind {
+            TicketKind::Bug => self.store.newest_handoff_of(ticket.id, "diagnose")?,
+            _ => None,
+        };
+        Ok(crate::store::reviewer_claims(
+            author.as_ref(),
+            diagnosis.as_ref(),
+        ))
+    }
+
     /// Record the tools version `job` runs with, unless it is recorded or
     /// the job is unpinned. A job found again after `yardd` stopped between
     /// its start and this record has its version read from its host.
@@ -4345,9 +4544,11 @@ impl Conductor<'_> {
 
     /// Whether `spec`'s job ends through `yard job end`: an author's job
     /// (build, fix, diagnose, questions, and the check and merge repairs
-    /// that run as a build or fix) on a runner whose jobs can run the tool.
+    /// that run as a build or fix), or a review or verify, on a runner whose
+    /// jobs can run the tool.
     fn ends_through_tool(&self, spec: &JobSpec) -> bool {
-        author_node(spec).is_some() && self.jobs.ends_through_tool(spec.kind)
+        (author_node(spec).is_some() || is_reviewer(spec.kind))
+            && self.jobs.ends_through_tool(spec.kind)
     }
 
     fn run_job(
@@ -4373,7 +4574,16 @@ impl Conductor<'_> {
         filled.head = on.cloned();
         // The turn after one that recorded no result: a fresh job given
         // the brief, what the first left uncommitted, and the way to end.
-        if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
+        if is_reviewer(kind)
+            && self.ends_through_tool(spec)
+            && self.last_retried_for(spec, NO_RESULT)?
+        {
+            filled.brief.push_str(
+                "\n\n## The last turn recorded no result\n\nThe last job sent this review \
+                 ended its turn without `yard job end`. Do the review, and end with `yard job \
+                 end approved` or `yard job end findings` and its form.\n",
+            );
+        } else if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
             let worktree = Facts::fold(&self.events(spec.ticket)?).worktree;
             let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
             let left = match left {
@@ -4741,6 +4951,58 @@ impl Conductor<'_> {
         mut result: JobResult,
     ) -> Result<(JobState, JobResult, Option<ParkReport>), Halt> {
         let kind = spec.kind;
+        // A review's or a verify's findings are in its form, never in its
+        // text: a form the job sent is its output (`docs/design/pipeline.md`,
+        // section 2). The reading the host that ran a verify took is kept.
+        if is_reviewer(kind) {
+            let Some(handoff) = self.store.handoff(job)? else {
+                return Ok((state, result, None));
+            };
+            let reading = match &result.output {
+                JobOutput::Reading { reading } => Some(reading.clone()),
+                _ => None,
+            };
+            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            let output = match kind {
+                JobKind::Verify => reviewer_forms::verify_verdict(&handoff.form, &sent),
+                _ => reviewer_forms::review_findings(&handoff.form)
+                    .map(|findings| JobOutput::Review { findings }),
+            };
+            // The form decides, as an author's `done` does: a reviewer killed
+            // after recording it, while it wrote its closing text, ended its
+            // work, so the runner's failed state gives way to it.
+            let state = if output.is_ok() {
+                JobState::Succeeded
+            } else {
+                state
+            };
+            result.output = match output {
+                Ok(JobOutput::Verify {
+                    open,
+                    new,
+                    surveyor,
+                    preexisting,
+                    causes,
+                    elsewhere,
+                    quotes,
+                    ..
+                }) => JobOutput::Verify {
+                    reading: reading.filter(|_| !open.is_empty()),
+                    open,
+                    new,
+                    surveyor,
+                    preexisting,
+                    causes,
+                    elsewhere,
+                    quotes,
+                },
+                Ok(output) => output,
+                // Checked when the job ended: a form that no longer reads,
+                // such as one sent findings closed since, is no output.
+                Err(_) => JobOutput::None,
+            };
+            return Ok((state, result, None));
+        }
         if author_node(spec).is_none() {
             return Ok((state, result, None));
         }
@@ -5254,6 +5516,14 @@ fn ci_failure(commit: &CommitSha, logs: &[FailedLog]) -> String {
 /// How many lines of each failed CI job's log a CI fix's brief carries.
 const CI_LOG_LINES: usize = 200;
 
+/// How many lines of a failed merge check's log `merge_check.failed`
+/// carries: as many as a failed check's repair is given.
+const MERGE_CHECK_LINES: usize = 200;
+
+/// How many lines of a failed merge check's log the `seen` of its park
+/// carries.
+const MERGE_CHECK_SEEN_LINES: usize = 20;
+
 fn last_lines(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(count)..].join("\n")
@@ -5534,6 +5804,12 @@ fn recorded_by(
         fields.insert("by".to_string(), serde_json::json!(by));
     }
     (name, payload)
+}
+
+/// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
+/// verify, which ends with its findings in its form.
+fn is_reviewer(kind: JobKind) -> bool {
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last

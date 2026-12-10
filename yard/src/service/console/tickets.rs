@@ -39,6 +39,8 @@ fn start_of_day_at(now: Timestamp, offset_ms: i64) -> Timestamp {
 /// host cannot say. 0 in unit tests: their fixtures count days in UTC, so
 /// they read the same on a host in any zone.
 fn local_offset_ms(now: Timestamp) -> i64 {
+    // The seeded stores and kept fixtures of the console tests are laid out
+    // in UTC; `start_of_day_at` is tested with explicit offsets.
     if cfg!(test) {
         return 0;
     }
@@ -907,6 +909,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
         Event::Merged { .. } => "Merged".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
+        Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
         Event::CloseRequested { reason, by } => format!("Close asked by {by}: {reason}"),
         Event::AfterMerge { .. } => "Closed".to_string(),
         Event::CloseSaved { reference, .. } => format!("Work saved to {reference}"),

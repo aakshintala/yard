@@ -288,6 +288,7 @@ impl Console {
                 | Target::Reopen(_)
                 | Target::Note(_)
                 | Target::Retract(_)
+                | Target::End(_)
                 | Target::Open
                 | Target::Place(_)
                 | Target::Mute(_)

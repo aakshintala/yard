@@ -1324,7 +1324,7 @@ test("Answers recorded for you lists each with its words, who and when; Not what
   const posts = [];
   const page = await liveAt("#system", posts);
   const html = page.el("#thread").innerHTML;
-  assert.match(html, /<div class="said md"><p>Yes, ship it without the flag\.<\/p>\s*<\/div><p>Recorded by Surveyor, said \d\d:\d\d\./);
+  assert.match(html, /<div class="said md"><p>Yes, ship it without the flag\.<\/p>\s*<\/div><p>Recorded by Surveyor, said [^<]*\d\d:\d\d\. Holds\./);
   assert.ok(html.indexOf("ship it without") < html.indexOf("Use the second disk"), "newest first, as served");
   assert.match(html, /data-retract="D-118-2"/);
   assert.doesNotMatch(html, /data-retract="D-P412-1"/, "a retracted answer offers no second retract");
@@ -1335,11 +1335,57 @@ test("Answers recorded for you lists each with its words, who and when; Not what
   await page.click({ dataset: { sheet: "ok" } });
   assert.deepEqual(posts.map(p => p[0]), ["api/decisions/D-118-2/retract"]);
   assert.deepEqual(posts[0][1], {});
-  assert.equal(page.document.title, `(${fixture("nav.json").needs_you}) Yard`, "recorded answers add nothing to Needs you")
+  assert.equal(page.document.title, `(${fixture("nav.json").needs_you}) Yard`, "the title counts what nav counts")
+});
+
+test("a pending answer shows what was asked, the words, what it covers, its life and who recorded it, with Confirm and Not what I said", async () => {
+  const posts = [];
+  const page = await liveAt("#system", posts);
+  const html = page.el("#thread").innerHTML;
+  const row = id => html.split("<li ").find(li => li.includes(`"${id}"`)) || "";
+  const pending = row("D-131-1");
+  assert.match(pending, /Yes, rotate the deploy key\./);
+  assert.match(pending, /Recorded by Coordinator/);
+  assert.match(pending, /<dt>Asked<\/dt><dd>May I rotate the deploy key for the docs repo\?<\/dd>/);
+  assert.match(pending, /<dt>Covers<\/dt><dd>rotating the docs repo&#39;s deploy key, once<\/dd>/);
+  assert.match(pending, /<dt>Lasts<\/dt><dd>Once<\/dd>/);
+  assert.match(pending, /<dt>Keep-list<\/dt><dd>credentials<\/dd>/);
+  assert.match(pending, /data-confirm-answer="D-131-1"/);
+  assert.match(pending, /data-retract="D-131-1"/);
+  assert.doesNotMatch(pending, /data-end-answer/, "a pending record is confirmed or retracted, not ended");
+  const standing = row("D-P301-1");
+  assert.match(standing, /<dt>Lasts<\/dt><dd>Standing, until the docs move to their own repo<\/dd>/);
+  assert.match(standing, /data-retract="D-P301-1"/);
+  assert.match(standing, /data-end-answer="D-P301-1"/);
+  assert.doesNotMatch(standing, /data-confirm-answer/);
+  assert.doesNotMatch(row("D-P412-1"), /<button/, "a record that neither holds nor waits has no button");
+  assert.match(html, /One waits for you to confirm what was recorded\./);
+
+  await page.click({ dataset: { confirmAnswer: "D-131-1" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /May I rotate the deploy key for the docs repo\?/);
+  assert.equal(posts.length, 0, "nothing goes out before the confirm");
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts, [["auth/challenge", "/api/decisions/D-131-1/confirm", false], ["api/decisions/D-131-1/confirm", {}, true]], "Confirm is a one-use write");
+
+  posts.length = 0;
+  await page.click({ dataset: { endAnswer: "D-P301-1" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.equal(posts.length, 0);
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts.map(p => p[0]), ["api/decisions/D-P301-1/end"], "End is a session write");
+  assert.deepEqual(posts[0][1], {});
+});
+
+test("Needs you names the answers that wait to be confirmed, and links to System", async () => {
+  const page = await liveAt("#needs", []);
+  assert.match(page.el("#list").innerHTML, /<a href="#system">An answer a role recorded in your name waits for you to confirm\.<\/a>/);
 });
 
 test("empty lists say what is true in one line, and an empty piece of work offers New thread", async () => {
-  const empty = async (url, opt) => String(url).endsWith("fixtures/threads.json") ? { ok: true, status: 200, text: async () => '{"topics":[]}' } : fromFixtures(url, opt);
+  const quiet = JSON.stringify({ ...fixture("nav.json"), pending_answers: 0 });   // no answer waits to be confirmed either
+  const empty = async (url, opt) => String(url).endsWith("fixtures/threads.json") ? { ok: true, status: 200, text: async () => '{"topics":[]}' }
+    : String(url).endsWith("fixtures/nav.json") ? { ok: true, status: 200, text: async () => quiet } : fromFixtures(url, opt);
   const needs = boot({ fixtures: true, fetch: empty, hash: "#needs", wide: true });
   await settle();
   assert.match(needs.el("#list").innerHTML, /<p class="empty">Nothing needs you\.<\/p>/);

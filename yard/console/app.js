@@ -554,8 +554,11 @@ function listHtml() {
   if (!d) return h + failed(name);
   const g = sortRows(listTopics(name, d)), inWork = !!w;
   if (v !== "needs" && g.needs.length) h += subhead("Needs you");
+  // An answer a role recorded in the owner's name that waits to be confirmed needs the owner too; it is confirmed on System.
+  const waiting = v === "needs" && data.nav ? Number(data.nav.pending_answers) || 0 : 0;
+  if (waiting) h += `<p class="scope"><a href="#system">${waiting === 1 ? "An answer a role recorded in your name waits" : `${waiting} answers roles recorded in your name wait`} for you to confirm.</a></p>`;
   h += g.needs.map(t => threadRow(t, inWork)).join("");
-  if (v === "needs" && !g.needs.length) h += `<p class="empty">Nothing needs you.</p>`;
+  if (v === "needs" && !g.needs.length && !waiting) h += `<p class="empty">Nothing needs you.</p>`;
   if (g.rest.length) h += (v === "needs" || g.needs.length ? subhead("Yours, nothing needed") : "") + g.rest.map(t => threadRow(t, inWork)).join("");
   if (!d.topics.length && v !== "needs") h += `<p class="empty">No threads here yet.${w ? ` Start one with New thread, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
   if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
@@ -1746,6 +1749,26 @@ function missRows() {
     return { role: r.name, by_role: days.reduce((n, x) => n + x.misses_by_role, 0), by_others: days.reduce((n, x) => n + x.misses_by_others, 0) };
   });
 }
+/* One answer a role recorded in the owner's name (identities.md section 4a): the words, who recorded it and when it was
+   said; what was asked, what it covers and its life; and the buttons its state allows. One that is pending waits for
+   "Confirm"; one that holds can be retracted or ended; one that neither holds nor waits has no button. */
+const LIFE_STATE = { pending: "Waits for you to confirm it.", holds: "Holds.", used: "Used.", expired: "Expired.", ended: "Ended.", replaced: "A later answer replaced it.", retracted: "You said it was not what you said." };
+function lifeWords(a) {
+  if (a.life === "until") return `Until ${when(a.until)}`;
+  if (a.life === "standing") return a.ends_when ? `Standing, until ${a.ends_when}` : "Standing, until it is ended";
+  return "Once";
+}
+function answerRow(a) {
+  const state = a.state || (a.retracted ? "retracted" : a.holds ? "holds" : "replaced");
+  const terms = [a.asked != null ? `<dt>Asked</dt><dd>${esc(a.asked)}</dd>` : "", a.covers != null ? `<dt>Covers</dt><dd>${esc(a.covers)}</dd>` : "",
+    `<dt>Lasts</dt><dd>${esc(lifeWords(a))}</dd>`, a.keep_list ? `<dt>Keep-list</dt><dd>${esc(a.keep_list)}</dd>` : "",
+    (a.for || []).length ? `<dt>For</dt><dd>${esc(andList(a.for.map(nameOf)))}</dd>` : ""].join("");
+  const retract = `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`;
+  const buttons = state === "pending" ? `<button type="button" class="send" data-confirm-answer="${esc(a.decision)}" aria-label="Confirm: ${esc(a.text)}">Confirm</button>${retract}`
+    : state === "holds" ? `${retract}<button type="button" class="new" data-end-answer="${esc(a.decision)}" aria-label="End: ${esc(a.text)}">End</button>` : "";
+  return `<li data-state="${esc(state)}">${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${when(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}. ${LIFE_STATE[state] || ""}</p>
+      <dl>${terms}</dl>${buttons ? `<div class="linkrow">${buttons}</div>` : ""}</li>`;
+}
 function systemHtml(d) {
   const l = d.launching, on = l.on, held = d.hosts.reduce((n, h) => n + h.lanes_held_parked, 0), merged = data.nav ? data.nav.merged_today : null;
   const cards = [];
@@ -1767,9 +1790,9 @@ function systemHtml(d) {
   if (rounds) cards.push(parksCard(rounds));
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
-  cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name in the last 30 days. Nothing here needs you; press "Not what I said" if one is wrong.</p>
-    ${d.recorded_answers.length ? `<ul class="answers">${d.recorded_answers.map(a => `<li>${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${hm(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}.${a.retracted ? " You said it was not what you said." : ""}</p>
-      ${a.retracted ? "" : `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`}</li>`).join("")}</ul>` : "<p>None in the last 30 days.</p>"}</div>`);
+  const answers = d.recorded_answers || [], waiting = answers.filter(a => a.state === "pending").length;
+  cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. ${waiting ? `${waiting === 1 ? "One waits" : `${waiting} wait`} for you to confirm what was recorded.` : "Nothing here needs you."} Press "Not what I said" if one is wrong.</p>
+    ${answers.length ? `<ul class="answers">${answers.map(answerRow).join("")}</ul>` : "<p>None.</p>"}</div>`);
   cards.push(`<div><h3>Passkeys</h3>${(d.passkeys || []).length ? `<dl>${d.passkeys.map(k => `<dt>${esc(k.label)}<br><span class="note">${PASSKEY_KIND[k.kind] || PASSKEY_KIND.unknown}</span></dt><dd>${k.last_used_at ? `used ${hm(k.last_used_at)}` : "not used yet"}</dd>`).join("")}</dl>
     <a class="btn" href="enrol">Add another passkey</a>` : `<p>None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</p>`}</div>`);
   cards.push(`<div><h3>Your picture</h3><p class="picrow">${mark("owner")}<span>${ownPicture() ? "Shown beside your posts in place of your mark." : "None: your mark is shown."}</span></p>
@@ -2402,6 +2425,22 @@ function retractSheet(id) {
   () => send(`decisions/${encodeURIComponent(id)}/retract`, {}, "Retracted"), "Not what I said", true);
 }
 
+/* "Confirm": a pending record approves what it names from now on, and each role it is for is told. A one-use write,
+   of the tier of an answer to a keep-list question. */
+function confirmAnswerSheet(id) {
+  const a = ((data.system || {}).recorded_answers || []).find(x => x.decision === id);
+  openSheet(`<h3 id="sheet-title">Is this what you said?</h3>${a ? `${mdHtml(a.text, null, "said")}<p class="q">Recorded by ${esc(nameOf(a.role))}. Asked: ${esc(a.asked || "not recorded")}. It covers ${esc(a.covers || "what was asked")}. ${esc(lifeWords(a))}.</p>` : ""}
+    <p>Once confirmed it counts as your answer${a && a.keep_list ? `, the keep-list item ${esc(a.keep_list)} included` : ""}, and ${a && (a.for || []).length ? esc(andList(a.for.map(nameOf))) : "the roles it is for"} can act on it.</p>`,
+  () => send(`decisions/${encodeURIComponent(id)}/confirm`, {}, "Confirmed", true), "Confirm");
+}
+/* "End": the answer was right and is over. A session write. */
+function endAnswerSheet(id) {
+  const a = ((data.system || {}).recorded_answers || []).find(x => x.decision === id);
+  openSheet(`<h3 id="sheet-title">End this answer?</h3>${a ? `${mdHtml(a.text, null, "said")}<p class="q">Recorded by ${esc(nameOf(a.role))}. ${esc(lifeWords(a))}.</p>` : ""}
+    <p>It stops counting from now. What was done under it stands. Use "Not what I said" instead if it was never your answer.</p>`,
+  () => send(`decisions/${encodeURIComponent(id)}/end`, {}, "Ended"), "End", true);
+}
+
 /* g then t: a box that takes a ticket number and opens its page, or says in one line that there is no such ticket. */
 function ticketBox() {
   gtTurn++;
@@ -2739,6 +2778,8 @@ document.addEventListener("click", async e => {
     return;
   }
   if (d.retract) { retractSheet(d.retract); return; }
+  if (d.confirmAnswer) { confirmAnswerSheet(d.confirmAnswer); return; }
+  if (d.endAnswer) { endAnswerSheet(d.endAnswer); return; }
   if (d.picture) { if (d.picture === "sheet") pictureSheet(); else await pictureWrite(d.picture); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.chatOlder) { if (!b.disabled) { b.disabled = true; await loadChatOlder(d.chatOlder); b.disabled = false; } return; }

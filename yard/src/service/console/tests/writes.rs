@@ -663,6 +663,163 @@ fn a_confirmation_is_a_one_use_write_that_makes_a_pending_record_approve() {
     assert_eq!(code, "404", "{value}");
 }
 
+/// "Confirm" pressed twice confirms once: one `decision.confirmed`, one
+/// alert to the role the record is for, and the second press is 409.
+#[test]
+fn confirm_twice_confirms_once() {
+    use crate::store::{DECISION_CONFIRMED, FOR_HEADLINE, KeepItem, Terms};
+    let (world, phone) = enrolled_with("w-confirm-twice", false);
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let decision = world
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Yes, rotate it.",
+                recorded_by: "surveyor",
+                said_at: world.store.now(),
+            },
+            &Terms {
+                asked: Some("May the deploy key be rotated?"),
+                covers: Some("rotating the deploy key"),
+                keep_list: Some(KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let path = format!("/api/decisions/{}/confirm", decision.name());
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "200", "{value}");
+    let (code, value) = press(&world, &phone, &path, "{}");
+    assert_eq!(code, "409", "{value}");
+    let confirmed = world
+        .store
+        .events(id)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.name == DECISION_CONFIRMED)
+        .count();
+    assert_eq!(confirmed, 1);
+    let alerts = world
+        .store
+        .posts_since(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.headline.as_deref() == Some(FOR_HEADLINE))
+        .count();
+    assert_eq!(alerts, 1);
+}
+
+/// `POST /api/decisions/{id}/end` is a session write: without a session it
+/// writes nothing; with one it ends a record that holds, appending
+/// `decision.ended` with the owner as actor. A record that does not hold
+/// (ended, pending, used, replaced) is refused 409, a name that is no
+/// decision 404.
+#[test]
+fn end_is_a_session_write_refused_for_a_record_that_does_not_hold() {
+    use crate::store::{DECISION_ENDED, KeepItem, Life, LifeState, Terms};
+    let (world, phone) = enrolled("w-end");
+    let said = |ticket, text: &'static str| crate::store::OwnerSaid {
+        ticket: Some(ticket),
+        topic: None,
+        text,
+        recorded_by: "surveyor",
+        said_at: world.store.now(),
+    };
+    let rule = crate::store::testing::ticket(&world.store, "rule", &[]).id;
+    let standing = world
+        .store
+        .record_owner_said_with(
+            &said(rule, "From now on, yes."),
+            &Terms {
+                asked: Some("May docs merge on green?"),
+                covers: Some("merging docs-only tickets on green"),
+                life: Life::Standing,
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let path = format!("/api/decisions/{}/end", standing.name());
+    let answer = request(world.addr, None, "POST", &path, "{}", None);
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert_eq!(
+        world.store.answer_state(&standing).unwrap(),
+        LifeState::Holds
+    );
+
+    let (code, value) = post_json(world.addr, &phone, &path, "{}");
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["state"], "ended", "{value}");
+    assert_eq!(
+        world.store.answer_state(&standing).unwrap(),
+        LifeState::Ended
+    );
+    let ended: Vec<_> = world
+        .store
+        .events(rule)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.name == DECISION_ENDED)
+        .collect();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].payload["by"], "owner");
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
+
+    let wait = crate::store::testing::ticket(&world.store, "wait", &[]).id;
+    let pending = world
+        .store
+        .record_owner_said_with(
+            &said(wait, "Yes, rotate it."),
+            &Terms {
+                asked: Some("May I rotate the key?"),
+                covers: Some("rotating the deploy key"),
+                keep_list: Some(KeepItem::Credentials),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let path = format!("/api/decisions/{}/end", pending.name());
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
+
+    let once = crate::store::testing::ticket(&world.store, "once", &[]).id;
+    let used = world
+        .store
+        .record_owner_said_with(
+            &said(once, "Yes, rerun it."),
+            &Terms {
+                asked: Some("May I rerun it?"),
+                covers: Some("one rerun"),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    world
+        .store
+        .use_decision(&used.name(), "surveyor", "reran it")
+        .unwrap();
+    let path = format!("/api/decisions/{}/end", used.name());
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
+
+    // `yard decision end` takes a replaced record; the owner's "End" does not.
+    let replaced = world.store.record_owner_said(&said(once, "No.")).unwrap();
+    world
+        .store
+        .record_owner_said(&said(once, "Yes after all."))
+        .unwrap();
+    assert_eq!(
+        world.store.answer_state(&replaced).unwrap(),
+        LifeState::Replaced
+    );
+    let path = format!("/api/decisions/{}/end", replaced.name());
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
+    assert_eq!(
+        refused(world.addr, &phone, "/api/decisions/D-9-9/end", "{}"),
+        "404"
+    );
+}
+
 /// A one-use challenge for `path` and `body` in `phone`'s session, with
 /// `[console] signed_writes` off: its id.
 fn bare_challenge(world: &World, phone: &Authenticator, path: &str, body: &str) -> String {
@@ -1687,6 +1844,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
     let clock: Arc<dyn Clock> = world.clock.clone();
     let shared = world.shared.clone();
     let spec = move |kind| JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,

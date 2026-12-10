@@ -985,7 +985,10 @@ fn in_work(thread: &Thread, work: &Work) -> bool {
 pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
     let all = threads(store)?;
     let open: Vec<&Thread> = all.iter().filter(|thread| thread.topic.open).collect();
-    let needs_you = open.iter().filter(|thread| thread.owed()).count();
+    // A record of the owner's words that waits to be confirmed needs the
+    // owner too (identities.md section 4a).
+    let pending_answers = store.pending_answers()?.len();
+    let needs_you = open.iter().filter(|thread| thread.owed()).count() + pending_answers;
     let today = super::tickets::start_of_day(store.now());
     let merged_today = store
         .events_since(today)?
@@ -1103,6 +1106,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     };
     Ok(json!({
         "needs_you": needs_you,
+        "pending_answers": pending_answers,
         "merged_today": merged_today,
         "works": works,
         "general": {

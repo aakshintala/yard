@@ -140,6 +140,10 @@ pub struct JobSpec {
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
     pub head: Option<crate::types::CommitSha>,
+    /// For a check run at the merge step: the repo's `merge_check`, run in
+    /// place of its check, with no base run. `None` for every other job,
+    /// the local check included.
+    pub command: Option<String>,
     /// The host's build cap in effect as the job starts, which the gate
     /// fills for a job that takes a build slot: a check's runner divides the
     /// host's cores by it for `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`
@@ -454,6 +458,13 @@ pub enum JobOutput {
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
     Diagnosis(Diagnosis),
+    /// A verify that ended well, as the host that ran it read its memory,
+    /// swap and disk at the end. Its findings are in its `yard job end`
+    /// form, which the conductor reads; the reading goes with them when the
+    /// form keeps a finding open.
+    Reading {
+        reading: String,
+    },
     /// A job whose kind answers with a block, that ended done but whose last
     /// message holds no block, or one that does not parse: `error` says
     /// which. Its work may be done and only its delivery failed, so the
