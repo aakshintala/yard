@@ -2020,21 +2020,30 @@ pub fn park_bundle(
 }
 
 /// Send one request to the `yardd` serving `socket` and return its answer.
+/// A refused connection, a broken one, or one closed with no answer is
+/// [`CliError::Unreachable`]: `yardd` gave no answer, as when it restarts.
 pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
     let unreachable = |error: std::io::Error| {
-        CliError::Service(format!(
+        CliError::Unreachable(format!(
             "yardd is not answering on {}: {error}. Start yardd, or pass --direct \
              to open the database directly (tests and recovery only)",
             socket.display()
         ))
     };
     let mut stream = UnixStream::connect(socket).map_err(unreachable)?;
-    serde_json::to_writer(&mut stream, request)?;
-    stream.write_all(b"\n").map_err(unreachable)?;
+    let mut body = serde_json::to_vec(request)?;
+    body.push(b'\n');
+    stream.write_all(&body).map_err(unreachable)?;
     let mut line = String::new();
     BufReader::new(&stream)
         .read_line(&mut line)
         .map_err(unreachable)?;
+    if line.trim().is_empty() {
+        return Err(CliError::Unreachable(format!(
+            "yardd on {} closed the connection with no answer",
+            socket.display()
+        )));
+    }
     match serde_json::from_str(&line)? {
         Response::Ok(output) => Ok(output),
         Response::Error(error) => Err(CliError::Service(error)),
@@ -2056,8 +2065,17 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
         ..request.clone()
     };
     let endpoint = format!("{}{}", url.trim_end_matches('/'), super::console::COMMAND);
-    let unreachable =
-        |error: ureq::Error| CliError::Service(format!("yardd is not answering at {url}: {error}"));
+    // A refused or broken connection is [`CliError::Unreachable`]; any other
+    // failure, such as a TLS one, is not cured by asking again.
+    let unreachable = |error: ureq::Error| {
+        let message = format!("yardd is not answering at {url}: {error}");
+        match error {
+            ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::Protocol(_) => {
+                CliError::Unreachable(message)
+            }
+            _ => CliError::Service(message),
+        }
+    };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         // A redirect could carry the token to another address.
@@ -2089,6 +2107,11 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
     match serde_json::from_str(&text) {
         Ok(Response::Ok(output)) => Ok(output),
         Ok(Response::Error(error)) => Err(CliError::Service(error)),
+        // An empty answer, or a proxy's gateway error, is not `yardd`'s: it
+        // did not answer, as when it restarts behind `tailscale serve`.
+        Err(_) if text.trim().is_empty() || matches!(status.as_u16(), 502..=504) => Err(
+            CliError::Unreachable(format!("{url} answered {status} with no yard answer")),
+        ),
         Err(_) => Err(CliError::Service(format!(
             "{url} answered {status} with no yard answer"
         ))),

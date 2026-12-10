@@ -54,6 +54,8 @@ const BY_USAGE: &str = "--by takes no --for, --ticket, --repo or --topic";
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
 pub const EXIT_PARK: u8 = 20;
+/// `yard wait` whose `--timeout` ran out while `yardd` could not be reached.
+pub const EXIT_UNREACHABLE: u8 = 3;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -2283,6 +2285,13 @@ pub enum CliError {
     NoHost(String),
     #[error("{0}")]
     Service(String),
+    /// `yardd` gave no answer: the connection was refused, broke, or closed
+    /// with nothing said, as when it restarts.
+    #[error("{0}")]
+    Unreachable(String),
+    /// `yard wait` gave up at its `--timeout` with `yardd` unreachable.
+    #[error("{0}")]
+    WaitUnreachable(String),
     #[error("{0} needs yardd: run it without --direct")]
     NeedsService(&'static str),
     #[error("{0}")]
@@ -2291,6 +2300,17 @@ pub enum CliError {
     Import(#[from] crate::import::ImportError),
     #[error(transparent)]
     Export(#[from] crate::export::ExportError),
+}
+
+impl CliError {
+    /// The exit code: 1, but [`EXIT_UNREACHABLE`] for a wait that never
+    /// reached `yardd` by its timeout.
+    pub fn code(&self) -> u8 {
+        match self {
+            CliError::WaitUnreachable(_) => EXIT_UNREACHABLE,
+            _ => 1,
+        }
+    }
 }
 
 /// What a command prints, and the exit code.
@@ -2411,6 +2431,14 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     }
     let mut request = request(&cli.command)?;
     request.token = token;
+    if let Command::Wait { .. } = &cli.command {
+        return wait_retrying(
+            &Pace::real(),
+            &request,
+            &mut |request| send(config.as_ref(), request),
+            &mut |line| eprintln!("yard: {line}"),
+        );
+    }
     let output = send(config.as_ref(), &request)?;
     match &cli.command {
         Command::Park {
@@ -4899,6 +4927,55 @@ impl Pace<'static> {
             clock: &SystemClock,
             sleep: &std::thread::sleep,
         }
+    }
+}
+
+/// The first pause before `yard wait` asks `yardd` again, and the longest.
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// `yard wait` through `yardd`, asked again while `yardd` gives no answer
+/// ([`CliError::Unreachable`]), as across a restart: after 1 s, doubling to
+/// 30 s, with one line to `warn` per retry. Each ask keeps `--after`, so no
+/// post is skipped or given twice, and carries what is left of `--timeout`,
+/// which bounds the whole wait. When it runs out and the last ask did not
+/// reach `yardd`, the wait fails with [`CliError::WaitUnreachable`]. Any
+/// other error is returned at once.
+fn wait_retrying(
+    pace: &Pace<'_>,
+    request: &Request,
+    ask: &mut dyn FnMut(&Request) -> Result<Output, CliError>,
+    warn: &mut dyn FnMut(&str),
+) -> Result<Output, CliError> {
+    let start = pace.clock.monotonic();
+    let deadline = match &request.command {
+        Command::Wait { timeout, .. } => timeout.map(|secs| start + Duration::from_secs(secs)),
+        _ => None,
+    };
+    let mut request = request.clone();
+    let mut pause = RETRY_FIRST;
+    let mut down_since = None;
+    loop {
+        if let (Some(deadline), Command::Wait { timeout, .. }) = (deadline, &mut request.command) {
+            *timeout = Some(deadline.saturating_sub(pace.clock.monotonic()).as_secs());
+        }
+        let error = match ask(&request) {
+            Err(CliError::Unreachable(error)) => error,
+            answer => return answer,
+        };
+        let now = pace.clock.monotonic();
+        let down_since = *down_since.get_or_insert(now);
+        let left = deadline.map(|deadline| deadline.saturating_sub(now));
+        if left == Some(Duration::ZERO) {
+            return Err(CliError::WaitUnreachable(format!(
+                "yardd was unreachable for {}s when --timeout ran out: {error}",
+                now.saturating_sub(down_since).as_secs()
+            )));
+        }
+        let sleep = left.map_or(pause, |left| left.min(pause));
+        warn(&format!("{error}; asking again in {sleep:?}"));
+        (pace.sleep)(sleep);
+        pause = (pause * 2).min(RETRY_MAX);
     }
 }
 
