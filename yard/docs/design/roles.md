@@ -1249,7 +1249,20 @@ Adding a role today is an edit to `yard.toml`, a charter file placed beside it a
 | A name in both places | Fails the load, naming the role and both paths |
 | Kind of setting | Kept, in the sense of settings.md: the files only, written by admin, in force at a reload |
 
-A role already in `yard.toml` stays there. Nothing moves it.
+`roles.d` is the one place a role's table lives. `[roles]` itself, with `standup_chair`, `authority` and the other keys that are no role's, stays in `yard.toml`.
+
+### The roles already in `yard.toml` move
+
+| Step | Rule |
+|---|---|
+| Until the move | A `[roles.<name>]` table in `yard.toml` still loads, so a `yardd` that reads `roles.d` can be deployed first. Each such table prints one warning at load, naming the role and the path it moves to |
+| The move | `yard role move <name>`, admin only. It writes the table's keys to `roles.d/<name>.toml` as text, comments on those lines included, copies the charter to `roles.d/<name>.md` and sets `charter` to it. It prints the lines of `yard.toml` to delete, and edits nothing there |
+| After it | The role is in both places, so the next load fails until the table is deleted from `yard.toml` by hand. `yard role move` says so, and `yardd` keeps running on the config in force |
+| The old charter file | Left where it is, for the mover to delete |
+| When | Once per role, at the deploy of ticket R21. `yard.example.toml` and `deploy/INSTALL.md` show roles in `roles.d` only |
+| The end of the old form | A later release refuses a `[roles.<name>]` table in `yard.toml`. Not in R21 |
+
+A moved role is the same role: its name, tokens, memory and sessions are untouched, and `role.moved` {`name`, `by`} is the only record.
 
 ### `yard role add`
 
@@ -1284,7 +1297,7 @@ Admin only.
 
 | Step | Rule |
 |---|---|
-| Which roles | One whose table is in `roles.d`. A role in `yard.toml` is refused, with a line saying it is removed by editing that file |
+| Which roles | One whose table is in `roles.d`. A role still in `yard.toml` is refused, with a line saying to run `yard role move` first |
 | Refused while | The role has a running activation, is the taker of an open park, or holds an open commitment. The refusal lists them |
 | The check | The config is loaded without the role's files. A failure (a stand-up chair, an alert or a report owner that names the role) changes nothing and prints the load error |
 | The files | Both move to `roles.d/removed/`, named `<name>-<ms>.toml` and `<name>-<ms>.md`. Nothing is deleted |
@@ -1299,6 +1312,7 @@ A role added again under a removed name is the same role to the store: its lesso
 
 ### Rejected
 
+- Leaving the first roles in `yard.toml`. Two homes for one kind of thing means two ways to remove a role and a rule for which applies.
 - Rewriting `yard.toml` by program. The file is edited by hand and carries comments that say why a value is what it is. A program that rewrites it loses them or needs an editing parser yard does not have.
 - Roles in the store, added by a write. A role's rights are kept settings so that no role can grant itself one (settings.md); a store row any role's command can reach is the wrong place for them.
 - A role adding a role. The charter's `## May decide` is the owner's text (section 1), and a new role is a new one.
@@ -1310,8 +1324,8 @@ A role added again under a removed name is the same role to the store: its lesso
 | Where | Change |
 |---|---|
 | contracts.md Configuration | `roles.d/<name>.toml` and `roles.d/<name>.md`; the load order; the refusal of a name in both places |
-| contracts.md commands | `yard role add`, `yard role remove`, their refusals |
-| contracts.md events | `role.added`, `role.removed` |
+| contracts.md commands | `yard role add`, `yard role remove`, `yard role move`, their refusals |
+| contracts.md events | `role.added`, `role.removed`, `role.moved` |
 | settings.md | `roles.d` is a kept setting |
 
 ### R21. `yard role add` and `yard role remove`
@@ -1325,4 +1339,7 @@ Done when:
 - [ ] `yard role add` issues no token (test: the tokens table is unchanged).
 - [ ] `yard role remove` moves the files, revokes the role's tokens, closes its open topics, reloads and appends `role.removed`. Tests: each refusal with its list; a role in `yard.toml`; a config that names the role elsewhere; a revoked token is refused on its next use; a post to the removed name is refused.
 - [ ] A role added again under a removed name has its earlier lessons in its next brief (test).
+- [ ] A `[roles.<name>]` table in `yard.toml` loads with one warning naming the role and `roles.d/<name>.toml` (test).
+- [ ] `yard role move` writes the two files and prints the lines to delete, changing nothing in `yard.toml`. Tests: the written table loads to the same role config as the original, with every key the original set; a role not in `yard.toml` is refused; a caller that is not admin is refused; with the table deleted, a reload leaves the role's tokens, lessons and open sessions as they were.
+- [ ] `yard.example.toml` holds no `[roles.<name>]` table, and `deploy/INSTALL.md` shows a role in `roles.d` and the move.
 - [ ] contracts.md and settings.md carry the table's rows.
