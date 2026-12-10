@@ -8465,7 +8465,11 @@ fn a_heartbeat_read_before_a_finished_and_sent_after_it_does_not_count_the_job()
     let (release, released) = std::sync::mpsc::channel();
     *worker.hold_beat.lock().unwrap() = Some((built, released));
     let key = "t-1-check-1000-1";
-    let reply = launched(&mut yardd, 1, key, check_order(&lane));
+    // The job stays up until the test makes `release`, not for a time.
+    let mut order = check_order(&lane);
+    order.check.as_mut().unwrap().check =
+        "touch ran; while [ ! -e release ]; do sleep 0.05; done".to_string();
+    let reply = launched(&mut yardd, 1, key, order);
     assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
     held.recv_timeout(Duration::from_secs(30))
         .expect("a heartbeat to read the job running");
@@ -8479,6 +8483,7 @@ fn a_heartbeat_read_before_a_finished_and_sent_after_it_does_not_count_the_job()
         _ => None,
     });
     release.send(()).unwrap();
+    fs::write(lane.join("release"), "").unwrap();
     let running = yardd.until("the held heartbeat", |line| match line {
         Message::Heartbeat { running, .. } => Some(running),
         _ => None,

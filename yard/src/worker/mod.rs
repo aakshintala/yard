@@ -656,6 +656,10 @@ pub struct Worker {
     /// `finished` or a heartbeat is sent, so no heartbeat sent after a
     /// job's `finished` counts it (`docs/design/worker.md` section 2).
     finished: Mutex<Finished>,
+    /// Held by a heartbeat from its read of the jobs to its send, so no
+    /// older heartbeat, of a connection since replaced, is in flight when a
+    /// newer one lets a finished job go.
+    beat_gate: Mutex<()>,
     /// Tests: treat the runner as another user, as on the box.
     #[cfg(test)]
     pub(crate) pretend_split: AtomicBool,
@@ -815,6 +819,7 @@ impl Worker {
             warned: AtomicBool::new(false),
             tools_gate: std::sync::RwLock::new(()),
             finished: Mutex::new(Finished::default()),
+            beat_gate: Mutex::new(()),
             #[cfg(test)]
             pretend_split: AtomicBool::new(false),
             #[cfg(test)]
@@ -1228,10 +1233,20 @@ impl Worker {
                     worker.hang_up(number);
                     return;
                 }
+                let _gate = worker
+                    .beat_gate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if worker.live.load(Ordering::SeqCst) != number {
+                    return;
+                }
                 seq += 1;
                 let read_after = worker.lock_finished().count;
-                let running: std::collections::HashSet<String> = worker
-                    .jobs(&link)
+                // A listing that failed proves nothing about which jobs
+                // are gone: it counts none and lets no finished job go.
+                let listed = worker.jobs(&link).ok();
+                let listed_ok = listed.is_some();
+                let running: std::collections::HashSet<String> = listed
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|job| job.state == JobDirState::Running)
@@ -1255,9 +1270,11 @@ impl Worker {
                 // `finished` never counts it. The runner may still list it
                 // running a moment past its end (a check's base run).
                 let mut finished = worker.lock_finished();
-                finished
-                    .keys
-                    .retain(|key, number| *number > read_after || running.contains(key));
+                if listed_ok {
+                    finished
+                        .keys
+                        .retain(|key, number| *number > read_after || running.contains(key));
+                }
                 let running = running
                     .iter()
                     .filter(|key| !finished.keys.contains_key(*key))
