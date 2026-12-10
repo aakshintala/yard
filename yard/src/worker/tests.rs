@@ -8684,6 +8684,7 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
     let _ = fs::remove_file(&socket);
 }
 
+mod fit_pick;
 mod park_bundle;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.
