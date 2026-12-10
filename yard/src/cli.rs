@@ -6081,8 +6081,9 @@ fn flake_list(store: &Store) -> Result<Output, CliError> {
 }
 
 /// `yard waits`: `held[]` over the last `days` days, as `GET /api/rounds`
-/// gives it, with `unseen_secs` and `held_from`. A window longer than the
-/// record says since when it counts.
+/// gives it, with `unseen_secs` and `held_from`, then `blocked[]`, blocked
+/// time by the ticket that blocks, with `blocked_from`. A window longer than
+/// a record says since when it counts.
 fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     if !(1..=90).contains(&days) {
         return Err(CliError::Usage(format!(
@@ -6119,11 +6120,36 @@ fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
         );
     }
     text += &format!("\nnot recorded: {}", hours(report.unseen_secs));
+    let blocked = store.blocked_report(since)?;
+    text += &format!("\n\nblocked on a ticket, last {days} days");
+    if blocked.blocked_from > since {
+        text += &format!(
+            " (since {})",
+            &crate::store::format_at(blocked.blocked_from)[..10]
+        );
+    }
+    match blocked.blocked.is_empty() {
+        true => text += "\nno ticket was blocked by another",
+        false => text += "\nticket\tstate\ttickets\ttotal\tOnly blocker (upper bound)\ttitle",
+    }
+    for line in &blocked.blocked {
+        text += &format!(
+            "\n{}\t{}\t{}\t{}\t{}\t{}",
+            line.ticket,
+            line.state,
+            line.tickets,
+            hours(line.total_secs),
+            hours(line.sole_secs),
+            line.title,
+        );
+    }
     let value = json!({
         "days": days,
         "held": report.held,
         "unseen_secs": report.unseen_secs,
         "held_from": report.held_from.0,
+        "blocked": blocked.blocked,
+        "blocked_from": blocked.blocked_from.0,
     });
     Output::new(value, text)
 }
@@ -6417,7 +6443,10 @@ mod tests {
             "where waiting went, last 1 days (since 1970-01-11)\n\
              job_cap on lane-host: 0.5h over 1 tickets, median 0.5h, p90 0.5h, \
              at most 1 at once, 0.5h holding a lane\n\
-             not recorded: 0.0h"
+             not recorded: 0.0h\n\
+             \n\
+             blocked on a ticket, last 1 days\n\
+             no ticket was blocked by another"
         );
         let value = world.value(&["waits", "--days", "1", "--json"]);
         assert_eq!(value["held"][0]["reason"], "job_cap");
@@ -6434,6 +6463,30 @@ mod tests {
         for days in ["0", "91"] {
             assert!(world.yard(&["waits", "--days", days]).is_err(), "{days}");
         }
+    }
+
+    /// `yard waits`: the second table, blocked time by the ticket that
+    /// blocks, with since when it counts and `blocked[]` in `--json`.
+    #[test]
+    fn yard_waits_gives_blocked_time_by_the_ticket_that_blocks() {
+        let world = World::new("waits-blocked");
+        let blocker = crate::store::testing::ticket(&world.store, "blocker", &[]).id;
+        crate::store::testing::ticket(&world.store, "waiting", &[blocker]);
+        world.clock.advance(Duration::from_secs(3600));
+        let shown = world.yard(&["waits"]).unwrap().text;
+        let table = shown.split("\n\n").nth(1).unwrap();
+        assert_eq!(
+            table,
+            format!(
+                "blocked on a ticket, last 7 days (since 1970-01-01)\n\
+                 ticket\tstate\ttickets\ttotal\tOnly blocker (upper bound)\ttitle\n\
+                 {blocker}\topen\t1\t1.0h\t1.0h\tblocker"
+            )
+        );
+        let value = world.value(&["waits", "--json"]);
+        assert_eq!(value["blocked"][0]["ticket"], blocker.to_string());
+        assert_eq!(value["blocked"][0]["sole_secs"], 3600);
+        assert_eq!(value["blocked_from"], 1_000);
     }
 
     /// Building clap's command tree takes little stack. Debug builds keep every
