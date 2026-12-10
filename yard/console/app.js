@@ -646,8 +646,10 @@ async function chatPage(name, before) {
    { topics, next }, or null for no change; what it brings is dropped when the view changed while it ran (gen). True when
    the pages changed. */
 function chatTurn(job) {
+  const gen = chatOlder.gen;   // the view this job was asked in, not the one current when its turn comes
   const turn = chatOlder.turn.then(async () => {
-    const gen = chatOlder.gen, got = await job();
+    if (chatOlder.gen !== gen) return false;
+    const got = await job();
     if (!got || chatOlder.gen !== gen) return false;
     const same = chatOlder.next === got.next && JSON.stringify(chatOlder.topics) === JSON.stringify(got.topics);
     chatOlder.topics = got.topics; chatOlder.next = got.next;
@@ -1196,7 +1198,7 @@ function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the po
    block quotes a passage, which is the quote the reader sees, so it draws none either (D-289-1). */
 function quotes(p, ctx) {
   const q = p.quote;
-  if (!q || q.id == null || p.kind === "question" || p.kind === "answer") return null;
+  if (!q || q.id == null || p.kind === "answer") return null;
   if (/^> /.test(String(p.text || ""))) return null;
   if (q.id === rootId(ctx.thread)) return null;
   const i = ctx.posts.indexOf(p);

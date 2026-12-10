@@ -2786,6 +2786,14 @@ test("a quote line is drawn from quote alone, for a role's post and the owner's,
   const dm = id => page.run(`(() => { const t = ${JSON.stringify(d)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
   assert.deepEqual(quoted(dm(82)), ["Design: Opening"], "in Direct the first message is quoted like any other");
   assert.deepEqual(quoted(dm(83)), []);
+  // A question draws a quote its writer chose, as any post does (yard post --kind question --reply-to --quote).
+  const qs = { id: 90, posts: [
+    post({ id: 90, kind: "note", sender: "owner", text: "Root note" }),
+    post({ id: 91, headline: "First", text: "First", reply_to: 90 }),
+    post({ id: 92, headline: "Second", text: "Second", reply_to: 91 }),
+    post({ id: 93, kind: "question", headline: "Which?", text: "Which?", reply_to: 92, quote: Q(91, "design", "First") }),
+  ] };
+  assert.deepEqual(quoted(page.run(`(() => { const t = ${JSON.stringify(qs)}; return postHtml(t.posts.find(p => p.id === 93), threadCtx(t)); })()`)), ["Design: First"], "a question's chosen quote of an earlier post");
   assert.match(dm(80), /class="pb" data-replyto="80"/, "in Direct the first message keeps Reply");
 });
 
@@ -2942,6 +2950,28 @@ test("a quote's load for a view left before it came is dropped", async () => {
   release();
   await settle(); await tick(); await settle();
   assert.deepEqual(JSON.parse(page.run("JSON.stringify(chatOlder.topics.map(t => t.id))")), [], "nothing from Direct is kept for another view");
+});
+
+test("a poll queued behind a load for a view left is dropped when the owner returns, and runs nothing", async () => {
+  let release, hold = true;
+  const { page, fetched } = olderDirect(async (before, ok) => { if (before === "90" && hold) { hold = false; await new Promise(r => { release = r; }); } return ok(); });
+  await settle();
+  await page.click({ dataset: { goquote: "7" } });   // the old view's load of the page before, held
+  await tick();
+  const stale = page.run("syncChatOlder()");   // its poll's re-read takes a turn behind the load
+  page.go("#needs");
+  await settle();
+  page.go("#dm/coordinator/topic/5");
+  await settle();
+  await page.click({ dataset: { goquote: "7" } });
+  await settle(); await tick(); await settle();
+  const before = older90(fetched);
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91], "the current view loaded its page");
+  release();
+  await stale; await settle(); await tick(); await settle();
+  assert.equal(older90(fetched), before, "the old view's queued poll read nothing");
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91]);
+  assert.equal(page.run("chatOlder.next"), null);
 });
 
 test("a quote pressed while the Direct list failed to load loads the thread's row once a poll brings the list", async () => {
