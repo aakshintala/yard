@@ -575,7 +575,8 @@ impl Store {
                  input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
                  cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
                  session_id = ?12, harness = ?13, harness_version = ?14,
-                 model_reported = ?15, retries = ?16, sends_refused = ?17
+                 model_reported = ?15, retries = ?16, sends_refused = ?17,
+                 cost_source = ?18
              WHERE id = ?1",
             params![
                 job.0,
@@ -595,6 +596,7 @@ impl Store {
                 usage.model_reported,
                 usage.retries,
                 usage.sends_refused,
+                usage.cost_source(),
             ],
         )?;
         // A run stored while the job ran holds what the job row knew then:
