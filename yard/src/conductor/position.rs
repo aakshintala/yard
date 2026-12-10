@@ -2102,6 +2102,8 @@ mod tests {
                 command: Some("cargo test a".to_string()),
                 local: false,
                 ci_job: Some("check-macos".to_string()),
+                written: false,
+                test_patch: None,
             },
         );
         let (_, payload) = confirmed.to_row().unwrap();
@@ -2252,6 +2254,8 @@ mod tests {
                 command: None,
                 local: false,
                 ci_job: ci_job.map(str::to_string),
+                written: false,
+                test_patch: None,
             },
         )
     }
@@ -2439,6 +2443,8 @@ mod tests {
                 command: None,
                 local: true,
                 ci_job: None,
+                written: false,
+                test_patch: None,
             },
         );
         events.truncate(7);
