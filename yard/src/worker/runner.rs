@@ -41,8 +41,8 @@ use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::live::{
-    BASE_SUFFIX, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, ReviewOrder, TOOLS_LINK,
-    Tokens, check_key, lock_held,
+    BASE_SUFFIX, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, RERUN_SUFFIX, ReviewOrder,
+    TOOLS_LINK, Tokens, check_key, lock_held,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
@@ -341,11 +341,14 @@ impl Runner {
                 {
                     state = JobDirState::Running;
                 }
-                // A check's base run has no link of its own: it runs through
-                // its check's, which ended when the check's shell did, so the
-                // version is the check's for as long as the base run goes on.
+                // A check's base run and rerun have no link of their own:
+                // each runs through its check's, which ended when the check's
+                // shell did, so the version is the check's for as long as
+                // either goes on.
                 let tools = link_version(&dir).or_else(|| {
-                    let parent = key.strip_suffix(BASE_SUFFIX)?;
+                    let parent = key
+                        .strip_suffix(BASE_SUFFIX)
+                        .or_else(|| key.strip_suffix(RERUN_SUFFIX))?;
                     link_version(&self.config.state.join(parent))
                 });
                 Some(JobEntry { key, state, tools })

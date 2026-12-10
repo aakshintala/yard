@@ -2441,6 +2441,7 @@ fn runner_with_files(
                             failed: Vec::new(),
                             failed_on_base: Vec::new(),
                             exit: String::new(),
+                            flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
                         },
@@ -3229,6 +3230,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             failed: vec!["x".to_string()],
                             failed_on_base: Vec::new(),
                             exit: String::new(),
+                            flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
                         },
@@ -7001,6 +7003,7 @@ fn a_harness_left_out_of_the_skills_table_is_recorded_unpinned() {
         idle_secs: 1,
         tool_idle_secs: 1,
         session_log: Default::default(),
+        carries_env: true,
     });
     fs::write(
         job.join("order.json"),
@@ -7532,6 +7535,7 @@ fn a_review_job_holds_its_reviewer_token_and_never_the_review_workers() {
             idle_secs: 60,
             tool_idle_secs: 60,
             session_log: Default::default(),
+            carries_env: true,
         }),
         review: Some(ReviewOrder {
             repo: "o/r".to_string(),
