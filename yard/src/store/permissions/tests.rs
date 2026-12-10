@@ -122,6 +122,53 @@ fn an_expired_request_refuses_an_answer_and_says_why() {
     assert_eq!(events[1].1["why"], "timeout");
 }
 
+/// An owner's answer past the deadline, before anything polled, is refused
+/// and the request is kept as expired with `why` `timeout`.
+#[test]
+fn a_late_answer_before_any_poll_is_refused_and_records_the_timeout() {
+    let (store, clock) = store();
+    let activation = running(&store, "flywheel", "topic:1", None);
+    let request = waiting(store.ask_permission(&ask(activation), 600_000, 5).unwrap());
+    clock.advance(std::time::Duration::from_millis(600_000));
+    assert!(matches!(
+        store.answer_permission(request.id, true, None, "owner"),
+        Err(StoreError::PermissionAnswered(id)) if id == request.id
+    ));
+    let kept = store.permission_request(request.id).unwrap();
+    assert_eq!(
+        (kept.state.as_str(), kept.why.as_deref()),
+        ("expired", Some("timeout"))
+    );
+    assert!(!store.topic(request.post.unwrap()).unwrap().open);
+    let events = store.permission_events().unwrap();
+    assert_eq!(
+        events.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(),
+        ["permission.asked", "permission.expired"]
+    );
+    assert_eq!(events[1].1["why"], "timeout");
+}
+
+/// `yardd` expires a request past its wait on its own tick, with no client
+/// polling it.
+#[test]
+fn the_tick_expires_requests_past_their_wait_and_leaves_the_rest() {
+    let (store, clock) = store();
+    let one = running(&store, "flywheel", "topic:1", None);
+    let two = running(&store, "surveyor", "topic:2", None);
+    let early = waiting(store.ask_permission(&ask(one), 1_000, 5).unwrap());
+    let late = waiting(store.ask_permission(&ask(two), 600_000, 5).unwrap());
+    assert!(store.expire_due_permissions().unwrap().is_empty());
+    clock.advance(std::time::Duration::from_millis(1_000));
+    assert_eq!(store.expire_due_permissions().unwrap(), vec![early.id]);
+    let early = store.permission_request(early.id).unwrap();
+    assert_eq!(
+        (early.state.as_str(), early.why.as_deref()),
+        ("expired", Some("timeout"))
+    );
+    assert_eq!(store.permission_request(late.id).unwrap().state, "waiting");
+    assert!(store.expire_due_permissions().unwrap().is_empty());
+}
+
 #[test]
 fn expiring_an_activations_requests_leaves_the_others() {
     let (store, _) = store();

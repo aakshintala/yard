@@ -4792,16 +4792,14 @@ fn a_local_runner_with_send_mid_run_off_answers_ended() {
 /// call the harness makes is put to the owner by the ask command, its input
 /// shown with its secrets removed; `allow` gives the harness the input as
 /// it asked it, and `deny` the ruled message with the owner's note. Two
-/// prompts are two requests. While they wait, the harness gives no output
-/// for longer than its idle window, and the run is not stopped. The MCP
-/// client's timeout is above the wait (harness.md, H12).
+/// prompts are two requests, and the second is asked while the first
+/// waits. The MCP client's timeout is above the wait (harness.md, H12). That
+/// the wait holds the idle windows is `permission::tests` and the harness's
+/// `a_hold_keeps_the_idle_windows_from_firing`, on clocks the tests move.
 #[test]
 fn an_activation_puts_its_permission_prompts_to_the_owner() {
     let setup = Setup::new("pm");
-    let mut config = setup.config();
-    config.harness.idle_secs = 2;
-    config.harness.tool_idle_secs = 2;
-    let runner = LiveJobRunner::new(config);
+    let runner = setup.runner();
     setup.record("DONE", "Asked.");
     let key = "t-0-activation-1-9";
     let socket = setup.job_dir(key).join(super::super::permission::ASK);
@@ -4813,32 +4811,26 @@ fn an_activation_puts_its_permission_prompts_to_the_owner() {
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"permission","arguments":{"tool_name":"Bash","input":{"command":"echo role-token-for-9"},"tool_use_id":"a"}}}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"permission","arguments":{"tool_name":"Bash","input":{"command":"rm -rf build"},"tool_use_id":"b"}}}"#,
     ];
-    // Until the owner is asked, the stand-in gives signs of life: a loaded
-    // machine's slow start is not the silence under test.
-    let asking = setup.root.join("asking");
     let pre = format!(
-        "while [ ! -e {} ]; do echo starting >&2; sleep 0.2; done &\n\
-         printf '%s\\n' {} | {} supervise --permission-mcp {} > \"$dir/mcp-$n.out\"\n\
+        "printf '%s\\n' {} | {} supervise --permission-mcp {} > \"$dir/mcp-$n.out\"\n\
          printf '%s' \"$MCP_TOOL_TIMEOUT\" > \"$dir/run-$n.mcp\"\n",
-        p(&asking),
         calls.map(|call| format!("'{call}'")).join(" "),
         p(&yard_binary()),
         p(&socket),
     );
     fs::write(setup.bin("claude.pre"), pre).unwrap();
-    // The owner, after a wait longer than the idle window: allows the echo
-    // and denies the rm, with a note.
+    // The owner: allows the echo and denies the rm, with a note, each once
+    // both requests have been made.
     let asked = setup.root.join("asked");
     fs::create_dir_all(&asked).unwrap();
     let ask = setup.root.join("ask.sh");
     fs::write(
         &ask,
         format!(
-            "touch {}\ncat > {}/$$.json\nsleep 5\n\
-             if grep -q rm {}/$$.json; then echo '{{\"state\":\"denied\",\"note\":\"not the build\"}}'; \
+            "cat > {0}/$$.json\n\
+             while [ \"$(ls {0} | wc -l)\" -lt 2 ]; do sleep 0.05; done\n\
+             if grep -q rm {0}/$$.json; then echo '{{\"state\":\"denied\",\"note\":\"not the build\"}}'; \
              else echo '{{\"state\":\"allowed\"}}'; fi\n",
-            p(&asking),
-            p(&asked),
             p(&asked)
         ),
     )
@@ -4986,6 +4978,42 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
          Do not retry it in this session, in this form or another; say what you could not do. \
          It may be asked again in a later session."
     );
+}
+
+/// A job dir whose path is too long for the prompt socket does not start
+/// the session with no prompt tool: the activation fails, and the harness
+/// never runs.
+#[test]
+fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
+    let setup = Setup::new(&"x".repeat(100));
+    let runner = setup.runner();
+    setup.record("DONE", "Asked.");
+    let key = "t-0-activation-1-9";
+    assert!(setup.job_dir(key).join("ask").as_os_str().len() > 120);
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        brief: "The brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            permission_wait_secs: Some(600),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let order = runner.prepare(&spec).unwrap();
+    let job = runner.launch(key, &order).unwrap();
+    assert_ne!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(
+        !setup.bin("claude-1.argv").exists(),
+        "the session started with no way to ask the owner"
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(stderr.contains("no permission prompt socket"), "{stderr}");
 }
 
 /// A lane job is started with no prompt tool: its order carries no

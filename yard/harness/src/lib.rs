@@ -275,7 +275,8 @@ impl Handle {
         Hold(Arc::clone(&self.held))
     }
 
-    pub(crate) fn held(&self) -> bool {
+    /// Whether a [`Hold`] is open.
+    pub fn held(&self) -> bool {
         self.held.load(Ordering::SeqCst) > 0
     }
 

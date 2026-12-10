@@ -350,22 +350,67 @@ fn a_missing_program_is_an_error() {
     assert!(done.last.error.unwrap().contains("no-such-harness"));
 }
 
+/// A clock that counts its reads, so a test can tell the watchdog has read
+/// the time again after the test moved it.
+struct Counting {
+    fake: Fake,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl harness::Clock for Counting {
+    fn now(&self) -> Instant {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.fake.now()
+    }
+}
+
 /// A call waiting on the owner holds the idle windows: the clock passes
-/// both, and the run ends when the harness exits. The hold goes with its
-/// guard, so a later silence is idle again.
+/// both, the stand-in stays alive until the watchdog has read the advanced
+/// clock twice (so a whole check of it ran), and the run then ends when the
+/// harness exits. The hold goes with its guard, so a later silence is idle
+/// again.
 #[test]
 fn a_hold_keeps_the_idle_windows_from_firing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let _serial = serial();
     let dir = fake();
     std::fs::write(dir.join("1.stdout"), session_line()).unwrap();
-    std::fs::write(dir.join("1.sh"), "sleep 1\n").unwrap();
+    // Alive until the test says the advanced clock was checked.
+    std::fs::write(
+        dir.join("1.sh"),
+        "while [ ! -e \"$d/release\" ]; do sleep 0.05; done\n",
+    )
+    .unwrap();
     let handle = Handle::default();
     let hold = handle.hold();
-    let clock = Fake::new();
-    let done = harness::run_with_clock(&spec(&dir), &handle, &clock, &mut |event| {
-        if matches!(event, harness::Event::Session(_)) {
-            clock.advance(Duration::from_secs(31));
-        }
+    let clock = Counting {
+        fake: Fake::new(),
+        reads: AtomicUsize::new(0),
+    };
+    // Reads at the advance, plus one: 0 until the advance happens.
+    let advanced_at = AtomicUsize::new(0);
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let done = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // Two reads past the advance: the first is a check of the
+            // advanced clock, the second is the next one, so the first is
+            // over.
+            while !over.load(Ordering::SeqCst)
+                && (advanced_at.load(Ordering::SeqCst) == 0
+                    || clock.reads.load(Ordering::SeqCst) < advanced_at.load(Ordering::SeqCst) + 2)
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::fs::write(dir.join("release"), "").unwrap();
+        });
+        let done = harness::run_with_clock(&spec(&dir), &handle, &clock, &mut |event| {
+            if matches!(event, harness::Event::Session(_)) {
+                clock.fake.advance(Duration::from_secs(31));
+                advanced_at.store(clock.reads.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
+            }
+        });
+        over.store(true, Ordering::SeqCst);
+        done
     });
     assert_eq!(done.last.ended, Ended::Exited);
     drop(hold);

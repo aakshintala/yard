@@ -222,6 +222,16 @@ impl Store {
             return Err(StoreError::PermissionAnswered(id));
         }
         let now = self.now();
+        // The deadline is checked here, with the answer, and not left to
+        // whoever polls: past it the request is `expired` and the answer
+        // is refused, and the expiry is kept.
+        if request.expires_at <= now {
+            self.expire_permission(id, ExpiredWhy::Timeout)?;
+            if let Some(tx) = tx {
+                tx.commit()?;
+            }
+            return Err(StoreError::PermissionAnswered(id));
+        }
         let note = note.map(str::trim).filter(|note| !note.is_empty());
         let (state, answer) = match allow {
             true => ("allowed", "allow"),
@@ -284,6 +294,28 @@ impl Store {
             tx.commit()?;
         }
         Ok(Some(request))
+    }
+
+    /// Expire every waiting request whose wait is over, `timeout`: the ids
+    /// expired. `yardd` runs it each tick, so a request is not left open for
+    /// the owner when its session's client has stopped asking.
+    pub fn expire_due_permissions(&self) -> Result<Vec<i64>, StoreError> {
+        let tx = self.join()?;
+        let ids: Vec<i64> = self
+            .conn
+            .prepare(
+                "SELECT id FROM permission_requests
+                 WHERE state = 'waiting' AND expires_at <= ?1 ORDER BY id",
+            )?
+            .query_map([self.now().0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in &ids {
+            self.expire_permission(*id, ExpiredWhy::Timeout)?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(ids)
     }
 
     /// Expire every waiting request of `activation`, or of every activation

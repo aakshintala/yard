@@ -149,11 +149,11 @@ pub fn run(
             redactor: redactor(&order, picked)?,
             handle: handle.clone(),
             reason: Arc::clone(&reason),
+            give_up: Duration::from_secs(permission.wait_secs) + permission::CUTOFF,
         };
-        if let Some(socket) = permission::listen(asker) {
-            let exe = std::env::current_exe()?;
-            spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
-        }
+        let socket = permission::listen(asker)?;
+        let exe = std::env::current_exe()?;
+        spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
     }
     let lost = Arc::new(AtomicBool::new(false));
     if let Some(lease) = lease {

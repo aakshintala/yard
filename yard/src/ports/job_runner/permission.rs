@@ -15,9 +15,10 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -37,6 +38,10 @@ pub const REASON_BYTES: usize = 300;
 /// What the MCP client's timeout adds to the owner's wait, so the wait
 /// ends by yard's answer and never by the call failing.
 pub const MARGIN: Duration = Duration::from_secs(60);
+/// Past the owner's wait, how long the supervisor lets the ask command run
+/// before it gives up on it and answers for itself. Under [`MARGIN`], so the
+/// answer reaches the MCP client before its timeout.
+pub const CUTOFF: Duration = Duration::from_secs(30);
 
 /// What an activation's order says about permission prompts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +119,8 @@ pub struct Asker {
     pub handle: harness::Handle,
     /// The model's last text, as the run's events show it.
     pub reason: Arc<Mutex<String>>,
+    /// How long the ask command may run: the owner's wait and [`CUTOFF`].
+    pub give_up: Duration,
 }
 
 impl Asker {
@@ -184,11 +191,29 @@ impl Asker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            // Its own group, so the cutoff ends what it started too.
+            .process_group(0)
             .spawn()?;
+        let pid = child.id() as libc::pid_t;
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(request.as_bytes())?;
         }
-        let output = child.wait_with_output()?;
+        // Read on a thread: a command that never returns, such as one stuck
+        // on an unreachable `yardd`, is ended at `give_up` and not waited on.
+        let (done, output) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = done.send(child.wait_with_output());
+        });
+        let output = match output.recv_timeout(self.give_up) {
+            Ok(output) => output?,
+            Err(_) => {
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                return Err(io::Error::other(format!(
+                    "the ask command did not return in {}s",
+                    self.give_up.as_secs()
+                )));
+            }
+        };
         if !output.status.success() {
             return Err(io::Error::other(format!(
                 "{} {}",
@@ -202,19 +227,22 @@ impl Asker {
 
 /// Listen on the job dir's [`ASK`] socket for the run's life: each
 /// connection is one call, answered on its own thread, since a session may
-/// have several waiting at once. None when the socket cannot be made: the
-/// run then gets no prompt tool.
-pub fn listen(asker: Asker) -> Option<PathBuf> {
+/// have several waiting at once. An error when the socket cannot be made,
+/// such as a job dir whose path is past the platform's limit for one: a run
+/// that was to put its prompts to the owner does not start without a way to.
+pub fn listen(asker: Asker) -> io::Result<PathBuf> {
     let path = asker.dir.join(ASK);
     let _ = fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
-        Ok(listener) => listener,
-        Err(error) => {
-            let note = format!("yard: no socket at {}: {error}\n", path.display());
-            let _ = supervise::append(&asker.dir.join("supervise.log"), &note);
-            return None;
-        }
-    };
+    let listener = UnixListener::bind(&path).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "no permission prompt socket at {}: {error}; the activation is not started \
+                 without a way to ask the owner",
+                path.display()
+            ),
+        )
+    })?;
     let asker = Arc::new(asker);
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -229,7 +257,7 @@ pub fn listen(asker: Asker) -> Option<PathBuf> {
             });
         }
     });
-    Some(path)
+    Ok(path)
 }
 
 /// `yard supervise --permission-mcp <socket>`: the MCP server on stdio.
@@ -364,5 +392,100 @@ mod tests {
             config["mcpServers"]["yard"]["args"],
             json!(["supervise", "--permission-mcp", "/j/ask"])
         );
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "yard-perm-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn asker(dir: &Path, script: &str, give_up: Duration) -> Asker {
+        let ask = dir.join("ask.sh");
+        fs::write(&ask, script).unwrap();
+        Asker {
+            dir: dir.to_path_buf(),
+            order: PermissionOrder {
+                wait_secs: 600,
+                ask: Some(vec!["sh".to_string(), ask.display().to_string()]),
+            },
+            redactor: Redactor::new(&session_log::LogRules::default(), Vec::new(), None).unwrap(),
+            handle: harness::Handle::default(),
+            reason: Arc::new(Mutex::new(String::new())),
+            give_up,
+        }
+    }
+
+    /// The run's idle windows are held for as long as the ask command
+    /// waits on the owner, and not after. The ask command is parked on a
+    /// file the test writes, so nothing here measures time.
+    #[test]
+    fn the_wait_on_the_owner_holds_the_idle_windows_until_it_is_answered() {
+        let dir = scratch("hold");
+        let asker = asker(
+            &dir,
+            &format!(
+                "cat > /dev/null\ntouch {0}/asking\n\
+                 while [ ! -e {0}/release ]; do sleep 0.05; done\n\
+                 echo '{{\"state\":\"allowed\"}}'\n",
+                dir.display()
+            ),
+            Duration::from_secs(120),
+        );
+        assert!(!asker.handle.held());
+        let handle = asker.handle.clone();
+        let answer =
+            thread::spawn(move || asker.answer(&json!({"tool_name": "Bash", "input": {}})));
+        while !dir.join("asking").exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(handle.held(), "the wait on the owner is not held");
+        fs::write(dir.join("release"), "").unwrap();
+        let answer = answer.join().unwrap();
+        assert_eq!(answer["behavior"], "allow");
+        assert!(!handle.held(), "the hold outlived the wait");
+    }
+
+    /// An ask command that never returns is ended at `give_up` and the
+    /// session is told the owner has not answered, which is a deny, in time
+    /// for the MCP client.
+    #[test]
+    fn an_ask_command_that_never_returns_is_denied_at_the_cutoff() {
+        let dir = scratch("cutoff");
+        let asker = asker(
+            &dir,
+            "cat > /dev/null\nwhile true; do sleep 0.05; done\n",
+            Duration::from_millis(300),
+        );
+        let answer = asker.answer(&json!({"tool_name": "Bash", "input": {}}));
+        assert_eq!(answer["behavior"], "deny");
+        assert_eq!(answer["message"], expired_message(600, Some(UNREACHED)));
+        assert!(!asker.handle.held());
+        let log = fs::read_to_string(dir.join("supervise.log")).unwrap();
+        assert!(log.contains("did not return"), "{log}");
+    }
+
+    /// A job dir too deep for a socket path is an error, so the activation
+    /// does not start with no way to ask the owner.
+    #[test]
+    fn a_socket_that_cannot_be_bound_is_an_error() {
+        let mut dir = scratch("deep");
+        for _ in 0..4 {
+            dir = dir.join("a".repeat(40));
+        }
+        fs::create_dir_all(&dir).unwrap();
+        let error = listen(asker(&dir, "", Duration::from_secs(1))).unwrap_err();
+        assert!(
+            error.to_string().contains("no permission prompt socket"),
+            "{error}"
+        );
+        assert!(!dir.join(ASK).exists());
     }
 }

@@ -47,9 +47,11 @@ struct Asking {
 /// How often `ask` reads the request's state while it waits.
 const POLL: Duration = Duration::from_secs(1);
 
-/// Past the request's own expiry, how long `ask` goes on trying to reach
-/// `yardd` before it reads the request as expired itself.
-const GRACE: Duration = Duration::from_secs(60);
+/// Past the request's own wait, how long `ask` goes on trying to reach
+/// `yardd` before it reads the request as expired itself. Well under the
+/// MCP client's margin over the wait (60 seconds, `permission::MARGIN`), so
+/// the local answer reaches the session before the client's timeout.
+const GRACE: Duration = Duration::from_secs(10);
 
 /// In `yardd`: store the request, or read its state.
 pub(super) fn permission_command(
@@ -110,32 +112,128 @@ pub(super) fn permission_command(
 }
 
 /// On the client: ask, then read the state each [`POLL`] until it is not
-/// `waiting`. A `yardd` out of reach is tried again until the request's
-/// expiry and [`GRACE`] have passed; then the request reads as expired.
+/// `waiting`. A `yardd` out of reach is tried again until the owner's wait,
+/// counted from before the first ask, and [`GRACE`] have passed; then the
+/// request reads as expired. `yardd` expires the stored request on its own
+/// tick, so the owner is not left a card for a call that is already denied.
 pub(super) fn ask(
     stdin: String,
     ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
 ) -> Result<Output, CliError> {
+    ask_with(stdin, ask, &Instant::now, &std::thread::sleep)
+}
+
+fn ask_with(
+    stdin: String,
+    ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
+    now: &dyn Fn() -> Instant,
+    sleep: &dyn Fn(Duration),
+) -> Result<Output, CliError> {
     let permission = |command| Command::Activation {
         command: ActivationCommand::Permission { command },
     };
+    // Before the first ask: the MCP client's timeout began earlier still.
+    let started = now();
     let asked = ask(permission(PermissionCommand::Ask), stdin)?;
     let Some(id) = asked.value["id"].as_i64() else {
         return Ok(asked);
     };
     let wait_ms = asked.value["expires_at"].as_i64().unwrap_or(0)
         - asked.value["asked_at"].as_i64().unwrap_or(0);
-    let give_up = Instant::now() + Duration::from_millis(wait_ms.max(0) as u64) + GRACE;
+    let give_up = started + Duration::from_millis(wait_ms.max(0) as u64) + GRACE;
     loop {
-        std::thread::sleep(POLL);
+        sleep(POLL);
         match ask(permission(PermissionCommand::State { id }), String::new()) {
             Ok(output) if output.value["state"] != "waiting" => return Ok(output),
+            Ok(_) if now() >= give_up => return unreached(id, "still waiting".to_string()),
             Ok(_) => {}
-            Err(error) if Instant::now() >= give_up => {
-                let value: Value = json!({"id": id, "state": "expired", "why": "unreachable"});
-                return Output::new(value, format!("yardd could not be reached: {error}"));
-            }
+            Err(error) if now() >= give_up => return unreached(id, error.to_string()),
             Err(_) => {}
         }
+    }
+}
+
+fn unreached(id: i64, why: String) -> Result<Output, CliError> {
+    let value: Value = json!({"id": id, "state": "expired", "why": "unreachable"});
+    Output::new(value, format!("yardd could not be reached: {why}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn reply(value: Value) -> Result<Output, CliError> {
+        Output::new(value, String::new())
+    }
+
+    /// A `yardd` that takes the ask and then cannot be reached, as time
+    /// passes on a clock the sleeps move: the client answers expired once
+    /// the owner's wait and the grace are over, which is before the MCP
+    /// client's timeout of the wait and `permission::MARGIN`.
+    #[test]
+    fn a_yardd_gone_after_the_ask_gives_a_local_expiry_before_the_clients_timeout() {
+        let base = Instant::now();
+        let elapsed = Cell::new(Duration::ZERO);
+        let now = || base + elapsed.get();
+        let sleep = |by: Duration| elapsed.set(elapsed.get() + by);
+        let mut calls = 0;
+        let mut yardd = |command: Command, _: String| {
+            calls += 1;
+            match command {
+                Command::Activation {
+                    command:
+                        ActivationCommand::Permission {
+                            command: PermissionCommand::Ask,
+                        },
+                } => {
+                    // The Ask itself takes a few seconds to come back.
+                    elapsed.set(elapsed.get() + Duration::from_secs(3));
+                    reply(json!({"id": 7, "asked_at": 1_000, "expires_at": 601_000}))
+                }
+                _ => Err(CliError::Usage("yardd is down".to_string())),
+            }
+        };
+        let output = ask_with("{}".to_string(), &mut yardd, &now, &sleep).unwrap();
+        assert_eq!(output.value["state"], "expired");
+        assert_eq!(output.value["why"], "unreachable");
+        let waited = elapsed.get();
+        assert!(waited >= Duration::from_secs(600), "{waited:?}");
+        assert!(
+            waited < Duration::from_secs(600) + crate::ports::job_runner::permission::MARGIN,
+            "{waited:?}"
+        );
+        // One poll a second, and no more once it gave up.
+        assert!(calls > 600 && calls < 640, "{calls}");
+    }
+
+    /// A reachable `yardd` that has expired the request says so, and the
+    /// client returns it as it is.
+    #[test]
+    fn an_answer_or_expiry_from_yardd_is_returned_as_it_is() {
+        let base = Instant::now();
+        let elapsed = Cell::new(Duration::ZERO);
+        let now = || base + elapsed.get();
+        let sleep = |by: Duration| elapsed.set(elapsed.get() + by);
+        let mut polls = 0;
+        let mut yardd = |command: Command, _: String| match command {
+            Command::Activation {
+                command:
+                    ActivationCommand::Permission {
+                        command: PermissionCommand::Ask,
+                    },
+            } => reply(json!({"id": 7, "asked_at": 1_000, "expires_at": 601_000})),
+            _ => {
+                polls += 1;
+                match polls {
+                    1..=2 => reply(json!({"id": 7, "state": "waiting"})),
+                    _ => reply(json!({"id": 7, "state": "expired", "why": "timeout"})),
+                }
+            }
+        };
+        let output = ask_with("{}".to_string(), &mut yardd, &now, &sleep).unwrap();
+        assert_eq!(output.value["why"], "timeout");
+        assert_eq!(elapsed.get(), Duration::from_secs(3));
     }
 }
