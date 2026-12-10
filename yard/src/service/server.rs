@@ -719,7 +719,7 @@ impl Server {
             Command::Job {
                 command: JobCommand::Run { model, cwd, .. },
             } => {
-                let mut store = Store::open_configured(&self.config, self.clock.clone())?
+                let mut store = Store::open_configured(&self.config.get(), self.clock.clone())?
                     .with_caller(&caller.actor.name());
                 // Only the activation behind the token starts one: a lane's
                 // token, and a role's of no activation, carry none.
@@ -735,7 +735,7 @@ impl Server {
                     .map_err(|error| CliError::Service(error.to_string()))?;
                 let helper = crate::activations::run_helper(
                     &store,
-                    &self.config,
+                    &self.config.get(),
                     &*jobs,
                     model,
                     &request.stdin,
@@ -770,7 +770,7 @@ impl Server {
                          that started it does, with the activation's own token"
                     )));
                 };
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 let jobs = self
                     .lanes
                     .activation_jobs()
