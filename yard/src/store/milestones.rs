@@ -57,7 +57,7 @@ pub fn series_label(title: &str) -> Option<String> {
     (!word.is_empty()).then(|| format!("area:{word}"))
 }
 
-/// The data step of migration `202612101000_milestones`: every ticket whose
+/// The data step of migration `202612101200_milestones`: every ticket whose
 /// title has a series word gains its `area:` label. The title is left as
 /// it is.
 pub(super) fn area_labels(tx: &Transaction<'_>) -> Result<(), StoreError> {
@@ -132,8 +132,10 @@ impl Store {
     /// order, and its other milestones after them in the order they had.
     /// Then the mark goes, and the list is never read again.
     pub fn seed_milestones(&self, lists: &Milestones) -> Result<(), StoreError> {
-        let tx = self.transaction()?;
-        let pending: Option<i64> = tx
+        // A read first: opening the store must not take the write lock once
+        // the list has been read.
+        let pending: Option<i64> = self
+            .conn
             .query_row("SELECT pending FROM milestones_config_pending", [], |row| {
                 row.get(0)
             })
@@ -141,6 +143,7 @@ impl Store {
         if pending.is_none() {
             return Ok(());
         }
+        let tx = self.transaction()?;
         let order = self.milestone_order()?;
         for (repo, listed) in lists.iter().filter(|(_, listed)| !listed.is_empty()) {
             let mut names: Vec<&String> = Vec::new();

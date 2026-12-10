@@ -184,8 +184,9 @@ pub use service::{
 pub use slots::Caps;
 pub use tickets::{
     Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
-    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, Ticket,
-    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
+    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED,
+    TICKET_RUN_MARKED, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
+    run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -203,7 +204,7 @@ const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migratio
 /// after its SQL: by the migration's name.
 fn data_step(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
     match name {
-        "202612101000_milestones" => milestones::area_labels(tx),
+        "202612101200_milestones" => milestones::area_labels(tx),
         _ => Ok(()),
     }
 }

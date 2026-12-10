@@ -235,9 +235,10 @@ impl Model {
 pub struct LiveConfig {
     /// The `yard` binary, run as `yard supervise` to launch each job.
     pub yard: PathBuf,
-    /// The `PATH` model jobs and the check run with: this process's own
-    /// when `None`.
-    pub path: Option<OsString>,
+    /// The `PATH` model jobs and the check run with: `[jobs] path`, or the
+    /// worker's own file's `path`. Nothing of this process's own `PATH`
+    /// reaches a job.
+    pub path: OsString,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
     /// The installed brief templates, one `<kind>.md` per model job kind.
@@ -545,6 +546,14 @@ pub const ORDER: &str = "order.json";
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
 
+/// An empty file in a check's job dir from its launch until the wait on it
+/// ends. That wait is what starts the check's base run, which runs through
+/// the check's tools link, so from the check's `exit` to the base run's dir
+/// only this file says the check's version is still wanted. It is on disk,
+/// so a runner that restarts in that window still keeps the version and
+/// waits on the check again.
+pub const BASE_WAIT: &str = "base-wait";
+
 pub struct LiveJobRunner {
     config: LiveConfig,
     /// Adds and removes the base run's worktrees under the clone's lock.
@@ -612,17 +621,20 @@ fn read(path: &Path) -> Result<Option<String>, PortError> {
 /// The environment a check gets from its `check_env` entries, after the
 /// built-in names: an entry `NAME` passes on the worker's own `NAME`, when it
 /// has one, and `NAME=value` sets it, so a host's entry, which comes later,
-/// overrides the repo's. `path` stands for `PATH`.
+/// overrides the repo's. `path` stands for `PATH`: this process's own is
+/// never passed on.
 fn check_env_values<'a>(
     entries: impl Iterator<Item = &'a str>,
-    path: Option<&OsString>,
+    path: &OsString,
 ) -> Vec<(&'a str, std::ffi::OsString)> {
     let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
     for entry in entries {
         let (name, value) = match entry.split_once('=') {
+            // `PATH` is `[jobs] path` alone: an assignment cannot move it.
+            Some(("PATH", _)) => continue,
             Some((name, value)) => (name, Some(value.into())),
-            None => match (entry, path) {
-                ("PATH", Some(path)) => (entry, Some(path.into())),
+            None => match entry {
+                "PATH" => (entry, Some(path.into())),
                 _ => (entry, std::env::var_os(entry)),
             },
         };
@@ -768,9 +780,9 @@ impl LiveJobRunner {
         &self.config.state
     }
 
-    /// The `PATH` model jobs and the check run with, when one is configured.
-    pub fn path(&self) -> Option<&std::ffi::OsStr> {
-        self.config.path.as_deref()
+    /// The `PATH` model jobs and the check run with.
+    pub fn path(&self) -> &std::ffi::OsStr {
+        &self.config.path
     }
 
     fn dir(&self, key: &str) -> PathBuf {
@@ -892,9 +904,7 @@ impl LiveJobRunner {
         if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
             command.arg("--send-socket").arg(sends.join(key));
         }
-        if let Some(path) = &self.config.path {
-            command.env("PATH", path);
-        }
+        command.env("PATH", &self.config.path);
         self.git_env(&mut command)?;
         for (name, value) in &order.env {
             command.env(name, value);
@@ -919,13 +929,8 @@ impl LiveJobRunner {
         if fs::symlink_metadata(&link).is_err() {
             return;
         }
-        let base = self
-            .config
-            .path
-            .clone()
-            .or_else(|| std::env::var_os("PATH"))
-            .unwrap_or_default();
-        let paths = std::iter::once(link.join("bin")).chain(std::env::split_paths(&base));
+        let paths =
+            std::iter::once(link.join("bin")).chain(std::env::split_paths(&self.config.path));
         if let Ok(path) = std::env::join_paths(paths) {
             command.env("PATH", path);
         }
@@ -981,7 +986,7 @@ impl LiveJobRunner {
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
         let mut env = HashMap::new();
-        for (name, value) in check_env_values(names, self.config.path.as_ref()) {
+        for (name, value) in check_env_values(names, &self.config.path) {
             command.env(name, &value);
             env.insert(name, value);
         }
@@ -1904,6 +1909,8 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
         std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
     }
     if order.kind == JobKind::Check {
+        let wait = temp.join(BASE_WAIT);
+        fs::write(&wait, "").map_err(io_failed(&wait))?;
         let lane = order
             .worktree
             .to_str()
@@ -2484,6 +2491,28 @@ fn usage(record: &Value) -> Usage {
     }
 }
 
+/// The harness entry the order in job dir `dir` picked, when it has one.
+fn ordered_harness(dir: &Path) -> Option<HarnessOrder> {
+    let text = fs::read_to_string(dir.join(ORDER)).ok()?;
+    serde_json::from_str::<Order>(&text).ok()?.harness
+}
+
+/// The usage of a job that left no record, from the turns its session log
+/// kept: the cost estimated from them at its model's price, as the harness
+/// does for a run that reports none, and unknown when the model has none.
+fn logged_usage(used: &harness::Usage, picked: Option<&HarnessOrder>) -> Usage {
+    let cost_usd = picked.and_then(|picked| harness::pricing::cost(&picked.model, used));
+    Usage {
+        input_tokens: Some(used.input),
+        output_tokens: Some(used.output),
+        cache_read_tokens: Some(used.cache_read),
+        cache_write_tokens: Some(used.cache_write),
+        cost_estimated: cost_usd.map(|_| true),
+        cost_usd,
+        ..Usage::default()
+    }
+}
+
 /// A job succeeded only when its record says `DONE` or
 /// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
 /// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
@@ -2722,6 +2751,10 @@ impl JobRunner for LiveJobRunner {
         self.through_tool
     }
 
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.through_tool || !crate::conductor::ends_only_through_tool(kind)
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.resumable_id(&job.0).is_ok()
     }
@@ -2788,6 +2821,14 @@ impl JobRunner for LiveJobRunner {
             let state = self.wait_check(key, timeout)?;
             if state.is_some() {
                 self.forget_token(key);
+                // The wait is over: its base run has ended, or none is due.
+                let wait = self.dir(key).join(BASE_WAIT);
+                match fs::remove_file(&wait) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(io_failed(&wait)(error));
+                    }
+                    _ => {}
+                }
             }
             return Ok(state);
         }
@@ -2900,16 +2941,32 @@ impl JobRunner for LiveJobRunner {
                 },
             });
         }
+        // The runner a job's usage is recorded under: the harness its record
+        // names, else the one its order picked, so a job that left no
+        // record still says which runner wrote it.
+        let picked = ordered_harness(&dir);
+        let named = |mut usage: Usage| {
+            if usage.harness.is_none() {
+                usage.harness = picked.as_ref().map(|picked| picked.name.clone());
+            }
+            usage
+        };
         let record = match self.ended_record(key, Duration::ZERO)? {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");
                 // A stopped, timed out or lease-lost job still has the turns
-                // it ran: its supervisor kept them in the record.
+                // it ran: its supervisor kept them in the record. One whose
+                // supervisor died before writing the record has them in its
+                // session log.
                 if let Some(record) = builtin::read_record(&dir) {
                     result.tokens = tokens(&record).ok().flatten();
                     result.usage = usage(&record);
+                } else if let Some(used) = builtin::usage_so_far(&dir) {
+                    result.tokens = used.input.checked_add(used.output);
+                    result.usage = logged_usage(&used, picked.as_ref());
                 }
+                result.usage = named(result.usage);
                 return Ok(result);
             }
             Some(Ok(record)) => record,
@@ -2944,7 +3001,7 @@ impl JobRunner for LiveJobRunner {
         Ok(JobResult {
             log: log.display().to_string(),
             tokens: record.and_then(|record| tokens(record).ok().flatten()),
-            usage: record.map(usage).unwrap_or_default(),
+            usage: named(record.map(usage).unwrap_or_default()),
             output: output.unwrap_or(JobOutput::None),
             // The harness's error or limit message is in `stderr` alone; the job's text never holds it.
             errors: dir

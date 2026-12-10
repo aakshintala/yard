@@ -3,7 +3,7 @@ use crate::store::testing::{store, ticket};
 use crate::store::{NewTicket, TicketKind};
 use crate::types::{TicketId, Tier};
 
-const MIGRATION: &str = "202612101000_milestones";
+const MIGRATION: &str = "202612101200_milestones";
 
 /// A store migrated up to this ticket's migration, holding `rows` as
 /// (repo, title, milestone), then migrated the rest of the way.
