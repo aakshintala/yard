@@ -192,6 +192,9 @@ fn world_from(
     let store = Store::open(&config.database, clock.clone())
         .unwrap()
         .with_routing(config.park_routing());
+    // yardd's first configured open reads the milestone list once; do it
+    // here so no command's answer is charged with that one-time write.
+    store.seed_milestones(&config.milestones()).unwrap();
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
