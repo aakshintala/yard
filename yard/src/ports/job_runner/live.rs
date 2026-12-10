@@ -573,6 +573,30 @@ fn failed(message: String) -> PortError {
     }
 }
 
+/// The note a job recorded `lost` carries.
+const LOST_NOTE: &str = "the job's supervisor ended with no exit recorded";
+
+/// Why [`LiveJobRunner::end_job`] stopped.
+enum EndError {
+    /// The job's token file could not be removed.
+    TokenKept(PortError),
+    Other(PortError),
+}
+
+impl From<PortError> for EndError {
+    fn from(error: PortError) -> Self {
+        EndError::Other(error)
+    }
+}
+
+impl From<EndError> for PortError {
+    fn from(error: EndError) -> Self {
+        match error {
+            EndError::TokenKept(error) | EndError::Other(error) => error,
+        }
+    }
+}
+
 fn io_failed(path: &Path) -> impl FnOnce(io::Error) -> PortError + '_ {
     move |error| failed(format!("{}: {error}", path.display()))
 }
@@ -1039,50 +1063,58 @@ impl LiveJobRunner {
     /// How the supervisor recorded the job ended, waiting at most `timeout`:
     /// `None` while it still runs. A supervisor gone with no `exit` written
     /// is recorded as `lost`. A job is not taken as ended while its token
-    /// file is left: each wait tries to remove it again, and it is an error
-    /// until it is gone, as [`Self::end`] holds a lost job.
+    /// file is left, whether the supervisor wrote `exit` or died without it:
+    /// the removal is tried again every [`POLL`] until it works or `timeout`
+    /// is spent, and the job reads as still running meanwhile, not as a
+    /// failure.
     fn supervised(&self, key: &str, timeout: Duration) -> Result<Option<String>, PortError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
         let token = dir.join(builtin::TOKEN_FILE);
-        let cleaned = |ended: String| {
-            builtin::remove_token(&dir).map_err(io_failed(&token))?;
-            Ok(Some(ended))
-        };
         let until = Instant::now() + timeout;
         loop {
-            if let Some(ended) = read(&exit)? {
-                return cleaned(ended);
-            }
-            let lock = dir.join("lock");
-            let lock = read(&lock)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
-            if lock.trim() == STOPPED {
-                // A stop took the lock and its `exit` may not be written yet.
-                self.end(key, &lock, "stopped", "the job was stopped")?;
-                return Ok(Some("stopped".to_string()));
-            }
-            if !alive(&lock) {
+            let kept = if let Some(ended) = read(&exit)? {
+                match builtin::remove_token(&dir) {
+                    Ok(()) => return Ok(Some(ended)),
+                    Err(error) => io_failed(&token)(error),
+                }
+            } else {
+                let lock = dir.join("lock");
+                let lock = read(&lock)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
+                if lock.trim() == STOPPED {
+                    // A stop took the lock and its `exit` may not be written yet.
+                    self.end(key, &lock, "stopped", "the job was stopped")?;
+                    return Ok(Some("stopped".to_string()));
+                }
+                if alive(&lock) {
+                    let now = Instant::now();
+                    if now >= until {
+                        return Ok(None);
+                    }
+                    thread::sleep(POLL.min(until - now));
+                    continue;
+                }
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
-                    return cleaned(ended);
+                    match builtin::remove_token(&dir) {
+                        Ok(()) => return Ok(Some(ended)),
+                        Err(error) => io_failed(&token)(error),
+                    }
+                } else {
+                    match self.end_job(key, &lock, "lost", LOST_NOTE) {
+                        Ok(()) => return Ok(Some("lost".to_string())),
+                        Err(EndError::TokenKept(error)) => error,
+                        Err(EndError::Other(error)) => return Err(error),
+                    }
                 }
-                self.record_lost(key, &lock)?;
-                return Ok(Some("lost".to_string()));
-            }
+            };
             let now = Instant::now();
             if now >= until {
+                eprintln!("yard: {key} has not ended: {kept}; trying again");
                 return Ok(None);
             }
             thread::sleep(POLL.min(until - now));
         }
-    }
-
-    /// Stop what a dead supervisor started, then record the job `lost`. Any
-    /// step that fails is an error and nothing is recorded, so the job is not
-    /// yet ended and no other can start in its place.
-    fn record_lost(&self, key: &str, lock: &str) -> Result<(), PortError> {
-        let note = "the job's supervisor ended with no exit recorded";
-        self.end(key, lock, "lost", note)
     }
 
     /// Stop the supervisor's session and what it started: kill the session
@@ -1093,13 +1125,19 @@ impl LiveJobRunner {
     /// A `lock` a stop took (see [`supervise`]) names no supervisor and
     /// nothing was started: only `exit` is written, as `stopped`.
     fn end(&self, key: &str, lock: &str, ended: &str, note: &str) -> Result<(), PortError> {
+        self.end_job(key, lock, ended, note).map_err(PortError::from)
+    }
+
+    /// [`Self::end`], saying whether it stopped at a token file it could not
+    /// remove: the job is then still to end, and the removal is tried again.
+    fn end_job(&self, key: &str, lock: &str, ended: &str, note: &str) -> Result<(), EndError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
         if lock.trim() == STOPPED {
             if read(&exit)?.is_some() {
                 return Ok(());
             }
-            return supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit));
+            return Ok(supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit))?);
         }
         let model = self.kind(key)? != JobKind::Check;
         if model && read(&exit)?.is_none() && builtin::stop(&dir) {
@@ -1118,7 +1156,8 @@ impl LiveJobRunner {
         // else to stop. A token file it left, killed before it removed it,
         // goes with it.
         if model {
-            builtin::remove_token(&dir).map_err(io_failed(&dir.join(builtin::TOKEN_FILE)))?;
+            builtin::remove_token(&dir)
+                .map_err(|e| EndError::TokenKept(io_failed(&dir.join(builtin::TOKEN_FILE))(e)))?;
         }
         if !model {
             let tmp = self.config.check_tmp.join(key);
@@ -1129,7 +1168,7 @@ impl LiveJobRunner {
             return Ok(());
         }
         let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {note}\n"));
-        supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))
+        Ok(supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))?)
     }
 
     /// The harness session id a job resuming the ended model job `key`

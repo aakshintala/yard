@@ -812,20 +812,23 @@ impl Runner {
             std::thread::sleep(Duration::from_millis(50));
         }
         let handle = JobHandle(key.to_string());
-        // A job whose token file could not be removed has not ended: its
-        // wait fails until the removal does not, so it is tried again.
+        // A job whose token file could not be removed has not ended, with or
+        // without an `exit`: the wait keeps trying the removal, and `ended`
+        // reads `None` meanwhile. It is asked again until it answers, so a
+        // removal another consumer made first still sends `ended`.
         let ended = loop {
             let ended = self
                 .live(key)
                 .wait(&handle)
                 .and_then(|_| self.ended(key))
-                .and_then(|ended| ended.ok_or_else(|| failed(format!("job {key} has not ended"))));
+                .transpose();
             match ended {
-                Err(error) if token_held(&dir) => {
+                None => std::thread::sleep(TOKEN_RETRY),
+                Some(Err(error)) if token_held(&dir) => {
                     eprintln!("yard runner: waiting on {key}: {error}; trying again");
                     std::thread::sleep(TOKEN_RETRY);
                 }
-                ended => break ended,
+                Some(ended) => break ended,
             }
         };
         // No `ended` for a failure: yardd asks with `result`, which fails

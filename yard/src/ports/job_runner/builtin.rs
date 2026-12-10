@@ -321,10 +321,40 @@ fn ending(
 /// error.
 pub fn remove_token(dir: &Path) -> io::Result<()> {
     match fs::remove_file(dir.join(TOKEN_FILE)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            #[cfg(test)]
+            note_failed_removal(dir);
+            Err(error)
+        }
         _ => Ok(()),
     }
 }
+
+/// How many removals of the token file in `dir` have failed, for a test to
+/// wait on a retry it cannot see otherwise.
+#[cfg(test)]
+pub(crate) fn failed_removals(dir: &Path) -> u64 {
+    FAILED_REMOVALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(dir)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+fn note_failed_removal(dir: &Path) {
+    *FAILED_REMOVALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(dir.to_path_buf())
+        .or_default() += 1;
+}
+
+#[cfg(test)]
+static FAILED_REMOVALS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, u64>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// `text` quoted for a POSIX shell.
 fn quote(text: &str) -> String {
