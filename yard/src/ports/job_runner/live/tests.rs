@@ -1086,10 +1086,13 @@ fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
         ("merge", "merge"),
     ] {
         let brief = fs::read_to_string(briefs.join(format!("{name}.md"))).unwrap();
-        assert!(
-            brief.contains("`yard job end <outcome> --form <file>`"),
-            "{name}"
-        );
+        // The questions pass only answers: its form goes on stdin, so it
+        // writes no file.
+        let end = match name {
+            "questions" => "`yard job end <outcome> --form - <<'EOF'`",
+            _ => "`yard job end <outcome> --form <file>`",
+        };
+        assert!(brief.contains(end), "{name}");
         for outcome in ["`done`", "`question`", "`blocked`", "`checked`"] {
             assert!(brief.contains(outcome), "{name}: {outcome}");
         }
@@ -1572,6 +1575,34 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
     assert_eq!(exit, "lost");
     assert_eq!(runner.start(key, &setup.spec(JobKind::Build)).unwrap(), job);
     assert_eq!(setup.runs(), 1);
+}
+
+/// A model job's supervisor killed before it removed the token file: when
+/// the file cannot be removed, the job is not recorded ended, and the
+/// error names it; once it can, the job is `lost` and the file is gone.
+#[test]
+fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
+    let setup = Setup::new("lost-token-held");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, key);
+    let dir = setup.root.join(format!("state/{key}"));
+    let token = dir.join(super::builtin::TOKEN_FILE);
+    fs::create_dir_all(token.join("held")).unwrap();
+
+    let error = runner.wait(&job).unwrap_err().to_string();
+    assert!(error.contains(&token.display().to_string()), "{error}");
+    assert!(!dir.join("exit").exists());
+
+    fs::remove_dir_all(&token).unwrap();
+    fs::write(&token, "yard_lane_left").unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
+    assert!(!token.exists());
 }
 
 /// Finding 2: the supervisor of a check is killed mid-check. Recovery kills
@@ -4810,17 +4841,18 @@ fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
 }
 
 /// t-424: Fiber's command reviewer read a review brief's "do not edit any
-/// file" literally and refused the `yard job end` it asks for. Each review
-/// brief, as rendered, states the one exception beside the rule, and ends
+/// file" literally and refused the `yard job end` it asks for. Each brief
+/// of a job that only answers (the reviews, the questions pass and the
+/// verify), as rendered, states the one exception beside the rule, and ends
 /// with the form on stdin so no file is written.
 #[test]
 fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
     let setup = Setup::new("review-exception");
     let mut config = setup.config();
     let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
-    config
-        .models
-        .insert((JobKind::Behaviour, Tier::Normal), reviewer);
+    for kind in [JobKind::Behaviour, JobKind::Questions] {
+        config.models.insert((kind, Tier::Normal), reviewer.clone());
+    }
     let runner = LiveJobRunner::new(config);
     let review = setup.spec(JobKind::Review);
     let merge = JobSpec {
@@ -4831,6 +4863,8 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
         ("review", review),
         ("behaviour", setup.spec(JobKind::Behaviour)),
         ("merge review", merge),
+        ("questions", setup.spec(JobKind::Questions)),
+        ("verify", setup.spec(JobKind::Verify)),
     ] {
         let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
         let rule = prompt

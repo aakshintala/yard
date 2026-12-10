@@ -175,7 +175,9 @@ pub fn run(
     // prompt how to end the job; the token stays in a file it is pointed at.
     let token = dir.join(TOKEN_FILE);
     if !picked.carries_env {
-        let yard = std::env::current_exe()?;
+        // The supervisor runs as `yardd supervise` when yardd launched it,
+        // and `job end` is a command of the `yard` CLI beside it.
+        let yard = crate::ports::git::live::cli_binary(&std::env::current_exe()?);
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
         if let Some(lines) = ending(dir, &var, &yard)? {
             spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
@@ -194,7 +196,9 @@ pub fn run(
         }
     });
     let _ = fs::remove_file(dir.join(CTL));
-    let _ = fs::remove_file(&token);
+    // A token left on disk outlives the job: the run does not end as one
+    // that cleaned up, and its stderr says why.
+    let kept = remove_token(dir).err();
     if let Some(path) = send_socket {
         let _ = fs::remove_file(path);
     }
@@ -224,6 +228,12 @@ pub fn run(
     if let Some(note) = &note {
         errors.push_str(note);
     }
+    if let Some(error) = &kept {
+        errors.push_str(&format!(
+            "\nyard: could not remove {}: {error}\n",
+            token.display()
+        ));
+    }
     supervise::append(&dir.join("stderr"), &errors)?;
     supervise::write_atomic(
         &dir.join(RECORD),
@@ -245,6 +255,9 @@ pub fn run(
         }
         _ => "0".to_string(),
     };
+    if kept.is_some() {
+        return Ok("cleanup".to_string());
+    }
     match unwritten {
         Some(error) if ended == "0" => Err(io::Error::new(
             error.kind(),
@@ -305,14 +318,32 @@ fn ending(
     )))
 }
 
+/// Remove the token file from the job dir `dir`; there being none is not an
+/// error.
+pub fn remove_token(dir: &Path) -> io::Result<()> {
+    match fs::remove_file(dir.join(TOKEN_FILE)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// `text` quoted for a POSIX shell.
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Write `text` to `path`, readable and writable by its owner only. A file
-/// left there before is replaced, so the mode is always this one.
+/// left there before is replaced, so the mode is always this one. A write
+/// that fails part way removes the file, so no part of `text` stays.
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    write_private_with(path, |file| file.write_all(text.as_bytes()))
+}
+
+/// [`write_private`], with `write` filling the new file.
+fn write_private_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -323,7 +354,16 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(text.as_bytes())
+    write(&mut file).map_err(|error| match fs::remove_file(path) {
+        Ok(()) => error,
+        Err(removal) => io::Error::new(
+            error.kind(),
+            format!(
+                "{error}, and {} could not be removed: {removal}",
+                path.display()
+            ),
+        ),
+    })
 }
 
 /// The writer of the job's events: `[session_log]` as the order carries
@@ -615,4 +655,35 @@ pub fn session(dir: &Path) -> Option<String> {
     let id = fs::read_to_string(dir.join(SESSION)).ok()?;
     let id = id.trim();
     (!id.is_empty()).then(|| id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A token write that fails part way leaves no part of the token on
+    /// disk.
+    #[test]
+    fn a_token_write_that_fails_part_way_leaves_no_file() {
+        let dir = crate::testing::TempDir::new("builtin", "token-write");
+        let path = dir.join(TOKEN_FILE);
+        let failed = write_private_with(&path, |file| {
+            file.write_all(b"yard_lane_part")?;
+            Err(io::Error::other("the disk is full"))
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "the disk is full");
+        assert!(!path.exists());
+    }
+
+    /// No token file is not an error; one that cannot be removed is.
+    #[test]
+    fn removing_the_token_fails_only_when_one_is_left() {
+        let dir = crate::testing::TempDir::new("builtin", "token-remove");
+        remove_token(&dir).unwrap();
+        write_private(&dir.join(TOKEN_FILE), "yard_lane_x").unwrap();
+        remove_token(&dir).unwrap();
+        assert!(!dir.join(TOKEN_FILE).exists());
+        fs::create_dir_all(dir.join(TOKEN_FILE).join("held")).unwrap();
+        assert!(remove_token(&dir).is_err());
+    }
 }

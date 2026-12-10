@@ -1104,7 +1104,7 @@ impl LiveJobRunner {
         // else to stop. A token file it left, killed before it removed it,
         // goes with it.
         if model {
-            let _ = fs::remove_file(dir.join(builtin::TOKEN_FILE));
+            builtin::remove_token(&dir).map_err(io_failed(&dir.join(builtin::TOKEN_FILE)))?;
         }
         if !model {
             let tmp = self.config.check_tmp.join(key);
