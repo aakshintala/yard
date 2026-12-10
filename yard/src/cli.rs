@@ -80,16 +80,32 @@ pub struct Cli {
 
 /// The stack clap builds the root parser on. clap's derive emits one
 /// function for all of `Command`'s variants, and a debug build gives each
-/// builder temporary its own stack slot, so the build and a parse peak at
-/// about 1.6 MiB (macOS arm64 debug, t-493), most of a test thread's 2 MiB
-/// default. Each new variant adds to it. Run on the caller's stack, the
-/// network-API tests needed 1.6 MiB each (a test thread fails below that);
-/// with the build on this thread they need 368 KiB and 240 KiB. 32 MiB is
-/// reserved, not committed: only the pages the build touches are used, 20
-/// times the peak. To measure a peak, run the test binary with
-/// `RUST_MIN_STACK=<bytes> <binary> --exact <test> --test-threads 2` and
-/// halve the size until it aborts; the parser alone, as a thread of that stack
-/// size running `<Cli as clap::CommandFactory>::command()` and a parse.
+/// builder temporary its own stack slot, so building the parser and one parse
+/// peak at about 1.6 MiB, most of a test thread's 2 MiB default. Each new
+/// variant adds to it. The network-API tests built it on their own stack; with
+/// the build on this thread they keep only their own frames.
+///
+/// Minimum `RUST_MIN_STACK` the test threads pass at, macOS arm64 debug
+/// (t-493; found by halving, so within 16 KiB, 64 KiB for the child run):
+///
+/// | test | before | after |
+/// | --- | --- | --- |
+/// | `the_network_api_answers_each_command_as_the_socket_does` | 1619 KiB | 349 KiB |
+/// | `a_remote_hosts_bundle_comes_back_over_the_network_api` | 1603 KiB | 238 KiB |
+/// | `no_live_check_test_starts_the_machines_sccache_server` (its child run) | 1614 KiB | 364 KiB |
+///
+/// "Before" runs the build on the caller's thread; "after" is this code. The
+/// parser thread itself needs 1593 KiB for the build and a parse, whichever
+/// test calls it; 32 MiB is reserved, not committed (only the pages the build
+/// touches are used), 20 times that. Not measured: Linux. This session had no
+/// Linux host, so the Linux debug peak is unknown. Linux CI overflowed the
+/// 2 MiB test thread where macOS peaks at 1.6 MiB, so its parser peak is
+/// larger, but the callers no longer hold it, and the parser's own stack has
+/// 32 MiB. CI guards the Linux margin: the test
+/// `the_command_tree_builds_in_a_quarter_of_the_parser_stack` fails if the
+/// tree outgrows 8 MiB, a quarter of the reservation. To measure a peak,
+/// run the test binary with `RUST_MIN_STACK=<bytes> <binary> --exact <test>
+/// --test-threads 2` and halve the size until it aborts.
 const PARSER_STACK: usize = 32 << 20;
 
 /// Runs `build` on a thread with [`PARSER_STACK`], so building the parser
