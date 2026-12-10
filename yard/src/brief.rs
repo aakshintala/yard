@@ -2693,7 +2693,10 @@ mod tests {
     /// the command.
     #[test]
     fn the_preamble_carries_the_reaction_line() {
-        let lines: Vec<&str> = PREAMBLE.lines().filter(|line| line.contains("React")).collect();
+        let lines: Vec<&str> = PREAMBLE
+            .lines()
+            .filter(|line| line.contains("React"))
+            .collect();
         assert_eq!(lines.len(), 1, "{lines:#?}");
         let line = lines[0];
         for said in [

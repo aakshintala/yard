@@ -2406,8 +2406,21 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
 
 /// `body` sent to `path` with `method` in `phone`'s session: the status and
 /// the JSON reply.
-fn sent(world: &World, phone: &Authenticator, method: &str, path: &str, body: &Value) -> (String, Value) {
-    let answer = request(world.addr, Some(&phone.session), method, path, &body.to_string(), None);
+fn sent(
+    world: &World,
+    phone: &Authenticator,
+    method: &str,
+    path: &str,
+    body: &Value,
+) -> (String, Value) {
+    let answer = request(
+        world.addr,
+        Some(&phone.session),
+        method,
+        path,
+        &body.to_string(),
+        None,
+    );
     let value = serde_json::from_str(self::body(&answer)).unwrap_or(Value::Null);
     (status(&answer).to_string(), value)
 }
@@ -2420,7 +2433,13 @@ fn the_owner_reacts_and_the_thread_reads_draw_reactions() {
     let (world, phone) = enrolled_with("threads-reactions", true);
     let root = world
         .store
-        .new_post(&post("surveyor", "flywheel", PostKind::Note, None, "Merge it."))
+        .new_post(&post(
+            "surveyor",
+            "flywheel",
+            PostKind::Note,
+            None,
+            "Merge it.",
+        ))
         .unwrap()
         .id;
     let answer = reply(&world, "flywheel", root, "Merged.");
@@ -2434,10 +2453,19 @@ fn the_owner_reacts_and_the_thread_reads_draw_reactions() {
     sent(&world, &phone, "POST", &path, &json!({"emoji": "🎉"}));
     assert_eq!(world.store.members(root).unwrap(), members);
     let thread = json_of(&world, &format!("/api/topics/{root}"));
-    assert_eq!(thread["reactions"], json!([{"emoji": "+1", "by": ["flywheel"]}]));
+    assert_eq!(
+        thread["reactions"],
+        json!([{"emoji": "+1", "by": ["flywheel"]}])
+    );
     let posts = thread["posts"].as_array().unwrap();
-    assert_eq!(posts[0]["reactions"], json!([{"emoji": "+1", "by": ["flywheel"]}]));
-    assert_eq!(posts[1]["reactions"], json!([{"emoji": "🎉", "by": ["owner"]}]));
+    assert_eq!(
+        posts[0]["reactions"],
+        json!([{"emoji": "+1", "by": ["flywheel"]}])
+    );
+    assert_eq!(
+        posts[1]["reactions"],
+        json!([{"emoji": "🎉", "by": ["owner"]}])
+    );
     let listed = json_of(&world, "/api/topics?all=1&state=any");
     let row = listed["topics"]
         .as_array()
@@ -2446,7 +2474,10 @@ fn the_owner_reacts_and_the_thread_reads_draw_reactions() {
         .find(|row| row["id"] == root)
         .unwrap()
         .clone();
-    assert_eq!(row["reactions"], json!([{"emoji": "+1", "by": ["flywheel"]}]));
+    assert_eq!(
+        row["reactions"],
+        json!([{"emoji": "+1", "by": ["flywheel"]}])
+    );
     // Taken back by a DELETE with the same body; one not there is nothing.
     for _ in 0..2 {
         let (code, value) = sent(&world, &phone, "DELETE", &path, &json!({"emoji": "🎉"}));
@@ -2499,7 +2530,12 @@ fn a_reaction_to_the_owners_post_marks_the_thread_unread_until_it_is_opened() {
     assert_eq!(row(&world), true);
     assert_eq!(nav_unread(&world), 1);
     world.clock.advance(std::time::Duration::from_secs(1));
-    ok(&world, &phone, &format!("/api/topics/{note}/seen"), json!({"post": note}));
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{note}/seen"),
+        json!({"post": note}),
+    );
     assert_eq!(row(&world), false);
     assert_eq!(nav_unread(&world), 0);
     // A later reaction marks it again; its removal ends the mark.

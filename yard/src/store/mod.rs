@@ -160,8 +160,8 @@ pub use posts::{
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
 pub use quota::QuotaReading;
-pub use reactions::{AGREE, NOT_ONE_EMOJI, ReactionGroup, WINDOW_MS, check_emoji};
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use reactions::{AGREE, NOT_ONE_EMOJI, ReactionGroup, WINDOW_MS, check_emoji};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{
     REVIEW_WORKER, Trust, counting, is_review_record, may_write_review_record, record_actor,

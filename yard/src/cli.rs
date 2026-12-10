@@ -11936,21 +11936,32 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
                 "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
             ])
             .unwrap();
-        let reacted = world.yard(&["react", "1", "+1", "--from", "flywheel"]).unwrap();
+        let reacted = world
+            .yard(&["react", "1", "+1", "--from", "flywheel"])
+            .unwrap();
         assert_eq!(reacted.code, 0);
         assert_eq!(reacted.text, "reacted +1 on 1");
-        world.yard(&["react", "1", "+1", "--from", "flywheel"]).unwrap();
+        world
+            .yard(&["react", "1", "+1", "--from", "flywheel"])
+            .unwrap();
         let on = |world: &World| world.store.reactions_on(&[1]).unwrap().remove(&1);
         assert_eq!(on(&world).unwrap().len(), 1);
         let stranger = world
             .yard(&["react", "1", "+1", "--from", "switchyard"])
             .unwrap_err();
-        assert!(matches!(stranger, CliError::Store(StoreError::NotAParty { .. })), "{stranger}");
+        assert!(
+            matches!(stranger, CliError::Store(StoreError::NotAParty { .. })),
+            "{stranger}"
+        );
         for emoji in ["ab", ":+1:", "é", "中", "👍👍", "1\u{fe0f}\u{20e3}"] {
             let refused = world
                 .yard(&["react", "1", emoji, "--from", "flywheel"])
                 .unwrap_err();
-            assert_eq!(refused.to_string(), "a reaction is one emoji, or +1", "{emoji}");
+            assert_eq!(
+                refused.to_string(),
+                "a reaction is one emoji, or +1",
+                "{emoji}"
+            );
         }
         let removed = world
             .yard(&["react", "1", "+1", "--from", "flywheel", "--remove"])

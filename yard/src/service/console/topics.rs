@@ -567,7 +567,9 @@ impl Thread {
         let new_post = std::iter::once(&self.topic.root)
             .chain(&self.topic.replies)
             .any(|post| post.sender != OWNER && post.id > read);
-        let new_reaction = self.reacted.is_some_and(|at| looked.is_none_or(|looked| at > looked));
+        let new_reaction = self
+            .reacted
+            .is_some_and(|at| looked.is_none_or(|looked| at > looked));
         self.topic.open && !self.muted && self.member(OWNER) && (new_post || new_reaction)
     }
 }

@@ -19,7 +19,9 @@ use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::commitments::YARDD;
-use super::{NewPost, OWNER, Post, PostKind, QuestionBody, Store, StoreError, Subject, SubjectKind};
+use super::{
+    NewPost, OWNER, Post, PostKind, QuestionBody, Store, StoreError, Subject, SubjectKind,
+};
 
 /// How long after the first reaction to a post its author's item is sent.
 pub const WINDOW_MS: i64 = 5_000;
@@ -150,7 +152,9 @@ impl Store {
         let mut out = HashMap::new();
         for &post in posts {
             let rows = statement
-                .query_map([post], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                .query_map([post], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             let mut groups: Vec<ReactionGroup> = Vec::new();
             for (by, emoji) in rows {
@@ -193,15 +197,15 @@ impl Store {
                 "SELECT post_id, opened_at FROM reaction_windows
                  WHERE opened_at + ?1 <= ?2 ORDER BY opened_at, post_id",
             )?
-            .query_map(params![WINDOW_MS, now], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map(params![WINDOW_MS, now], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
             .collect::<Result<_, _>>()?;
         let mut sent = Vec::new();
         for (post_id, opened_at) in due {
             let tx = self.transaction()?;
-            self.conn.execute(
-                "DELETE FROM reaction_windows WHERE post_id = ?1",
-                [post_id],
-            )?;
+            self.conn
+                .execute("DELETE FROM reaction_windows WHERE post_id = ?1", [post_id])?;
             let post = self.post(post_id)?;
             let rows: Vec<(String, String)> = self
                 .conn

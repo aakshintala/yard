@@ -43,7 +43,10 @@ fn chips(store: &Store, post: i64) -> Vec<(String, Vec<String>)> {
 }
 
 fn chip(emoji: &str, by: &[&str]) -> (String, Vec<String>) {
-    (emoji.to_string(), by.iter().map(|name| name.to_string()).collect())
+    (
+        emoji.to_string(),
+        by.iter().map(|name| name.to_string()).collect(),
+    )
 }
 
 fn later(clock: &crate::ports::clock::fake::FakeClock, ms: u64) {
@@ -52,14 +55,26 @@ fn later(clock: &crate::ports::clock::fake::FakeClock, ms: u64) {
 
 #[test]
 fn one_emoji_or_agreement_is_taken() {
-    for emoji in ["+1", "👍", "👍🏽", "👨‍👩‍👧", "🇬🇧", "❤️", "©", "🎉"] {
+    for emoji in ["+1", "👍", "👍🏽", "👨‍👩‍👧", "🇬🇧", "❤️", "©", "🎉"]
+    {
         assert!(check_emoji(emoji).is_ok(), "{emoji:?} should pass");
     }
 }
 
 #[test]
 fn anything_else_is_refused_in_the_same_words() {
-    for emoji in ["", "ab", ":+1:", "é", "中", "👍👍", "1\u{fe0f}\u{20e3}", "+", "a", " "] {
+    for emoji in [
+        "",
+        "ab",
+        ":+1:",
+        "é",
+        "中",
+        "👍👍",
+        "1\u{fe0f}\u{20e3}",
+        "+",
+        "a",
+        " ",
+    ] {
         assert!(
             matches!(check_emoji(emoji), Err(StoreError::Board(ref why)) if why == NOT_ONE_EMOJI),
             "{emoji:?} should be refused"
@@ -123,7 +138,9 @@ fn a_non_member_is_refused_and_the_owner_is_not_made_one() {
 fn a_closed_thread_takes_reactions_and_stays_closed() {
     let (store, _) = store();
     let root = thread(&store);
-    store.close_topic(root.id, "surveyor", Some("done")).unwrap();
+    store
+        .close_topic(root.id, "surveyor", Some("done"))
+        .unwrap();
     store.react(root.id, "flywheel", "+1").unwrap();
     assert!(!store.topic(root.id).unwrap().open);
     assert_eq!(chips(&store, root.id), vec![chip("+1", &["flywheel"])]);
@@ -156,7 +173,10 @@ fn the_author_gets_one_item_five_seconds_after() {
     assert_eq!(item.topic, None);
     assert_eq!(
         item.body,
-        format!("flywheel reacted +1 to your post {}: Merge is safe", root.id)
+        format!(
+            "flywheel reacted +1 to your post {}: Merge is safe",
+            root.id
+        )
     );
     assert!(store.send_reactions().unwrap().is_empty());
 }
@@ -226,7 +246,11 @@ fn a_reaction_after_the_item_opens_a_new_window_and_a_removal_sends_nothing() {
     later(&clock, WINDOW_MS as u64);
     let items = store.send_reactions().unwrap();
     assert_eq!(items.len(), 1);
-    assert!(items[0].body.starts_with("flywheel reacted 🎉 to"), "{}", items[0].body);
+    assert!(
+        items[0].body.starts_with("flywheel reacted 🎉 to"),
+        "{}",
+        items[0].body
+    );
 }
 
 #[test]
