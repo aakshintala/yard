@@ -191,7 +191,7 @@ impl Listener {
         // The place is held until the token is proven or the peer is
         // refused and closed.
         let mut review_hash = None;
-        let (host, jobs, pinned, tools) = match read_message(&mut reader, MAX_REGISTER) {
+        let (host, jobs, pinned, tools, version) = match read_message(&mut reader, MAX_REGISTER) {
             Ok(Some(message)) => match self.check(&message) {
                 Ok(host) => match message {
                     Message::Register {
@@ -199,14 +199,15 @@ impl Listener {
                         token,
                         pinned,
                         tools,
+                        version,
                         ..
                     } => {
                         if host == REVIEW_WORKER {
                             review_hash = Some(super::actor::hash(&token));
                         }
-                        (host, jobs, pinned, tools)
+                        (host, jobs, pinned, tools, version)
                     }
-                    _ => (host, Vec::new(), false, None),
+                    _ => (host, Vec::new(), false, None, String::new()),
                 },
                 Err(refusal) => {
                     eprintln!("yardd: refused a worker: {}", refusal.detail);
@@ -230,6 +231,9 @@ impl Listener {
         let connection = Arc::new(Connection::new(&host, writer));
         // The deployer sends a worker that registers behind the newest deploy.
         connection.set_tools(pinned, tools);
+        // What `yard settings` prints of the host (settings.md, "Worker
+        // files").
+        connection.set_version(&version);
         let refuse = |reason: String| {
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
@@ -412,7 +416,11 @@ impl Listener {
             }
             // An activation belongs to no ticket: the engine ends it, at its
             // limit or on a stop, so a register never stops it for ticket 0.
-            if key_kind(&job.key) == Some(JobKind::Activation) {
+            // Nor a helper job, which the engine stops with its activation.
+            if matches!(
+                key_kind(&job.key),
+                Some(JobKind::Activation | JobKind::Helper)
+            ) {
                 continue;
             }
             let ticket = key_ticket(&job.key).and_then(|ticket| ticket.parse::<TicketId>().ok());
@@ -960,6 +968,9 @@ mod tests {
         wait_until("the review worker to be in the table", || {
             shared.workers.get(REVIEW_WORKER).is_some()
         });
+        // The version its `register` gave, which `yard settings` prints.
+        let connection = shared.workers.get(REVIEW_WORKER).unwrap();
+        assert_eq!(connection.version().as_deref(), Some(VERSION));
         let slots = shared.slots(REVIEW_WORKER);
         assert_eq!(slots.jobs_in_use(), 2);
         assert_eq!(slots.job_tickets(), std::collections::BTreeSet::from([id]));
@@ -1033,10 +1044,14 @@ mod tests {
     }
 
     #[test]
-    fn a_register_stops_a_job_of_no_ticket_but_not_a_running_activation() {
+    fn a_register_stops_a_job_of_no_ticket_but_not_a_running_activation_or_helper() {
         let stop = stopped_of(
             "activation-keep",
-            &["t-0-activation-1000-9", "t-0-build-1000-1"],
+            &[
+                "t-0-activation-1000-9",
+                "t-0-helper-1000-4",
+                "t-0-build-1000-1",
+            ],
         );
         assert_eq!(stop, ["t-0-build-1000-1"]);
     }

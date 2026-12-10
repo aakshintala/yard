@@ -184,10 +184,11 @@ job_timeout_secs = 14400
 # Optional: environment names the check inherits besides PATH, HOME, USER,
 # LANG, CARGO_HOME and RUSTUP_HOME. Default none.
 check_env = []
-# Optional: the PATH model jobs and the check run with, and a bare harness
-# program is looked up on. Default yardd's own, which under systemd has neither
-# rustup's cargo nor anything outside the system directories.
-# path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+# The PATH model jobs and the check run with, and a bare harness program is
+# looked up on. Required: nothing of yardd's own PATH reaches a job, and a
+# config without it does not load. Name every directory a check's programs
+# (cargo, gh) and the harnesses live in.
+path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # Optional: how long a model job's harness may give no output
 # before it is stopped and fails, in seconds. Default 300.
 # idle_secs = 300

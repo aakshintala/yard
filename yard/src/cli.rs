@@ -322,6 +322,10 @@ pub enum Command {
         #[arg(long)]
         jobs: Option<u32>,
     },
+    /// Print what each host runs with: for a connected worker, its version
+    /// and ceilings as it registered them; for every host, its
+    /// `test_threads` (`docs/design/settings.md`, "Worker files").
+    Settings,
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
     Status {
@@ -751,6 +755,35 @@ pub enum JobCommand {
         /// which yard sets in every model job's environment.
         #[arg(long, env = "YARD_JOB")]
         job: String,
+    },
+    /// Start a helper job from an activation: a model session that reads
+    /// and computes for you and writes nothing to the store
+    /// (`docs/design/harness.md`, section 1). Prints its id and returns;
+    /// `yard job wait <id>` reads its answer. It runs on the control host
+    /// as your role's user, with `YARD_ACTIVATION`, `YARD_DELEGATED=1` and
+    /// no token, counts against your role's day and is stopped when your
+    /// activation ends. Refused outside an activation, and for a model
+    /// whose harness does not carry the environment (`carries_env =
+    /// false`).
+    Run {
+        /// The model it runs on, as a model list names it.
+        #[arg(long)]
+        model: String,
+        /// Its prompt, a file; `-` reads it from stdin.
+        #[arg(long = "prompt-file", required = true)]
+        prompt_file: Option<PathBuf>,
+        /// The directory it runs in, on the control host. Default: the
+        /// one your activation runs in.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Wait for a helper job of your role to end. Done: prints its final
+    /// text and exits 0; with no text, prints nothing and says so on
+    /// stderr. Failed or cancelled: prints nothing, exits 1 and says on
+    /// stderr `failed: <reason>` or `cancelled: <why>`.
+    Wait {
+        /// The id `yard job run` printed.
+        job: i64,
     },
 }
 
@@ -2065,7 +2098,7 @@ fn quality_lines(day: &crate::store::QualityDay) -> String {
 }
 
 /// One line of `yard activation list`.
-fn activation_line(row: &crate::store::Activation) -> String {
+pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
     let state = match row.end_reason {
         Some(reason) => format!("ended {}", word(&reason).unwrap_or_default()),
         None => word(&row.state).unwrap_or_default(),
@@ -2075,8 +2108,13 @@ fn activation_line(row: &crate::store::Activation) -> String {
         (None, Some(tokens)) => format!(" {tokens} tokens"),
         (None, None) => String::new(),
     };
+    // Its helper jobs (harness.md section 1), when it started any.
+    let delegated = match row.delegated.jobs {
+        0 => String::new(),
+        _ => format!(" delegated {}", row.delegated.words()),
+    };
     format!(
-        "A-{} {} {} {}{tokens} queued {}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}",
         row.id,
         row.role,
         row.subject,
@@ -2371,10 +2409,70 @@ pub struct Env<'a> {
     pub git: &'a dyn Git,
 }
 
+/// A helper job runs with `YARD_DELEGATED` set (roles.md section 3, R11):
+/// it reads, and the activation makes every write. Refuse any command that
+/// is not a known read before a token is looked for, so the role user's own
+/// token file is never the fallback.
+fn delegated_refuses_writes(
+    command: &Command,
+    delegated: Option<&std::ffi::OsStr>,
+) -> Result<(), CliError> {
+    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) {
+        return Ok(());
+    }
+    Err(CliError::Usage(
+        "YARD_DELEGATED is set: a delegated job reads and computes, and the activation that \
+         started it makes every write to the store itself"
+            .to_string(),
+    ))
+}
+
+/// Whether `command` only reads. A command not listed is a write.
+fn reads_only(command: &Command) -> bool {
+    match command {
+        Command::Read { .. }
+        | Command::Events { .. }
+        | Command::Wait { .. }
+        | Command::Waits { .. }
+        | Command::Query { .. }
+        | Command::Search { .. }
+        | Command::Pipeline { .. } => true,
+        Command::Status { role, .. } => role.is_none(),
+        Command::Ticket { command } => matches!(
+            command,
+            TicketCommand::Show { .. } | TicketCommand::List { .. }
+        ),
+        Command::Activation { command } => !matches!(
+            command,
+            ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
+        ),
+        Command::Job { command } => {
+            matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
+        }
+        Command::Work { command } => matches!(command, WorkCommand::List),
+        Command::Commitment { command } => matches!(command, CommitmentCommand::List { .. }),
+        Command::Session { command } => matches!(
+            command,
+            SessionCommand::List { .. }
+                | SessionCommand::Show { .. }
+                | SessionCommand::Search { .. }
+        ),
+        Command::Journal { command } => matches!(
+            command,
+            JournalCommand::List { .. } | JournalCommand::Show { .. }
+        ),
+        Command::Ledger { command } => matches!(command, LedgerCommand::List { .. }),
+        Command::Owner { command } => matches!(command, OwnerCommand::List),
+        Command::Token { command } => matches!(command, TokenCommand::List),
+        _ => false,
+    }
+}
+
 /// Run the command: by asking the yardd the config names, or with
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
+    delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action, socket } = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
@@ -2779,6 +2877,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         Command::Job {
             command: JobCommand::End { form, .. },
         } => Some(form),
+        Command::Job {
+            command: JobCommand::Run { prompt_file, .. },
+        } => Some(prompt_file),
         Command::Unpark(UnparkArgs {
             ruling,
             ruling_file,
@@ -2926,7 +3027,7 @@ pub fn live_ports(
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         builds: None,
         yard: yard.to_path_buf(),
-        path: config.jobs.path.clone().map(Into::into),
+        path: config.jobs.path.clone().into(),
         state: config.jobs.state.clone(),
         briefs: config.jobs.briefs.clone(),
         models: models(&config.models),
@@ -3315,6 +3416,7 @@ pub fn execute_store_on(
             Output::new(status, text)
         }
         Command::Status { .. } => Err(CliError::NeedsService("status")),
+        Command::Settings => Err(CliError::NeedsService("settings")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::GhToken { .. } => Err(CliError::NeedsService("gh-token")),
@@ -5597,6 +5699,24 @@ fn run_pass(
             "{ticket} not run: {bar}{by_worker}"
         )));
     }
+    // The steps whose result only `yardd` can take: the pass stops before
+    // starting one, so it says which at its start (D-474-1).
+    let unread: Vec<&str> = [
+        (JobKind::Diagnose, "diagnose"),
+        (JobKind::Review, "review"),
+        (JobKind::Behaviour, "behaviour review"),
+        (JobKind::Verify, "verify"),
+    ]
+    .into_iter()
+    .filter(|(kind, _)| !env.jobs.reads_result(*kind))
+    .map(|(_, name)| name)
+    .collect();
+    if !unread.is_empty() {
+        eprintln!(
+            "yard: this run starts no {} job: their results need yardd, so it stops at the first",
+            unread.join(", ")
+        );
+    }
     let main_checks = env
         .config
         .repos
@@ -6108,6 +6228,29 @@ pub(crate) fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error>
 
 #[cfg(test)]
 mod tests {
+    /// A helper's `YARD_DELEGATED` makes the CLI refuse writes and allow reads.
+    #[test]
+    fn a_delegated_job_may_read_and_is_refused_every_write() {
+        let flag = std::ffi::OsStr::new("1");
+        let parse = |args: &[&str]| {
+            let mut full = vec!["yard"];
+            full.extend(args);
+            Cli::try_parse_from(full).unwrap().command
+        };
+        let write = parse(&["note", "t-1", "--text", "hi"]);
+        let start = parse(&["activation", "stop", "3"]);
+        let read = parse(&["read", "--for", "surveyor"]);
+        let wait = parse(&["job", "wait", "7"]);
+        for command in [&write, &start] {
+            let error = delegated_refuses_writes(command, Some(flag)).unwrap_err();
+            assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
+            assert!(delegated_refuses_writes(command, None).is_ok());
+        }
+        for command in [&read, &wait] {
+            assert!(delegated_refuses_writes(command, Some(flag)).is_ok());
+        }
+    }
+
     use std::cell::Cell;
     use std::path::Path;
 
@@ -10557,6 +10700,72 @@ mod tests {
         assert_eq!(events[0]["name"], "placed");
         assert_eq!(events[0]["payload"]["host"], "lane-host");
         assert_eq!(events[1]["payload"]["holder"], "run@lane-host");
+    }
+
+    /// D-474-1: a `--direct` run's jobs cannot run `yard job end`, and
+    /// neither can `yard --direct job end` record one, so a review's result
+    /// can never reach it. The run stops before the review job, starting
+    /// none and writing nothing to the record, and `yardd` goes on from
+    /// there.
+    #[test]
+    fn a_direct_run_stops_before_a_review_and_leaves_the_ticket_for_yardd() {
+        let world = World::new("run-needs-yardd");
+        world.new_ticket("Work", &[]);
+        let refused = world.yard(&[
+            "job",
+            "end",
+            "approved",
+            "--form",
+            "form.json",
+            "--job",
+            "t-1-review",
+        ]);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "job end needs yardd: run it without --direct"
+        );
+        let unread = [
+            JobKind::Diagnose,
+            JobKind::Review,
+            JobKind::Behaviour,
+            JobKind::Verify,
+        ];
+        world.jobs.unread(&unread);
+        let message = "t-1 is at review, which needs yardd: start yardd and it goes on from here";
+
+        let stopped = world.yard(&["run", "t-1", "--host", "lane-host"]);
+
+        assert_eq!(stopped.unwrap_err().to_string(), message);
+        let started: Vec<JobKind> = world.jobs.started().iter().map(|spec| spec.kind).collect();
+        assert!(
+            started.iter().all(|kind| !unread.contains(kind)),
+            "{started:?}"
+        );
+        // The ticket is at review now, with the whole record it has.
+        let record = world.store.events(TicketId(1)).unwrap();
+        let names: Vec<&str> = record.iter().map(|event| event.name.as_str()).collect();
+        assert!(
+            names.iter().all(|name| !name.starts_with("park")
+                && !name.starts_with("worktree.")
+                && !name.starts_with("tier.")
+                && !name.starts_with("review.")),
+            "{names:?}"
+        );
+        // A run of the ticket already at review stops at the same place,
+        // starting no job and writing nothing: not one event.
+        let again = world.yard(&["run", "t-1", "--host", "lane-host"]);
+        assert_eq!(again.unwrap_err().to_string(), message);
+        assert_eq!(world.jobs.started().len(), started.len());
+        assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+        let runs = world.store.runs(TicketId(1)).unwrap();
+        assert_eq!(runs.last().unwrap().outcome.as_deref(), Some("needs_yardd"));
+        assert_eq!(world.store.errors_in_a_row(TicketId(1), 0).unwrap(), 0);
+        // A runner that reads the review, as yardd's does, goes on from review.
+        world.jobs.unread(&[]);
+        let done = world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
+        assert_eq!(done.code, EXIT_DONE);
+        let review = &world.jobs.started()[started.len()];
+        assert_eq!(review.kind, JobKind::Review);
     }
 
     #[test]

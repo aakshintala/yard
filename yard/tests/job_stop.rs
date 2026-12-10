@@ -377,7 +377,8 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         send_dir: None,
         test_threads: 4,
         yard: env!("CARGO_BIN_EXE_yard").into(),
-        path: None,
+        // The test's own PATH, as a config's [jobs] path names its toolchain's.
+        path: std::env::var_os("PATH").unwrap(),
         state: root.join("state"),
         briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
         models,

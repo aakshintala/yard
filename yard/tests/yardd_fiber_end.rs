@@ -97,7 +97,8 @@ fn runner(root: &Path) -> LiveJobRunner {
         send_dir: None,
         test_threads: 1,
         yard: env!("CARGO_BIN_EXE_yardd").into(),
-        path: None,
+        // The test's own PATH, as a config's [jobs] path names its toolchain's.
+        path: std::env::var_os("PATH").unwrap(),
         state: root.join("state"),
         briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
         models: Default::default(),
