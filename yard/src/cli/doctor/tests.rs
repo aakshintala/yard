@@ -596,3 +596,94 @@ fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
     assert!(skipped.note.unwrap().starts_with("not applicable"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Identities 22: doctor gives each worker host's token a line from the
+/// store, and with this host's worker config names a worker and runner
+/// that share a user and a token directory the worker cannot write.
+#[test]
+fn doctor_says_how_each_worker_token_stands_and_who_can_read_it() {
+    let dir = temp_dir("worker-token");
+    let text = testing::text("yard.db")
+        .replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
+            1,
+        )
+        .replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    let config = Config::parse(&text, &dir).unwrap();
+    let line = |checks: &[Check]| {
+        let check = checks
+            .iter()
+            .find(|check| check.name == "worker token (host lane-host)")
+            .unwrap();
+        (check.problem.clone(), check.note.clone())
+    };
+    // No store yet: nothing is opened or made.
+    let (problem, note) = line(&token_checks(&config, None));
+    assert_eq!(problem, None);
+    assert!(note.unwrap().contains("no store"));
+    assert!(!config.database.exists());
+
+    let store = crate::store::Store::open_configured(
+        &config,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
+    assert_eq!(
+        line(&token_checks(&config, None)).0.as_deref(),
+        Some("worker token not issued: its pushes are refused")
+    );
+    let now = store.now().0;
+    store
+        .issue_token(
+            &crate::store::NewToken {
+                identity: "worker:lane-host".to_string(),
+                hash: crate::service::actor::hash("yard_worker_doctor-test-token"),
+                scope: serde_json::json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                expires_at: Some(crate::types::Timestamp(now + 3 * 86_400_000 + 3_600_000)),
+            },
+            "admin",
+        )
+        .unwrap();
+    let (problem, note) = line(&token_checks(&config, None));
+    assert_eq!(problem, None);
+    assert_eq!(note.as_deref(), Some("worker token expires in 3 days"));
+
+    // This test's user owns the token, the runner's socket and the
+    // directory: jobs can read the token, and the worker can rotate it.
+    fs::create_dir_all(dir.join("worker")).unwrap();
+    fs::write(dir.join("worker/worker.token"), "token").unwrap();
+    fs::write(dir.join("runner.sock"), "").unwrap();
+    let worker = crate::worker::WorkerConfig::parse(
+        "yardd = \"127.0.0.1:7979\"\nhost = \"lane-host\"\ntoken_file = \"worker/worker.token\"\n\
+         runner = \"runner.sock\"\nyard = \"yard\"\nstate = \"lane/jobs\"\n\
+         check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\n",
+        &dir,
+    )
+    .unwrap();
+    let checks = token_checks(&config, Some(&worker));
+    let shared = checks
+        .iter()
+        .find(|check| check.name == "worker and runner users")
+        .unwrap();
+    assert!(
+        shared
+            .problem
+            .as_deref()
+            .unwrap()
+            .starts_with("jobs on this host can read the worker's token")
+    );
+    let rotates = checks
+        .iter()
+        .find(|check| check.name.starts_with("worker token directory"))
+        .unwrap();
+    assert_eq!(rotates.problem, None);
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -56,7 +56,17 @@ pub struct Connection {
     tools: Mutex<HostTools>,
     /// `tools_ok` and `tools_failed` not yet read by the deployer.
     answers: Mutex<Vec<Message>>,
+    /// Held while a line from the worker is taken or an order is written, and
+    /// while [`Connection::recheck`] runs: a revoke that rechecks after it
+    /// commits waits for what is in flight, and nothing starts after it.
+    gate: Mutex<()>,
+    /// Whether the worker's token is still live; `None` checks nothing.
+    token_live: Mutex<Option<TokenLive>>,
 }
+
+/// Whether a connection's token is still live (identities.md, amendment
+/// 2026-12-06): read from the store at each line and each order.
+pub type TokenLive = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A worker's tools (`docs/design/worker.md`, section 9): whether it keeps
 /// versions, the newest it holds, and the deploy last sent to it.
@@ -100,7 +110,46 @@ impl Connection {
             capacity: Mutex::new(None),
             tools: Mutex::new(HostTools::default()),
             answers: Mutex::new(Vec::new()),
+            gate: Mutex::new(()),
+            token_live: Mutex::new(None),
         }
+    }
+
+    /// Check `live` before each line taken and each order sent from now on.
+    pub fn set_token_check(&self, live: TokenLive) {
+        *self
+            .token_live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(live);
+    }
+
+    /// Run `take` while the token is live, under the gate. A dead token
+    /// closes the connection, after a `refused`, and nothing runs: `None`.
+    pub fn gated<T>(&self, take: impl FnOnce() -> T) -> Option<T> {
+        let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let check = self
+            .token_live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if check.is_some_and(|live| !live()) {
+            eprintln!(
+                "yardd: closing {}'s connection: its token is no longer live",
+                self.host
+            );
+            let _ = self.send(&Message::Refused {
+                reason: "the worker's token is no longer live".to_string(),
+            });
+            self.close();
+            return None;
+        }
+        Some(take())
+    }
+
+    /// Close the connection now if its token died: after a revoke, once
+    /// what was in flight under the gate is done.
+    pub fn recheck(&self) {
+        let _ = self.gated(|| ());
     }
 
     /// The address the worker connected from, without its port.
@@ -132,12 +181,14 @@ impl Connection {
         n: u64,
         forbid: &[String],
     ) -> Result<(), PortError> {
-        self.send(&Message::Tools {
+        let tools = Message::Tools {
             sha: sha.to_string(),
             n,
             repo: repo.to_string(),
             forbid: forbid.to_vec(),
-        })?;
+        };
+        self.gated(|| self.send(&tools))
+            .ok_or_else(|| self.gone())??;
         self.lock_tools().sent = Some(n);
         Ok(())
     }
@@ -157,6 +208,12 @@ impl Connection {
 
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Whether a `finished` about `key` was taken in.
+    #[cfg(test)]
+    pub fn has_finished(&self, key: &str) -> bool {
+        self.lock_finished().contains_key(key)
     }
 
     fn lock_finished(&self) -> MutexGuard<'_, HashMap<String, Ended>> {
@@ -198,8 +255,10 @@ impl Connection {
             self.lock_pending().remove(&id);
             return Err(self.gone());
         }
-        // A write that fails means the connection is broken.
-        if self.send(&make(id)).is_err() {
+        // A write that fails means the connection is broken; a dead token
+        // closes it and nothing is written.
+        let message = make(id);
+        if !matches!(self.gated(|| self.send(&message)), Some(Ok(()))) {
             self.lock_pending().remove(&id);
             return Err(self.gone());
         }
@@ -439,6 +498,14 @@ impl Workers {
             .filter(|c| c.alive())
             .cloned()
             .collect()
+    }
+
+    /// Close each connection whose token died: run after a revoke commits,
+    /// so the worker's link closes at once, with no line from it.
+    pub fn recheck(&self) {
+        for connection in self.connections() {
+            connection.recheck();
+        }
     }
 
     fn lock_job_tools(&self) -> MutexGuard<'_, HashMap<String, JobTools>> {

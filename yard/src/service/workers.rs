@@ -23,7 +23,7 @@ use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
-use crate::ports::job_runner::remote::{Connection, RemoteJobRunner};
+use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, TokenLive};
 use crate::ports::job_runner::{JobHandle, JobKind};
 
 use crate::store::{REVIEW_WORKER, Store, StoreError, TicketState};
@@ -73,14 +73,103 @@ pub fn expected_token(path: &Path) -> Result<String, String> {
     Ok(token.to_string())
 }
 
-/// Check every host's worker token file, as yardd starts.
+/// Check every host's worker token file, as yardd starts. A missing file is
+/// no error: its host registers with a token `yard token issue` gave it.
 pub fn check_tokens(config: &Config) -> Result<(), String> {
     for (name, host) in &config.hosts {
-        if let Some(path) = &host.worker_token {
+        if let Some(path) = &host.worker_token
+            && path.exists()
+        {
             expected_token(path).map_err(|e| format!("host {name}: {e}"))?;
         }
     }
     Ok(())
+}
+
+/// The days left at which a worker token is shown as expiring and the
+/// worker rotates it.
+pub const WARN_DAYS: i64 = 7;
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// What `yard status`, `yard doctor` and the console say of a lane host's
+/// worker token. `None` from [`token_state`] is a token issued with more
+/// than [`WARN_DAYS`] left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenState {
+    /// No `worker:<host>` row: the worker registers with the file, if
+    /// yardd's host holds one.
+    NotIssued,
+    /// The live token expiring last has `days` whole days left.
+    ExpiresSoon { days: i64 },
+    /// Rows, none of them live.
+    Expired,
+}
+
+/// The state of `host`'s worker token, or `None` when nothing needs saying.
+pub fn token_state(store: &Store, host: &str) -> Result<Option<TokenState>, StoreError> {
+    let rows = store.tokens_of(&format!("worker:{host}"))?;
+    if rows.is_empty() {
+        return Ok(Some(TokenState::NotIssued));
+    }
+    let now = store.now();
+    let live: Vec<_> = rows.iter().filter(|row| row.live(now)).collect();
+    if live.is_empty() {
+        return Ok(Some(TokenState::Expired));
+    }
+    if live.iter().any(|row| row.expires_at.is_none()) {
+        return Ok(None);
+    }
+    let last = live
+        .iter()
+        .filter_map(|row| row.expires_at)
+        .map(|at| at.0)
+        .max()
+        .unwrap_or(now.0);
+    let days = (last - now.0) / DAY_MS;
+    Ok((days < WARN_DAYS).then_some(TokenState::ExpiresSoon { days }))
+}
+
+impl TokenState {
+    /// The line for `host`, as `yard status` and `yard doctor` print it.
+    pub fn line(self, host: &str) -> String {
+        match self {
+            TokenState::NotIssued => "worker token not issued: its pushes are refused".to_string(),
+            TokenState::ExpiresSoon { days } => format!("worker token expires in {days} days"),
+            TokenState::Expired => format!(
+                "worker token expired: issue a new one with `yard token issue --identity \
+                 worker:{host}` and write it to the worker's `token_file`"
+            ),
+        }
+    }
+
+    /// The `worker_token` value of `GET /api/system` and `yard status`.
+    pub fn json(state: Option<TokenState>) -> serde_json::Value {
+        match state {
+            None => serde_json::Value::Null,
+            Some(TokenState::NotIssued) => serde_json::json!({"state": "not_issued"}),
+            Some(TokenState::ExpiresSoon { days }) => {
+                serde_json::json!({"state": "expires_soon", "days": days})
+            }
+            Some(TokenState::Expired) => serde_json::json!({"state": "expired"}),
+        }
+    }
+}
+
+/// How a registered worker proved itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Proof {
+    /// The file `[hosts.<name>] worker_token` names, while the store holds
+    /// no `worker:<host>` row.
+    File,
+    /// A live `worker:<host>` token (`identity` is the review worker's own
+    /// for it) from the tokens table.
+    Issued {
+        id: i64,
+        hash: String,
+        identity: String,
+        expires_at: Option<i64>,
+    },
 }
 
 /// Why a `register` was refused: `detail` goes to yardd's log, and to the
@@ -190,23 +279,16 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let mut review_hash = None;
-        let (host, jobs, pinned, tools) = match read_message(&mut reader, MAX_REGISTER) {
+        let (host, proof, jobs, pinned, tools) = match read_message(&mut reader, MAX_REGISTER) {
             Ok(Some(message)) => match self.check(&message) {
-                Ok(host) => match message {
+                Ok((host, proof)) => match message {
                     Message::Register {
                         jobs,
-                        token,
                         pinned,
                         tools,
                         ..
-                    } => {
-                        if host == REVIEW_WORKER {
-                            review_hash = Some(super::actor::hash(&token));
-                        }
-                        (host, jobs, pinned, tools)
-                    }
-                    _ => (host, Vec::new(), false, None),
+                    } => (host, proof, jobs, pinned, tools),
+                    _ => (host, proof, Vec::new(), false, None),
                 },
                 Err(refusal) => {
                     eprintln!("yardd: refused a worker: {}", refusal.detail);
@@ -242,6 +324,26 @@ impl Listener {
         if self.shared.workers.get(&host).is_some() {
             return refuse(format!("a worker for {host} is already connected"));
         }
+        // An issued token's first use completes a rotate: the token it
+        // replaces is revoked, so the connection that still holds it closes.
+        let mut expires_at = None;
+        if let Proof::Issued {
+            id, expires_at: at, ..
+        } = &proof
+        {
+            let peer = connection.peer_ip().unwrap_or_default();
+            let used = Store::open_configured(&self.config, Arc::new(SystemClock))
+                .and_then(|store| store.token_used(*id, &format!("net:{peer}")));
+            match used {
+                Ok(true) => {}
+                Ok(false) => return refuse("the worker's token is no longer live".to_string()),
+                Err(error) => return refuse(format!("yardd could not read its store: {error}")),
+            }
+            expires_at = *at;
+        }
+        if let Some(check) = self.token_check(&proof) {
+            connection.set_token_check(check);
+        }
         // The review worker holds no lane's work: no ticket is placed on
         // it, it has no build slots and no worktrees to forget, and a pass
         // that waits on one of its jobs ends that job when it must.
@@ -267,6 +369,7 @@ impl Listener {
         let registered = Message::Registered {
             lease_secs: self.config.service.worker_lease_secs,
             stop,
+            token_expires_at: expires_at,
         };
         if connection.send(&registered).is_err() {
             connection.close();
@@ -276,7 +379,7 @@ impl Listener {
         // Before the connection is anyone's to call through.
         let early = match review {
             true => Ok(Vec::new()),
-            false => self.clean_forgotten(&host, &connection, &mut reader),
+            false => self.clean_forgotten(&host, &connection, &mut reader, expires_at),
         };
         let early = match early {
             Ok(early) => early,
@@ -305,55 +408,84 @@ impl Listener {
         }
         // Opened at the first `log.append`, and kept for the connection.
         let mut log_store: Option<Store> = None;
-        loop {
-            let read = read_message(&mut reader, MAX_LINE);
-            // The review worker's token is checked at register and again at
-            // every message after it: a token revoked while the connection
-            // and a job are live ends the connection, and what the worker
-            // sent after the revoke is dropped, so it never counts.
-            if let (Some(hash), Ok(Some(_))) = (&review_hash, &read)
-                && let Err(refusal) = self.review_token_live(hash)
+        while let Ok(Some(message)) = read_message(&mut reader, MAX_LINE) {
+            // A worker registered with the file is closed at its first
+            // heartbeat once a `worker:<host>` token is issued.
+            if proof == Proof::File
+                && matches!(message, Message::Heartbeat { .. })
+                && self.issued_since(&host)
             {
-                eprintln!("yardd: dropping the review worker: {}", refusal.detail);
-                refuse("the review worker's token is no longer live".to_string());
+                eprintln!("yardd: closing {host}'s connection: a worker token was issued");
+                refuse("a worker token was issued for this host: register with it".to_string());
                 break;
             }
-            match read {
-                Ok(Some(Message::Heartbeat { seq, gauges, .. })) => {
-                    if connection.send(&Message::HeartbeatAck { seq }).is_ok() {
-                        self.shared.workers.ack(&host);
-                    }
-                    // The host's guards and the builds waiting on memory or
-                    // disk read this reading until the next.
-                    if gauges.is_some() && !review {
-                        self.shared.slots(&host).set_gauges(gauges);
-                    }
-                }
-                Ok(Some(Message::LogAppend { job, from, events })) => {
-                    match self.log_append(&mut log_store, &host, &job, from, &events) {
-                        Ok(next) => {
-                            let _ = connection.send(&Message::LogNext { job, next });
-                        }
-                        Err(error) => {
-                            eprintln!("yardd: storing {host}'s session log of {job}: {error}")
-                        }
-                    }
-                }
-                Ok(Some(message)) => {
-                    let capacity = matches!(message, Message::Capacity { .. });
-                    connection.receive(message);
-                    if capacity && !review {
-                        self.apply_ceiling(&host);
-                    }
-                    // The review worker's job cap is known now.
-                    if capacity && review {
-                        crate::dispatcher::apply_review_job_cap(&self.shared);
-                    }
-                }
-                Ok(None) | Err(_) => break,
+            // The token is checked at every line: once it is revoked or
+            // expired, nothing the worker sends is taken, and the connection
+            // closes (identities.md, amendment 2026-12-06).
+            let taken = connection.gated(|| {
+                self.take(
+                    &connection,
+                    &host,
+                    review,
+                    expires_at,
+                    message,
+                    &mut log_store,
+                )
+            });
+            if taken.is_none() {
+                break;
             }
         }
         self.shared.workers.remove(&connection);
+    }
+
+    /// Take one line from `host`'s registered worker.
+    fn take(
+        &self,
+        connection: &Arc<Connection>,
+        host: &str,
+        review: bool,
+        expires_at: Option<i64>,
+        message: Message,
+        log_store: &mut Option<Store>,
+    ) {
+        match message {
+            Message::Heartbeat { seq, gauges, .. } => {
+                let ack = Message::HeartbeatAck {
+                    seq,
+                    token_expires_at: expires_at,
+                };
+                if connection.send(&ack).is_ok() {
+                    self.shared.workers.ack(host);
+                }
+                // The host's guards and the builds waiting on memory or
+                // disk read this reading until the next.
+                if gauges.is_some() && !review {
+                    self.shared.slots(host).set_gauges(gauges);
+                }
+            }
+            Message::LogAppend { job, from, events } => {
+                match self.log_append(log_store, host, &job, from, &events) {
+                    Ok(next) => {
+                        let _ = connection.send(&Message::LogNext { job, next });
+                    }
+                    Err(error) => {
+                        eprintln!("yardd: storing {host}'s session log of {job}: {error}")
+                    }
+                }
+            }
+            message => {
+                let capacity = matches!(message, Message::Capacity { .. });
+                connection.receive(message);
+                if capacity && !review {
+                    self.apply_ceiling(host);
+                }
+                // The review worker's job cap is known now.
+                if capacity && review {
+                    crate::dispatcher::apply_review_job_cap(&self.shared);
+                }
+            }
+        }
     }
 
     /// Store a `log.append` from `host`'s worker (`docs/design/harness.md`,
@@ -446,6 +578,7 @@ impl Listener {
         host: &str,
         connection: &Connection,
         reader: &mut impl BufRead,
+        expires_at: Option<i64>,
     ) -> Result<Vec<Message>, String> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))
             .map_err(|e| e.to_string())?;
@@ -472,7 +605,10 @@ impl Listener {
                     None => return Err("the worker closed the connection".to_string()),
                     Some(Message::Heartbeat { seq, .. }) => {
                         connection
-                            .send(&Message::HeartbeatAck { seq })
+                            .send(&Message::HeartbeatAck {
+                                seq,
+                                token_expires_at: expires_at,
+                            })
                             .map_err(|e| e.to_string())?;
                         self.shared.workers.ack(host);
                     }
@@ -501,8 +637,12 @@ impl Listener {
         }
     }
 
-    /// The host a `register` proves, or why it is refused.
-    fn check(&self, message: &Message) -> Result<String, Refusal> {
+    /// The host a `register` proves and how, or why it is refused. A lane
+    /// host's worker proves a live `worker:<host>` token from the tokens
+    /// table; while the store holds no row of that identity, the token in
+    /// the file `[hosts.<name>] worker_token` names is taken instead
+    /// (identities.md, amendment 2026-12-06).
+    fn check(&self, message: &Message) -> Result<(String, Proof), Refusal> {
         let Message::Register {
             host,
             token,
@@ -518,37 +658,75 @@ impl Listener {
         if scope.review {
             return self.check_review(token, version);
         }
-        let configured = self.config.hosts.get(host);
-        let Some(path) = configured.and_then(|host| host.worker_token.as_ref()) else {
+        let Some(configured) = self.config.hosts.get(host) else {
             return Err(Refusal::unproven(format!(
-                "host {host} has no worker_token in yard.toml"
+                "host {host} is not in yard.toml"
             )));
         };
-        let expected = expected_token(path).map_err(Refusal::unproven)?;
-        if !same(expected.as_bytes(), token.as_bytes()) {
-            return Err(Refusal::unproven(format!("wrong token for host {host}")));
-        }
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
+        let unread = |error: StoreError| Refusal::unproven(format!("reading the store: {error}"));
+        let identity = format!("worker:{host}");
+        let hash = super::actor::hash(token);
+        let proof = match store.token_by_hash(&hash).map_err(unread)? {
+            Some(row) if row.identity == identity && row.live(store.now()) => Proof::Issued {
+                id: row.id,
+                hash,
+                identity,
+                expires_at: row.expires_at.map(|at| at.0),
+            },
+            Some(row) => {
+                return Err(Refusal::unproven(format!(
+                    "a token of {} that is not a live token of {identity}",
+                    row.identity
+                )));
+            }
+            None if !store.tokens_of(&identity).map_err(unread)?.is_empty() => {
+                return Err(Refusal::unproven(format!(
+                    "{identity} has issued tokens: its file's token is not taken"
+                )));
+            }
+            None => {
+                let Some(path) = configured.worker_token.as_ref() else {
+                    return Err(Refusal::unproven(format!(
+                        "host {host} has no issued token and no worker_token in yard.toml"
+                    )));
+                };
+                let expected = expected_token(path).map_err(Refusal::unproven)?;
+                if !same(expected.as_bytes(), token.as_bytes()) {
+                    return Err(Refusal::unproven(format!("wrong token for host {host}")));
+                }
+                Proof::File
+            }
+        };
         if version != VERSION {
             return Err(Refusal::proven(format!(
                 "worker version {version} is not yardd's {VERSION}"
             )));
         }
-        Ok(host.clone())
+        Ok((host.clone(), proof))
     }
 
     /// The review worker's `register` (identities.md ticket 6): its token
     /// is a store token of [`REVIEW_WORKER`] with `scope.review`, and it is
     /// taken only once `yard review trust-on` has run. It connects as the
     /// host [`REVIEW_WORKER`].
-    fn check_review(&self, token: &str, version: &str) -> Result<String, Refusal> {
-        self.review_token_live(&super::actor::hash(token))?;
+    fn check_review(&self, token: &str, version: &str) -> Result<(String, Proof), Refusal> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
+        let hash = super::actor::hash(token);
+        let Some(row) = token_live(&store, &hash, REVIEW_WORKER)
+            .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?
+        else {
+            return Err(Refusal::unproven(
+                "no live review worker token with review scope".to_string(),
+            ));
+        };
         if version != VERSION {
             return Err(Refusal::proven(format!(
                 "worker version {version} is not yardd's {VERSION}"
             )));
         }
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
-            .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
         if !store
             .review_trusted()
             .map_err(|e| Refusal::proven(e.to_string()))?
@@ -557,28 +735,36 @@ impl Listener {
                 "review trust is off: run `yard review trust-on` first".to_string(),
             ));
         }
-        Ok(REVIEW_WORKER.to_string())
+        let proof = Proof::Issued {
+            id: row.id,
+            hash,
+            identity: REVIEW_WORKER.to_string(),
+            expires_at: row.expires_at.map(|at| at.0),
+        };
+        Ok((REVIEW_WORKER.to_string(), proof))
     }
 
-    /// Whether the store still holds the live review-scope token of
-    /// [`REVIEW_WORKER`] with this hash: not revoked, not expired.
-    fn review_token_live(&self, hash: &str) -> Result<(), Refusal> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
-            .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
-        let held = store
-            .token_by_hash(hash)
-            .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
-        let now = store.now();
-        let Some(held) = held.filter(|held| held.live(now)) else {
-            return Err(Refusal::unproven("no live review worker token".to_string()));
+    /// The check a connection proven by `proof` runs at each line and each
+    /// order: the token is still a live token of its identity. A store that
+    /// cannot be read keeps nothing live.
+    fn token_check(&self, proof: &Proof) -> Option<TokenLive> {
+        let Proof::Issued { hash, identity, .. } = proof else {
+            return None;
         };
-        if held.identity != REVIEW_WORKER || held.scope["review"] != true {
-            return Err(Refusal::unproven(format!(
-                "the token of {} has no review scope",
-                held.identity
-            )));
-        }
-        Ok(())
+        let (config, hash, identity) = (self.config.clone(), hash.clone(), identity.clone());
+        Some(Arc::new(move || {
+            Store::open_configured(&config, Arc::new(SystemClock))
+                .and_then(|store| token_live(&store, &hash, &identity))
+                .is_ok_and(|row| row.is_some())
+        }))
+    }
+
+    /// Whether the store now holds a `worker:<host>` row, so a worker that
+    /// registered with the file is closed at its next heartbeat.
+    fn issued_since(&self, host: &str) -> bool {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.tokens_of(&format!("worker:{host}")))
+            .is_ok_and(|rows| !rows.is_empty())
     }
 
     /// On every registration of `host`, which lists its jobs as `listed`:
@@ -654,6 +840,22 @@ impl Listener {
             }
         });
     }
+}
+
+/// The live token of `identity` whose hash is `hash`, if the store holds
+/// one: not revoked, not expired, and for the review worker of review
+/// scope.
+fn token_live(
+    store: &Store,
+    hash: &str,
+    identity: &str,
+) -> Result<Option<crate::store::Token>, StoreError> {
+    let now = store.now();
+    Ok(store.token_by_hash(hash)?.filter(|row| {
+        row.live(now)
+            && row.identity == identity
+            && (identity != REVIEW_WORKER || row.scope["review"] == true)
+    }))
 }
 
 /// Read one message of at most `max` bytes; `None` at the end of the
@@ -852,6 +1054,396 @@ mod tests {
         };
         store.unwrap().issue_token(&new, "admin").unwrap();
         token.to_string()
+    }
+
+    /// A listener for `name` with its shared state and config. Without
+    /// `file`, yardd's host holds no token file for the lane host.
+    fn issued_listener(name: &str, file: bool) -> (PathBuf, String, Arc<Shared>, Config) {
+        let dir = std::env::temp_dir().join(format!("yard-issued-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let config = config(&dir, &addr, TOKEN);
+        if !file {
+            std::fs::remove_file(dir.join("yardd.token")).unwrap();
+        }
+        let shared = Arc::new(Shared::new(1));
+        let listener = Listener {
+            config: config.clone(),
+            yard: PathBuf::from("yard"),
+            shared: shared.clone(),
+            silence: SILENCE,
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        (dir, addr, shared, config)
+    }
+
+    fn store_of(config: &Config) -> Store {
+        Store::open_configured(config, Arc::new(SystemClock)).unwrap()
+    }
+
+    /// Issue `token` to `identity`, expiring `expires_at` ms from now.
+    fn issue(config: &Config, identity: &str, token: &str, expires_in: Option<i64>) -> i64 {
+        let store = store_of(config);
+        let now = store.now().0;
+        let new = crate::store::NewToken {
+            identity: identity.to_string(),
+            hash: super::super::actor::hash(token),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: expires_in.map(|ms| crate::types::Timestamp(now + ms)),
+        };
+        store.issue_token(&new, "admin").unwrap().id
+    }
+
+    /// A worker link to `addr` registered for the lane host with `token`:
+    /// the stream, its reader and yardd's answer line.
+    fn link(addr: &str, token: &str) -> (TcpStream, BufReader<TcpStream>, String) {
+        let mut stream = connect(addr);
+        let message = Message::Register {
+            host: "lane-host".to_string(),
+            token: token.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            jobs: Vec::new(),
+            pinned: false,
+            tools: None,
+            scope: Default::default(),
+        };
+        stream.write_all(message.line().as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let line = reply(&mut reader, "answer to the register");
+        (stream, reader, line)
+    }
+
+    fn beat(seq: u64) -> String {
+        Message::Heartbeat {
+            seq,
+            running: 0,
+            gauges: None,
+        }
+        .line()
+    }
+
+    /// The link sent `refused` and then closed.
+    fn refused_and_closed(reader: &mut BufReader<TcpStream>, what: &str) {
+        let line = reply(reader, what);
+        assert!(line.contains("\"type\":\"refused\""), "{line}");
+        let mut rest = String::new();
+        assert_eq!(reader.read_line(&mut rest).unwrap(), 0, "{rest}");
+    }
+
+    /// The lane host's link, once yardd has put it in the table.
+    fn held(shared: &Shared) -> Arc<Connection> {
+        wait_until("the lane host's link in the table", || {
+            shared.workers.get("lane-host").is_some()
+        });
+        shared.workers.get("lane-host").unwrap()
+    }
+
+    /// A `finished` about `key`, as the worker sends it.
+    fn finished(key: &str) -> String {
+        use crate::ports::job_runner::JobOutput;
+        use crate::worker::protocol::Ended;
+        Message::Finished {
+            key: key.to_string(),
+            ended: Ended {
+                state: crate::ports::job_runner::JobState::Failed,
+                exit: "exit 1".to_string(),
+                log: "stdout".to_string(),
+                tokens: None,
+                usage: Default::default(),
+                output: JobOutput::Check {
+                    failed: Vec::new(),
+                    failed_on_base: Vec::new(),
+                    exit: "exit 1".to_string(),
+                    running: Vec::new(),
+                    base_timed_out: false,
+                },
+                files: Vec::new(),
+            },
+        }
+        .line()
+    }
+
+    fn gone(shared: &Shared) {
+        wait_until("the lane host's link to leave the table", || {
+            shared.workers.get("lane-host").is_none()
+        });
+    }
+
+    /// A server over `shared`, for `yard` commands as the caller would send them.
+    fn server(config: &Config, shared: &Arc<Shared>) -> crate::service::server::Server {
+        let lanes = crate::service::LiveLanes {
+            config: config.clone(),
+            yard: PathBuf::from("yard"),
+            workers: shared.workers.clone(),
+            tokens: Default::default(),
+            lane_tokens: Default::default(),
+        };
+        crate::service::server::Server {
+            config: config.clone(),
+            clock: Arc::new(SystemClock),
+            lanes: Arc::new(lanes),
+            shared: shared.clone(),
+            request_timeout: Duration::from_secs(30),
+            response_timeout: Duration::from_secs(30),
+        }
+    }
+
+    fn request(argv: &[&str]) -> crate::service::server::Request {
+        let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(argv).unwrap();
+        crate::cli::request(&cli.command).unwrap()
+    }
+
+    const ISSUED: &str = "yard_worker_lane-host-issued-token-for-tests";
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+
+    /// Identities 22: `register` takes a live `worker:<host>` token for its
+    /// own host and answers with its expiry. Once a row exists the file is
+    /// refused, and so are another identity's token, another host's, and a
+    /// revoked one.
+    #[test]
+    fn register_takes_the_host_s_issued_token_and_refuses_others() {
+        let (_dir, addr, shared, config) = issued_listener("register", true);
+        let (_s, _r, line) = link(&addr, TOKEN);
+        assert!(line.contains("registered"), "{line}");
+        assert!(!line.contains("token_expires_at"), "{line}");
+        held(&shared);
+        drop((_s, _r));
+        gone(&shared);
+
+        let id = issue(&config, "worker:lane-host", ISSUED, Some(30 * DAY));
+        let line = register(&addr, "lane-host", TOKEN);
+        assert!(
+            line.contains("refused"),
+            "the file, once a row exists: {line}"
+        );
+        let (_s, _r, line) = link(&addr, ISSUED);
+        assert!(line.contains("registered"), "{line}");
+        assert!(line.contains("token_expires_at"), "{line}");
+        held(&shared);
+        drop((_s, _r));
+        gone(&shared);
+
+        let other = "yard_worker_other-host-token-for-the-tests";
+        issue(&config, "worker:other-host", other, None);
+        assert!(register(&addr, "lane-host", other).contains("refused"));
+        let role = "yard_role_flywheel-token-for-the-worker-tests";
+        issue(&config, "role:flywheel", role, None);
+        assert!(register(&addr, "lane-host", role).contains("refused"));
+
+        store_of(&config)
+            .revoke_tokens(&crate::store::Revoke::Id(id), "admin")
+            .unwrap();
+        assert!(register(&addr, "lane-host", ISSUED).contains("refused"));
+    }
+
+    /// yardd starts with no token file; with no row either, every register
+    /// is refused until a token is issued.
+    #[test]
+    fn with_no_file_yardd_starts_and_registers_once_a_token_is_issued() {
+        let (_dir, addr, _shared, config) = issued_listener("no-file", false);
+        check_tokens(&config).unwrap();
+        assert!(register(&addr, "lane-host", TOKEN).contains("refused"));
+        assert_eq!(
+            token_state(&store_of(&config), "lane-host").unwrap(),
+            Some(TokenState::NotIssued)
+        );
+        issue(&config, "worker:lane-host", ISSUED, None);
+        assert!(register(&addr, "lane-host", ISSUED).contains("registered"));
+    }
+
+    /// A link taken on the file keeps its acks until a row appears, and
+    /// closes at the next heartbeat after.
+    #[test]
+    fn a_link_on_the_file_closes_at_the_heartbeat_after_a_token_is_issued() {
+        let (_dir, addr, shared, config) = issued_listener("file-link", true);
+        let (mut stream, mut reader, line) = link(&addr, TOKEN);
+        assert!(line.contains("registered"), "{line}");
+        stream.write_all(beat(1).as_bytes()).unwrap();
+        assert!(reply(&mut reader, "ack").contains("heartbeat_ack"));
+        issue(&config, "worker:lane-host", ISSUED, None);
+        stream.write_all(beat(2).as_bytes()).unwrap();
+        refused_and_closed(&mut reader, "refusal after the issue");
+        gone(&shared);
+    }
+
+    /// After a revoke no line is taken: the heartbeat gets no ack and a
+    /// `finished` sent before it is not recorded.
+    #[test]
+    fn after_a_revoke_no_line_from_the_worker_is_taken() {
+        let (_dir, addr, shared, config) = issued_listener("revoked", true);
+        let id = issue(&config, "worker:lane-host", ISSUED, None);
+        let (mut stream, mut reader, line) = link(&addr, ISSUED);
+        assert!(line.contains("registered"), "{line}");
+        stream.write_all(beat(1).as_bytes()).unwrap();
+        assert!(reply(&mut reader, "ack").contains("heartbeat_ack"));
+        let connection = held(&shared);
+
+        store_of(&config)
+            .revoke_tokens(&crate::store::Revoke::Id(id), "admin")
+            .unwrap();
+        let finished = finished("t-1-check-1-1");
+        stream
+            .write_all(format!("{finished}{}", beat(2)).as_bytes())
+            .unwrap();
+        refused_and_closed(&mut reader, "refusal of the finished");
+        assert!(!connection.has_finished("t-1-check-1-1"));
+        gone(&shared);
+    }
+
+    /// `yard token revoke --identity worker:<host>` closes the link before
+    /// it returns, with no line from the worker; a `finished` racing it is
+    /// taken whole before the revoke returns or not at all.
+    #[test]
+    fn a_revoke_closes_the_link_at_once() {
+        let (_dir, addr, shared, config) = issued_listener("revoke-now", true);
+        issue(&config, "worker:lane-host", ISSUED, None);
+        let (mut stream, mut reader, line) = link(&addr, ISSUED);
+        assert!(line.contains("registered"), "{line}");
+        let connection = held(&shared);
+        let finished = finished("t-1-check-1-1");
+        stream.write_all(finished.as_bytes()).unwrap();
+        let revoke = request(&["yard", "token", "revoke", "--identity", "worker:lane-host"]);
+        let answer =
+            server(&config, &shared).answer_from(&revoke, crate::service::actor::own_uid());
+        assert!(
+            matches!(answer, crate::service::server::Response::Ok(_)),
+            "{answer:?}"
+        );
+        assert!(!connection.alive(), "closed before the revoke returned");
+        let taken = connection.has_finished("t-1-check-1-1");
+        refused_and_closed(&mut reader, "refusal at the revoke");
+        stream.write_all(finished.as_bytes()).ok();
+        assert_eq!(connection.has_finished("t-1-check-1-1"), taken);
+        gone(&shared);
+    }
+
+    /// An order for a host whose token expired is not sent: the call fails
+    /// and the link closes.
+    #[test]
+    fn an_order_to_a_host_whose_token_expired_is_not_sent() {
+        let (_dir, addr, shared, config) = issued_listener("expired", true);
+        issue(&config, "worker:lane-host", ISSUED, Some(1500));
+        let (_stream, mut reader, line) = link(&addr, ISSUED);
+        assert!(line.contains("registered"), "{line}");
+        let connection = held(&shared);
+        wait_until("the token to expire", || {
+            token_state(&store_of(&config), "lane-host").unwrap() == Some(TokenState::Expired)
+        });
+        let answer = connection.call(|id| Message::Cancel {
+            id,
+            key: "t-1-check-1-1".to_string(),
+            kind: JobKind::Check,
+        });
+        assert!(
+            matches!(answer, Err(crate::ports::PortError::HostDown { .. })),
+            "{answer:?}"
+        );
+        refused_and_closed(&mut reader, "refusal in place of the order");
+        gone(&shared);
+    }
+
+    /// A call with the rotated token, before the worker registers with it,
+    /// revokes the old one: the link on the old one closes and a register
+    /// with the new one is accepted.
+    #[test]
+    fn a_call_with_the_rotated_token_closes_the_old_link() {
+        let (_dir, addr, shared, config) = issued_listener("rotated", true);
+        let old = issue(&config, "worker:lane-host", ISSUED, Some(30 * DAY));
+        let (_stream, mut reader, line) = link(&addr, ISSUED);
+        assert!(line.contains("registered"), "{line}");
+        let next = "yard_worker_lane-host-rotated-token-for-tests";
+        let new = crate::store::NewToken {
+            identity: "worker:lane-host".to_string(),
+            hash: super::super::actor::hash(next),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: None,
+        };
+        store_of(&config)
+            .rotate_token(old, &new, "worker:lane-host")
+            .unwrap()
+            .unwrap();
+        let mut gone_ = || false;
+        let (taken, _) = server(&config, &shared).answer_bearer(
+            &request(&["yard", "status"]),
+            next,
+            "127.0.0.1",
+            &mut gone_,
+        );
+        assert!(taken);
+        refused_and_closed(&mut reader, "refusal after the rotated token's use");
+        gone(&shared);
+        assert!(register(&addr, "lane-host", next).contains("registered"));
+    }
+
+    /// `yard status` gives each worker host's token one line and a
+    /// `worker_token` field: not issued, under seven days left, expired, and
+    /// nothing with more left.
+    #[test]
+    fn status_says_how_each_worker_host_s_token_stands() {
+        let (_dir, _addr, shared, config) = issued_listener("status", true);
+        let clock: Arc<dyn crate::ports::clock::Clock> = Arc::new(SystemClock);
+        let host = |value: &serde_json::Value| {
+            value["hosts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|host| host["name"] == "lane-host")
+                .unwrap()["worker_token"]
+                .clone()
+        };
+        let (value, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
+        assert!(
+            text.contains("worker token not issued: its pushes are refused"),
+            "{text}"
+        );
+        assert_eq!(host(&value), serde_json::json!({"state": "not_issued"}));
+
+        let id = issue(
+            &config,
+            "worker:lane-host",
+            ISSUED,
+            Some(3 * DAY + 60 * 60 * 1000),
+        );
+        let (value, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
+        assert!(text.contains("worker token expires in 3 days"), "{text}");
+        assert_eq!(
+            host(&value),
+            serde_json::json!({"state": "expires_soon", "days": 3})
+        );
+
+        store_of(&config)
+            .revoke_tokens(&crate::store::Revoke::Id(id), "admin")
+            .unwrap();
+        let (value, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
+        assert!(
+            text.contains(
+                "worker token expired: issue a new one with `yard token issue --identity \
+                 worker:lane-host` and write it to the worker's `token_file`"
+            ),
+            "{text}"
+        );
+        assert_eq!(host(&value), serde_json::json!({"state": "expired"}));
+
+        issue(
+            &config,
+            "worker:lane-host",
+            "yard_worker_lane-host-long-lived-token",
+            Some(30 * DAY),
+        );
+        let (value, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
+        assert!(!text.contains("worker token"), "{text}");
+        assert_eq!(host(&value), serde_json::Value::Null);
     }
 
     /// Identities 6: the review worker registers with `scope.review` and a

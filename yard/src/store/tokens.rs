@@ -322,6 +322,17 @@ impl Store {
         Ok(true)
     }
 
+    /// Every row of `identity`, live or not, oldest first.
+    pub fn tokens_of(&self, identity: &str) -> Result<Vec<Token>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tokens WHERE identity = ?1 ORDER BY id"
+        ))?;
+        let tokens = statement
+            .query_map([identity], token_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tokens)
+    }
+
     /// Every live token, oldest first. A lane token is live only while its
     /// claim lives.
     pub fn live_tokens(&self) -> Result<Vec<Token>, StoreError> {

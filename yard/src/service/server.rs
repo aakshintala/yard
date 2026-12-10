@@ -211,6 +211,15 @@ impl Server {
             }) => token.activation_id,
             _ => None,
         };
+        // A token command can revoke a worker's token, and the first use of
+        // a worker's rotated token revokes the one it replaces: either way
+        // the link that holds a dead token closes once the command is done,
+        // with no line from the worker (identities.md, amendment 2026-12-06).
+        let recheck = matches!(request.command, Command::Token { .. })
+            || matches!(&caller, Ok(Caller {
+                token: Presented::Valid(token),
+                ..
+            }) if token.replaces.is_some() && token.identity.starts_with("worker:"));
         let result = caller.and_then(|caller| {
             refuse_reserved(&request.command)?;
             if let Err(refusal) = self.admit(&request.command, &caller) {
@@ -241,6 +250,9 @@ impl Server {
             }
             self.execute(&request, &caller, from, gone)
         });
+        if recheck {
+            self.shared.workers.recheck();
+        }
         match result {
             Ok(output) => Response::Ok(output),
             Err(error) => {
@@ -1374,6 +1386,12 @@ pub fn status(
         let now = crate::ports::job_runner::remote::now_ms();
         let alert = super::hosts::alerting(config, down_since, now);
         let test_threads = test_threads_of(config, shared, name);
+        // A worker host's token, when it needs saying; yardd's own host
+        // has no worker.
+        let token = match in_process {
+            true => None,
+            false => super::workers::token_state(&store, name)?,
+        };
         hosts.push(json!({
             "name": name,
             "connected": connected,
@@ -1385,6 +1403,7 @@ pub fn status(
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
             "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
+            "worker_token": super::workers::TokenState::json(token),
         }));
         let standing = match (connected, down_since) {
             (true, _) => "connected".to_string(),
@@ -1412,6 +1431,9 @@ pub fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        if let Some(token) = token {
+            host_lines.push(format!("; {}", token.line(name)));
+        }
     }
     // The review worker registers as its own host, with job slots and no
     // lanes (worker.md section 6a); it is shown while connected.

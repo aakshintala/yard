@@ -4045,7 +4045,11 @@ fn accept_with(listener: &TcpListener, lease_secs: u64, stop: Vec<String>) -> (F
     };
     assert!(matches!(register, Message::Register { .. }), "{register:?}");
     let mut yardd = FakeYardd { stream, reader };
-    yardd.send(&Message::Registered { lease_secs, stop });
+    yardd.send(&Message::Registered {
+        lease_secs,
+        stop,
+        token_expires_at: None,
+    });
     (yardd, register)
 }
 
@@ -4170,7 +4174,10 @@ fn heartbeats_carry_seq_and_each_ack_renews_the_lease_from_when_its_heartbeat_we
     let received = now_ms();
     assert_eq!(seq, 1);
     std::thread::sleep(Duration::from_millis(300));
-    yardd.send(&Message::HeartbeatAck { seq });
+    yardd.send(&Message::HeartbeatAck {
+        seq,
+        token_expires_at: None,
+    });
     wait_until("the ack to renew the lease", || lease() > first);
     assert!(
         lease() <= received + 600_000,
@@ -8273,6 +8280,7 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
 }
 
 mod park_bundle;
+mod rotation;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.
 fn dead_pid() -> u32 {

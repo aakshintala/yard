@@ -352,6 +352,71 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
 /// Whether an App key file is a regular file this process can open and no
 /// other user can read or write. Opened, never read: yardd reads it only to
 /// sign.
+/// Each worker host's token, as the store holds it, and with `worker`, the
+/// worker config of this host: whether its jobs can read the worker's
+/// token, and whether the worker can rotate it (identities.md, amendment
+/// 2026-12-06).
+pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig>) -> Vec<Check> {
+    use crate::service::workers::{TokenState, token_state};
+    let mut checks = Vec::new();
+    // Opened only once yardd has made it: doctor writes no store.
+    let store = match config.database.exists() {
+        true => crate::store::Store::open_configured(
+            config,
+            std::sync::Arc::new(crate::ports::clock::SystemClock),
+        )
+        .map_err(|e| e.to_string()),
+        false => Err("yardd has made no store yet".to_string()),
+    };
+    for name in config.hosts.keys().filter(|name| config.remote(name)) {
+        let check = format!("worker token (host {name})");
+        let state = store
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|store| token_state(store, name).map_err(|e| e.to_string()));
+        checks.push(match state {
+            Ok(None) => Check::new(check, Ok(())),
+            Ok(Some(state @ TokenState::ExpiresSoon { .. })) => Check {
+                note: Some(state.line(name)),
+                ..Check::new(check, Ok(()))
+            },
+            Ok(Some(state)) => Check::new(check, Err(state.line(name))),
+            Err(error) => Check {
+                note: Some(format!("cannot check: {error}")),
+                ..Check::new(check, Ok(()))
+            },
+        });
+    }
+    let Some(worker) = worker else {
+        return checks;
+    };
+    use std::os::unix::fs::MetadataExt;
+    let owner = |path: &Path| fs::metadata(path).map(|meta| meta.uid());
+    let token = &worker.token_file;
+    let dir = token.parent().unwrap_or(Path::new("/"));
+    let shared = match (owner(token), owner(&worker.runner)) {
+        (Ok(worker_uid), Ok(runner_uid)) if worker_uid == runner_uid => Err(
+            "jobs on this host can read the worker's token: the worker and the runner \
+                 share a user"
+                .to_string(),
+        ),
+        _ => Ok(()),
+    };
+    checks.push(Check::new("worker and runner users", shared));
+    let rotates = match (owner(token), owner(dir)) {
+        (Ok(file), Ok(of_dir)) if file != of_dir => Err(format!(
+            "cannot rotate: {} is not the worker's to write",
+            dir.display()
+        )),
+        _ => Ok(()),
+    };
+    checks.push(Check::new(
+        format!("worker token directory {}", dir.display()),
+        rotates,
+    ));
+    checks
+}
+
 /// The check of one App's key. A `key_path` is checked here. A
 /// `key_credential` is readable only by `yardd`'s unit, so `yardd` is asked
 /// which keys it loaded; `loaded` answers that, or why it cannot.
@@ -488,6 +553,10 @@ struct Args {
     /// The config file.
     #[arg(long, env = "YARD_CONFIG")]
     config: PathBuf,
+    /// This host's worker config, for the worker token's lines. Absent,
+    /// they are left out.
+    #[arg(long, env = "YARD_WORKER_CONFIG")]
+    worker_config: Option<PathBuf>,
 }
 
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
@@ -502,7 +571,20 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
             return 1;
         }
     };
-    let checks = all_checks(&config);
+    let worker = match args
+        .worker_config
+        .as_deref()
+        .map(crate::worker::WorkerConfig::load)
+    {
+        None => None,
+        Some(Ok(worker)) => Some(worker),
+        Some(Err(error)) => {
+            let _ = writeln!(out, "FAIL worker config: {error}");
+            return 1;
+        }
+    };
+    let mut checks = all_checks(&config);
+    checks.extend(token_checks(&config, worker.as_ref()));
     for check in &checks {
         let _ = match &check.problem {
             None => match &check.note {

@@ -89,7 +89,7 @@ fn the_box(dir: &Path) -> (Config, WorkerConfig, PathBuf) {
         );
     let config = Config::parse(&text, dir).unwrap();
     let worker = WorkerConfig::parse(
-        "yardd = \"127.0.0.1:7979\"\nhost = \"lane-host\"\ntoken_file = \"worker.token\"\n\
+        "yardd = \"127.0.0.1:7979\"\nhost = \"lane-host\"\ntoken_file = \"worker/worker.token\"\n\
          yard = \"yard\"\nstate = \"lane/jobs\"\n\
          check_tmp = \"lane/tmp\"\nclones = \"lane/clones\"\nworktrees = \"lane/worktrees\"\n",
         dir,
@@ -106,6 +106,7 @@ fn the_box(dir: &Path) -> (Config, WorkerConfig, PathBuf) {
         (&config.worktrees, 0o750),
         (&worker.worktrees, 0o700),
         (&worker.bare(), 0o700),
+        (&dir.join("worker"), 0o750),
     ] {
         fs::create_dir_all(path).unwrap();
         mode(path, bits);
@@ -164,6 +165,7 @@ fn a_box_laid_out_as_install_md_says_passes_every_line() {
             "worktrees root (the runner's)",
             "worker token (yardd's copy, host lane-host)",
             "worker token (the worker's)",
+            "worker token directory",
             "worker's bare repositories",
             role,
         ]
@@ -376,5 +378,28 @@ fn the_socket_yardd_binds_with_its_group_passes() {
         &Real(Fake::new(), group),
     );
     assert_eq!(outcomes(&lines)["socket"], Outcome::Ok, "{lines:#?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Identities 22: yardd's copy of a worker token need not exist, and the
+/// worker's token sits in a directory of the worker's own.
+#[test]
+fn no_yardd_copy_is_skipped_and_the_worker_token_directory_is_the_workers() {
+    let dir = temp_dir("token-dir");
+    let (config, worker, credentials) = the_box(&dir);
+    fs::remove_file(dir.join("yardd-worker.token")).unwrap();
+    mode(&dir.join("worker"), 0o755);
+    let found = outcomes(&lines(&config, Some(&worker), &credentials, &Fake::new()));
+    assert!(
+        matches!(
+            &found["worker token (yardd's copy, host lane-host)"],
+            Outcome::Skipped(_)
+        ),
+        "{found:#?}"
+    );
+    assert_eq!(
+        found["worker token directory"],
+        Outcome::Mismatch("yard 0755".to_string())
+    );
     let _ = fs::remove_dir_all(&dir);
 }

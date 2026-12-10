@@ -9,10 +9,14 @@
 # yardd's [service] worker_listen address, as host:port.
 yardd = "127.0.0.1:7879"
 # This host's name in yard.toml's [hosts]. That table's worker_token names
-# yardd's copy of the token.
+# yardd's fallback copy, read only while no worker:<host> token is issued.
 host = "lane-host"
-# The file holding this host's token (`openssl rand -hex 32`), readable only
-# by the worker's user.
+# The file holding this host's worker token, issued by yardd
+# (`yard token issue --identity worker:<host>`), readable only by the
+# worker's user. The worker rotates it with under 7 days left, through
+# <token_file>.next, so its directory must be one the worker writes:
+# /var/lib/yard-worker/worker.token on a split host (deploy/INSTALL.md
+# section 9). An install that has it in /etc/yard moves it there.
 token_file = "worker.token"
 # The yard binary, run as `yard supervise` to launch each job.
 yard = "/usr/local/bin/yard"

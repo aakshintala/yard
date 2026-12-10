@@ -449,6 +449,11 @@ pub enum Message {
     Registered {
         lease_secs: u64,
         stop: Vec<String>,
+        /// When the worker's issued token ends, in Unix ms: set for a
+        /// connection accepted on an issued token, absent for one accepted
+        /// on the file (identities.md, the link takes the issued token).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_expires_at: Option<i64>,
     },
     /// worker: this host's own ceiling, after `registered` and again after
     /// the worker rereads its config (`SIGHUP`). `None` is no ceiling;
@@ -478,9 +483,7 @@ pub enum Message {
         test_threads: Option<u32>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
-    Refused {
-        reason: String,
-    },
+    Refused { reason: String },
     /// yardd: start the job `order` describes under `key`.
     Launch {
         id: u64,
@@ -502,29 +505,17 @@ pub enum Message {
         tools: Option<JobTools>,
     },
     /// yardd: the job started under `key`, if there is one.
-    Find {
-        id: u64,
-        key: String,
-    },
+    Find { id: u64, key: String },
     /// yardd: the tools the job under `key` runs with, as its link names
     /// them. The reply carries a [`JobTools`], or null for an unpinned job
     /// or none. What `yardd` asks for a job it finds but never recorded the
     /// version of, since it stopped between the start and the record.
-    ToolsOf {
-        id: u64,
-        key: String,
-    },
+    ToolsOf { id: u64, key: String },
     /// yardd: the result of the job under `key`; null while it runs.
-    Result {
-        id: u64,
-        key: String,
-    },
+    Result { id: u64, key: String },
     /// yardd: the token total the job under `key` has reported so far.
     /// The reply is a number, or null when it has reported none.
-    Tokens {
-        id: u64,
-        key: String,
-    },
+    Tokens { id: u64, key: String },
     /// yardd: give the running session of the job under `key` the message
     /// `text` (`docs/design/harness.md` section 2). The worker writes it to
     /// the job's supervisor itself, on its `ctl` socket, and never through
@@ -532,11 +523,7 @@ pub enum Message {
     /// than the jobs'. The reply is `"sent"`, `"held"` or `"ended"`, once
     /// the supervisor answers; a job with no supervisor listening has
     /// ended.
-    Send {
-        id: u64,
-        key: String,
-        text: String,
-    },
+    Send { id: u64, key: String, text: String },
     /// yardd: up to `max` bytes of the job file `file`, one of [`FILES`],
     /// from `offset`. The reply carries a [`Fetched`].
     Fetch {
@@ -547,11 +534,7 @@ pub enum Message {
         max: u64,
     },
     /// yardd: stop the job under `key`, or tombstone the key.
-    Cancel {
-        id: u64,
-        key: String,
-        kind: JobKind,
-    },
+    Cancel { id: u64, key: String, kind: JobKind },
     /// yardd: one `Git` port call for `ticket`, under its lock, with
     /// `base_branch` as the repo's main.
     Git {
@@ -574,10 +557,7 @@ pub enum Message {
         ok: serde_json::Value,
     },
     /// Worker: the reply to a call that failed.
-    Error {
-        id: u64,
-        error: CallError,
-    },
+    Error { id: u64, error: CallError },
     /// Worker: a job ended. Sent once; not acknowledged.
     Finished {
         key: String,
@@ -594,20 +574,20 @@ pub enum Message {
     },
     HeartbeatAck {
         seq: u64,
+        /// As `registered`'s: when the token the connection was accepted on
+        /// ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_expires_at: Option<i64>,
     },
     /// Worker to its runner: every job dir under the state root and how it
     /// stands, what `register.jobs` lists. The reply carries a
     /// `[JobEntry]`.
-    Jobs {
-        id: u64,
-    },
+    Jobs { id: u64 },
     /// Worker to its runner: the `owner/name` of each clone under the
     /// runner's `clones` root, what `capacity.repos` lists. The reply
     /// carries a `[String]`. The worker cannot read the clones itself: they
     /// belong to the runner's user.
-    Repos {
-        id: u64,
-    },
+    Repos { id: u64 },
     /// Runner to the worker: a job ended. The worker sends yardd a
     /// `finished` built from it. Sent once to each worker connected then.
     Ended {
@@ -626,16 +606,9 @@ pub enum Message {
         forbid: Vec<String>,
     },
     /// Worker: deploy `n` is installed as `version`.
-    ToolsOk {
-        n: u64,
-        version: String,
-    },
+    ToolsOk { n: u64, version: String },
     /// Worker: deploy `n` of `sha` could not be installed.
-    ToolsFailed {
-        n: u64,
-        sha: String,
-        reason: String,
-    },
+    ToolsFailed { n: u64, sha: String, reason: String },
     /// Worker to its runner, where the runner is another user: the tree of
     /// `repo` at `sha`, read from the runner's clone. The reply carries a
     /// `[TreeEntry]`. A commit the clone lacks is fetched by the runner's
@@ -655,11 +628,7 @@ pub enum Message {
     /// in its log. The worker sends it for a job whose tools version is gone
     /// and cannot be installed again, so the ticket parks `job_failed` with
     /// the version named, not a job that runs on a dangling link.
-    Fail {
-        id: u64,
-        key: String,
-        note: String,
-    },
+    Fail { id: u64, key: String, note: String },
     /// yardd: move the job under `key` to the tools version `to`, or to the
     /// host's `current` when none. The reply carries `{from, to}`.
     Retool {
@@ -683,10 +652,7 @@ pub enum Message {
     /// yardd: the number the next event of `job`'s log must have. The
     /// worker sends again from it.
     #[serde(rename = "log.next")]
-    LogNext {
-        job: String,
-        next: u64,
-    },
+    LogNext { job: String, next: u64 },
     /// Worker to its runner: the whole lines of the job's `events.jsonl`
     /// from line `from` on, at most about `max` bytes of them and at least
     /// one. The reply carries an [`EventLines`].
@@ -882,7 +848,16 @@ mod tests {
         round_trip(
             Message::Registered {
                 lease_secs: 7200,
+                stop: stop.clone(),
+                token_expires_at: None,
+            },
+            "registered",
+        );
+        round_trip(
+            Message::Registered {
+                lease_secs: 7200,
                 stop,
+                token_expires_at: Some(1_700_000_000_000),
             },
             "registered",
         );
@@ -1164,7 +1139,20 @@ mod tests {
 
     #[test]
     fn heartbeat_ack_round_trips() {
-        round_trip(Message::HeartbeatAck { seq: 7 }, "heartbeat_ack");
+        round_trip(
+            Message::HeartbeatAck {
+                seq: 7,
+                token_expires_at: None,
+            },
+            "heartbeat_ack",
+        );
+        round_trip(
+            Message::HeartbeatAck {
+                seq: 8,
+                token_expires_at: Some(1_700_000_000_000),
+            },
+            "heartbeat_ack",
+        );
     }
 
     #[test]
