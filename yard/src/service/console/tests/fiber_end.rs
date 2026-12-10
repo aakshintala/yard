@@ -33,27 +33,28 @@ struct Seen {
     log: String,
 }
 
-/// How the supervisor is started, and what happens to the token file while
-/// the session runs.
+/// How the session's one turn goes.
 #[derive(Clone, Copy, PartialEq)]
-enum Launch {
-    /// As `yard supervise`.
-    Yard,
-    /// As `yardd supervise`, as yardd starts the supervisors of in-process
-    /// jobs, with the `yard` CLI beside it.
-    Yardd,
-    /// As `yard supervise`, with the token file made unremovable while the
-    /// session runs.
+enum Turn {
+    /// It ends the job with the command its prompt gives.
+    Ends,
+    /// It ends the job, and the token file is made unremovable meanwhile.
     TokenHeld,
+    /// It ends nothing, and Fiber exits with an error.
+    Fails,
+    /// It ends nothing and runs until the job is stopped.
+    Stopped,
 }
 
 /// A fake hub at `<home>/run/hub` that serves one turn: it acks `start`,
 /// `subscribe` and `prompt`, runs the prompt's ending command with the
 /// outcome `approved` and an empty list of findings, writes the session log
 /// at `<home>/sessions/<id>.jsonl`, then reports the command as a tool call,
-/// completes the turn and exits at `close`. With `hold`, it replaces the
-/// token file by a directory that holds a file, so it cannot be removed.
-fn hub(home: &Path, token_file: PathBuf, hold: bool) -> mpsc::Receiver<Seen> {
+/// completes the turn and exits at `close`. `turn` changes that: see
+/// [`Turn`]. For `TokenHeld` it replaces the token file by a directory that
+/// holds a file, so it cannot be removed; for `Stopped` it completes the
+/// turn only at `cancel`.
+fn hub(home: &Path, token_file: PathBuf, turn: Turn) -> mpsc::Receiver<Seen> {
     fs::create_dir_all(home.join("run")).unwrap();
     let session_log = home.join("sessions").join(format!("{SESSION}.jsonl"));
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
@@ -90,12 +91,15 @@ fn hub(home: &Path, token_file: PathBuf, hold: bool) -> mpsc::Receiver<Seen> {
                         .ok()
                         .map(|meta| meta.permissions().mode() & 0o777);
                     let ending = ending_command(&prompt);
-                    let ran = ending.as_deref().map(run_shell);
-                    if hold {
+                    let ran = match turn {
+                        Turn::Ends | Turn::TokenHeld => ending.as_deref().map(run_shell),
+                        Turn::Fails | Turn::Stopped => None,
+                    };
+                    if turn == Turn::TokenHeld {
                         fs::remove_file(&token_file).unwrap();
                         fs::create_dir_all(token_file.join("held")).unwrap();
                     }
-                    let command = ending.clone().unwrap_or_default();
+                    let command = ran.as_ref().and(ending).unwrap_or_default();
                     let output = ran.clone().unwrap_or_default();
                     let log = [
                         json!({"type":"prompt","text":prompt}),
@@ -113,6 +117,13 @@ fn hub(home: &Path, token_file: PathBuf, hold: bool) -> mpsc::Receiver<Seen> {
                         log,
                     })
                     .unwrap();
+                    let started = json!({"kind":"turn_started","session_id":SESSION,
+                        "schema_version":1,"turn_id":"t_1","payload":{"input":[{
+                        "command_id":id,"content":[],"source":"driver","type":"message"}]}});
+                    if turn == Turn::Stopped {
+                        send(&mut out, started);
+                        continue;
+                    }
                     for line in [
                         json!({"kind":"turn_started","session_id":SESSION,"schema_version":1,
                             "turn_id":"t_1","payload":{"input":[{"command_id":id,"content":[],
@@ -132,12 +143,24 @@ fn hub(home: &Path, token_file: PathBuf, hold: bool) -> mpsc::Receiver<Seen> {
                         send(&mut out, line);
                     }
                 }
-                "close" => {
+                "cancel" => {
                     send(&mut out, accept(Value::Null));
                     send(
                         &mut out,
+                        json!({"kind":"turn_completed","session_id":SESSION,"schema_version":1,
+                            "turn_id":"t_1","payload":{"outcome":"cancelled"}}),
+                    );
+                }
+                "close" => {
+                    send(&mut out, accept(Value::Null));
+                    let code = match turn {
+                        Turn::Fails => 1,
+                        _ => 0,
+                    };
+                    send(
+                        &mut out,
                         json!({"kind":"fiber_exited","session_id":SESSION,"schema_version":1,
-                            "payload":{"exit_code":0,"text":"DONE"}}),
+                            "payload":{"exit_code":code,"text":"DONE"}}),
                     );
                 }
                 _ => {}
@@ -176,21 +199,6 @@ fn run_shell(script: &str) -> String {
     )
 }
 
-/// A dir holding copies of the `yard` binary as `yardd` and as `yard`, as
-/// they are installed side by side. The supervisor started as this `yardd`
-/// sees it as its own program.
-fn yardd_beside_yard(world: &World) -> PathBuf {
-    let bin = world.dir.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let yard = crate::worker::tests::yard_binary();
-    for name in ["yardd", "yard"] {
-        if fs::hard_link(&yard, bin.join(name)).is_err() {
-            fs::copy(&yard, bin.join(name)).unwrap();
-        }
-    }
-    bin.join("yardd")
-}
-
 /// A review job of a claimed ticket, with the lane's token issued for it,
 /// and its job dir with an order on the fiber harness that carries the
 /// environment as `carries_env` says. The supervisor runs it through a fake
@@ -198,7 +206,7 @@ fn yardd_beside_yard(world: &World) -> PathBuf {
 fn fiber_review(
     name: &str,
     carries_env: bool,
-    launch: Launch,
+    turn: Turn,
 ) -> (World, Seen, PathBuf, crate::types::JobId) {
     let world = world_from(
         name,
@@ -240,14 +248,10 @@ fn fiber_review(
     let seen = hub(
         &home,
         dir.join(crate::ports::job_runner::builtin::TOKEN_FILE),
-        launch == Launch::TokenHeld,
+        turn,
     );
-    let program = match launch {
-        Launch::Yardd => yardd_beside_yard(&world),
-        Launch::Yard | Launch::TokenHeld => crate::worker::tests::yard_binary(),
-    };
     // The supervisor's environment, as the runner sets it for a lane job.
-    let mut supervisor = Command::new(program);
+    let mut supervisor = Command::new(crate::worker::tests::yard_binary());
     supervisor
         .args(["supervise", "--dir"])
         .arg(&dir)
@@ -255,16 +259,30 @@ fn fiber_review(
         .env("FIBER_HOME", &home)
         .env("YARD_TOKEN", LANE)
         .env("YARD_JOB", &job.key);
+    // The job dir's `ctl` is past a socket path's limit under the temp dir:
+    // a stop goes to this short one, which the supervisor serves alike.
+    let ctl = home.join("ctl");
+    if turn == Turn::Stopped {
+        supervisor.arg("--send-socket").arg(&ctl);
+    }
     crate::ports::job_runner::live::reach_at(&mut supervisor, &address);
-    let status = supervisor.status().unwrap();
+    let mut supervisor = supervisor.spawn().unwrap();
+    let seen = seen.recv_timeout(Duration::from_secs(30));
+    if turn == Turn::Stopped {
+        let stream = std::os::unix::net::UnixStream::connect(&ctl).unwrap();
+        writeln!(&stream, "stop").unwrap();
+        let mut answer = String::new();
+        BufReader::new(&stream).read_line(&mut answer).unwrap();
+        assert_eq!(answer.trim(), "stopping");
+    }
+    let status = supervisor.wait().unwrap();
     let _ = fs::remove_dir_all(&home);
     assert!(
         status.success(),
         "{}",
         fs::read_to_string(dir.join("stderr")).unwrap_or_default()
     );
-    let seen = seen.recv_timeout(Duration::from_secs(5)).unwrap();
-    (world, seen, dir, job.id)
+    (world, seen.unwrap(), dir, job.id)
 }
 
 /// Every file the job dir holds, as text.
@@ -281,7 +299,7 @@ fn every_file(dir: &Path) -> Vec<(PathBuf, String)> {
 
 #[test]
 fn a_fiber_review_job_ends_with_yard_job_end_from_its_prompt() {
-    let (world, seen, dir, job) = fiber_review("fiber-end", false, Launch::Yard);
+    let (world, seen, dir, job) = fiber_review("fiber-end", false, Turn::Ends);
     let ran = seen.ran.unwrap_or_else(|| {
         panic!(
             "the prompt gives no command to end the job:\n{}",
@@ -321,37 +339,50 @@ fn a_fiber_review_job_ends_with_yard_job_end_from_its_prompt() {
     assert!(events.contains("job end approved"), "{events}");
 }
 
-/// In-process jobs' supervisors are started by yardd as `yardd supervise`,
-/// and yardd has no `job` command: the prompt names the `yard` beside it.
-#[test]
-fn a_job_whose_supervisor_yardd_started_is_told_the_yard_cli() {
-    let (world, seen, _dir, job) = fiber_review("fiber-end-yardd", false, Launch::Yardd);
-    let bin = world.dir.join("bin");
-    let yard = format!("'{}' job end", bin.join("yard").display());
-    assert!(seen.prompt.contains(&yard), "{}", seen.prompt);
-    let yardd = bin.join("yardd").display().to_string();
-    assert!(!seen.prompt.contains(&yardd), "{}", seen.prompt);
-    assert_eq!(seen.ran.as_deref().map(str::trim), Some("recorded"));
-    let handoff = world.store.handoff(job).unwrap().expect("no handoff");
-    assert_eq!(handoff.outcome, "approved");
-}
-
 /// A token file the run cannot remove is not let go quietly: the job's
-/// stderr names it, and the run ends `cleanup`, not as a success.
+/// stderr names it. The runner removes it before it takes the job as ended
+/// (`ports::job_runner::live::tests`).
 #[test]
-fn a_token_file_left_behind_ends_the_run_as_cleanup() {
-    let (_world, _seen, dir, _job) = fiber_review("fiber-end-held", false, Launch::TokenHeld);
+fn a_token_file_the_run_cannot_remove_is_named_in_its_stderr() {
+    let (_world, _seen, dir, _job) = fiber_review("fiber-end-held", false, Turn::TokenHeld);
     let token = dir.join(crate::ports::job_runner::builtin::TOKEN_FILE);
-    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "cleanup");
     let stderr = fs::read_to_string(dir.join("stderr")).unwrap();
     let note = format!("yard: could not remove {}", token.display());
     assert!(stderr.contains(&note), "{stderr}");
     let _ = fs::remove_dir_all(&token);
 }
 
+/// A Fiber job that fails, and one that is stopped while its session runs,
+/// held the token while the session ran and leave no token file.
+#[test]
+fn a_fiber_job_that_fails_or_is_stopped_leaves_no_token_file() {
+    for (name, turn) in [
+        ("fiber-end-fails", Turn::Fails),
+        ("fiber-end-stopped", Turn::Stopped),
+    ] {
+        let (_world, seen, dir, _job) = fiber_review(name, false, turn);
+        assert_eq!(seen.mode, Some(0o600), "{name}");
+        assert!(
+            !dir.join(crate::ports::job_runner::builtin::TOKEN_FILE)
+                .exists(),
+            "{name}"
+        );
+        let ended = fs::read_to_string(dir.join("exit")).unwrap();
+        match turn {
+            Turn::Stopped => assert_eq!(ended, "stopped"),
+            _ => {
+                let record = dir.join(crate::ports::job_runner::builtin::RECORD);
+                let record: Value =
+                    serde_json::from_str(&fs::read_to_string(record).unwrap()).unwrap();
+                assert_ne!(record["status"], "success", "{name}: {record}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_job_on_a_harness_that_carries_the_environment_gets_no_token_file_or_lines() {
-    let (_world, seen, dir, _job) = fiber_review("fiber-carries", true, Launch::Yard);
+    let (_world, seen, dir, _job) = fiber_review("fiber-carries", true, Turn::Ends);
     let key = dir.file_name().unwrap().to_str().unwrap();
     assert!(seen.prompt.starts_with("# Review t-1\n\nReview it.\n"));
     assert!(

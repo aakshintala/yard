@@ -22,9 +22,8 @@
 //! - `stdout`, `stderr`: the command's output (both in `stdout` with
 //!   `--merge-stderr`).
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
-//!   or `cleanup` when the temp dir, or a model job's token file, could not
-//!   be removed, written last and with write-then-rename, after the temp
-//!   dir is gone.
+//!   or `cleanup` when the temp dir could not be removed, written last and
+//!   with write-then-rename, after the temp dir is gone.
 //! - `timeout`: with `--job-timeout-ms`, for a model job that ran past its
 //!   limit: the note the job's log ends with (see [`super::builtin`]).
 //!

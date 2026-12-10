@@ -1605,6 +1605,39 @@ fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
     assert!(!token.exists());
 }
 
+/// A token file the supervisor could not remove when its run ended holds
+/// the job: each wait tries the removal again, and the job is taken as
+/// ended, with the end the supervisor recorded, only once the file is gone.
+#[test]
+fn a_token_file_left_at_the_end_is_removed_on_a_later_wait_before_the_job_ends() {
+    let setup = Setup::new("token-retry");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    let dir = setup.root.join(format!("state/{key}"));
+    let token = dir.join(super::builtin::TOKEN_FILE);
+    fs::create_dir_all(token.join("held")).unwrap();
+    fs::write(setup.bin("release"), "").unwrap();
+    wait_for_file(&dir.join("exit"));
+
+    for _ in 0..2 {
+        let error = runner.wait_for(&job, wait::bound()).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains(&token.display().to_string()), "{error}");
+    }
+
+    fs::remove_dir_all(&token).unwrap();
+    fs::write(&token, "yard_lane_left").unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(!token.exists());
+}
+
 /// Finding 2: the supervisor of a check is killed mid-check. Recovery kills
 /// the check's whole process group, a background child too, before it
 /// reports the job failed, and removes the temp dir.

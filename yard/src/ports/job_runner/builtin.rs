@@ -196,8 +196,8 @@ pub fn run(
         }
     });
     let _ = fs::remove_file(dir.join(CTL));
-    // A token left on disk outlives the job: the run does not end as one
-    // that cleaned up, and its stderr says why.
+    // A token left on disk is noted in stderr; the runner removes it before
+    // it takes the job as ended, and holds the job until it can.
     let kept = remove_token(dir).err();
     if let Some(path) = send_socket {
         let _ = fs::remove_file(path);
@@ -255,9 +255,6 @@ pub fn run(
         }
         _ => "0".to_string(),
     };
-    if kept.is_some() {
-        return Ok("cleanup".to_string());
-    }
     match unwritten {
         Some(error) if ended == "0" => Err(io::Error::new(
             error.kind(),

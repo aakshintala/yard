@@ -1031,14 +1031,21 @@ impl LiveJobRunner {
 
     /// How the supervisor recorded the job ended, waiting at most `timeout`:
     /// `None` while it still runs. A supervisor gone with no `exit` written
-    /// is recorded as `lost`.
+    /// is recorded as `lost`. A job is not taken as ended while its token
+    /// file is left: each wait tries to remove it again, and it is an error
+    /// until it is gone, as [`Self::end`] holds a lost job.
     fn supervised(&self, key: &str, timeout: Duration) -> Result<Option<String>, PortError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
+        let token = dir.join(builtin::TOKEN_FILE);
+        let cleaned = |ended: String| {
+            builtin::remove_token(&dir).map_err(io_failed(&token))?;
+            Ok(Some(ended))
+        };
         let until = Instant::now() + timeout;
         loop {
             if let Some(ended) = read(&exit)? {
-                return Ok(Some(ended));
+                return cleaned(ended);
             }
             let lock = dir.join("lock");
             let lock = read(&lock)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
@@ -1050,7 +1057,7 @@ impl LiveJobRunner {
             if !alive(&lock) {
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
-                    return Ok(Some(ended));
+                    return cleaned(ended);
                 }
                 self.record_lost(key, &lock)?;
                 return Ok(Some("lost".to_string()));
