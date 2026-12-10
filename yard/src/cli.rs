@@ -63,7 +63,8 @@ pub const EXIT_PARK: u8 = 20;
 )]
 pub struct Cli {
     /// The config file. Without one, the CLI asks the network API at
-    /// `YARD_URL`, with the token in `YARD_TOKEN`.
+    /// `YARD_URL`, with the token in `YARD_TOKEN` or the file
+    /// `YARD_TOKEN_FILE` names.
     #[arg(long, env = "YARD_CONFIG")]
     pub config: Option<PathBuf>,
     /// Print one JSON value instead of text.
@@ -2599,7 +2600,9 @@ fn env_token() -> Option<String> {
 }
 
 /// The caller's token: `env_token()` (`YARD_TOKEN`) if non-empty, else the
-/// config's `[client] token_file`, else none.
+/// file `YARD_TOKEN_FILE` names, else the config's `[client] token_file`,
+/// else none. A job on a harness that does not carry its environment is
+/// told to name its token file so (`docs/design/harness.md`, section 1).
 fn token(
     config: Option<&Config>,
     env_token: &dyn Fn() -> Option<String>,
@@ -2607,7 +2610,13 @@ fn token(
     if let Some(token) = env_token().filter(|token| !token.is_empty()) {
         return Ok(Some(token));
     }
-    let Some(path) = config.and_then(|config| config.client.token_file.as_ref()) else {
+    let named = std::env::var_os("YARD_TOKEN_FILE")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let Some(path) = named
+        .as_ref()
+        .or_else(|| config.and_then(|config| config.client.token_file.as_ref()))
+    else {
         return Ok(None);
     };
     let text = std::fs::read_to_string(path)
