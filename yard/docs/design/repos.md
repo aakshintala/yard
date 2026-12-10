@@ -82,6 +82,7 @@ A build tool may tie its cache to the path and the file times of the source it b
 | Before a check | The worker checks out the commit to be checked there, detached. Git rewrites only the files that differ from the last checkout, so paths never change and file times change only where content did |
 | Its source state | Before the checkout the worker runs `git reset --hard` and `git clean -fdx` there, so tracked files a check changed and files it made do not reach the next commit's check. The build directory is outside the checkout (`{slot_dir}`, under `{cache}`), so the clean does not touch it. A repo whose build writes its cache inside the source tree must move it with `check_env`, or every check is cold. After the checkout the worker reads the head; when it is not the commit asked for, or any step failed, the pass ends as a failed pass and no check runs |
 | The check | Runs in that checkout, with `check_env` filled. It checks a commit, which is what the conductor's check already does: the worktree's head, read before the check (contracts.md) |
+| The rerun | A failed check's rerun of its failed tests runs in the same slot's checkout, made ready again at the commit the check tested, with `check_env` filled for that slot and what is left of `check_timeout_secs` |
 | The base run | After a failed check, the same slot checks out the base branch and runs the check again under `base_timeout_secs`, then is free. No separate base worktree (#184, D17) |
 
 `check_env` values take three placeholders, filled when the build starts:

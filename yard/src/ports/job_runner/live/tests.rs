@@ -5364,6 +5364,64 @@ fn a_failed_checks_base_run_uses_the_same_slot() {
     assert!(!log.contains("saw left.txt"), "{log}");
 }
 
+/// A failed check's rerun runs in the slot's checkout too, made ready again
+/// at the commit the check tested, with `{slot_dir}` filled: not in the
+/// lane's worktree at its later head, and not in a literal `{slot_dir}`.
+#[test]
+fn a_failed_checks_rerun_uses_the_same_slot_at_the_commit_it_checked() {
+    let setup = Setup::new("slot-rerun");
+    let lane = setup.repo();
+    let head = run_git(&lane, &["rev-parse", "HEAD"]);
+    // The lane moves on after the commit to check was named.
+    run_git(
+        &lane,
+        &["commit", "--quiet", "--allow-empty", "-m", "later"],
+    );
+    let mut config = setup.config();
+    config.check_env = vec!["CARGO_TARGET_DIR={slot_dir}/target".to_string()];
+    config.check = setup.script(
+        "check.sh",
+        "echo \"at $(pwd) $(git rev-parse HEAD) $CARGO_TARGET_DIR\"\n\
+         if [ -e left.txt ]; then echo 'saw left.txt'; fi\n\
+         echo left > left.txt\n\
+         mkdir -p \"$CARGO_TARGET_DIR\"\n\
+         if [ ! -e \"$CARGO_TARGET_DIR/ran\" ]; then\n\
+         touch \"$CARGO_TARGET_DIR/ran\"\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n\
+         fi\n\
+         echo 'test widgets::a ... ok'\n",
+    );
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: Some(CommitSha(head.clone())),
+        worktree: lane,
+        slot: Some(2),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let worktrees = setup.root.join("worktrees");
+    let checkout = fs::canonicalize(worktrees.join(".slots/example/widgets/2")).unwrap();
+    let target = worktrees.join(".cache/example/widgets/slot-2/target");
+    let log = rerun_log(&setup, key);
+    assert!(
+        log.contains(&format!(
+            "at {} {head} {}",
+            checkout.display(),
+            target.display()
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("saw left.txt"), "{log}");
+    assert!(!log.contains("{slot_dir}"), "{log}");
+}
+
 /// A check whose checkout cannot be made ready, here because the commit
 /// it names does not exist, fails to start and runs nothing.
 #[test]

@@ -302,6 +302,7 @@ fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), 
 /// How often the freer a guard hands off to asks yardd. It goes on until
 /// yardd answers: a slot is never left held for want of a deadline.
 const FREER_PAUSE: Duration = Duration::from_secs(10);
+const FREER_TRIES: u32 = u32::MAX;
 
 /// Free `key` as the guard does once its command's group is gone. A few
 /// quick tries answer the caller at once; when yardd stays out of reach a
@@ -347,7 +348,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     if let [flag, key, config] = args
         && flag == "--free"
     {
-        let freed = retried(u32::MAX, FREER_PAUSE, || {
+        let freed = retried(FREER_TRIES, FREER_PAUSE, || {
             slot_call(config, "free", &key.to_string_lossy(), &[])
         });
         return if freed { 0 } else { 1 };
@@ -522,6 +523,22 @@ mod tests {
             Some((false, false)),
             "a process of the group was alive at the free"
         );
+    }
+
+    #[test]
+    fn the_detached_freer_outlasts_any_outage_of_yardd() {
+        // At its ten-second pause the old day's worth of tries (8640) ended
+        // after a day; the freer's tries must go on far past that.
+        let mut calls = 0u32;
+        let freed = retried(FREER_TRIES, Duration::ZERO, || {
+            calls += 1;
+            match calls > 100_000 {
+                true => Ok(()),
+                false => Err(CliError::Usage("yardd is out of reach".to_string())),
+            }
+        });
+        assert!(freed);
+        assert!(calls > 8640);
     }
 
     #[test]

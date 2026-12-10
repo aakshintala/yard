@@ -1332,8 +1332,8 @@ impl LiveJobRunner {
             .unwrap_or_else(|| self.check_order()))
     }
 
-    /// Start a failed check's rerun, once, in its lane worktree on the head
-    /// it checked: its failed tests with the check's `check_tests`, or the
+    /// Start a failed check's rerun, once, in the checkout the check ran in
+    /// (its slot's, or its lane's worktree) on the head it checked: its failed tests with the check's `check_tests`, or the
     /// whole check ([`LiveJobRunner::rerun_names`]). It runs under the
     /// check's own limit: what is left of `check_timeout` after the check's
     /// run. With nothing left it is stopped before it starts, and the
@@ -1353,6 +1353,7 @@ impl LiveJobRunner {
         }
         // The check's settings are the ones its order recorded, as for the
         // run it reruns.
+        let recorded = self.recorded_order(key)?;
         let mut order = self.recorded_check_order(key)?;
         let names = self.rerun_names(key)?.unwrap_or_default();
         let limit = Duration::from_millis(order.check_timeout_ms);
@@ -1373,8 +1374,24 @@ impl LiveJobRunner {
             _ => vec!["-c".to_string(), order.check.clone()],
         };
         order.check_timeout_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
-        let lane = self.lane(key)?;
-        let mut command = self.check_command_for(rerun, &dir, &lane, &shell, &order)?;
+        // The rerun runs where the check ran: in its slot's checkout, made
+        // ready again for the commit it checked, with `check_env` filled for
+        // that slot (repos.md section 3). A check with no slot runs in its
+        // lane's worktree.
+        let (cwd, order) = match &recorded {
+            Some(recorded) => {
+                let rev = recorded.head.as_ref().map(|head| head.0.as_str());
+                self.ready_slot(key, recorded, &order, rev)?
+            }
+            None => {
+                let order = CheckOrder {
+                    check_env: slots::fill_check_env(&order.check_env, None),
+                    ..order
+                };
+                (self.lane(key)?, order)
+            }
+        };
+        let mut command = self.check_command_for(rerun, &dir, &cwd, &shell, &order)?;
         // The rerun uses its check's tools.
         self.tools_env(&mut command, &self.dir(key), &[]);
         let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
