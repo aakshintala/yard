@@ -32,9 +32,9 @@ use crate::ports::job_runner::{
 };
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, PostKind,
-    ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
-    command_hash,
+    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, OWNER,
+    PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
+    WIP_SAVED, command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -2888,7 +2888,7 @@ impl Conductor<'_> {
             .filter(|decision| pr_lists(decision))
             .map(|decision| {
                 let by = match decision.kind {
-                    DecisionKind::Owner => "owner",
+                    DecisionKind::Owner => OWNER,
                     _ => decision.decided_by.as_deref().unwrap_or("a role"),
                 };
                 format!("- {} ({by}): {}", decision.name(), decision.text)
@@ -4355,7 +4355,7 @@ impl Conductor<'_> {
         }
         for decision in &settled {
             let who = match decision.kind {
-                DecisionKind::Owner => "owner",
+                DecisionKind::Owner => OWNER,
                 DecisionKind::OwnerSession => "owner, in session",
                 DecisionKind::Team => "team",
                 DecisionKind::Role => "role",
@@ -6720,7 +6720,7 @@ pub(crate) fn decision_amendment(decision: &crate::store::Decision) -> Amendment
         ""
     };
     let by = match decision.kind {
-        DecisionKind::Owner | DecisionKind::OwnerSession => "owner".to_string(),
+        DecisionKind::Owner | DecisionKind::OwnerSession => OWNER.to_string(),
         _ => decision
             .decided_by
             .clone()
