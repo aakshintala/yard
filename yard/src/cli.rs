@@ -3387,9 +3387,7 @@ pub fn execute_store_on(
                     crate::store::PostActivation::Starts(_) => None,
                 })
                 .collect();
-            if post.kind != PostKind::Question {
-                notes.extend(plain_text_layout(&post.body));
-            }
+            notes.extend(plain_text_layout(&post.body));
             // A reply that asks the owner something tags the owner
             // (console-api.md): a question mark is not always a question, so
             // this only says so.
@@ -5161,6 +5159,8 @@ fn both_stdin(ruling: Option<&Path>, body: Option<&Path>) -> Result<(), CliError
 fn plain_text_layout(body: &str) -> Option<String> {
     let mut fence: Option<char> = None;
     let mut list = false;
+    // Markdown ends a line at `\r\n`, `\n` or a lone `\r`.
+    let body = body.replace("\r\n", "\n").replace('\r', "\n");
     for (index, line) in body.lines().enumerate() {
         let rest = line.trim_start_matches(' ');
         let opens = |c: char| rest.chars().take_while(|&x| x == c).count() >= 3;
@@ -5174,7 +5174,7 @@ fn plain_text_layout(body: &str) -> Option<String> {
             fence = Some(c);
             continue;
         }
-        if rest.is_empty() {
+        if rest.trim().is_empty() {
             continue;
         }
         let indent = line.len() - rest.len();
@@ -5187,7 +5187,7 @@ fn plain_text_layout(body: &str) -> Option<String> {
         let indented = indent >= 2 && !list;
         let run = !rest.starts_with('|') && rest.trim_end_matches(' ').contains("   ");
         if indented || run {
-            let shown: String = rest.trim_end().chars().take(40).collect();
+            let shown: String = line.trim_end().chars().take(40).collect();
             return Some(format!(
                 "line {} looks laid out as plain text (\"{shown}\"): a post's body is \
                  Markdown, which collapses spaces; put it inside a ``` fence",
@@ -11939,6 +11939,39 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
     }
 
     #[test]
+    fn a_question_post_is_scanned_for_plain_text_layout_too() {
+        let world = World::new("layout_question");
+        let body = serde_json::to_string_pretty(&json!({
+            "topic": "yard", "keep_list": true, "title": "Pay for disk?",
+            "context": ["Builds fail"],
+            "options": [
+                {"key": "A", "label": "Yes", "recommended": true, "body": ["name   state"]},
+                {"key": "B", "label": "No", "recommended": false, "body": ["No spend."]}
+            ],
+            "recommendation": "A: failures cost more"
+        }))
+        .unwrap();
+        let posted = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "owner",
+                "--kind",
+                "question",
+                &format!("--text={body}"),
+            ])
+            .unwrap();
+        assert_eq!(world.store.post(1).unwrap().body, body);
+        assert!(
+            posted.notes.iter().any(|note| note.contains("plain text")),
+            "{:?}",
+            posted.notes
+        );
+    }
+
+    #[test]
     fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks_no_one() {
         let mut world = World::new("unbudgeted");
         world
@@ -13966,19 +13999,31 @@ mod brief_posts {
             .render_long_help()
             .to_string();
         let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Each option carries its own sentence: the one before the next
+        // option's name starts, so a sentence on the wrong option fails.
+        let under = |option: &str, next: &str| {
+            let start = help
+                .find(option)
+                .unwrap_or_else(|| panic!("{option}: {help}"));
+            let tail = &help[start + option.len()..];
+            let end = tail.find(next).unwrap_or(tail.len());
+            tail[..end].to_string()
+        };
+        let text = under("--text <TEXT>", "--text-file <TEXT_FILE>");
         assert!(
-            help.contains(
+            text.contains(
                 "The body, in Markdown: a diagram, a table aligned by spaces or a command \
                  goes inside a ``` fence"
             ),
-            "{help}"
+            "{text}"
         );
+        let file = under("--text-file <TEXT_FILE>", "--reach");
         assert!(
-            help.contains(
+            file.contains(
                 "The body is Markdown: a diagram, a table aligned by spaces or a command \
                  goes inside a ``` fence"
             ),
-            "{help}"
+            "{file}"
         );
     }
 
@@ -13988,7 +14033,7 @@ mod brief_posts {
         // An indented aligned line, named by its number and first 40 characters.
         let note = warned("Here is the plan:\n  build   ->   merge\n").unwrap();
         assert!(note.starts_with("line 2 "), "{note}");
-        assert!(note.contains("\"build   ->   merge\""), "{note}");
+        assert!(note.contains("\"  build   ->   merge\""), "{note}");
         assert!(note.contains("put it inside a ``` fence"), "{note}");
         // A run of three spaces inside a line.
         let note = warned("one\nname   state   age\n").unwrap();
@@ -13996,7 +14041,14 @@ mod brief_posts {
         // Only the first 40 characters are named.
         let long = format!("  {}", "─".repeat(65));
         let note = warned(&long).unwrap();
-        assert!(note.contains(&format!("\"{}\"", "─".repeat(40))), "{note}");
+        assert!(
+            note.contains(&format!("\"  {}\"", "─".repeat(38))),
+            "{note}"
+        );
+        // A lone CR ends a line in Markdown.
+        assert!(warned("intro\r  continuation").is_some());
+        // A tab-only line is blank: it does not end a list.
+        assert_eq!(warned("- item\n\t\n  continuation\n"), None);
         // A four-space block with no list above it.
         assert!(warned("Run this:\n\n    cargo test\n").is_some());
         // The same lines inside a fence, of backticks or tildes, are not judged.
