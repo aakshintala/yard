@@ -8668,10 +8668,17 @@ fn a_job_whose_supervisor_is_killed_finishes_lost_once() {
     assert_eq!(ended.exit.trim(), "lost");
     let exit = worker.config.state.join(key).join("exit");
     assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    // The heartbeat thread counts the running jobs and then sends, so the one
+    // heartbeat in flight when `finished` went may still say 1 (it does under
+    // load). Only that first one may; the five after it must say 0.
     let mut beats = 0;
+    let mut first = true;
     yardd.until("five heartbeats after the finish", |line| match line {
         Message::Finished { key: got, .. } if got == key => panic!("{key} finished twice"),
         Message::Heartbeat { running, .. } => {
+            if std::mem::take(&mut first) && running == 1 {
+                return None;
+            }
             assert_eq!(running, 0);
             beats += 1;
             (beats >= 5).then_some(())
