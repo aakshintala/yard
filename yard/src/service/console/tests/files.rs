@@ -840,13 +840,42 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
     )
     .unwrap();
     let base = format!("http://{}", world.addr);
-    let out = std::process::Command::new(node)
+    let child = std::process::Command::new(node)
         .arg(&script)
         .arg(chrome)
         .args([&base, &session, &files.join(",")])
         .arg(&work)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let output = std::thread::spawn(move || child.wait_with_output());
+    // Each file's blocked loads are reported, and the one row a file keeps
+    // a minute names a host it was blocked from. That is far.example or the
+    // console's own address (its read and write), whichever report the
+    // console stores first: they arrive together on their own connections,
+    // in no fixed order (t-479). Wait for every file's row while Chrome still
+    // runs, not a fixed time: the script holds the browser open until the
+    // `release` file appears, because killing it drops reports not yet sent.
+    let console = world.addr.ip().to_string();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let blocked = loop {
+        let blocked = audited(&world, crate::store::FILE_BLOCKED);
+        let rows: Vec<Value> = blocked
+            .iter()
+            .map(|subject| serde_json::from_str(subject).unwrap())
+            .collect();
+        let all = ids
+            .iter()
+            .all(|id| rows.iter().any(|row| row["file"] == json!(id)));
+        if all || output.is_finished() || std::time::Instant::now() > deadline {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::fs::write(work.join("release"), "").unwrap();
+    let out = output.join().unwrap().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{browser}: {stderr}");
     let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -900,27 +929,6 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
         before,
         "no form or fetch wrote a post"
     );
-    // Each file's blocked loads are reported, and the one row a file keeps
-    // a minute names a host it was blocked from. That is far.example or the
-    // console's own address (its read and write), whichever report the
-    // console stores first: they arrive together on their own connections,
-    // in no fixed order (t-479). Wait for every file's row, not a fixed time.
-    let console = world.addr.ip().to_string();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let blocked = loop {
-        let blocked = audited(&world, crate::store::FILE_BLOCKED);
-        let rows: Vec<Value> = blocked
-            .iter()
-            .map(|subject| serde_json::from_str(subject).unwrap())
-            .collect();
-        let all = ids
-            .iter()
-            .all(|id| rows.iter().any(|row| row["file"] == json!(id)));
-        if all || std::time::Instant::now() > deadline {
-            break rows;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
     for id in &ids {
         let row: Vec<&Value> = blocked
             .iter()
