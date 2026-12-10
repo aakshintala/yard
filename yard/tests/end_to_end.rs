@@ -9361,11 +9361,7 @@ fn a_direct_run_at_review_under_a_deep_path_does_not_raise_the_tier() {
     let before = world.store.events(ticket).unwrap();
     world.git.set_changed_paths(&["yard/src/store/mod.rs"]);
 
-    assert_needs_yardd_at_review(try_run_with_deep_paths(
-        &world,
-        ticket,
-        &["yard/src/store"],
-    ));
+    assert_needs_yardd_at_review(try_run_with_deep_paths(&world, ticket, &["yard/src/store"]));
 
     assert_eq!(world.store.events(ticket).unwrap(), before);
 }
