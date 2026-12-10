@@ -208,7 +208,10 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
         | Command::Wait { .. }
         | Command::Improve { .. }
         | Command::Ticket {
-            command: TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::New(_),
+            command: TicketCommand::Show { .. }
+                | TicketCommand::Template { .. }
+                | TicketCommand::List { .. }
+                | TicketCommand::New(_),
         }
         | Command::Lesson {
             command:

@@ -160,9 +160,10 @@ pub fn authorize(
     let role = matches!(who, Who::Role(_));
     match command {
         Command::Ticket { command } => match command {
-            TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::Ready => {
-                Ok(())
-            }
+            TicketCommand::Show { .. }
+            | TicketCommand::Template { .. }
+            | TicketCommand::List { .. }
+            | TicketCommand::Ready => Ok(()),
             // The table gives a worker flake and host tickets. Those are
             // filed by the conductor's pass inside yardd
             // (`Store::file_once`), once per test, under the claim; this

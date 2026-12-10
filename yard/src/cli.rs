@@ -1203,6 +1203,13 @@ pub enum TicketCommand {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
     },
+    /// Print the parts a ticket's body opens with: the repo's `ticket.md`
+    /// with `--repo`, else the one in `[jobs] templates`.
+    Template {
+        /// `<owner>/<name>`, a configured repo.
+        #[arg(long)]
+        repo: Option<String>,
+    },
     /// Print every ticket, or those that carry every `--label` and the
     /// `--milestone`. Exact matches.
     List {
@@ -2871,6 +2878,8 @@ pub fn live_ports(
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        ticket_template: None,
+        pr_template: None,
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -5292,6 +5301,20 @@ fn ticket_command(
             Output::new(ticket, text)
         }
         TicketCommand::Show { ticket } => show(store, *ticket),
+        TicketCommand::Template { repo } => {
+            if let Some(repo) = repo
+                .as_ref()
+                .filter(|repo| !config.repos.contains_key(*repo))
+            {
+                let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
+                return Err(CliError::NewTicketRepo(repo.clone(), names.join(", ")));
+            }
+            let text = config.templates.ticket(repo.as_deref()).to_string();
+            Output::new(
+                serde_json::json!({ "template": text }),
+                text.trim_end().to_string(),
+            )
+        }
         TicketCommand::List { label, milestone } => {
             tickets(store.list_tickets_where(label, milestone.as_deref())?)
         }
@@ -5571,6 +5594,7 @@ fn run_pass(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
             ),
+            pr_template: env.config.templates.pr(&repo).clone(),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -6057,6 +6081,37 @@ mod tests {
         let error = file::get(id, &out, None, &mut ask).unwrap_err().to_string();
         assert!(error.contains("1000 bytes of the 1200000"), "{error}");
         assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    }
+
+    /// descriptions.md section 7: `yard ticket template` prints the
+    /// directory's `ticket.md` with no `--repo`, and with one that names
+    /// none of its own.
+    #[test]
+    fn ticket_template_prints_the_ticket_md() {
+        let mut world = World::new("ticket-template");
+        let shipped = crate::templates::SHIPPED_TICKET.trim_end();
+        let shown = world.yard(&["ticket", "template"]).unwrap();
+        assert_eq!(shown.text, shipped);
+        let repo = ["ticket", "template", "--repo", "example/widgets"];
+        assert_eq!(world.yard(&repo).unwrap().text, shipped);
+        assert!(
+            world
+                .yard(&["ticket", "template", "--repo", "no/such"])
+                .is_err()
+        );
+
+        // A repo that names its own gets it; the directory's is unchanged.
+        std::fs::write(world.dir.join("own.md"), "## Why\n\nSay why.\n").unwrap();
+        let path = world.dir.join("yard.toml");
+        let text = testing::text("yard.db").replacen(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nticket_template = \"own.md\"\n",
+            1,
+        );
+        std::fs::write(&path, text).unwrap();
+        world.config = Config::load(&path).unwrap();
+        assert_eq!(world.yard(&repo).unwrap().text, "## Why\n\nSay why.");
+        assert_eq!(world.yard(&["ticket", "template"]).unwrap().text, shipped);
     }
 
     /// worker.md 6b: `yard ticket show` gives the ticket's open wait row,

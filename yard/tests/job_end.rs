@@ -144,6 +144,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 0,
                 check_timeout: std::time::Duration::from_secs(1800),
+                pr_template: Default::default(),
             },
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))

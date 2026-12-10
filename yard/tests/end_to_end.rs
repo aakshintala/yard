@@ -123,6 +123,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 3,
                 check_timeout: std::time::Duration::from_secs(1800),
+                pr_template: Default::default(),
             },
         }
     }
@@ -8761,6 +8762,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             merge: Default::default(),
             receipt_days: 0,
             check_timeout: std::time::Duration::from_secs(1800),
+            pr_template: Default::default(),
         },
     };
     conductor.run(ticket).unwrap()

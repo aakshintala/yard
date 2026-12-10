@@ -108,6 +108,10 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+    /// The ticket and PR templates (descriptions.md, section 7), read by
+    /// [`Config::load`]; the shipped ones when parsed from text.
+    #[serde(skip)]
+    pub templates: crate::templates::Templates,
 }
 
 /// `[tools]` (`docs/design/worker.md`, section 9).
@@ -1438,6 +1442,12 @@ pub struct Repo {
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
     pub receipt_days: u32,
+    /// This repo's own `ticket.md` and `pr.md` (descriptions.md, section
+    /// 7), each resolved as `[jobs] briefs` is. Unset: `[jobs] templates`'.
+    #[serde(default)]
+    pub ticket_template: Option<PathBuf>,
+    #[serde(default)]
+    pub pr_template: Option<PathBuf>,
 }
 
 fn default_receipt_days() -> u32 {
@@ -2037,6 +2047,11 @@ pub struct Jobs {
     pub state: PathBuf,
     /// The brief templates, one `<kind>.md` per model job kind.
     pub briefs: PathBuf,
+    /// The directory of `ticket.md` and `pr.md` (descriptions.md, section
+    /// 7). Unset: `templates` beside the config, and the shipped file for
+    /// one not there.
+    #[serde(default)]
+    pub templates: Option<PathBuf>,
     /// The root of the per-lane temp dirs the check runs with.
     pub check_tmp: PathBuf,
     /// How long a check may run before it is killed and fails.
@@ -2359,6 +2374,8 @@ pub enum ConfigError {
         path: PathBuf,
         source: Box<toml::de::Error>,
     },
+    #[error("config {path}: {message}")]
+    Template { path: PathBuf, message: String },
 }
 
 /// Names that are not roles: the owner, yardd's own uid and every
@@ -2745,6 +2762,21 @@ impl Config {
             path: path.to_path_buf(),
             source: Box::new(source),
         })?;
+        config.templates = crate::templates::Templates::load(
+            config.jobs.templates.as_deref(),
+            &base.join("templates"),
+            config.repos.iter().map(|(name, repo)| {
+                (
+                    name.as_str(),
+                    repo.ticket_template.as_deref(),
+                    repo.pr_template.as_deref(),
+                )
+            }),
+        )
+        .map_err(|message| ConfigError::Template {
+            path: path.to_path_buf(),
+            message,
+        })?;
         config.source = Some(absolute);
         for warning in config.warnings() {
             eprintln!("yard: config {}: {warning}", path.display());
@@ -2890,6 +2922,17 @@ impl Config {
             return Err(serde::de::Error::custom(format!(
                 "[repos.{repo:?}]: a repo name is at most {MAX_REPO_BYTES} bytes"
             )));
+        }
+        if let Some(path) = &mut config.jobs.templates {
+            resolve(path);
+        }
+        for repo in config.repos.values_mut() {
+            for path in [&mut repo.ticket_template, &mut repo.pr_template]
+                .into_iter()
+                .flatten()
+            {
+                resolve(path);
+            }
         }
         for (name, role) in config.roles.iter_mut().flatten() {
             if let Some(path) = &mut role.charter {
@@ -3828,6 +3871,8 @@ mod tests {
             build_mem_gb: 0,
             build_free_gb: 0,
             receipt_days: 3,
+            ticket_template: None,
+            pr_template: None,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -5129,6 +5174,64 @@ mod tests {
             assert!(path.is_absolute(), "{}", path.display());
             assert_eq!(*path, dir.join(relative));
         }
+    }
+
+    /// descriptions.md section 7: `[jobs] templates` and a repo's own
+    /// `ticket_template` and `pr_template` load, the repo's winning per
+    /// file; a missing file, an unknown placeholder or a `pr.md` without
+    /// `{link}` fails the load, naming the file.
+    #[test]
+    fn the_templates_load_and_a_bad_one_fails_naming_its_file() {
+        let dir = crate::testing::TempDir::new("config", "templates");
+        let with = |jobs: &str, repo: &str| {
+            let text = testing::text("yard.db")
+                .replacen("[jobs]\n", &format!("[jobs]\n{jobs}"), 1)
+                .replacen(
+                    "[repos.\"example/widgets\"]\n",
+                    &format!("[repos.\"example/widgets\"]\n{repo}"),
+                    1,
+                );
+            let path = dir.join("yard.toml");
+            std::fs::write(&path, text).unwrap();
+            Config::load(&path)
+        };
+        // None named and no `templates/` beside the config: the shipped ones.
+        let config = with("", "").unwrap();
+        assert_eq!(config.templates, crate::templates::Templates::default());
+
+        std::fs::create_dir_all(dir.join("t")).unwrap();
+        std::fs::write(dir.join("t/ticket.md"), "## Why\n").unwrap();
+        std::fs::write(dir.join("t/pr.md"), "{link}\n\n{changed}\n").unwrap();
+        std::fs::write(dir.join("own.md"), "{link}\n\n{problem}\n").unwrap();
+        let config = with("templates = \"t\"\n", "pr_template = \"own.md\"\n").unwrap();
+        let templates = &config.templates;
+        assert_eq!(templates.ticket(Some("example/widgets")), "## Why\n");
+        assert_eq!(
+            *templates.pr("example/widgets"),
+            crate::templates::PrTemplate::parse("{link}\n\n{problem}\n").unwrap()
+        );
+        assert_eq!(*templates.pr("other/repo"), templates.pr);
+
+        let error = with("templates = \"none\"\n", "").unwrap_err().to_string();
+        assert!(error.contains("none/ticket.md"), "{error}");
+        let error = with("templates = \"t\"\n", "ticket_template = \"gone.md\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("gone.md"), "{error}");
+        std::fs::write(dir.join("own.md"), "{link}\n\n{summary}\n").unwrap();
+        let error = with("templates = \"t\"\n", "pr_template = \"own.md\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("own.md") && error.contains("unknown placeholder {summary}"),
+            "{error}"
+        );
+        std::fs::write(dir.join("t/pr.md"), "## Problem\n\n{problem}\n").unwrap();
+        let error = with("templates = \"t\"\n", "").unwrap_err().to_string();
+        assert!(
+            error.contains("t/pr.md") && error.contains("no {link}"),
+            "{error}"
+        );
     }
 
     #[test]

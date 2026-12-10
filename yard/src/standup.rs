@@ -74,7 +74,9 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             | Command::Query { .. }
             | Command::Improve { .. }
             | Command::Ticket {
-                command: TicketCommand::Show { .. } | TicketCommand::List { .. },
+                command: TicketCommand::Show { .. }
+                    | TicketCommand::Template { .. }
+                    | TicketCommand::List { .. },
             }
             | Command::Lesson {
                 command: LessonCommand::List { .. },

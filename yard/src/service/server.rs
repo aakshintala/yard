@@ -1602,6 +1602,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
                     .map(|_| "body_file")
             }
             TicketCommand::Show { .. }
+            | TicketCommand::Template { .. }
             | TicketCommand::List { .. }
             | TicketCommand::Label { .. }
             | TicketCommand::Milestone { .. }
