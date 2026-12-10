@@ -7413,6 +7413,8 @@ mod tests {
             command: None,
             local: true,
             ci_job: None,
+            written: false,
+            test_patch: None,
         };
         world.jobs.script(
             JobKind::Diagnose,
@@ -7457,6 +7459,8 @@ mod tests {
             command: None,
             local: false,
             ci_job: None,
+            written: false,
+            test_patch: None,
         };
         world.jobs.script(
             JobKind::Diagnose,
@@ -7839,6 +7843,8 @@ mod tests {
             command: None,
             local: true,
             ci_job: None,
+            written: false,
+            test_patch: None,
         };
         world.jobs.script(
             JobKind::Diagnose,
