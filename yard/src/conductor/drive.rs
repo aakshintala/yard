@@ -1803,6 +1803,19 @@ impl Conductor<'_> {
                             logs: vec![result.log],
                         }));
                     }
+                    // The test must reach the wip ref, or a build on another
+                    // host starts without it.
+                    if let Some(failed) = self.store.held_event(ticket.id, WIP_FAILED) {
+                        let error = failed["error"].as_str().unwrap_or_default();
+                        return Err(Halt::Park(ParkReport {
+                            step,
+                            reason: ParkReason::JobFailed,
+                            seen: format!(
+                                "the diagnose job wrote a test, and saving the worktree failed: {error}"
+                            ),
+                            logs: vec![result.log],
+                        }));
+                    }
                     *test_patch = Some(diff);
                 }
                 Event::Diagnosed {

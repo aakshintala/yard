@@ -983,6 +983,130 @@ fn a_written_test_with_an_empty_or_long_diff_fails_the_diagnosis() {
     }
 }
 
+/// Section 2e: the diagnose job's wip save must reach the wip ref. When the
+/// save fails, the diagnosis fails with no `diagnose.done` and no build,
+/// since a build on another host would start without the test.
+#[test]
+fn a_written_test_whose_wip_save_fails_fails_the_diagnosis() {
+    let world = World::new("written-wip-fails");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    world.git.set_worktree_diff(ONE_TEST);
+    world.git.fail_next_wip_saves(100);
+    world.ends_with(JobKind::Diagnose, ticket, "done", confirmed_form(true));
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.step, Step::Diagnose);
+    assert!(
+        park.seen.contains("saving the worktree failed"),
+        "{}",
+        park.seen
+    );
+    assert!(world.named(ticket, "diagnose.done").is_empty());
+    assert!(!world.named(ticket, "wip.failed").is_empty());
+    let started = world.jobs.started();
+    assert!(!started.iter().any(|s| s.kind == JobKind::Build));
+}
+
+/// Run `git` in `dir`, panicking when it fails.
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Section 2e, the case the section calls common: the test is a new
+/// untracked file. A real worktree holds it when the diagnose job ends; the
+/// conductor records its diff as `test_patch`, and the wip ref on the remote
+/// holds the file, so a worktree made on another host starts with it.
+#[test]
+fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
+    use yard::ports::git::Worktree;
+    use yard::ports::git::live::LiveGit;
+
+    let world = World::new("written-untracked");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    let root = world.dir.join("real");
+    let remote = root.join("remote.git");
+    std::fs::create_dir_all(&root).unwrap();
+    git_in(
+        &root,
+        &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+    );
+    let checkout = root.join("worktrees/example/widgets/t-1");
+    std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+    let remote_url = remote.to_str().unwrap();
+    git_in(
+        &root,
+        &["clone", "--quiet", remote_url, checkout.to_str().unwrap()],
+    );
+    for (key, value) in [
+        ("user.name", "yard test"),
+        ("user.email", "yard-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git_in(&checkout, &["config", key, value]);
+    }
+    std::fs::write(checkout.join("lib.rs"), "fn widget() {}\n").unwrap();
+    git_in(&checkout, &["add", "lib.rs"]);
+    git_in(&checkout, &["commit", "--quiet", "-m", "first"]);
+    git_in(&checkout, &["push", "--quiet", "origin", "main"]);
+    let worktree = Worktree {
+        path: checkout.clone(),
+        branch: "yard/t-1".to_string(),
+    };
+    let git = LiveGit::new(root.join("clones"), root.join("worktrees"));
+    world.git.use_real_worktree(git, worktree);
+    let file = checkout.clone();
+    world.jobs.on_start(JobKind::Diagnose, move |_| {
+        std::fs::create_dir_all(file.join("tests")).unwrap();
+        let test = "#[test]\nfn drops_fourth_item() {\n    assert!(false);\n}\n";
+        std::fs::write(file.join("tests/drops.rs"), test).unwrap();
+    });
+    world.ends_with(JobKind::Diagnose, ticket, "done", confirmed_form(true));
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let done = world.named(ticket, "diagnose.done");
+    let patch = done[0]["test_patch"].as_str().expect("a test_patch");
+    assert!(patch.contains("new file mode"), "{patch}");
+    assert!(patch.contains("+++ b/tests/drops.rs"), "{patch}");
+    assert!(patch.contains("+fn drops_fourth_item() {"), "{patch}");
+    let job = done[0]["job"].as_i64().unwrap();
+    let saved = world.named(ticket, "wip.saved");
+    let after = saved
+        .iter()
+        .find(|wip| wip["after_job"] == job)
+        .unwrap_or_else(|| panic!("no wip.saved after the diagnose job: {saved:?}"));
+    let wip = after["commit"].as_str().unwrap();
+    // Later jobs move the ref on; the commit the diagnose job saved is in
+    // the remote because the save pushed it.
+    let content = git_in(&remote, &["show", &format!("{wip}:tests/drops.rs")]);
+    assert!(content.contains("fn drops_fourth_item()"), "{content}");
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(
+        build.brief.contains("+fn drops_fourth_item() {"),
+        "{}",
+        build.brief
+    );
+}
+
 /// Section 2e: a diff of exactly 200 lines is one test's.
 #[test]
 fn a_written_test_of_200_lines_is_recorded() {
