@@ -257,7 +257,7 @@ impl Store {
     /// token may look things up).
     fn lookup_reader(&self, command: &str) -> Result<Option<String>, StoreError> {
         match self.caller.as_deref() {
-            None | Some("owner" | "admin") => Ok(None),
+            None | Some(super::OWNER | "admin") => Ok(None),
             Some(name) if name.contains(':') => Err(StoreError::Lookup(format!(
                 "{name} may not run yard {command}: only a role, the owner or admin may"
             ))),

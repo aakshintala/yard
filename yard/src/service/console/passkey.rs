@@ -552,7 +552,7 @@ impl Console {
             registered.push(passkey.cred_id().clone());
         }
         let (options, state) = webauthn
-            .start_passkey_registration(OWNER, "owner", "Yard owner", Some(registered))
+            .start_passkey_registration(OWNER, crate::store::OWNER, "Yard owner", Some(registered))
             .map_err(internal)?;
         store
             .begin_enrolment(&hash, &serde_json::to_string(&state)?)?

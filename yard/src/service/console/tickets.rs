@@ -13,7 +13,7 @@ use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
-    Cause, EventRow, FindingState, PostFilter, PostKind, Spent, Store, StoreError, Ticket,
+    Cause, EventRow, FindingState, OWNER, PostFilter, PostKind, Spent, Store, StoreError, Ticket,
     TicketState,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
@@ -209,7 +209,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
             continue;
         }
         let (rank, kind) = match park.taker.as_str() {
-            "owner" => (0, "owner"),
+            OWNER => (0, OWNER),
             _ => (1, "role"),
         };
         rows.push((rank, park.since, park.ticket, kind, park.taker));
@@ -347,7 +347,7 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
     };
     let question = store
         .read_posts(&PostFilter {
-            addressee: "owner",
+            addressee: OWNER,
             after: 0,
             kind: Some(PostKind::Question),
             open_questions: true,
