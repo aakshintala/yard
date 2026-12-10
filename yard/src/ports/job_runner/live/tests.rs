@@ -5434,3 +5434,20 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
         assert!(!end.contains("--form <file>"), "{name}");
     }
 }
+
+/// t-292: the fix brief asks a fixer that answers "already fixed" to quote
+/// the verify's reason, shown under the finding, and say why it no longer
+/// holds (D-292-1).
+#[test]
+fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/fix.md");
+    let brief = fs::read_to_string(path).unwrap();
+    for part in [
+        "Under a finding a verify kept open is that verify's file, line and reason (`why`)",
+        "If you answer that it is already fixed",
+        "quote the part of the verify's reason you answer, word for word, and say why it no longer holds",
+        "recorded as a smell",
+    ] {
+        assert!(brief.contains(part), "{part}");
+    }
+}
