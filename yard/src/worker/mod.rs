@@ -652,9 +652,31 @@ pub struct Worker {
     /// lists the jobs until it has removed what none names, so a version
     /// the GC found unused is not taken by a job started meanwhile.
     tools_gate: std::sync::RwLock<()>,
+    /// The jobs this worker has sent `finished` for, held while a
+    /// `finished` or a heartbeat is sent, so no heartbeat sent after a
+    /// job's `finished` counts it (`docs/design/worker.md` section 2).
+    finished: Mutex<Finished>,
+    /// Held by a heartbeat from its read of the jobs to its send, so no
+    /// older heartbeat, of a connection since replaced, is in flight when a
+    /// newer one lets a finished job go.
+    beat_gate: Mutex<()>,
     /// Tests: treat the runner as another user, as on the box.
     #[cfg(test)]
     pub(crate) pretend_split: AtomicBool,
+    /// Tests: the next heartbeat whose jobs read counts a running job says
+    /// so on the first sender and waits on the receiver before it is sent.
+    #[cfg(test)]
+    pub(crate) hold_beat: Mutex<Option<(Sender<()>, mpsc::Receiver<()>)>>,
+}
+
+/// The jobs a worker has sent `finished` for, each with the number of
+/// `finished` it was: a heartbeat whose read of the jobs began after that
+/// number and found the job no longer running lets it go, as it can never
+/// run again.
+#[derive(Default)]
+struct Finished {
+    count: u64,
+    keys: std::collections::HashMap<String, u64>,
 }
 
 /// The worker's connection to its runner: one per connection to yardd, so
@@ -796,8 +818,12 @@ impl Worker {
             silence: SILENCE,
             warned: AtomicBool::new(false),
             tools_gate: std::sync::RwLock::new(()),
+            finished: Mutex::new(Finished::default()),
+            beat_gate: Mutex::new(()),
             #[cfg(test)]
             pretend_split: AtomicBool::new(false),
+            #[cfg(test)]
+            hold_beat: Mutex::new(None),
         })
     }
 
@@ -849,10 +875,18 @@ impl Worker {
         let worker = Arc::downgrade(self);
         let link = Link::connect(&self.config.runner, move |link, key, ended| {
             if let Some(worker) = worker.upgrade() {
+                // The job leaves the count heartbeats send before its
+                // `finished` goes, under the lock each heartbeat is sent
+                // under.
+                let mut finished = worker.lock_finished();
+                finished.count += 1;
+                let number = finished.count;
+                finished.keys.insert(key.clone(), number);
                 worker.send(&Message::Finished {
                     key: key.clone(),
                     ended,
                 });
+                drop(finished);
                 // The version this job held may be free now. Its own thread:
                 // the reader of this link is what answers the GC's calls.
                 let link = link.clone();
@@ -1080,6 +1114,10 @@ impl Worker {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn lock_finished(&self) -> MutexGuard<'_, Finished> {
+        self.finished.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn lock_beats(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u64, SystemTime>> {
         self.beats.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1195,20 +1233,59 @@ impl Worker {
                     worker.hang_up(number);
                     return;
                 }
+                let _gate = worker
+                    .beat_gate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if worker.live.load(Ordering::SeqCst) != number {
+                    return;
+                }
                 seq += 1;
-                let running = worker
-                    .jobs(&link)
+                let read_after = worker.lock_finished().count;
+                // A listing that failed proves nothing about which jobs
+                // are gone: it counts none and lets no finished job go.
+                let listed = worker.jobs(&link).ok();
+                let listed_ok = listed.is_some();
+                let running: std::collections::HashSet<String> = listed
                     .unwrap_or_default()
-                    .iter()
+                    .into_iter()
                     .filter(|job| job.state == JobDirState::Running)
-                    .count() as u32;
+                    .map(|job| job.key)
+                    .collect();
                 let gauges = Some(worker.config.gauges());
+                #[cfg(test)]
+                if !running.is_empty() {
+                    let held = worker
+                        .hold_beat
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                    if let Some((built, release)) = held {
+                        let _ = built.send(());
+                        let _ = release.recv();
+                    }
+                }
+                // A job whose `finished` went while the jobs were read, or
+                // after, is not counted: a heartbeat sent after a job's
+                // `finished` never counts it. The runner may still list it
+                // running a moment past its end (a check's base run).
+                let mut finished = worker.lock_finished();
+                if listed_ok {
+                    finished
+                        .keys
+                        .retain(|key, number| *number > read_after || running.contains(key));
+                }
+                let running = running
+                    .iter()
+                    .filter(|key| !finished.keys.contains_key(*key))
+                    .count() as u32;
                 worker.lock_beats().insert(seq, SystemTime::now());
                 worker.send(&Message::Heartbeat {
                     seq,
                     running,
                     gauges,
                 });
+                drop(finished);
             }
         });
     }
@@ -1927,11 +2004,15 @@ fn fetch_token_from(config: &WorkerConfig, token: &str, repo: &str) -> Result<St
 }
 
 /// Stop the job `key` that `registered.stop` names. A check's base run
-/// (`<check key>-base`) is stopped with its check, which owns it. A key
+/// (`<check key>-base`) and rerun (`<check key>-rerun`) are stopped with
+/// their check, which owns them. A key
 /// that names no job kind was never launched by a worker: logged, and
 /// nothing to stop.
 fn stop_named(link: &Link, key: &str) -> Result<(), PortError> {
-    let owner = key.strip_suffix("-base").unwrap_or(key);
+    let owner = key
+        .strip_suffix("-base")
+        .or_else(|| key.strip_suffix("-rerun"))
+        .unwrap_or(key);
     match key_kind(owner) {
         Some(kind) => {
             let key = owner.to_string();
