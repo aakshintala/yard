@@ -710,6 +710,11 @@ test("every weight the CSS names has a face of its own", () => {
   const faces = [...css.matchAll(/@font-face \{[^}]*font-weight: (\d+);[^}]*font-display: swap;[^}]*url\("(fonts\/[\w-]+\.woff2)"\)/g)];
   assert.deepEqual(faces.map(m => m[1]).sort(), ["400", "500", "600", "700"]);
   for (const m of faces) assert.ok(fs.existsSync(path.join(__dirname, m[2])), m[2]);
+  // Each weight points at the file of that weight, and no two weights share a file's bytes.
+  const named = { 400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold" };
+  for (const m of faces) assert.equal(m[2], `fonts/AtkinsonHyperlegibleNext-${named[m[1]]}.woff2`, `weight ${m[1]}`);
+  const bytes = faces.map(m => fs.readFileSync(path.join(__dirname, m[2])).toString("base64"));
+  assert.equal(new Set(bytes).size, 4, "two weights draw from the same file");
   const used = new Set([...css.matchAll(/font-weight:\s*([^;}\s]+)/g)].map(m => m[1]));
   assert.deepEqual([...used].filter(w => !["400", "500", "600", "700"].includes(w)), [], "a weight with no face is drawn from another one");
 });
