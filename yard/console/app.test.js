@@ -1341,7 +1341,7 @@ test("Answers recorded for you lists each with its words, who and when; Not what
 /* ---------- Console 34: answered questions and the confirm card ---------- */
 test("the confirm card at 390px: what was asked leads, then the words, what it covers with its keep-list item, its life and who recorded it; Confirm and Not what I said send their writes", async () => {
   const posts = [];
-  const page = await liveAt("#system", posts, undefined, { wide: false });
+  const page = await liveAt("#system", posts, undefined, { wide: false, now: 1796211000000 + 864e5 });   // the day after it was said: the time shows whatever the year
   const html = page.el("#thread").innerHTML;
   const card = html.split("<li ").find(li => li.includes('"D-131-1"')) || "";
   assert.match(card, /^data-state="pending" class="confirm"><p class="asked">May I rotate the deploy key for the docs repo\?<\/p><div class="said md"><p>Yes, rotate the deploy key\.<\/p>\s*<\/div>\s*<dl class="kv"><dt>Covers<\/dt><dd>rotating the docs repo&#39;s deploy key, once\. Keep list: credentials\.<\/dd><dt>Lasts<\/dt><dd>Once<\/dd><dt>Recorded by<\/dt><dd>Coordinator, said [^<]*\d\d:\d\d<\/dd><\/dl>/,

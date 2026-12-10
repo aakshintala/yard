@@ -449,8 +449,14 @@ wait("the confirm card", () => D().querySelector("li.confirm .linkrow button"), 
   out.buttons = [...card.querySelectorAll(".linkrow button")].map(b => { const x = b.getBoundingClientRect(); return { label: b.textContent, h: x.height, left: x.left, right: x.right }; });
   out.edge = getComputedStyle(card).boxShadow;
   out.page = { scroll: d.documentElement.scrollWidth, client: d.documentElement.clientWidth };
-  card.querySelector("[data-confirm-answer]").click();
-  out.sheet = d.getElementById("sheet").open;
+  const sheet = d.getElementById("sheet");
+  // Each button is hit where its centre is on the phone, so a button another element covers does not count.
+  const press = sel => { const b = card.querySelector(sel); b.scrollIntoView({ block: "center" }); const x = b.getBoundingClientRect(), hit = d.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2);
+    const covered = !(hit === b || b.contains(hit)); b.click(); return { covered, open: sheet.open, body: d.getElementById("sheet-body").textContent, ok: d.querySelector("#sheet [data-sheet=ok]") ? d.querySelector("#sheet [data-sheet=ok]").textContent : null }; };
+  out.confirm = press("[data-confirm-answer]");
+  sheet.close();
+  out.retract = press("[data-retract]");
+  out.retractAction = (card.querySelector("[data-retract]") || {}).dataset && card.querySelector("[data-retract]").dataset.retract;
   done();
 }, done));
 </script>`;
@@ -468,8 +474,15 @@ const done = msg => { if (msg) out.error = msg; document.getElementById("result"
 ${settled}
 window.onerror = m => done("the harness threw: " + m);
 ${pageWait}
+const edgeOf = card => {
+  const d = D(), probe = d.createElement("i"); probe.style.color = "var(--lamp)"; d.body.appendChild(probe);
+  const lamp = getComputedStyle(probe).color; probe.remove();
+  const cs = getComputedStyle(card);
+  return { lamp, shadow: cs.boxShadow, border: cs.borderLeftColor, owed: card.classList.contains("owed") };
+};
 const open = () => {
   const d = D(), card = d.querySelector("#posts .question:not(.folded)"), cr = card.getBoundingClientRect();
+  out.openEdge = edgeOf(card);
   out.options = [...card.querySelectorAll(".opt")].map(o => ({
     key: o.querySelector(".k").textContent,
     keyLeft: o.querySelector(".k").getBoundingClientRect().left,
@@ -490,6 +503,7 @@ wait("the card", () => D().querySelector("#posts .question"), () => settled(f.co
   const row = folded.querySelector(".qrow"), line = parseFloat(getComputedStyle(folded.querySelector(".head")).lineHeight);
   out.folded = { height: row.getBoundingClientRect().height, line, chip: (folded.querySelector(".qchip") || {}).textContent || null,
     show: folded.querySelector(".qshow").textContent, opts: folded.querySelectorAll(".opt").length };
+  out.foldedEdge = edgeOf(folded);
   folded.querySelector(".qshow").click();
   wait("the unfolded card", () => D().querySelector("#posts .question:not(.folded) .opt"), () => settled(f.contentWindow, () => {
     out.hide = D().querySelector("#posts .question .qshow").textContent;
@@ -1080,6 +1094,9 @@ function olderPage(d) {
           assert.ok(v.folded && v.folded.opts === 0 && v.folded.show === "Show" && v.folded.chip === "A. Move now with 2 workers", at + "folded to a row with the chosen option and Show" + show);
           if (w >= 900) assert.ok(v.folded.height < v.folded.line * 2, at + "the folded card is one row" + show);
           assert.equal(v.hide, "Hide", at + "Show unfolds the card and becomes Hide" + show);
+          for (const [k, e] of [["folded", v.foldedEdge], ["unfolded", v.openEdge]]) {
+            assert.ok(e && !e.owed && e.shadow === "none" && e.border !== e.lamp && !e.shadow.includes(e.lamp), at + `the ${k} answered card has no yellow edge` + show);
+          }
         }
         for (const x of v.options) assert.ok(x.bodyLeft > x.keyLeft + 10 && Math.abs(x.bodyLeft - x.labelLeft) <= 2, at + `option ${x.key}'s prose is inset under its label` + show);
         const recs = v.options.filter(x => x.rec);
@@ -1184,7 +1201,9 @@ function olderPage(d) {
       for (const b of v.buttons) assert.ok(b.h >= 44 && b.left >= 0 && b.right <= 390, "each button is 44px tall and inside the page" + show);
       assert.match(v.edge, /inset/, "the card waiting on the owner is edged" + show);
       assert.ok(v.page.scroll <= v.page.client, "the page does not scroll sideways" + show);
-      assert.ok(v.sheet, "Confirm opens its sheet" + show);
+      assert.ok(v.confirm.open && !v.confirm.covered, "Confirm opens its sheet and nothing covers it" + show);
+      assert.ok(v.retract.open && !v.retract.covered && v.retractAction === "D-131-1", "Not what I said opens its sheet and nothing covers it" + show);
+      assert.notEqual(v.retract.body, v.confirm.body, "the two buttons open different sheets" + show);
     }
     console.log("ok   headless Chrome: at 390px the confirm card leads with what was asked, then the words, what it covers, its life and who recorded it, inside the page, with Confirm and Not what I said at 44px; Confirm opens its sheet");
     // Quoting a part of a post at both widths (Amendment 2026-12-07 (17)).
