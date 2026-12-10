@@ -456,11 +456,19 @@ fn status_counts_every_park() {
     assert!(status.text.contains("\nparked: none\n"), "{}", status.text);
     assert!(!status.text.contains("holding a lane"), "{}", status.text);
 
+    // A park no host holds a lane for counts, and no holding line shows.
+    let b = world.ticket("b", TicketKind::Task);
+    park(&world, b, "questions");
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"].as_array().unwrap().len(), 1);
+    assert_eq!(status.value["parked"], json!([]));
+    assert!(status.text.contains("\nparked: 1\n"), "{}", status.text);
+    assert!(!status.text.contains("holding a lane"), "{}", status.text);
+
     let held = world.ticket("held", TicketKind::Task);
     assert_eq!(world.tick(), [held]);
     park(&world, held, "job_failed");
-    let [b, c] = ["b", "c"].map(|title| world.ticket(title, TicketKind::Task));
-    park(&world, b, "questions");
+    let c = world.ticket("c", TicketKind::Task);
     park(&world, c, "ci_failed");
 
     let status = world.ask(&["status"]);
