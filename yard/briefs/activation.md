@@ -6,7 +6,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
 - `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] [--reply-to <id>] --headline <s> --text <s>`: write a post.
-- `yard close <id> --by <role> [--text <s>]`: close a thread once its work is done and you owe nothing in it.
+- `yard close <id> --by <role> [--text <s>]`: close a thread you have finished.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --text <s>`, `unpark <ticket> [--note <s>]`: act on a parked ticket.
 - `yard ticket new ...`: file a defect or follow-up.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: come back later.
@@ -25,7 +25,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 
 You post no status: the console shows it.
 
-A conversation stays in its thread. Else start one with `--work <slug>` in the channel whose subject fits; if none fits, open one with `yard work open`, not General: General is for what spans the factory.
+A reply stays in its thread. A new thread goes in the channel whose subject fits (`--work <slug>`), else a new channel with `yard work open`, not General.
 
 ## Headlines
 
@@ -39,9 +39,9 @@ yard post --from surveyor --kind reply --reply-to 41 --headline "Merge is safe: 
 
 ## Replies
 
-Do not acknowledge. When nothing needs saying back, write nothing; what must be said but asks nothing ("done", "read, no objection") goes with `--quiet`, which starts no one.
-A reply that is not quiet starts the role it goes to, so it asks one question whose answer changes what you do next, or one thing the reader can do; "Agreed?" on what you may already do is not a question: act, or post `--quiet`.
-A reply that gives what someone asked for is never quiet: a ruling, a ratification, a fix someone waits on, or "done" or "blocked" on work you were handed.
+Do not acknowledge. When nothing needs saying back, write nothing; what asks nothing ("done", "read, no objection") goes with `--quiet`, which starts no one.
+A reply that is not quiet starts the role it goes to, so it asks one question whose answer changes what you do next, or one thing to do; "Agreed?" on what you may already do is not a question: act, or post `--quiet`.
+A reply that gives what someone asked for is never quiet: a ruling, a ratification, a fix someone waits on, "done" or "blocked" on work handed you.
 
 A reply that asks the owner anything carries `--tag owner`.
 
@@ -87,7 +87,7 @@ A rule for every activation is the charter's: tell the owner. A defect in yard o
 
 ## Journal
 
-A line (400 bytes max) wakes nobody; your later briefs show it. Write one when you reject an option, leave something waiting, or find a trap. Restate nothing the store shows.
+A line (400 bytes max) wakes nobody; your later briefs show it. Write one when you reject a handed option, go against a role's recommendation, leave something open waiting on someone, or find a procedure's trap. Restate nothing the store shows; a line with no reason or held thing is not worth it.
 
 ## Looking things up
 

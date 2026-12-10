@@ -2714,8 +2714,8 @@ mod tests {
             .unwrap();
         let order = [
             "stays in its thread",
-            "Else start one with `--work <slug>` in the channel whose subject fits",
-            "if none fits, open one with `yard work open`, not General",
+            "channel whose subject fits",
+            "else a new channel with `yard work open`, not General",
         ];
         let at: Vec<usize> = order
             .iter()
@@ -2727,7 +2727,7 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("- `yard close "))
             .unwrap();
-        assert!(close.contains("once its work is done and you owe nothing in it"));
+        assert!(close.contains("close a thread you have finished"));
     }
 
     /// Section 10, Looking things up: the three layers, and an example of

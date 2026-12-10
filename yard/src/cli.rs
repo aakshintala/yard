@@ -12274,7 +12274,11 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             .unwrap();
         assert_eq!(wait(root.id), vec![reply.clone()]);
         let closed = store.close_topic(root.id, "surveyor", None).unwrap();
-        assert_eq!(wait(reply.id), vec![closed]);
+        // The close is followed by the event that the role marked it done.
+        let waited = wait(reply.id);
+        assert_eq!(waited.len(), 2, "{waited:?}");
+        assert_eq!(waited[0], closed);
+        assert_eq!(waited[1].body, "Surveyor marked this thread done");
     }
 
     #[test]
