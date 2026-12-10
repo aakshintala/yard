@@ -5302,6 +5302,20 @@ fn commitment_line(commitment: &Commitment) -> String {
     )
 }
 
+/// A title `yard ticket create` or `yard ticket edit --title` takes: at most
+/// `[tickets] title_max` characters (descriptions.md, section 7). `yard
+/// import` does not ask: an issue's title is GitHub's.
+fn title_fits(title: &str, config: &Config) -> Result<(), CliError> {
+    let max = config.tickets.title_max;
+    let length = title.chars().count();
+    match length > max {
+        true => Err(CliError::Usage(format!(
+            "the title is {length} characters, over the limit of {max} ([tickets] title_max)"
+        ))),
+        false => Ok(()),
+    }
+}
+
 fn ticket_command(
     command: &TicketCommand,
     store: &Store,
@@ -5327,6 +5341,7 @@ fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            title_fits(&new.title, config)?;
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
             let fields = NewTicket {
                 github_issue: new.github_issue.map(IssueNumber),
@@ -5461,6 +5476,9 @@ fn ticket_command(
             work,
             by,
         } => {
+            if let Some(title) = title {
+                title_fits(title, config)?;
+            }
             let body = read_body(body_file.as_deref(), stdin)?;
             if title.is_none() && body.is_none() {
                 // Only the piece of work: no text changes, so no revision.
@@ -5639,6 +5657,7 @@ fn run_pass(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
             ),
+            title_max: env.config.tickets.title_max,
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -6824,6 +6843,7 @@ mod tests {
                 preexisting: Vec::new(),
                 causes: Vec::new(),
                 elsewhere: Vec::new(),
+                titles: Default::default(),
             };
             world
                 .jobs
@@ -6859,6 +6879,7 @@ mod tests {
                 preexisting: Vec::new(),
                 causes: Vec::new(),
                 elsewhere: Vec::new(),
+                titles: Default::default(),
             };
             world
                 .jobs
@@ -6897,6 +6918,7 @@ mod tests {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -7203,6 +7225,7 @@ mod tests {
                 preexisting: Vec::new(),
                 causes: Vec::new(),
                 elsewhere: Vec::new(),
+                titles: Default::default(),
             };
             world
                 .jobs
@@ -7254,6 +7277,7 @@ mod tests {
                 preexisting: Vec::new(),
                 causes: Vec::new(),
                 elsewhere: Vec::new(),
+                titles: Default::default(),
             };
             world
                 .jobs
@@ -7315,6 +7339,7 @@ mod tests {
                 preexisting: Vec::new(),
                 causes: Vec::new(),
                 elsewhere: Vec::new(),
+                titles: Default::default(),
             };
             world
                 .jobs
@@ -7381,6 +7406,7 @@ mod tests {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -8185,6 +8211,7 @@ mod tests {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -8226,6 +8253,7 @@ mod tests {
             preexisting: Vec::new(),
             causes,
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world.jobs.script(
             JobKind::Verify,
@@ -8305,6 +8333,7 @@ mod tests {
             preexisting: Vec::new(),
             causes,
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world.jobs.script(
             JobKind::Verify,
@@ -8530,6 +8559,7 @@ mod tests {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -8611,6 +8641,7 @@ mod tests {
                 preexisting: Vec::new(),
                 causes: Vec::new(),
                 elsewhere: Vec::new(),
+                titles: Default::default(),
             };
             world
                 .jobs
@@ -8625,6 +8656,7 @@ mod tests {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -9923,6 +9955,35 @@ mod tests {
             world.store.issues_wanted("example/widgets").unwrap(),
             vec![TicketId(1)]
         );
+    }
+
+    /// `[tickets] title_max` (80 by default) bounds a title `ticket new`
+    /// and `ticket edit --title` take, counted in characters, not bytes.
+    #[test]
+    fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
+        let world = World::new("title-max");
+        let fits = "é".repeat(80);
+        world.new_ticket(&fits, &[]);
+        let long = "a".repeat(81);
+        let new = [
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            long.as_str(),
+        ];
+        let error = world.yard(&new).unwrap_err().to_string();
+        assert!(error.contains("81 characters"), "{error}");
+        assert!(error.contains("limit of 80"), "{error}");
+        let edit = [
+            "ticket", "edit", "t-1", "--at", "1", "--title", &long, "--by", "surveyor",
+        ];
+        let error = world.yard(&edit).unwrap_err().to_string();
+        assert!(error.contains("81 characters"), "{error}");
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert_eq!(shown.value["title"], fits.as_str());
+        assert_eq!(shown.value["revision"], 1);
     }
 
     #[test]
