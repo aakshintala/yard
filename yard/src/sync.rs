@@ -549,7 +549,7 @@ fn replaced(repo: &str, issue: &Issue, updated_at: &str) -> ArchiveRow {
     }
 }
 
-/// The start of every comment yard writes on an issue itself, such as
+/// The marker in every comment yard writes on an issue itself, such as
 /// `<!-- yard:resolution t-N -->`. Such a comment is yard's own and never
 /// an outside comment.
 const YARD_MARK: &str = "<!-- yard:";
@@ -567,7 +567,7 @@ fn outside_topic(
     let outside: Vec<&&IssueComment> = new
         .iter()
         .filter(|comment| !settings.team_logins.contains(&comment.author))
-        .filter(|comment| !comment.body.trim_start().starts_with(YARD_MARK))
+        .filter(|comment| !comment.body.contains(YARD_MARK))
         .collect();
     if outside.is_empty() {
         return Ok(None);

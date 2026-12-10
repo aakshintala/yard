@@ -1036,6 +1036,12 @@ fn a_comment_yard_wrote_itself_is_not_relayed_as_outside() {
         ),
     );
     assert!(run_poll(&store, &github).topics.is_empty());
+    // The marker counts anywhere in the body, not only at its start.
+    github.add_comment(
+        IssueNumber(1),
+        comment(3, "yard-app[bot]", "Note.\n<!-- yard:resolution t-1 -->"),
+    );
+    assert!(run_poll(&store, &github).topics.is_empty());
     // A comment by anyone else on the same issue is still relayed.
     github.add_comment(IssueNumber(1), comment(2, "stranger", "Why closed?"));
     let topics = run_poll(&store, &github).topics;
