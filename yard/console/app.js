@@ -686,7 +686,9 @@ const rootText = t => { const v = wholeRoots.has(String(t.id)) && data[`topics/$
 /* One entry: who started it and when, a "needs you" tag or "Done" beside the name, the root's text, cut at 600 bytes with
    "Show more", then one line of the replies: how many, the marks of up to three roles that replied, latest first, and
    the time of the last; bold with a dot while it holds unread posts. A thread with no reply has no such line. A done
-   entry is dimmed and never unread or tagged. */
+   entry is dimmed and never unread or tagged. The root is Markdown, as a post is, so it stands outside the entry's button
+   (a button holds no block or link); a press on it that is not on a link opens the thread (the click listener). A cut
+   root ends where markdown-it ends it, with no "…": Show more is the cue. */
 function entryHtml(t) {
   const done = t.state !== "open", ask = !done && owed(t), fresh = !done && unread(t);
   const cur = state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id);
@@ -697,9 +699,9 @@ function entryHtml(t) {
   const replies = t.replies > 0 ? `<span class="rl${fresh ? " new" : ""}">${(t.repliers || []).map(r => mark(r, true)).join("")}<span class="rn">${plural(t.replies, "reply", "replies")}</span> <span class="rt">last ${esc(when(t.last_at))}</span>${fresh ? `<i class="udot" aria-hidden="true"></i>${SR(". New replies")}` : ""}</span>` : "";
   const alone = fresh && !replies ? `<i class="udot" aria-hidden="true"></i>${SR(". New")}` : "";
   return `<div class="trow entry${done ? " is-done" : ""}${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
-    <button type="button" class="t e${ask ? " ask" : ""}${fresh ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>${mark(t.from)}<span class="eb">
-      <span class="eh"><b>${esc(nameOf(t.from))}</b> <time>${esc(when(t.at))}</time>${tag}${t.muted ? '<span class="mlabel">muted</span>' : ""}${alone}</span>
-      <span class="etext">${esc(root.text)}${root.more ? "…" : ""}</span>${seen}${replies}${act ? `<span class="eact">${act}</span>` : ""}</span></button>
+    <div class="ew${cur ? " cur" : ""}" data-entry="${esc(t.id)}">${mark(t.from)}<div class="eb">
+      <button type="button" class="t e${ask ? " ask" : ""}${fresh ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}><span class="eh"><b>${esc(nameOf(t.from))}</b> <time>${esc(when(t.at))}</time>${tag}${t.muted ? '<span class="mlabel">muted</span>' : ""}${alone}</span></button>
+      ${mdHtml(root.text, null, "etext")}${seen}${replies}${act ? `<span class="eact">${act}</span>` : ""}</div></div>
     ${root.more || wholeShown ? `<button type="button" class="showmore" data-whole="${esc(t.id)}" aria-expanded="${wholeShown}">${wholeShown ? "Show less" : "Show more"}</button>` : ""}
     ${done ? "" : `<span class="rowacts">${muteButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}`}</div>`;
 }
@@ -2701,7 +2703,11 @@ document.addEventListener("change", e => {
 });
 document.addEventListener("click", async e => {
   const b = e.target.closest("button, a");
-  if (!b) return;
+  if (!b) {   // an entry's root text, not on a link: opens the thread, unless the press selected text
+    const w = e.target.closest(".ew");
+    if (w && !(window.getSelection && String(window.getSelection()))) navigate(state.view, { kind: "topic", id: w.dataset.entry });
+    return;
+  }
   const d = b.dataset;
   if (d.fold !== undefined) { toggleFold(b); return; }
   if (d.go !== undefined) {
@@ -2871,7 +2877,7 @@ function swipeEnd(dx, width) {
   return null;
 }
 let gesture = null;
-const slide = (row, x) => { for (const t of [row.querySelector(".t"), row.querySelector(".showmore")]) if (t) t.style.transform = x ? `translateX(${x}px)` : ""; };
+const slide = (row, x) => { for (const t of [row.querySelector(".ew") || row.querySelector(".t"), row.querySelector(".showmore")]) if (t) t.style.transform = x ? `translateX(${x}px)` : ""; };
 function unswipe(except) {
   for (const r of document.querySelectorAll(".trow[data-swiped]")) if (r !== except) { delete r.dataset.swiped; slide(r, 0); }
 }
