@@ -665,6 +665,7 @@ pub fn run_pass(
                 || config.check_timeout(),
                 |repo| config.repo_check_timeout(repo),
             ),
+            title_max: config.tickets.title_max,
         },
     };
     conductor.run(ticket)
