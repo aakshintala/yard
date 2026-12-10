@@ -709,49 +709,9 @@ pub fn wait_cleared(name: &str, open_ms: i64) -> String {
     }
 }
 
-/// A failed check, by name, linked when GitHub has a page for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailedCheck {
-    pub name: String,
-    pub url: Option<String>,
-}
-
-/// A pull request can merge only past a failing check. `role` has the
-/// failure.
-pub fn red_check_card(
-    title: &str,
-    id: TicketId,
-    pr: (i64, &str),
-    checks: &[FailedCheck],
-    role: &str,
-    seen: &str,
-) -> Card {
-    let [name, id_part] = ticket_parts(title, id);
-    let (number, url) = pr;
-    Card {
-        first: first_line(&[name, id_part, words(" can merge only past a failing check")]),
-        means: "Yard will not merge it.".to_string(),
-        act: vec![
-            format!(
-                "{} has the failure. Merging past it is yours alone, on GitHub: \
-                 [pull request #{number}]({url})",
-                cap(role)
-            ),
-            ask(role),
-        ],
-        evidence: checks
-            .iter()
-            .map(|check| match &check.url {
-                Some(url) => format!("[{}]({url}) failed", check.name),
-                None => format!("{} failed", check.name),
-            })
-            .collect(),
-        detail: Some(seen.to_string()),
-        key: None,
-    }
-}
-
-/// The key of the failing-check card of `ticket` at head `head`.
+/// The key of the failing-check card of `ticket` at head `head`. `yardd`
+/// no longer writes that card (a `ci_failed` park goes to its role alone);
+/// the key finds the ones written before, so they still close themselves.
 pub fn red_check_key(ticket: TicketId, head: &str) -> String {
     format!("{}{head}", red_check_prefix(ticket))
 }
@@ -936,13 +896,6 @@ mod tests {
         }
     }
 
-    fn checks() -> Vec<FailedCheck> {
-        vec![FailedCheck {
-            name: "test (ubuntu-latest)".into(),
-            url: Some("https://github.com/o/r/actions/runs/41822".into()),
-        }]
-    }
-
     /// Every card each builder makes, by name, fed the `seen` text, a full
     /// commit id and command lines wherever it takes them.
     fn every_card() -> Vec<(&'static str, Card)> {
@@ -1012,17 +965,6 @@ mod tests {
             (
                 "queued",
                 queued_card("Fix it", TicketId(5), 45 * 60_000, 1, Some(SEEN)),
-            ),
-            (
-                "failing check",
-                red_check_card(
-                    "Fix it",
-                    TicketId(5),
-                    (42, "https://github.com/o/r/pull/42"),
-                    &checks(),
-                    "flywheel",
-                    &format!("head {SHA}\n{SEEN}"),
-                ),
             ),
             (
                 "token cap",
@@ -1197,40 +1139,6 @@ mod tests {
         assert_eq!(
             queued.act,
             vec![nothing_needed("Yard carries on when it starts.")]
-        );
-    }
-
-    #[test]
-    fn the_failing_check_card_names_the_role_and_links_the_pull_request() {
-        let long = "A title long enough that the first line cannot hold it whole ".repeat(4);
-        let card = red_check_card(
-            &long,
-            TicketId(5),
-            (42, "https://github.com/o/r/pull/42"),
-            &checks(),
-            "flywheel",
-            "head x",
-        );
-        assert!(
-            card.first
-                .ends_with("… (t-5) can merge only past a failing check"),
-            "{}",
-            card.first
-        );
-        assert_eq!(card.means, "Yard will not merge it.");
-        assert_eq!(
-            card.act,
-            vec![
-                "Flywheel has the failure. Merging past it is yours alone, on GitHub: [pull request #42](https://github.com/o/r/pull/42)".to_string(),
-                ask("flywheel"),
-            ]
-        );
-        assert_eq!(
-            card.evidence,
-            vec![
-                "[test (ubuntu-latest)](https://github.com/o/r/actions/runs/41822) failed"
-                    .to_string()
-            ]
         );
     }
 

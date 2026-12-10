@@ -3,6 +3,7 @@
   "at": 1796192000000,
   "closed_at": 1796204000000,
   "closed_by": "owner",
+  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "switchyard",

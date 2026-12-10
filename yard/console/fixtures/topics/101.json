@@ -3,6 +3,7 @@
   "at": 1796198000000,
   "closed_at": 1796207000000,
   "closed_by": "owner",
+  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "owner",

@@ -1155,23 +1155,17 @@ mod tests {
 
     #[test]
     fn the_failing_check_card_closes_when_the_park_ends_or_the_head_changes() {
-        use crate::store::cards::{FailedCheck, red_check_card, red_check_key};
+        use crate::store::cards::red_check_key;
 
+        // A card written before a `ci_failed` park stopped sending one.
         let (store, _) = store();
         let id = ticket(&store, "Fix it", &[]).id;
         let card = |head: &str| {
-            let checks = [FailedCheck {
-                name: "test".into(),
-                url: None,
-            }];
-            let card = red_check_card(
-                "Fix it",
-                id,
-                (4, "https://github.com/o/r/pull/4"),
-                &checks,
-                "flywheel",
-                head,
-            );
+            let card = Card {
+                first: "Fix it (t-1) can merge only past a failing check".into(),
+                detail: Some(head.into()),
+                ..Card::default()
+            };
             store
                 .card_once(
                     PostKind::Alert,
@@ -1875,26 +1869,18 @@ mod tests {
 
     #[test]
     fn a_failing_check_card_with_a_long_detail_keeps_its_key_and_the_size_limit() {
-        use crate::store::cards::{FailedCheck, POST_MAX_BYTES, red_check_card, red_check_key};
+        use crate::store::cards::{POST_MAX_BYTES, red_check_key};
 
+        // A card written before a `ci_failed` park stopped sending one.
         let (store, _) = store();
         let id = ticket(&store, "Fix it", &[]).id;
         park(&store, id, "ci_failed", "red");
-        let checks = [FailedCheck {
-            name: "test".into(),
-            url: None,
-        }];
         let key = red_check_key(id, "aaa");
         let seen = "x".repeat(POST_MAX_BYTES * 2);
-        let make = || {
-            red_check_card(
-                "Fix it",
-                id,
-                (4, "https://github.com/o/r/pull/4"),
-                &checks,
-                "flywheel",
-                &seen,
-            )
+        let make = || Card {
+            first: "Fix it (t-1) can merge only past a failing check".into(),
+            detail: Some(seen.clone()),
+            ..Card::default()
         };
         let post = store
             .card_once(PostKind::Alert, OWNER, Some(id), &key, make())
