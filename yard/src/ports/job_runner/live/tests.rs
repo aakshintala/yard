@@ -2435,10 +2435,15 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
         ..setup.spec(JobKind::Check)
     };
     let job = runner.start(key, &spec).unwrap();
+    // From its launch until the wait that starts its base run ends, the
+    // check says on disk that its tools are still wanted.
+    let wait_file = setup.root.join(format!("state/{key}")).join(BASE_WAIT);
+    assert!(wait_file.exists());
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
+    assert!(!wait_file.exists(), "the wait ended and its file is left");
     assert_eq!(
         runner.result(&job).unwrap().output,
         JobOutput::Check {
