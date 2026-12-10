@@ -292,6 +292,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The state if no one holds it now, for a test that checks the lock is
+    /// held across a read.
+    #[cfg(test)]
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+        self.state.try_lock().ok()
+    }
+
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1589,6 +1596,13 @@ pub fn main() -> Result<(), ServiceError> {
             .and_then(|console| console.time_zone.as_deref()),
     )
     .map_err(ServiceError::TimeZone)?;
+    // `yardd`'s own git, and anything it starts, find their programs on
+    // `[jobs] path` and on nothing of the PATH it was started with
+    // (settings.md, "What a check runs with"). Jobs and checks are given
+    // it explicitly as well.
+    // SAFETY: called from `main` before a thread starts, so nothing else
+    // reads or writes the environment while it changes.
+    unsafe { std::env::set_var("PATH", &config.jobs.path) };
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;

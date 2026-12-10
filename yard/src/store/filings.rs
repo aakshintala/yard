@@ -17,12 +17,16 @@ pub const FLAKY_TITLE: &str = "Flaky test: ";
 /// The events that file a ticket for a test, which its `test` field names.
 const FILINGS: [&str; 2] = ["flake.filed", "host.filed"];
 
-/// One test of `yard flake list`: its open flake ticket, its sightings in the
+/// One test of `yard flake list`: its flake ticket, its sightings in the
 /// window by host, and every sighting it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlakeLine {
     pub test: String,
+    /// Its newest flake ticket ([`Store::flake_ticket`]), open or closed.
     pub ticket: Option<TicketId>,
+    /// Whether that ticket is closed: none is open, and the test has not
+    /// been seen often enough since to file a new one.
+    pub closed: bool,
     /// Each host that saw it in the window and how often, by host name.
     pub hosts: Vec<(String, u64)>,
     pub total: u64,
@@ -84,7 +88,8 @@ impl Store {
         )?)
     }
 
-    /// Every test some `flake.seen` names: its open flake ticket, its
+    /// Every test some `flake.seen` names: its flake ticket and whether it is
+    /// closed, its
     /// sightings since `since` per host, and its total, most sightings since
     /// `since` first, then the most in all, then by name. A sighting from
     /// before `flake.seen` carried a host was CI's.
@@ -114,8 +119,14 @@ impl Store {
         }
         let mut lines = Vec::new();
         for (test, (hosts, total)) in tests {
+            let ticket = self.flake_ticket(&test)?;
+            let closed = match ticket {
+                Some(id) => self.ticket(id)?.state == TicketState::Closed,
+                None => false,
+            };
             lines.push(FlakeLine {
-                ticket: self.open_flake_ticket(&test)?,
+                ticket,
+                closed,
                 test,
                 hosts: hosts.into_iter().collect(),
                 total,
@@ -166,12 +177,26 @@ impl Store {
             if self.sighted_by(filed, field, key)? {
                 continue;
             }
-            let ticket = self.insert_ticket(new, super::YARDD)?.id;
-            let payload = json!({ field: key, "ticket": ticket });
-            self.append_event(on, filed, &payload)?;
-            created.push(ticket);
+            created.push(self.file_one(on, filed, field, key, new)?);
         }
         Ok(created)
+    }
+
+    /// Inside the caller's transaction: create `new` and append `filed` with
+    /// `{field: key, ticket}` to `on`'s record, whether or not `key` was
+    /// filed before.
+    fn file_one<K: ToSql + serde::Serialize + ?Sized>(
+        &self,
+        on: TicketId,
+        filed: &str,
+        field: &str,
+        key: &K,
+        new: &NewTicket,
+    ) -> Result<TicketId, StoreError> {
+        let ticket = self.insert_ticket(new, super::YARDD)?.id;
+        let payload = json!({ field: key, "ticket": ticket });
+        self.append_event(on, filed, &payload)?;
+        Ok(ticket)
     }
 
     /// One transaction under the claim: for each `(test, ticket)` in `file`
@@ -200,9 +225,12 @@ impl Store {
     /// `seen` already names in its payload's `test`: a repeat sighting. The
     /// earlier sightings are read inside the same transaction, before `then`
     /// is appended, so of two first sightings of one test the later one sees
-    /// the earlier and files. A test that already has a ticket
-    /// ([`Store::flake_ticket`]) is not filed again: a sighting of it opens
-    /// that ticket again when it was closed quiet (move.md, section 4a).
+    /// the earlier and files. A test whose ticket ([`Store::flake_ticket`])
+    /// is open is not filed again; a sighting of it opens that ticket again
+    /// when it was closed quiet (move.md, section 4a). A ticket closed for
+    /// any other reason stays closed: a test sighted again after that close,
+    /// counting only the sightings since it, gets a new ticket whose body
+    /// names the closed one (D-478-1).
     pub fn file_seen_before(
         &self,
         held: Held<'_>,
@@ -213,21 +241,118 @@ impl Store {
     ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
             let mut repeats = Vec::new();
+            let mut again = Vec::new();
             for (test, ticket) in file {
                 if let Some(known) = self.flake_ticket(test)? {
-                    if !self.reopen_quiet(known, super::commitments::YARDD)? {
+                    if self.reopen_quiet(known, super::commitments::YARDD)? {
+                        continue;
+                    }
+                    let Some(close) = self.closed_not_quiet(known)? else {
                         self.note_sighting_in_close(known, test)?;
+                        continue;
+                    };
+                    if self.sighted_after(seen, test, close.seq)? {
+                        let mut ticket = ticket.clone();
+                        ticket.body.push_str(&close.words(known));
+                        again.push((test.clone(), ticket));
                     }
                 } else if self.sighted(seen, test)? {
                     repeats.push((test.clone(), ticket.clone()));
                 }
             }
-            let created = self.file_each(held.ticket, filed, "test", &repeats)?;
+            let mut created = self.file_each(held.ticket, filed, "test", &repeats)?;
+            // Each closed ticket's test was filed before, which `file_each`
+            // would skip; the newest filing is the one `flake_ticket` reads.
+            for (test, new) in &again {
+                created.push(self.file_one(held.ticket, filed, "test", test, new)?);
+            }
             for (name, payload) in then {
                 self.append_event(held.ticket, name, payload)?;
             }
             Ok(created)
         })
+    }
+
+    /// How `ticket` closed, when it is closed and its last close was not
+    /// [`super::QUIET`]: its last `close.requested`'s reason, `fixed` for a
+    /// ticket closed by its merge with none; and the close, its last
+    /// `after_merge.done` or else its last `close.requested` (else its last
+    /// event).
+    fn closed_not_quiet(&self, ticket: TicketId) -> Result<Option<Close>, StoreError> {
+        let row = self.ticket(ticket)?;
+        if row.state != TicketState::Closed || self.closed_quiet(ticket)? {
+            return Ok(None);
+        }
+        let events = self.events(ticket)?;
+        let reason = events
+            .iter()
+            .rev()
+            .find(|event| event.name == "close.requested")
+            .and_then(|event| event.payload.get("reason").and_then(Value::as_str))
+            .unwrap_or("fixed")
+            .to_string();
+        let ended = |name: &str| events.iter().rev().find(|event| event.name == name);
+        let (seq, at) = ended(super::tickets::TICKET_CLOSED)
+            .or_else(|| ended("after_merge.done"))
+            .or_else(|| ended("close.requested"))
+            .or(events.last())
+            .map_or((0, row.created_at), |event| (event.seq, event.at));
+        let cause = self.newest_done(ticket, "diagnose")?.and_then(|handoff| {
+            handoff
+                .form
+                .get("cause")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|cause| !cause.is_empty())
+                .map(str::to_string)
+        });
+        Ok(Some(Close {
+            reason,
+            seq,
+            at,
+            cause,
+        }))
+    }
+
+    /// Whether some record's event `name` after `seq` names `test` in its
+    /// payload's `test`.
+    fn sighted_after(&self, name: &str, test: &str, seq: i64) -> Result<bool, StoreError> {
+        let found = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM events
+                 WHERE name = ?1 AND json_extract(payload, '$.test') = ?2 AND seq > ?3
+                 LIMIT 1",
+                params![name, test, seq],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+}
+
+/// The close of a flake ticket that a sighting does not reopen.
+struct Close {
+    reason: String,
+    /// The close's event; a sighting after it counts toward a new ticket.
+    seq: i64,
+    at: Timestamp,
+    /// The cause its newest diagnosis recorded, when one did.
+    cause: Option<String>,
+}
+
+impl Close {
+    /// What the new ticket's body says of the closed one, `ticket`.
+    fn words(&self, ticket: TicketId) -> String {
+        let day = &super::format_at(self.at)[..10];
+        let mut words = format!(
+            "\n\nSeen again after {ticket} closed as {} on {day}.",
+            self.reason
+        );
+        if let Some(cause) = &self.cause {
+            words.push_str(&format!(" Its cause: {cause}"));
+        }
+        words
     }
 }
 
@@ -399,6 +524,120 @@ mod tests {
             .unwrap();
         store.close_ticket(by_hand).unwrap();
         assert_eq!(store.ticket(by_hand).unwrap().state, TicketState::Closed);
+    }
+
+    /// Files `a`'s flake ticket on its second sighting and returns it, with
+    /// a pass that sights `a` under the claim of `one` and returns what it
+    /// filed.
+    fn filed_flake(store: &Store) -> (TicketId, impl Fn(&str) -> Vec<TicketId> + '_) {
+        let lease = Duration::from_secs(60);
+        let one = ticket(store, "one", &[]).id;
+        store.claim(one, "lane-a", lease).unwrap();
+        let sight = move |commit: &str| {
+            let held = Held {
+                ticket: one,
+                holder: "lane-a",
+                lease,
+            };
+            let file = [("a".to_string(), new_ticket("Flaky test: a", &[]))];
+            let seen = [(
+                "flake.seen".to_string(),
+                json!({"test": "a", "commit": commit}),
+            )];
+            store
+                .file_seen_before(held, "flake.seen", "flake.filed", &file, &seen)
+                .unwrap()
+        };
+        assert!(sight("c1").is_empty());
+        let filed = sight("c2");
+        assert_eq!(filed.len(), 1);
+        (filed[0], sight)
+    }
+
+    /// A flake ticket closed as fixed stays closed; once the test is seen
+    /// twice after the close, a new ticket names the old one and its cause,
+    /// and the test's sightings go to it (D-478-1).
+    #[test]
+    fn a_sighting_after_a_non_quiet_close_files_a_new_ticket_naming_the_old_one() {
+        let (store, _) = store();
+        let (old, sight) = filed_flake(&store);
+        let run = store.start_run(old, "test-host").unwrap();
+        let job = store
+            .new_job(run, old, crate::ports::job_runner::JobKind::Diagnose)
+            .unwrap();
+        let form = json!({"verdict": "confirmed", "cause": "a race on the shared port"});
+        store
+            .insert_handoff(job.id, old, "diagnose", "done", &form)
+            .unwrap();
+        store
+            .append_event(old, "after_merge.done", &json!({}))
+            .unwrap();
+        store.close_ticket(old).unwrap();
+        let day = &crate::store::format_at(store.now())[..10];
+
+        assert!(sight("c3").is_empty());
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Closed);
+        let line = &store.flake_list(Timestamp(0)).unwrap()[0];
+        assert_eq!((line.ticket, line.closed), (Some(old), true));
+
+        let filed = sight("c4");
+
+        assert_eq!(filed.len(), 1);
+        let new = store.ticket(filed[0]).unwrap();
+        assert_eq!(new.state, TicketState::Open);
+        assert!(
+            new.body.ends_with(&format!(
+                "Seen again after {old} closed as fixed on {day}. \
+                 Its cause: a race on the shared port"
+            )),
+            "{}",
+            new.body
+        );
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Closed);
+        assert_eq!(store.open_flake_ticket("a").unwrap(), Some(new.id));
+        let line = &store.flake_list(Timestamp(0)).unwrap()[0];
+        assert_eq!((line.ticket, line.closed), (Some(new.id), false));
+        assert!(sight("c5").is_empty());
+    }
+
+    /// Only sightings after the close count toward the new ticket: one
+    /// before it, while the old ticket was open, does not.
+    #[test]
+    fn a_sighting_before_a_non_quiet_close_does_not_count_toward_a_new_ticket() {
+        let (store, _) = store();
+        let (old, sight) = filed_flake(&store);
+        assert!(sight("c3").is_empty());
+        let duplicate = json!({"reason": "duplicate", "by": "surveyor"});
+        store
+            .append_event(old, "close.requested", &duplicate)
+            .unwrap();
+        store.close_ticket(old).unwrap();
+
+        assert!(sight("c4").is_empty());
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(old));
+        let filed = sight("c5");
+        assert_eq!(filed.len(), 1);
+        let body = store.ticket(filed[0]).unwrap().body;
+        assert!(
+            body.contains(&format!("after {old} closed as duplicate on ")),
+            "{body}"
+        );
+        assert!(!body.contains("Its cause"), "{body}");
+    }
+
+    /// A flake ticket closed by hand, with no close event of its own, still
+    /// closes at the close: a sighting just before it does not count.
+    #[test]
+    fn a_sighting_before_a_hand_close_does_not_count_toward_a_new_ticket() {
+        let (store, _) = store();
+        let (old, sight) = filed_flake(&store);
+        assert!(sight("c3").is_empty());
+        store.close_ticket(old).unwrap();
+
+        assert!(sight("c4").is_empty());
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(old));
+        let filed = sight("c5");
+        assert_eq!(filed.len(), 1);
     }
 
     #[test]

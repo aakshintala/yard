@@ -11,12 +11,10 @@ use serde_json::{Value, json};
 use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
-    Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic, Work,
-    WorkKind,
+    OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic,
+    Work, WorkKind,
 };
 use crate::types::{TicketId, Timestamp};
-
-pub(super) const OWNER: &str = "owner";
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
@@ -1452,6 +1450,28 @@ mod tests {
             .find(|post| post["id"] == reply)
             .unwrap();
         assert_eq!(reply["picked_up"], json!([]));
+    }
+
+    #[test]
+    fn an_admin_wait_for_a_role_turns_the_owners_post_picked_up_by_that_role() {
+        let (store, clock) = store();
+        let note = post(&store, OWNER, "flywheel", None, &[]).id;
+        let store = store.with_caller("admin");
+        let pace = crate::cli::Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let waited =
+            crate::cli::wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
+        assert_eq!(waited.value[0]["id"], note);
+        let thread = one(&store, &ROLES, note).unwrap().unwrap();
+        assert_eq!(
+            (
+                &thread["posts"][0]["picked_up"],
+                &thread["posts"][0]["picked_up_by_all"]
+            ),
+            (&json!([{"role": "flywheel", "at": 1_000}]), &json!(true))
+        );
     }
 
     #[test]

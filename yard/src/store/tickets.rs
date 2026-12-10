@@ -162,6 +162,9 @@ pub const TICKET_EDITED: &str = "ticket.edited";
 /// section 6, D-166-1).
 pub const RETURNED: &str = "returned";
 
+/// The event a ticket's close appends, marking where it falls in the record.
+pub const TICKET_CLOSED: &str = "ticket.closed";
+
 /// The event `yard ticket return` appends beside its `close.requested`:
 /// `by`, `why` and the process label it put back.
 pub const TICKET_RETURNED: &str = "ticket.returned";
@@ -1651,6 +1654,11 @@ impl Store {
         )?;
         if changed == 0 {
             return Err(StoreError::NoTicket(id));
+        }
+        // Where a flake ticket's close falls among the events: its later
+        // sightings count from here (`file_seen_before`).
+        if self.ticket(id)?.title.starts_with(super::FLAKY_TITLE) {
+            self.append_event(id, TICKET_CLOSED, &serde_json::json!({}))?;
         }
         // The `fixes_main` mark ends with the ticket (order.md, section 4).
         tx.execute(

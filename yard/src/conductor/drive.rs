@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::describe;
 use super::event::{Event, Listed, Skipped};
 use super::evidence;
+use super::fix_quotes;
 use super::measure::measure;
 use super::pipeline::Pipeline;
 use super::position::{
@@ -31,9 +32,9 @@ use crate::ports::job_runner::{
 };
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, PostKind,
-    ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
-    command_hash,
+    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, OWNER,
+    PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
+    WIP_SAVED, command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -140,6 +141,11 @@ pub enum ConductorError {
         placed: String,
         host: String,
     },
+    /// The next job's result comes only through `yard job end`, which this
+    /// runner's jobs cannot run: no job was started and nothing recorded,
+    /// so `yardd` goes on from this step (D-474-1).
+    #[error("{ticket} is at {step}, which needs yardd: start yardd and it goes on from here")]
+    NeedsYardd { ticket: TicketId, step: Step },
 }
 
 impl ConductorError {
@@ -162,6 +168,7 @@ pub fn run_outcome(result: &Result<Report, ConductorError>) -> &'static str {
     match result {
         Ok(report) => report.outcome.name(),
         Err(error) if error.claim_lost() => "claim_lost",
+        Err(ConductorError::NeedsYardd { .. }) => "needs_yardd",
         Err(_) => "error",
     }
 }
@@ -391,6 +398,8 @@ impl Conductor<'_> {
             let pr = match (pr, &facts.worktree) {
                 (Some(read), Some(worktree)) if Self::stale_needs_worktree(&facts, &read) => {
                     let step = next_step(Shape::from(ticket), &facts);
+                    // Before the claim or any relocation writes the record.
+                    self.needs_yardd(step, ticket)?;
                     // The record is written below: hold the claim first.
                     self.hold_claim(ticket.id, false)?;
                     match self.relocate(&mut located, step, ticket, &facts) {
@@ -481,7 +490,11 @@ impl Conductor<'_> {
                 }
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self
-                    .relocate(&mut located, step, ticket, &facts)
+                    // Before a relocation, a tier raise or a PR body write
+                    // changes the record the stop must leave as it is.
+                    .needs_yardd(step, ticket)
+                    .map_err(Halt::Error)
+                    .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),
                         false => self.step(step, ticket, run, &facts, pr.as_ref()),
@@ -537,10 +550,11 @@ impl Conductor<'_> {
     /// A CI park with a PR open and a required check red on its head leaves a
     /// check no rerun can clear: merging past it is the owner's call. The
     /// park means the conductor has no rerun left (refused or used). One
-    /// alert per head sha (`docs/design/console-api.md`, the Activity row). A
-    /// failed check that is not required is not that: when the repo names its
-    /// required checks, only those count. Returns the alert's key and body,
-    /// or `None` when the park needs no alert.
+    /// alert per park on a head sha (`docs/design/console-api.md`, the
+    /// Activity row; D-356-1). A failed check that is not required is not
+    /// that: when the repo names its required checks, only those count.
+    /// Returns the head and the alert's body, or `None` when the park needs
+    /// no alert.
     fn red_check_alert(
         &self,
         ticket: &Ticket,
@@ -576,7 +590,6 @@ impl Conductor<'_> {
         if (fresh || stale) && !report.seen.contains(RERUN_REFUSED) {
             return None;
         }
-        let key = crate::store::cards::red_check_key(ticket.id, &head.0);
         let checks: Vec<crate::store::cards::FailedCheck> = red
             .iter()
             .map(|check| crate::store::cards::FailedCheck {
@@ -602,7 +615,7 @@ impl Conductor<'_> {
             &role,
             &format!("head {}\n{}", head.0, report.seen),
         );
-        Some((key, card))
+        Some((head.0.clone(), card))
     }
 
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
@@ -1039,7 +1052,7 @@ impl Conductor<'_> {
         let alert = self.red_check_alert(ticket, report, facts, pr);
         let mut written = true;
         let mut failure = None;
-        self.store.append_held_if(self.held(ticket.id), |rows| {
+        self.store.append_held_if_then(self.held(ticket.id), |rows| {
             if from_findings {
                 let mut events = Vec::with_capacity(rows.len());
                 for row in rows {
@@ -1078,17 +1091,14 @@ impl Conductor<'_> {
                     return Ok(None);
                 }
             }
-            if let Some((key, card)) = &alert {
-                self.store.card_once(
-                    PostKind::Alert,
-                    crate::store::OWNER,
-                    Some(ticket.id),
-                    key,
-                    card.clone(),
-                )?;
-            }
             self.spec_gap_alert(ticket, report)?;
             Ok(Some((name, payload)))
+        }, |_| {
+            // After the park: the alert is once for each park (D-356-1).
+            if let Some((head, card)) = alert {
+                self.store.red_check_alert(ticket.id, &head, card)?;
+            }
+            Ok(())
         })?;
         failure.map_or(Ok(written), Err)
     }
@@ -1219,6 +1229,23 @@ impl Conductor<'_> {
             }
         }
         Ok(format!("{brief}{section}"))
+    }
+
+    /// The latest verify quote, with its verify job, for each of `open`
+    /// that a verify of the ticket kept open with one (t-292).
+    fn verify_quotes(
+        &self,
+        ticket: TicketId,
+        open: &[FindingId],
+    ) -> Result<Vec<(FindingId, JobId, crate::ports::job_runner::Quote)>, ConductorError> {
+        let mut verifies = Vec::new();
+        for event in self.events(ticket)? {
+            if let Event::Verified { job, open, .. } = event {
+                let form = self.store.handoff(job)?.map(|handoff| handoff.form);
+                verifies.push((job, open, form));
+            }
+        }
+        Ok(fix_quotes::latest_quotes(&verifies, open))
     }
 
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
@@ -2434,6 +2461,10 @@ impl Conductor<'_> {
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);
+                // Under each finding a verify kept open, that verify's file,
+                // line and `why`, as it wrote them (t-292).
+                let quotes = self.verify_quotes(ticket.id, &sent)?;
+                let findings = fix_quotes::with_quotes(findings, &quotes);
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
                 // The head is where the worktree is, not what the record says:
                 // a crash after the commit leaves nothing to commit on the
@@ -2478,6 +2509,19 @@ impl Conductor<'_> {
                 // noted and left out.
                 let mut evidence_notes = Vec::new();
                 let mut events = Vec::new();
+                // A claim that answers a verify's reason as not fixed or
+                // already fixed and quotes none of it is a smell (D-292-1).
+                for (finding, line, why) in
+                    fix_quotes::unquoted_answers(&form_claims(&form), &quotes)
+                {
+                    events.push(Event::PipelineSmell {
+                        job,
+                        finding,
+                        smell: fix_quotes::WHY_NOT_QUOTED.to_string(),
+                        line,
+                        why,
+                    });
+                }
                 for (finding, text) in form_evidence(&form) {
                     match sent.contains(&finding) {
                         true => events.push(Event::FindingEvidence { job, finding, text }),
@@ -2840,7 +2884,7 @@ impl Conductor<'_> {
             .filter(|decision| pr_lists(decision))
             .map(|decision| {
                 let by = match decision.kind {
-                    DecisionKind::Owner => "owner",
+                    DecisionKind::Owner => OWNER,
                     _ => decision.decided_by.as_deref().unwrap_or("a role"),
                 };
                 format!("- {} ({by}): {}", decision.name(), decision.text)
@@ -4305,7 +4349,7 @@ impl Conductor<'_> {
         }
         for decision in &settled {
             let who = match decision.kind {
-                DecisionKind::Owner => "owner",
+                DecisionKind::Owner => OWNER,
                 DecisionKind::OwnerSession => "owner, in session",
                 DecisionKind::Team => "team",
                 DecisionKind::Role => "role",
@@ -4719,6 +4763,25 @@ impl Conductor<'_> {
             && self.jobs.ends_through_tool(spec.kind)
     }
 
+    /// Stop before `step` when it starts a job whose result this runner
+    /// cannot give: nothing is started or recorded, so `yardd` goes on from
+    /// this step (D-474-1). Asked before any side effect of the step.
+    fn needs_yardd(&self, step: Step, ticket: &Ticket) -> Result<(), ConductorError> {
+        let kind = match step {
+            Step::Diagnose => JobKind::Diagnose,
+            Step::Review => JobKind::Review,
+            Step::Verify => JobKind::Verify,
+            _ => return Ok(()),
+        };
+        match self.jobs.reads_result(kind) {
+            true => Ok(()),
+            false => Err(ConductorError::NeedsYardd {
+                ticket: ticket.id,
+                step,
+            }),
+        }
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -4728,6 +4791,14 @@ impl Conductor<'_> {
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let kind = spec.kind;
+        // A job whose result this runner cannot give is not started: the
+        // ticket stays at this step for `yardd` (D-474-1).
+        if !self.jobs.reads_result(kind) {
+            Err(ConductorError::NeedsYardd {
+                ticket: spec.ticket,
+                step,
+            })?;
+        }
         let mut filled = spec.clone();
         // A fix prefers the family of the ticket's build.
         if kind == JobKind::Fix {
@@ -4781,7 +4852,7 @@ impl Conductor<'_> {
                     self.jobs.stop(&job.key)?;
                     let log =
                         "discarded: it started before review trust, so its result would not count";
-                    self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                    self.finish_stopped(job.id, &job.key, log)?;
                     continue;
                 }
                 match on {
@@ -4789,8 +4860,7 @@ impl Conductor<'_> {
                         self.jobs.stop(&job.key)?;
                         let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
                         let log = format!("discarded: started on {started}, not {commit}");
-                        self.store
-                            .finish_job(job.id, JobState::Failed, &log, None)?;
+                        self.finish_stopped(job.id, &job.key, &log)?;
                     }
                     Some(commit) if !left_behind => {
                         self.store.set_job_commit(job.id, commit)?;
@@ -4828,7 +4898,7 @@ impl Conductor<'_> {
                         self.jobs.stop(&job.key)?;
                         let log = "discarded: its inputs were written for another revision of the ticket, \
                              or for an entry its not-harness marks pass over";
-                        self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                        self.finish_stopped(job.id, &job.key, log)?;
                         continue;
                     };
                     // The runner marks a job it sends to the review worker, as
@@ -4874,7 +4944,7 @@ impl Conductor<'_> {
                         Err(StoreError::Refused { ticket, reason }) => {
                             self.jobs.stop(&key)?;
                             let log = format!("stopped: {reason}");
-                            self.store.finish_job(job, JobState::Failed, &log, None)?;
+                            self.finish_stopped(job, &key, &log)?;
                             return Err(StoreError::Refused { ticket, reason }.into());
                         }
                         Err(other) => return Err(other.into()),
@@ -5308,6 +5378,19 @@ impl Conductor<'_> {
             rule: rule.to_string(),
             commit: facts.head,
         }))
+    }
+
+    /// Record that `job`, whose job `key` was just stopped, failed with `log`,
+    /// with the tokens and cost its runner kept: a stopped job still ran its
+    /// turns, and its row names its runner.
+    fn finish_stopped(&self, job: JobId, key: &str, log: &str) -> Result<(), StoreError> {
+        let kept = match self.jobs.find(key) {
+            Ok(Some(handle)) => self.jobs.result(&handle).ok(),
+            _ => None,
+        };
+        let (tokens, usage) = kept.map_or((None, Usage::default()), |r| (r.tokens, r.usage));
+        self.store
+            .finish_job_using(job, JobState::Failed, log, tokens, &usage)
     }
 
     /// Start `job`, or, when it is the `no_block` retry of a job the runner
@@ -6008,6 +6091,12 @@ fn recorded_by(
 
 /// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
 /// verify, which ends with its findings in its form.
+/// Whether a `kind` job's result comes only through `yard job end`: a
+/// review, behaviour review, verify or diagnose has no other reading.
+pub fn ends_only_through_tool(kind: JobKind) -> bool {
+    is_reviewer(kind) || kind == JobKind::Diagnose
+}
+
 fn is_reviewer(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
@@ -6616,7 +6705,7 @@ pub(crate) fn decision_amendment(decision: &crate::store::Decision) -> Amendment
         ""
     };
     let by = match decision.kind {
-        DecisionKind::Owner | DecisionKind::OwnerSession => "owner".to_string(),
+        DecisionKind::Owner | DecisionKind::OwnerSession => OWNER.to_string(),
         _ => decision
             .decided_by
             .clone()
