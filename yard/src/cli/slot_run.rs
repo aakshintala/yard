@@ -525,13 +525,19 @@ mod tests {
         });
         let left = Arc::new(Mutex::new(None));
         let at_free = left.clone();
-        let ended = guard(&mut command, None, &caller_gone, |_| {}, || {
-            let group = pid_in(&pid_file).unwrap();
-            let child = pid_in(&child_file).unwrap();
-            // SAFETY: signal 0 only asks.
-            let child_alive = unsafe { libc::kill(child, 0) } == 0;
-            *at_free.lock().unwrap() = Some((alive(group), child_alive));
-        })
+        let ended = guard(
+            &mut command,
+            None,
+            &caller_gone,
+            |_| {},
+            || {
+                let group = pid_in(&pid_file).unwrap();
+                let child = pid_in(&child_file).unwrap();
+                // SAFETY: signal 0 only asks.
+                let child_alive = unsafe { libc::kill(child, 0) } == 0;
+                *at_free.lock().unwrap() = Some((alive(group), child_alive));
+            },
+        )
         .unwrap();
         assert_eq!(ended, Ended::CallerGone);
         assert_eq!(
@@ -692,7 +698,12 @@ mod tests {
             &mut command,
             None,
             &caller_gone,
-            |group| at_start.lock().unwrap().push(format!("group {}", group > 0)),
+            |group| {
+                at_start
+                    .lock()
+                    .unwrap()
+                    .push(format!("group {}", group > 0))
+            },
             || at_free.lock().unwrap().push("free".to_string()),
         )
         .unwrap();

@@ -819,7 +819,11 @@ mod tests {
             .collect();
         assert_eq!(
             left,
-            [unclaimed.key.clone(), running.key.clone(), group.key.clone()]
+            [
+                unclaimed.key.clone(),
+                running.key.clone(),
+                group.key.clone()
+            ]
         );
         // The running guard's hold is kept past its end for one more grace.
         let kept = store.slot_holds(&host).unwrap().remove(1);
