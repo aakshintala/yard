@@ -87,6 +87,11 @@ pub(crate) fn write(
     let answer = fetch
         .send(method, url, body)
         .map_err(|NoAnswer| WriteError::NoAnswer)?;
+    written(answer)
+}
+
+/// What a write's answer says, as every console write answers: `ok` and `text`, or `error`.
+pub(crate) fn written(answer: super::Answer) -> Result<Written, WriteError> {
     if answer.status == 401 {
         return Err(WriteError::SignIn);
     }

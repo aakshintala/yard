@@ -32,10 +32,10 @@ impl Passkey {
 }
 
 fn find(st: &mut State) -> Option<&mut Passkey> {
-    st.screens.iter_mut().find_map(|(_, s)| match s {
+    match st.top_mut() {
         Screen::Passkey(p) => Some(p),
         _ => None,
-    })
+    }
 }
 
 fn rename(st: &mut State) {
@@ -56,8 +56,8 @@ fn remove(st: &mut State) {
     settings::send(st, move |f, o| client::remove(f, o, id), landed);
 }
 
-fn landed(st: &mut State, answer: Result<String, WriteError>) {
-    if let Some(p) = find(st) {
+fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
+    if let Screen::Passkey(p) = screen {
         p.busy = false;
         p.line = Some(settings::said(answer, "Done"));
     }

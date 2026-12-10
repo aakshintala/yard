@@ -9,7 +9,7 @@ use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 use super::settings::{self, note};
 use super::{Device, Screen, State};
 use crate::client::picture::WriteError;
-use crate::client::settings::{self as client, Operating};
+use crate::client::settings::{self as client, Operating, Settings as Read};
 
 pub struct Setting {
     pub op: Operating,
@@ -20,6 +20,11 @@ pub struct Setting {
     pub refused: Option<String>,
     /// What the last write came to, when it was done.
     pub line: Option<String>,
+    /// The value a write that was done sent: the next read of the setting replaces the editor's
+    /// value with the one now in force, unless the owner has typed another since.
+    reload: Option<String>,
+    /// The value typed when the write in flight was sent.
+    sent: String,
 }
 
 impl Setting {
@@ -30,7 +35,24 @@ impl Setting {
             busy: false,
             refused: None,
             line: None,
+            reload: None,
+            sent: String::new(),
             op: op.clone(),
+        }
+    }
+
+    /// What Settings read again: the setting's row as it is now. Who holds it and its default
+    /// follow it at once; the typed value is replaced only after a write of this screen, never
+    /// under the owner's hand.
+    pub(super) fn refresh(&mut self, read: Option<&Read>) {
+        let Some(op) = read.and_then(|r| r.operating.iter().find(|o| o.key == self.op.key)) else {
+            return;
+        };
+        self.op = op.clone();
+        if let Some(sent) = self.reload.take()
+            && self.value.text.trim() == sent
+        {
+            self.value = TextEdit::new(client::typed(&op.value));
         }
     }
 }
@@ -58,6 +80,7 @@ fn write(st: &mut State, clear: bool) {
     s.busy = true;
     s.refused = None;
     s.line = Some("Sending".into());
+    s.sent = s.value.text.trim().to_owned();
     let key = s.op.key.clone();
     let value = s.value.text.trim().to_owned();
     settings::send(
@@ -70,11 +93,8 @@ fn write(st: &mut State, clear: bool) {
     );
 }
 
-fn landed(st: &mut State, answer: Result<String, WriteError>) {
-    let Some(s) = st.screens.iter_mut().find_map(|(_, s)| match s {
-        Screen::Setting(s) => Some(s),
-        _ => None,
-    }) else {
+fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
+    let Screen::Setting(s) = screen else {
         return;
     };
     s.busy = false;
@@ -83,7 +103,13 @@ fn landed(st: &mut State, answer: Result<String, WriteError>) {
             s.refused = Some(words);
             s.line = None;
         }
-        answer => s.line = Some(settings::said(answer, "Done")),
+        answer => {
+            if answer.is_ok() {
+                s.reload = Some(std::mem::take(&mut s.sent));
+                s.why = TextEdit::default();
+            }
+            s.line = Some(settings::said(answer, "Done"));
+        }
     }
 }
 

@@ -1,14 +1,21 @@
-home "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 12 358 21 bg=#e0e0e0 ink=#202020
-home-list "" 0 41 390 750 bg=#e0e0e0 ink=#202020
+home-list "" 0 41 390 737 bg=#e0e0e0 ink=#202020
 home-error "Could not reach Yard at https://yard.example.ts.net" 16 49 358 20 bg=#e0e0e0 ink=#202020
 try-again "" 16 81 82 24 bg=#e0e0e0 ink=#202020 label="Try again"
 - "Try again" 28 83 58 20 bg=#e0e0e0 ink=#202020
 change-address "" 106 81 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
 - "Change address" 118 83 102 20 bg=#e0e0e0 ink=#202020
-home-bar "" 0 792 390 52 bg=#e0e0e0 ink=#202020
-- "Home" 28 808 37 20 bg=#e0e0e0 ink=#202020
-- "System" 107 808 46 20 bg=#e0e0e0 ink=#202020
-- "New thread" 197 808 72 20 bg=#e0e0e0 ink=#202020
-bar-settings "" 299 806 75 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 311 808 51 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 56 792 10 21 bg=#e0e0e0 ink=#202020
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
+bar-system "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 146 792 8 21 bg=#e0e0e0 ink=#202020
+- "System" 131 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 235 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 210 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 308 813 42 12 bg=#e0e0e0 ink=#606060

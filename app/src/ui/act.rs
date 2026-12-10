@@ -9,6 +9,7 @@ use super::settings::{self, line, note};
 use super::{Device, Screen, State, home};
 use crate::client::picture::WriteError;
 use crate::client::settings::{self as client, Stop};
+use crate::client::tickets::{self, Ticket};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stopping {
@@ -42,29 +43,70 @@ pub struct Act {
     pub choices: Vec<(String, String)>,
     pub pick: Option<String>,
     pub why: TextEdit,
+    /// The tickets are being read.
+    pub reading: bool,
     pub busy: bool,
     pub line: Option<String>,
 }
 
 pub fn open(st: &mut State, which: Stopping) {
     let choices = match which {
-        Stopping::Role => home::nav(st).map_or_else(Vec::new, |n| {
-            n.direct.iter().map(|d| (d.role.clone(), home::name(&d.role))).collect()
-        }),
-        Stopping::Lane => settings::last(st).1.map_or_else(Vec::new, |s| {
-            s.running.iter().map(|r| (r.ticket.clone(), format!("{} {}", r.ticket, r.title))).collect()
-        }),
-        Stopping::Workers => Vec::new(),
+        Stopping::Role => home::role_names(st)
+            .into_iter()
+            .map(|r| {
+                let name = home::name(&r);
+                (r, name)
+            })
+            .collect(),
+        Stopping::Lane | Stopping::Workers => Vec::new(),
     };
-    let act = Act { which, choices, pick: None, why: TextEdit::default(), busy: false, line: None };
+    let reading = which == Stopping::Lane;
+    let act = Act { which, choices, pick: None, why: TextEdit::default(), reading, busy: false, line: None };
     super::push(st, Screen::Act(act));
+    if reading {
+        read_tickets(st);
+    }
+}
+
+/// Stop a lane takes any ticket with a live claim that is not parked, a job running or not, so
+/// it offers the tickets in flight and not only those with a job running.
+fn read_tickets(st: &mut State) {
+    let id = *st.nav.top();
+    let Some(origin) = st.kept() else {
+        return listed(st, id, None);
+    };
+    let started = super::run(
+        st,
+        move |f| tickets::get(f, &origin).ok(),
+        move |st, found, _| listed(st, id, found),
+    );
+    if !started {
+        listed(st, id, None);
+    }
+}
+
+fn listed(st: &mut State, id: u64, found: Option<Vec<Ticket>>) {
+    let Some((_, Screen::Act(a))) = st.screens.iter_mut().find(|(i, _)| *i == id) else {
+        return;
+    };
+    a.reading = false;
+    match found {
+        Some(found) => {
+            a.choices = found
+                .into_iter()
+                .filter(Ticket::in_flight)
+                .map(|t| (t.id.clone(), format!("{} {}", t.id, t.title)))
+                .collect();
+        }
+        None => a.line = Some("Could not read the tickets".into()),
+    }
 }
 
 fn find(st: &mut State) -> Option<&mut Act> {
-    st.screens.iter_mut().find_map(|(_, s)| match s {
+    match st.top_mut() {
         Screen::Act(a) => Some(a),
         _ => None,
-    })
+    }
 }
 
 /// What Confirm would send, once everything it needs is given.
@@ -96,8 +138,8 @@ fn confirm(st: &mut State) {
     settings::send(st, move |f, o| client::stop(f, o, &stop), landed);
 }
 
-fn landed(st: &mut State, answer: Result<String, WriteError>) {
-    if let Some(a) = find(st) {
+fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
+    if let Screen::Act(a) = screen {
         a.busy = false;
         a.line = Some(settings::said(answer, "Done"));
     }
@@ -106,7 +148,9 @@ fn landed(st: &mut State, answer: Result<String, WriteError>) {
 pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
     let mut body = col().w_full().pt(8.0).pb(16.0).child(note(a.which.about(), k));
     if a.which != Stopping::Workers {
-        if a.choices.is_empty() {
+        if a.reading {
+            body = body.child(note("Reading", k));
+        } else if a.choices.is_empty() {
             body = body.child(note("Nothing to pick", k));
         }
         for (id, label) in &a.choices {

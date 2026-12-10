@@ -1,0 +1,20 @@
+section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Backups" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "Last copy 2 Dec 14:00" 0 56 390 36 bg=#e0e0e0 ink=#606060
+- "Nightly push 2 Dec 03:00" 0 92 390 36 bg=#e0e0e0 ink=#606060
+- "Copies go to second disk" 0 128 390 36 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 56 792 10 21 bg=#e0e0e0 ink=#202020
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
+bar-system "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 146 792 8 21 bg=#e0e0e0 ink=#202020
+- "System" 131 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 235 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 210 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 308 813 42 12 bg=#e0e0e0 ink=#202020

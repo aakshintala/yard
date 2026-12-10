@@ -6,8 +6,8 @@
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use super::channel::{self, Place};
 use super::setting::Setting;
+use super::stub::Stub;
 use super::settings::{self, line, note, size};
 use super::{Device, Screen, State, home};
 use crate::client::settings::{self as client, Settings as Read};
@@ -53,6 +53,8 @@ pub struct Section {
     system: Option<System>,
     /// The roles, as the nav last gave them.
     roles: Vec<String>,
+    /// The answer whose "Not what I said" was pressed, asking to be confirmed.
+    pub confirming: Option<String>,
     /// A write is out.
     pub busy: bool,
     /// What the last write came to.
@@ -68,19 +70,32 @@ impl Section {
 
 pub fn open(st: &mut State, kind: Kind) {
     let (read, system) = settings::last(st);
-    let roles = home::nav(st).map_or_else(Vec::new, |n| n.direct.iter().map(|d| d.role.clone()).collect());
-    let section = Section { kind, read, system, roles, busy: false, line: None };
+    let roles = home::role_names(st);
+    let section = Section { kind, read, system, roles, confirming: None, busy: false, line: None };
     super::push(st, Screen::Section(section));
 }
 
 fn find(st: &mut State) -> Option<&mut Section> {
-    st.screens.iter_mut().find_map(|(_, s)| match s {
+    match st.top_mut() {
         Screen::Section(s) if s.kind == Kind::Answers => Some(s),
         _ => None,
-    })
+    }
 }
 
-/// "Not what I said": the answer stops counting.
+/// "Not what I said" pressed: asks first, since taking an answer back can park a ticket again.
+fn ask(st: &mut State, decision: String) {
+    if let Some(s) = find(st).filter(|s| !s.busy) {
+        s.confirming = Some(decision);
+    }
+}
+
+fn keep(st: &mut State) {
+    if let Some(s) = find(st) {
+        s.confirming = None;
+    }
+}
+
+/// "Not what I said", confirmed: the answer stops counting.
 fn retract(st: &mut State, decision: String) {
     let Some(s) = find(st) else {
         return;
@@ -89,12 +104,13 @@ fn retract(st: &mut State, decision: String) {
         return;
     }
     s.busy = true;
+    s.confirming = None;
     s.line = Some("Sending".into());
     settings::send(st, move |f, o| client::retract(f, o, &decision), retracted);
 }
 
-fn retracted(st: &mut State, answer: Result<String, crate::client::picture::WriteError>) {
-    if let Some(s) = find(st) {
+fn retracted(screen: &mut Screen, answer: Result<String, crate::client::picture::WriteError>) {
+    if let Screen::Section(s) = screen {
         s.busy = false;
         s.line = Some(settings::said(answer, "It no longer counts"));
     }
@@ -149,13 +165,18 @@ fn files(read: &Read, k: &Kit) -> El {
         .child(note("Changed in the config file", k))
 }
 
+/// A role's status sheet; a stub that names it until that screen is built (app.md, Tickets).
+fn open_sheet(st: &mut State, role: &str) {
+    super::push(st, Screen::Stub(Stub::new(format!("{} sheet", home::name(role)))));
+}
+
 fn roles(s: &Section, k: &Kit) -> El {
     let mut out = col().w_full();
     for role in &s.roles {
         let r = role.clone();
         out = out.child(
             line(format!("settings-role-{role}"), &home::name(role), None, false, k)
-                .on_press(move |st: &mut State| channel::open(st, Place::Role(r.clone()))),
+                .on_press(move |st: &mut State| open_sheet(st, &r)),
         );
     }
     out
@@ -181,13 +202,45 @@ fn answers(s: &Section, system: &System, k: &Kit) -> El {
             );
         entry = entry.child(if a.retracted {
             text("Taken back").font(k.ty.small).color(k.c.text_muted)
+        } else if s.confirming.as_deref() == Some(a.decision.as_str()) {
+            let d = a.decision.clone();
+            col()
+                .gap(8.0)
+                .child(
+                    text(format!(
+                        "The answer stops counting. A ticket it let go on that has not merged waits on you again, and {} is told.",
+                        home::name(&a.role)
+                    ))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .key(format!("retract-ask-{}", a.decision)),
+                )
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(
+                            Button::new("Not what I said")
+                                .variant(ButtonVariant::Danger)
+                                .disabled(s.busy)
+                                .on_press(move |st: &mut State| retract(st, d.clone()))
+                                .build(k)
+                                .key(format!("retract-confirm-{}", a.decision)),
+                        )
+                        .child(
+                            Button::new("Cancel")
+                                .on_press(keep)
+                                .build(k)
+                                .key(format!("retract-cancel-{}", a.decision)),
+                        ),
+                )
         } else {
             let d = a.decision.clone();
             row().child(
                 Button::new("Not what I said")
                     .variant(ButtonVariant::Ghost)
                     .disabled(s.busy)
-                    .on_press(move |st: &mut State| retract(st, d.clone()))
+                    .on_press(move |st: &mut State| ask(st, d.clone()))
                     .build(k)
                     .key(format!("retract-{}", a.decision)),
             )

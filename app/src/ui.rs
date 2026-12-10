@@ -53,6 +53,7 @@ screens! {
     Thread: thread,
 }
 
+pub mod bar;
 pub mod compose;
 pub mod mark;
 
@@ -108,6 +109,11 @@ pub struct State {
     pub about: bool,
     /// Bumped by every read; an answer to an older one changes nothing.
     attempt: u64,
+    /// Bumped by every read of Settings; only the newest lands.
+    settings_read: u64,
+    /// The newest read of Settings that has landed; lets a test wait for one.
+    #[cfg(test)]
+    pub settings_landed: u64,
     /// Reads whose answer has arrived, stale or not; lets a test wait for one.
     #[cfg(test)]
     pub landed: u32,
@@ -170,6 +176,9 @@ impl State {
             device,
             about: false,
             attempt: 0,
+            settings_read: 0,
+            #[cfg(test)]
+            settings_landed: 0,
             #[cfg(test)]
             landed: 0,
             nav: stack(0),
@@ -472,7 +481,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
 /// One screen at a time on Rune's stack, which slides and pops by the edge swipe.
 fn narrow(st: &State, k: &Kit) -> El {
     let below = |id: &u64| st.nav.entries().first() != Some(id) && st.nav.entries().contains(id);
-    NavigationStack::new("stack", &st.nav)
+    let stack = NavigationStack::new("stack", &st.nav)
         .page(|id| {
             NavigationPage::new(
                 format!("s{id}"),
@@ -483,7 +492,17 @@ fn narrow(st: &State, k: &Kit) -> El {
             .background(k.c.bg_base)
         })
         .bind(|st: &mut State| &mut st.nav)
-        .build(k)
+        .build(k);
+    // The bottom bar is on every screen under 900 points but the address field (Amendment
+    // 2026-12-08 (21)); it stays while the screens slide.
+    match bar::view(st, k) {
+        Some(bar) => col()
+            .w_full()
+            .h_full()
+            .child(el().w_full().grow(1.0).min_h(0.0).child(stack))
+            .child(bar),
+        None => stack,
+    }
 }
 
 /// Home's parts as the left column, the place picked in the main column, and the open thread

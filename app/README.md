@@ -12,7 +12,7 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `rust-toolchain.toml` | The Rust version Rune names at that commit |
 | `src/address.rs` | The address typed at the field, read down to its origin |
 | `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
-| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`, `topics.rs`), `settings.rs`, which also holds the writes Settings makes, `picture.rs`, which reads a picture's bytes and sets or clears the owner's, and `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`) |
+| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`, `tickets.rs`, `topics.rs`), `settings.rs`, which also holds the writes Settings makes, `picture.rs`, which reads a picture's bytes and sets or clears the owner's, and `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`) |
 | `src/pictures.rs` | Pictures: kept by hash in `pictures/` beside the settings, decoded to draw, and fitted before upload as the console fits them (1024 pixels a side, 512 KB) |
 | `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker, from the photo library on iPhone and the open panel on the Mac; tests answer Rune's scripted dialog |
 | `src/time.rs` | Times in the device's zone |

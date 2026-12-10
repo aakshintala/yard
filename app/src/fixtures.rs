@@ -2,7 +2,7 @@
 //! serves them.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use crate::client::{Answer, Bytes, Fetch, Method, NoAnswer};
 
@@ -35,6 +35,7 @@ reads! {
     settings,
     system,
     thread,
+    tickets,
     topics,
 }
 
@@ -63,6 +64,14 @@ pub struct Fake {
     lost: Mutex<Option<bool>>,
     /// What a stored write changes: each body is served at its path from then on.
     after: Mutex<Vec<(String, String)>>,
+    /// The challenges given and not yet used, by id: the path and body each was asked for.
+    challenges: Mutex<HashMap<String, (String, String)>>,
+    /// Every challenge asked for, as `(path, body)`.
+    challenged: Mutex<Vec<(String, String)>>,
+    /// Answer challenges as a console with `signed_writes` on does.
+    assertion: Mutex<bool>,
+    /// While true a write waits, unanswered, until [`Fake::release_writes`].
+    held: (Mutex<bool>, Condvar),
 }
 
 impl Fake {
@@ -76,7 +85,33 @@ impl Fake {
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
             after: Mutex::default(),
+            challenges: Mutex::default(),
+            challenged: Mutex::default(),
+            assertion: Mutex::new(false),
+            held: (Mutex::new(false), Condvar::new()),
         }
+    }
+
+    /// From now on, answer a challenge as a console with `signed_writes` on does: it asks for
+    /// the passkey.
+    pub fn require_assertion(&self) {
+        *self.assertion.lock().unwrap() = true;
+    }
+
+    /// From now on, hold every write unanswered until [`Fake::release_writes`]: a slow console.
+    pub fn hold_writes(&self) {
+        *self.held.0.lock().unwrap() = true;
+    }
+
+    /// Lets the writes held go on.
+    pub fn release_writes(&self) {
+        *self.held.0.lock().unwrap() = false;
+        self.held.1.notify_all();
+    }
+
+    /// Every challenge asked for, as `(path, body)` of the write it was for.
+    pub fn challenged(&self) -> Vec<(String, String)> {
+        self.challenged.lock().unwrap().clone()
     }
 
     /// From now on, serve `body` at `path` in place of its fixture.
@@ -212,6 +247,78 @@ impl Fetch for Fake {
         if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
             return Err(NoAnswer);
         }
+        let path = path(url);
+        if path == "/auth/challenge" {
+            // A console that answers one thing to everything answers that.
+            if let Mode::Answering(status, body) = &*self.mode.lock().unwrap() {
+                return Ok(Answer {
+                    status: *status,
+                    body: body.clone(),
+                });
+            }
+            return Ok(self.challenge(body));
+        }
+        // An action button's write is one-use: with no challenge the console refuses it.
+        if path.starts_with("/api/actions/") {
+            return Ok(Answer {
+                status: 401,
+                body: r#"{"ok":false,"error":"challenge_required","detail":"this needs a one-use challenge from /auth/challenge"}"#.into(),
+            });
+        }
+        self.store(method, url, body)
+    }
+
+    fn send_signed(&self, url: &str, body: &[u8], challenge: &str) -> Result<Answer, NoAnswer> {
+        if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
+            return Err(NoAnswer);
+        }
+        let asked = self.challenges.lock().unwrap().remove(challenge);
+        let body_text = String::from_utf8_lossy(body);
+        if asked != Some((path(url), body_text.into_owned())) {
+            return Ok(Answer {
+                status: 401,
+                body: r#"{"ok":false,"error":"challenge_required","detail":"the challenge is for another request"}"#.into(),
+            });
+        }
+        self.store(Method::Json, url, body)
+    }
+}
+
+impl Fake {
+    /// `POST /auth/challenge`: one for the request described, or the passkey's options.
+    fn challenge(&self, body: &[u8]) -> Answer {
+        let Ok(ask) = serde_json::from_slice::<serde_json::Value>(body) else {
+            return Answer {
+                status: 400,
+                body: "{}".into(),
+            };
+        };
+        let (path, text) = (
+            ask["path"].as_str().unwrap_or_default().to_owned(),
+            ask["body"].as_str().unwrap_or_default().to_owned(),
+        );
+        let mut asked = self.challenged.lock().unwrap();
+        let id = format!("c-{}", asked.len() + 1);
+        asked.push((path.clone(), text.clone()));
+        let body = if *self.assertion.lock().unwrap() {
+            r#"{"publicKey":{},"assertion":true}"#.to_owned()
+        } else {
+            self.challenges
+                .lock()
+                .unwrap()
+                .insert(id.clone(), (path, text));
+            format!(r#"{{"id":"{id}","assertion":false}}"#)
+        };
+        Answer { status: 200, body }
+    }
+
+    /// A write that reached the console: recorded, and answered as every write is.
+    fn store(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+        let mut held = self.held.0.lock().unwrap();
+        while *held {
+            held = self.held.1.wait(held).unwrap();
+        }
+        drop(held);
         let lost = *self.lost.lock().unwrap();
         if lost == Some(false) {
             return Err(NoAnswer);

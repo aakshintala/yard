@@ -195,6 +195,9 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "home-status",
         "home-list",
         "home-bar",
+        "bar-home",
+        "bar-system",
+        "bar-new",
         "needs-more",
         "needs",
         "main",
@@ -753,7 +756,7 @@ fn open_stub(rt: &mut Runtime<State>, name: &'static str) {
     rt.frame(1.0 / 60.0);
 }
 
-fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
+pub(crate) fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
     read(rt, |st| match st.top() {
         Screen::Stub(s) => Some(s.name.clone()),
         _ => None,

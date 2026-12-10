@@ -1,8 +1,8 @@
-settings "" 0 0 390 844 bg=#c0c0c0 ink=#202020
+settings "" 0 0 390 778 bg=#c0c0c0 ink=#202020
 back "" 16 12 55 24 bg=#c0c0c0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#c0c0c0 ink=#202020
 - "Settings" 79 14 295 21 bg=#c0c0c0 ink=#202020
-settings-list "" 0 48 390 755 bg=#c0c0c0 ink=#202020
+settings-list "" 0 48 390 689 bg=#c0c0c0 ink=#202020
 - "This device and your others" 0 48 390 32 bg=#c0c0c0 ink=#606060
 - "laptop" 16 90 277 20 bg=#c0c0c0 ink=#202020
 - "Never used" 301 94 60 12 bg=#c0c0c0 ink=#404040
@@ -42,16 +42,29 @@ settings-picture "" 0 312 390 40 bg=#c0c0c0 ink=#202020 label="Your picture"
 - "Stopping things" 0 656 390 32 bg=#c0c0c0 ink=#606060
 - "Restart a role" 16 698 345 20 bg=#c0c0c0 ink=#202020
 - "›" 369 698 5 20 bg=#c0c0c0 ink=#606060
-- "Stop a lane" 16 738 345 20 bg=#c0c0c0 ink=#802020
-- "›" 369 738 5 20 bg=#c0c0c0 ink=#606060
-- "Restart the workers" 16 778 345 20 bg=#c0c0c0 ink=#802020
-- "›" 369 778 5 20 bg=#c0c0c0 ink=#606060
-settings-foot "" 0 804 390 40 bg=#c0c0c0 ink=#202020
-settings-version "" 16 812 85 24 bg=#c0c0c0 ink=#202020 label="Yard 7.8.9"
-- "Yard 7.8.9" 28 814 61 20 bg=#c0c0c0 ink=#202020
-settings-yardd "yardd 0.1.0" 109 818 56 12 bg=#c0c0c0 ink=#404040
-settings-address "" 248 812 126 24 bg=#c0c0c0 ink=#202020 label="Change address"
-- "Change address" 260 814 102 20 bg=#c0c0c0 ink=#202020
+- "Stop a lane" 16 738 345 20 bg=#c0c0c0 ink=#202020
+- "›" 369 738 5 20 bg=#c0c0c0 ink=#c0c0c0
+- "Restart the workers" 16 778 345 20 bg=#c0c0c0 ink=#a0a0a0
+- "›" 369 778 5 20 bg=#c0c0c0 ink=#a0a0a0
+settings-foot "" 0 738 390 40 bg=#c0c0c0 ink=#202020
+settings-version "" 16 746 85 24 bg=#c0c0c0 ink=#202020 label="Yard 7.8.9"
+- "Yard 7.8.9" 28 748 61 20 bg=#c0c0c0 ink=#202020
+settings-yardd "yardd 0.1.0" 109 752 56 12 bg=#c0c0c0 ink=#404040
+settings-address "" 248 746 126 24 bg=#c0c0c0 ink=#202020 label="Change address"
+- "Change address" 260 748 102 20 bg=#c0c0c0 ink=#202020
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#202020
+bar-home "" 16 786 90 44 bg=#c0c0c0 ink=#202020 label="Home"
+- "⌂" 56 792 10 21 bg=#c0c0c0 ink=#202020
+- "Home" 45 813 31 12 bg=#c0c0c0 ink=#404040
+bar-system "" 106 786 90 44 bg=#c0c0c0 ink=#202020 label="System"
+- "∿" 146 792 8 21 bg=#c0c0c0 ink=#202020
+- "System" 131 813 39 12 bg=#c0c0c0 ink=#404040
+bar-new "" 195 786 90 44 bg=#c0c0c0 ink=#202020 label="New thread"
+- "+" 235 792 9 21 bg=#c0c0c0 ink=#202020
+- "New thread" 210 813 60 12 bg=#c0c0c0 ink=#404040
+bar-settings "" 285 786 90 44 bg=#a0a0a0 ink=#202020 label="Settings"
+- "⚙" 325 792 9 21 bg=#a0a0a0 ink=#202020
+- "Settings" 308 813 42 12 bg=#a0a0a0 ink=#202020
 - "About Yard" 47 367 278 16 bg=#e0e0e0 ink=#202020
 about-version "Version 7.8.9" 47 401 296 20 bg=#e0e0e0 ink=#202020
 about-commit "Commit abc123def456" 47 429 296 20 bg=#e0e0e0 ink=#202020

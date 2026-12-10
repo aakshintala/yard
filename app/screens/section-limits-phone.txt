@@ -1,0 +1,33 @@
+section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Limits and timeouts" 79 14 295 21 bg=#e0e0e0 ink=#202020
+- "limits.pass_errors" 16 66 330 20 bg=#e0e0e0 ink=#202020
+- "5" 354 70 7 12 bg=#e0e0e0 ink=#606060
+- "›" 369 66 5 20 bg=#e0e0e0 ink=#808080
+- "Default 3. Set by owner: the box is flaky this week" 0 96 390 20 bg=#e0e0e0 ink=#606060
+- "jobs.job_timeout_secs" 16 126 310 20 bg=#e0e0e0 ink=#202020
+- "3600" 334 130 28 12 bg=#e0e0e0 ink=#606060
+- "›" 369 126 5 20 bg=#e0e0e0 ink=#808080
+- "Default 3600. The file's value" 0 156 390 20 bg=#e0e0e0 ink=#606060
+- "console.stuck_minutes" 16 186 323 20 bg=#e0e0e0 ink=#202020
+- "60" 347 190 14 12 bg=#e0e0e0 ink=#606060
+- "›" 369 186 5 20 bg=#e0e0e0 ink=#808080
+- "Default 60. The file's value" 0 216 390 20 bg=#e0e0e0 ink=#606060
+- "alerts.host" 16 246 270 20 bg=#e0e0e0 ink=#202020
+- "\"switchyard\"" 294 250 67 12 bg=#e0e0e0 ink=#606060
+- "›" 369 246 5 20 bg=#e0e0e0 ink=#808080
+- "Default \"switchyard\". The file's value" 0 276 390 20 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 56 792 10 21 bg=#e0e0e0 ink=#202020
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
+bar-system "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 146 792 8 21 bg=#e0e0e0 ink=#202020
+- "System" 131 813 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 235 792 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 210 813 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 308 813 42 12 bg=#e0e0e0 ink=#202020

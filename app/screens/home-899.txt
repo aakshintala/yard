@@ -1,7 +1,7 @@
-home "" 0 0 899 800 bg=#e0e0e0 ink=#202020
+home "" 0 0 899 734 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 12 867 21 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 867 12 bg=#e0e0e0 ink=#806000
-home-list "" 0 55 899 692 bg=#e0e0e0 ink=#202020
+home-list "" 0 55 899 679 bg=#e0e0e0 ink=#202020
 needs-you "" 12 59 875 158 bg=#e0e0e0 ink=#202020
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 71 735 20 bg=#e0e0e0 ink=#202020
 - "Switchyard in General" 62 93 735 12 bg=#e0e0e0 ink=#606060
@@ -35,9 +35,16 @@ needs-you "" 12 59 875 158 bg=#e0e0e0 ink=#202020
 - "Release notes" 48 623 835 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 659 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 659 835 20 bg=#e0e0e0 ink=#202020
-home-bar "" 0 748 899 52 bg=#e0e0e0 ink=#202020
-- "Home" 28 764 37 20 bg=#e0e0e0 ink=#202020
-- "System" 277 764 46 20 bg=#e0e0e0 ink=#202020
-- "New thread" 536 764 72 20 bg=#e0e0e0 ink=#202020
-bar-settings "" 808 762 75 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 820 764 51 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 120 748 10 21 bg=#e0e0e0 ink=#202020
+- "Home" 109 769 31 12 bg=#e0e0e0 ink=#202020
+bar-system "" 233 742 217 44 bg=#e0e0e0 ink=#202020 label="System"
+- "∿" 337 748 8 21 bg=#e0e0e0 ink=#202020
+- "System" 322 769 39 12 bg=#e0e0e0 ink=#606060
+bar-new "" 450 742 217 44 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 553 748 9 21 bg=#e0e0e0 ink=#202020
+- "New thread" 528 769 60 12 bg=#e0e0e0 ink=#606060
+bar-settings "" 666 742 217 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 770 748 9 21 bg=#e0e0e0 ink=#202020
+- "Settings" 753 769 42 12 bg=#e0e0e0 ink=#606060

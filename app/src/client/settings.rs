@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::picture::{self, WriteError};
-use super::{Fetch, Method, ReadError};
+use super::{Fetch, Method, NoAnswer, ReadError};
 
 /// `GET <origin>/api/settings`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Settings, ReadError> {
@@ -67,6 +67,48 @@ impl Settings {
 /// with JSON.
 pub fn typed(value: &Value) -> String {
     value.to_string()
+}
+
+/// A one-use write to `<origin><path>`: the console's own challenge for this very request first
+/// (`POST /auth/challenge`), then the write with its id in `X-Yard-Challenge`. With `signed_writes`
+/// on the challenge asks for the passkey, which the app cannot give until its sign-in is built
+/// (app.md, ticket 3); then nothing is sent.
+fn signed(fetch: &dyn Fetch, origin: &str, path: &str, body: Value) -> Result<String, WriteError> {
+    let body = body.to_string();
+    let ask = json!({"method": "POST", "path": path, "body": body}).to_string();
+    let answer = fetch
+        .send(
+            Method::Json,
+            &format!("{origin}/auth/challenge"),
+            ask.as_bytes(),
+        )
+        .map_err(|NoAnswer| WriteError::NoAnswer)?;
+    if answer.status != 200 {
+        // A refusal reads as any write's does: sign in, or the console's reason.
+        return picture::written(answer).map(|w| w.text);
+    }
+    let challenge: Challenge = serde_json::from_str(&answer.body)
+        .map_err(|_| WriteError::Refused("Yard did not give a challenge".into()))?;
+    if challenge.assertion {
+        return Err(WriteError::Refused(
+            "This needs your passkey, which the app cannot give yet".into(),
+        ));
+    }
+    let id = challenge
+        .id
+        .ok_or_else(|| WriteError::Refused("Yard did not give a challenge".into()))?;
+    let answer = fetch
+        .send_signed(&format!("{origin}{path}"), body.as_bytes(), &id)
+        .map_err(|NoAnswer| WriteError::NoAnswer)?;
+    picture::written(answer).map(|w| w.text)
+}
+
+#[derive(Deserialize)]
+struct Challenge {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    assertion: bool,
 }
 
 /// A JSON write to `<origin><path>`; gives the console's words.
@@ -152,7 +194,7 @@ pub fn stop(fetch: &dyn Fetch, origin: &str, stop: &Stop) -> Result<String, Writ
         Stop::StopLane { ticket, why } => ("stop-lane", json!({"ticket": ticket, "why": why})),
         Stop::RestartWorkers => ("restart-workers", json!({})),
     };
-    post(fetch, origin, &format!("/api/actions/{action}"), body)
+    signed(fetch, origin, &format!("/api/actions/{action}"), body)
 }
 
 #[cfg(test)]
@@ -191,6 +233,43 @@ mod tests {
         assert_eq!(
             s.kept("console.files_max_total_bytes"),
             Some(&json!(1_073_741_824))
+        );
+    }
+
+    #[test]
+    fn a_stopping_write_asks_for_its_challenge_and_sends_it_with_the_write() {
+        let fake = Fake::console();
+        // The console refuses the write when it carries no challenge.
+        let bare = fake
+            .send(
+                Method::Json,
+                &format!("{ORIGIN}/api/actions/restart-workers"),
+                b"{}",
+            )
+            .unwrap();
+        assert_eq!(bare.status, 401);
+        assert!(fake.written().is_empty());
+        stop(&fake, ORIGIN, &Stop::RestartRole("design".into())).unwrap();
+        // The challenge was asked for this request: the path and the body as sent.
+        assert_eq!(
+            fake.challenged(),
+            [(
+                "/api/actions/restart-role".to_owned(),
+                r#"{"role":"design"}"#.to_owned()
+            )]
+        );
+        assert_eq!(sent(&fake).0, format!("{ORIGIN}/api/actions/restart-role"));
+        // With the passkey asked for, nothing is sent and the words say why.
+        let fake = Fake::console();
+        fake.require_assertion();
+        let refused = stop(&fake, ORIGIN, &Stop::RestartWorkers);
+        assert!(matches!(refused, Err(WriteError::Refused(w)) if w.contains("needs your passkey")));
+        assert!(fake.written().is_empty());
+        // No session: the challenge is refused as any write is.
+        let fake = Fake::answering(401, r#"{"ok":false,"error":"sign_in"}"#);
+        assert_eq!(
+            stop(&fake, ORIGIN, &Stop::RestartWorkers),
+            Err(WriteError::SignIn)
         );
     }
 

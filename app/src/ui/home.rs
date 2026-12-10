@@ -99,6 +99,18 @@ pub(super) fn nav(st: &mut State) -> Option<&Nav> {
     }
 }
 
+/// Every configured role the nav gives: those with a Direct row in its order, then any that has
+/// only a mark.
+pub(super) fn role_names(st: &mut State) -> Vec<String> {
+    let Some(nav) = nav(st) else {
+        return Vec::new();
+    };
+    let mut roles: Vec<String> = nav.direct.iter().map(|d| d.role.clone()).collect();
+    let more: Vec<String> = nav.roles.keys().filter(|r| !roles.contains(r)).cloned().collect();
+    roles.extend(more);
+    roles
+}
+
 /// Holds `hash` as the owner's picture in the nav Home has, until the next read gives it.
 pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
     if let Some(Home {
@@ -452,7 +464,7 @@ pub(super) fn needs_failed(k: &Kit) -> El {
         )
 }
 
-fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
+pub(super) fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| super::open_place(st, Screen::Stub(Stub::new(name.clone())))
 }
 
@@ -637,44 +649,8 @@ fn list(home: &Home, body: El) -> El {
         .child(body.min_h(home.height + 1.0))
 }
 
-fn bar_button(key: &str, label: &str, open: impl Fn(&mut State) + 'static, k: &Kit) -> El {
-    Button::new(label)
-        .variant(ButtonVariant::Ghost)
-        .on_press(open)
-        .build(k)
-        .key(key.to_owned())
-}
-
-fn go_home(st: &mut State) {
+pub(super) fn go_home(st: &mut State) {
     drop(st.nav.pop_to_root_at(st.clock));
-}
-
-/// The bottom bar: Home, System, the button that starts a new thread, and Settings
-/// (Amendment 2026-12-08 (21)).
-fn bar(k: &Kit) -> El {
-    col()
-        .w_full()
-        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
-        .child(
-            row()
-                .key("home-bar")
-                .w_full()
-                .h(52.0)
-                .px(16.0)
-                .center_y()
-                .child(bar_button("bar-home", "Home", go_home, k))
-                .child(el().grow(1.0))
-                .child(bar_button("bar-system", "System", open_stub("System".into()), k))
-                .child(el().grow(1.0))
-                .child(
-                    Button::new("New thread")
-                        .on_press(open_stub("New thread".into()))
-                        .build(k)
-                        .key("bar-new"),
-                )
-                .child(el().grow(1.0))
-                .child(bar_button("bar-settings", "Settings", super::settings::open, k)),
-        )
 }
 
 /// One fixed line above the rest, which cannot be dismissed: an ended profile is an app that no
@@ -692,7 +668,8 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
     )
 }
 
-/// Home under 900 points: the header, the list of the card, Roles and Channels, and the bar.
+/// Home under 900 points: the header and the list of the card, Roles and Channels. The bar under
+/// it is [`super::bar`]'s.
 pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
         Read::Ready(lists) => col()
@@ -710,7 +687,6 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .child(header(home, k))
         .children(warning(device, k))
         .child(list(home, body))
-        .child(bar(k))
 }
 
 /// Home from 900 points: the left column, with a Needs you row and its count in place of the

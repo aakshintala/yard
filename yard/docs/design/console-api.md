@@ -1911,6 +1911,7 @@ Depends on 45, and on settings.md's ticket 1.
 
 Done when:
 - [ ] `GET /api/settings` gives every operating setting with its value, default, bound, who set it and why, and the kept settings the console shows; a test shows that no key path, token or key is in it.
+- [ ] `GET /api/settings` gives `files.used_bytes`, the bytes `files/` holds now, counted as the upload check counts them (D-326-2); a test stores files and reads the same figure the check refuses at.
 - [ ] A role's `yard set` on a value the owner holds is refused with "set by owner at <time>", and `yard settings` shows the holder; the owner may move a one-way key either way within its bound (tests).
 - [ ] `POST /api/settings` sets and clears as `yard set` by `owner` does, refuses a blank `why`, refuses out of bound with `yard set`'s words, and a value it set is refused to a role until it is cleared (tests).
 - [ ] `POST /api/passkeys/{id}` renames and removes, and refuses the last one (tests).
