@@ -1221,6 +1221,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.ends_through_tool(kind)
     }
 
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.jobs.reads_result(kind)
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.jobs.can_resume(job)
     }

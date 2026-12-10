@@ -714,6 +714,16 @@ pub trait JobRunner {
         false
     }
 
+    /// Whether the conductor can learn the result of a `kind` job this runner
+    /// starts, through `yard job end` or through [`JobRunner::result`]. A
+    /// review, verify or diagnose job gives its result only through the
+    /// tool, so a runner whose jobs cannot run it (a `--direct` run's)
+    /// cannot give one, and the conductor starts none (D-474-1).
+    fn reads_result(&self, kind: JobKind) -> bool {
+        let _ = kind;
+        true
+    }
+
     /// Whether the ended job `job` can be resumed: its session kept, so a
     /// new prompt reaches the same model with what it already did.
     fn can_resume(&self, job: &JobHandle) -> bool {

@@ -2807,6 +2807,10 @@ impl JobRunner for LiveJobRunner {
         self.through_tool
     }
 
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.through_tool || !crate::conductor::ends_only_through_tool(kind)
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.resumable_id(&job.0).is_ok()
     }

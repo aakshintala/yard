@@ -140,6 +140,11 @@ pub enum ConductorError {
         placed: String,
         host: String,
     },
+    /// The next job's result comes only through `yard job end`, which this
+    /// runner's jobs cannot run: no job was started and nothing recorded,
+    /// so `yardd` goes on from this step (D-474-1).
+    #[error("{ticket} is at {step}, which needs yardd: start yardd and it goes on from here")]
+    NeedsYardd { ticket: TicketId, step: Step },
 }
 
 impl ConductorError {
@@ -162,6 +167,7 @@ pub fn run_outcome(result: &Result<Report, ConductorError>) -> &'static str {
     match result {
         Ok(report) => report.outcome.name(),
         Err(error) if error.claim_lost() => "claim_lost",
+        Err(ConductorError::NeedsYardd { .. }) => "needs_yardd",
         Err(_) => "error",
     }
 }
@@ -391,6 +397,8 @@ impl Conductor<'_> {
             let pr = match (pr, &facts.worktree) {
                 (Some(read), Some(worktree)) if Self::stale_needs_worktree(&facts, &read) => {
                     let step = next_step(Shape::from(ticket), &facts);
+                    // Before the claim or any relocation writes the record.
+                    self.needs_yardd(step, ticket)?;
                     // The record is written below: hold the claim first.
                     self.hold_claim(ticket.id, false)?;
                     match self.relocate(&mut located, step, ticket, &facts) {
@@ -481,7 +489,11 @@ impl Conductor<'_> {
                 }
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self
-                    .relocate(&mut located, step, ticket, &facts)
+                    // Before a relocation, a tier raise or a PR body write
+                    // changes the record the stop must leave as it is.
+                    .needs_yardd(step, ticket)
+                    .map_err(Halt::Error)
+                    .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),
                         false => self.step(step, ticket, run, &facts, pr.as_ref()),
@@ -4716,6 +4728,25 @@ impl Conductor<'_> {
             && self.jobs.ends_through_tool(spec.kind)
     }
 
+    /// Stop before `step` when it starts a job whose result this runner
+    /// cannot give: nothing is started or recorded, so `yardd` goes on from
+    /// this step (D-474-1). Asked before any side effect of the step.
+    fn needs_yardd(&self, step: Step, ticket: &Ticket) -> Result<(), ConductorError> {
+        let kind = match step {
+            Step::Diagnose => JobKind::Diagnose,
+            Step::Review => JobKind::Review,
+            Step::Verify => JobKind::Verify,
+            _ => return Ok(()),
+        };
+        match self.jobs.reads_result(kind) {
+            true => Ok(()),
+            false => Err(ConductorError::NeedsYardd {
+                ticket: ticket.id,
+                step,
+            }),
+        }
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -4725,6 +4756,14 @@ impl Conductor<'_> {
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let kind = spec.kind;
+        // A job whose result this runner cannot give is not started: the
+        // ticket stays at this step for `yardd` (D-474-1).
+        if !self.jobs.reads_result(kind) {
+            Err(ConductorError::NeedsYardd {
+                ticket: spec.ticket,
+                step,
+            })?;
+        }
         let mut filled = spec.clone();
         // A fix prefers the family of the ticket's build.
         if kind == JobKind::Fix {
@@ -6017,6 +6056,12 @@ fn recorded_by(
 
 /// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
 /// verify, which ends with its findings in its form.
+/// Whether a `kind` job's result comes only through `yard job end`: a
+/// review, behaviour review, verify or diagnose has no other reading.
+pub fn ends_only_through_tool(kind: JobKind) -> bool {
+    is_reviewer(kind) || kind == JobKind::Diagnose
+}
+
 fn is_reviewer(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
