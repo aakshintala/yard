@@ -537,10 +537,11 @@ impl Conductor<'_> {
     /// A CI park with a PR open and a required check red on its head leaves a
     /// check no rerun can clear: merging past it is the owner's call. The
     /// park means the conductor has no rerun left (refused or used). One
-    /// alert per head sha (`docs/design/console-api.md`, the Activity row). A
-    /// failed check that is not required is not that: when the repo names its
-    /// required checks, only those count. Returns the alert's key and body,
-    /// or `None` when the park needs no alert.
+    /// alert per park on a head sha (`docs/design/console-api.md`, the
+    /// Activity row; D-356-1). A failed check that is not required is not
+    /// that: when the repo names its required checks, only those count.
+    /// Returns the head and the alert's body, or `None` when the park needs
+    /// no alert.
     fn red_check_alert(
         &self,
         ticket: &Ticket,
@@ -576,7 +577,6 @@ impl Conductor<'_> {
         if (fresh || stale) && !report.seen.contains(RERUN_REFUSED) {
             return None;
         }
-        let key = crate::store::cards::red_check_key(ticket.id, &head.0);
         let checks: Vec<crate::store::cards::FailedCheck> = red
             .iter()
             .map(|check| crate::store::cards::FailedCheck {
@@ -602,7 +602,7 @@ impl Conductor<'_> {
             &role,
             &format!("head {}\n{}", head.0, report.seen),
         );
-        Some((key, card))
+        Some((head.0.clone(), card))
     }
 
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
@@ -1039,7 +1039,7 @@ impl Conductor<'_> {
         let alert = self.red_check_alert(ticket, report, facts, pr);
         let mut written = true;
         let mut failure = None;
-        self.store.append_held_if(self.held(ticket.id), |rows| {
+        self.store.append_held_if_then(self.held(ticket.id), |rows| {
             if from_findings {
                 let mut events = Vec::with_capacity(rows.len());
                 for row in rows {
@@ -1078,17 +1078,14 @@ impl Conductor<'_> {
                     return Ok(None);
                 }
             }
-            if let Some((key, card)) = &alert {
-                self.store.card_once(
-                    PostKind::Alert,
-                    crate::store::OWNER,
-                    Some(ticket.id),
-                    key,
-                    card.clone(),
-                )?;
-            }
             self.spec_gap_alert(ticket, report)?;
             Ok(Some((name, payload)))
+        }, |_| {
+            // After the park: the alert is once for each park (D-356-1).
+            if let Some((head, card)) = alert {
+                self.store.red_check_alert(ticket.id, &head, card)?;
+            }
+            Ok(())
         })?;
         failure.map_or(Ok(written), Err)
     }
@@ -4781,7 +4778,7 @@ impl Conductor<'_> {
                     self.jobs.stop(&job.key)?;
                     let log =
                         "discarded: it started before review trust, so its result would not count";
-                    self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                    self.finish_stopped(job.id, &job.key, log)?;
                     continue;
                 }
                 match on {
@@ -4789,8 +4786,7 @@ impl Conductor<'_> {
                         self.jobs.stop(&job.key)?;
                         let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
                         let log = format!("discarded: started on {started}, not {commit}");
-                        self.store
-                            .finish_job(job.id, JobState::Failed, &log, None)?;
+                        self.finish_stopped(job.id, &job.key, &log)?;
                     }
                     Some(commit) if !left_behind => {
                         self.store.set_job_commit(job.id, commit)?;
@@ -4828,7 +4824,7 @@ impl Conductor<'_> {
                         self.jobs.stop(&job.key)?;
                         let log = "discarded: its inputs were written for another revision of the ticket, \
                              or for an entry its not-harness marks pass over";
-                        self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                        self.finish_stopped(job.id, &job.key, log)?;
                         continue;
                     };
                     // The runner marks a job it sends to the review worker, as
@@ -4874,7 +4870,7 @@ impl Conductor<'_> {
                         Err(StoreError::Refused { ticket, reason }) => {
                             self.jobs.stop(&key)?;
                             let log = format!("stopped: {reason}");
-                            self.store.finish_job(job, JobState::Failed, &log, None)?;
+                            self.finish_stopped(job, &key, &log)?;
                             return Err(StoreError::Refused { ticket, reason }.into());
                         }
                         Err(other) => return Err(other.into()),
@@ -5308,6 +5304,19 @@ impl Conductor<'_> {
             rule: rule.to_string(),
             commit: facts.head,
         }))
+    }
+
+    /// Record that `job`, whose job `key` was just stopped, failed with `log`,
+    /// with the tokens and cost its runner kept: a stopped job still ran its
+    /// turns, and its row names its runner.
+    fn finish_stopped(&self, job: JobId, key: &str, log: &str) -> Result<(), StoreError> {
+        let kept = match self.jobs.find(key) {
+            Ok(Some(handle)) => self.jobs.result(&handle).ok(),
+            _ => None,
+        };
+        let (tokens, usage) = kept.map_or((None, Usage::default()), |r| (r.tokens, r.usage));
+        self.store
+            .finish_job_using(job, JobState::Failed, log, tokens, &usage)
     }
 
     /// Start `job`, or, when it is the `no_block` retry of a job the runner

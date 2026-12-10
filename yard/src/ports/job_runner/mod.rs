@@ -381,6 +381,20 @@ pub struct Usage {
 // A cost is read from JSON, which has no NaN.
 impl Eq for Usage {}
 
+impl Usage {
+    /// Where the cost came from, as the job's row keeps it in
+    /// `cost_source`: `none` when there is no cost, so a job with no cost
+    /// says so, `estimated` when the runner estimated it, `reported`
+    /// otherwise.
+    pub fn cost_source(&self) -> &'static str {
+        match (self.cost_usd, self.cost_estimated) {
+            (None, _) => "none",
+            (Some(_), Some(true)) => "estimated",
+            (Some(_), _) => "reported",
+        }
+    }
+}
+
 /// A Verifier's evidence that a finding it keeps open still stands: `line`,
 /// quoted from `file` at the commit it verified, still shows the defect, and
 /// `why` says why the fix's named test does not cover it.
