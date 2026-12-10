@@ -4808,3 +4808,46 @@ fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
     assert_eq!(check.check_env, plain.check_env);
     assert_eq!(plain.check, "cargo test");
 }
+
+/// t-424: Fiber's command reviewer read a review brief's "do not edit any
+/// file" literally and refused the `yard job end` it asks for. Each review
+/// brief, as rendered, states the one exception beside the rule, and ends
+/// with the form on stdin so no file is written.
+#[test]
+fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
+    let setup = Setup::new("review-exception");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Behaviour, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+    let review = setup.spec(JobKind::Review);
+    let merge = JobSpec {
+        merge_review: Some("This branch (t-3): Widget".to_string()),
+        ..review.clone()
+    };
+    for (name, spec) in [
+        ("review", review),
+        ("behaviour", setup.spec(JobKind::Behaviour)),
+        ("merge review", merge),
+    ] {
+        let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+        let rule = prompt
+            .lines()
+            .find(|line| line.contains("do not edit any file"))
+            .unwrap_or_else(|| panic!("{name}: no rule:\n{prompt}"));
+        assert!(
+            rule.contains("The one exception is ending the job")
+                && rule.contains("`yard job end`")
+                && rule.contains("`--form -`"),
+            "{name}: {rule}"
+        );
+        let end = prompt.split("## How to end").nth(1).unwrap();
+        assert!(
+            end.contains("yard job end <outcome> --form - <<'EOF'"),
+            "{name}"
+        );
+        assert!(!end.contains("--form <file>"), "{name}");
+    }
+}
