@@ -1285,7 +1285,7 @@ impl Server {
     }
 
     fn settings(&self) -> Result<Output, CliError> {
-        let (value, text) = settings(&self.config, &self.shared);
+        let (value, text) = settings(&self.config.get(), &self.shared);
         Ok(Output {
             value,
             text,
