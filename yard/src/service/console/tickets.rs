@@ -24,35 +24,16 @@ const CLOSES: [&str; 2] = ["after_merge.done", "close.requested"];
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Midnight on yardd's own clock (its local time zone) of the day `now` is
-/// in: "today" starts here.
-pub fn start_of_day(now: Timestamp) -> Timestamp {
-    start_of_day_at(now, local_offset_ms(now))
+/// Midnight, in the time zone of the store's clock (yardd's local zone), of
+/// the day the store's `now` is in: "today" starts here.
+pub fn start_of_day(store: &Store) -> Timestamp {
+    let now = store.now();
+    start_of_day_at(now, store.utc_offset_ms(now))
 }
 
 /// Midnight of the day `now` is in, in a zone `offset_ms` east of UTC.
 fn start_of_day_at(now: Timestamp, offset_ms: i64) -> Timestamp {
     Timestamp(now.0 - (now.0 + offset_ms).rem_euclid(DAY_MS))
-}
-
-/// Milliseconds the host's local time is ahead of UTC at `now`; 0 if the
-/// host cannot say.
-fn local_offset_ms(now: Timestamp) -> i64 {
-    // The seeded stores and kept fixtures of the console tests are laid out
-    // in UTC; `start_of_day_at` is tested with explicit offsets.
-    if cfg!(test) {
-        return 0;
-    }
-    let secs: libc::time_t = now.0.div_euclid(1000);
-    // SAFETY: `tm` is plain data that localtime_r fills; both pointers are
-    // valid for the call.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&raw const secs, &raw mut tm).is_null() {
-            return 0;
-        }
-        tm.tm_gmtoff * 1000
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -162,7 +143,7 @@ fn read(
 /// The reads for every ticket the list shows, newest first within each
 /// group: flight, parked, ready, then done by close time.
 fn read_all(store: &Store) -> Result<Vec<Read>, StoreError> {
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     let mut reads = Vec::new();
     for ticket in store.list_tickets()? {
@@ -287,7 +268,7 @@ fn title_group(title: &str) -> Option<&str> {
 /// `since` is when its newest job still running started, else its newest
 /// run, else its last record.
 pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, StoreError> {
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let read = read(store, store.ticket(ticket)?, &[], today)?;
     let since = match store.unfinished_jobs(ticket)?.last() {
         Some(job) => job.started_at,
@@ -313,7 +294,7 @@ pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, Sto
 /// and the latest of them.
 pub fn merged_today(store: &Store) -> Result<Value, StoreError> {
     let merged: Vec<EventRow> = store
-        .events_since(start_of_day(store.now()))?
+        .events_since(start_of_day(store))?
         .into_iter()
         .filter(|row| row.name == "merge.done")
         .collect();
@@ -336,7 +317,7 @@ pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>
         Err(StoreError::NoTicket(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     detail(store, models, &read(store, ticket, &ready, today)?).map(Some)
 }
@@ -420,6 +401,11 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
+    }
+    // Roles work it by hand, no lane (parks.md, "Tickets no lane works");
+    // absent when unmarked.
+    if ticket.run_mark {
+        value["run"] = json!(true);
     }
     Ok(value)
 }
@@ -901,6 +887,9 @@ fn step_text(event: &Event) -> Option<String> {
         }
         Event::Fixed { round, .. } => format!("Fixed, round {round}"),
         Event::FindingEvidence { finding, .. } => format!("Evidence given for finding {finding}"),
+        Event::PipelineSmell { finding, .. } => {
+            format!("Fix answered finding {finding} without quoting the verify's reason")
+        }
         Event::Verified { open, .. } => match open.len() {
             0 => "Verified".to_string(),
             n => format!("Verified: {} open", plural(n, "finding")),

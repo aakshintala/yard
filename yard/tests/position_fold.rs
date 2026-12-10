@@ -956,7 +956,13 @@ impl World {
                 if facts.rerun.as_ref() == Some(&pushed) {
                     for test in &facts.rerun_tests {
                         let (test, commit) = (test.clone(), pushed.clone());
-                        self.push(Event::FlakeSeen { test, commit });
+                        self.push(Event::FlakeSeen {
+                            test,
+                            commit,
+                            host: "ci".to_string(),
+                            source: "ci".to_string(),
+                            job: None,
+                        });
                     }
                 }
                 Event::CiPassed { commit: pushed }
@@ -1080,6 +1086,7 @@ impl World {
                 Event::Verified {
                     unquoted: Vec::new(),
                     node: None,
+                    warning: None,
                     reading: None,
                     job: self.job(),
                     commit: head,
@@ -1241,6 +1248,9 @@ fn any_event(rng: &mut Rng) -> Event {
         14 => Event::FlakeSeen {
             test: "a".to_string(),
             commit,
+            host: "box".to_string(),
+            source: "local".to_string(),
+            job: None,
         },
         15 => Event::FlakeFiled {
             test: "a".to_string(),
@@ -1276,6 +1286,7 @@ fn any_event(rng: &mut Rng) -> Event {
         20 => Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job,
             commit,
@@ -1582,6 +1593,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
     events.push(Event::Verified {
         unquoted: Vec::new(),
         node: None,
+        warning: None,
         reading: None,
         job: JobId(6),
         commit: sha("f1"),

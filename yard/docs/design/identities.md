@@ -62,6 +62,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `tools deploy` (worker.md, section 9; no grant) | | yes | yes | yes | yes | | | |
 | `host forget` (worker.md) | | yes | yes | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | yes | yes | | | |
+| `settings` (settings.md) | | yes | yes | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | yes | yes | | | |
 | `set`, `settings` (settings.md) | | yes | yes | yes | yes | | | |
 | `config reload` (settings.md) | | yes | | | | | | |

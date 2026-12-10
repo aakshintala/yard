@@ -1220,6 +1220,8 @@ impl Facts {
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
                 | Event::SightingFiled { .. }
+                // A smell is for a reader: no step reads it.
+                | Event::PipelineSmell { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
@@ -1936,6 +1938,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -2102,6 +2105,8 @@ mod tests {
                 command: Some("cargo test a".to_string()),
                 local: false,
                 ci_job: Some("check-macos".to_string()),
+                written: false,
+                test_patch: None,
             },
         );
         let (_, payload) = confirmed.to_row().unwrap();
@@ -2252,6 +2257,8 @@ mod tests {
                 command: None,
                 local: false,
                 ci_job: ci_job.map(str::to_string),
+                written: false,
+                test_patch: None,
             },
         )
     }
@@ -2439,6 +2446,8 @@ mod tests {
                 command: None,
                 local: true,
                 ci_job: None,
+                written: false,
+                test_patch: None,
             },
         );
         events.truncate(7);
@@ -2467,6 +2476,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2709,6 +2719,7 @@ mod tests {
         Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -2852,6 +2863,7 @@ mod tests {
         Event::Verified {
             unquoted: ids(unquoted),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&format!("f{round}")),
@@ -3896,6 +3908,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -4048,6 +4061,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -4088,6 +4102,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -4173,6 +4188,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),

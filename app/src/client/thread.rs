@@ -11,8 +11,16 @@ pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Thread, ReadError
 }
 
 /// `POST <origin>/api/topics/<id>/reply` with `text`, quoting nothing.
-pub fn reply(fetch: &dyn Fetch, origin: &str, id: u64, text: &str) -> Result<(), WriteError> {
-    let body = serde_json::json!({ "text": text, "reply_to": null, "tags": [], "cc": [] });
+pub fn reply(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    text: &str,
+    files: &[u64],
+) -> Result<(), WriteError> {
+    let body = serde_json::json!({
+        "text": text, "reply_to": null, "tags": [], "cc": [], "files": files,
+    });
     let url = format!("{origin}/api/topics/{id}/reply");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
 }
@@ -53,6 +61,9 @@ pub struct Post {
     pub picked_up: Vec<PickedUp>,
     #[serde(default)]
     pub picked_up_by_all: bool,
+    /// Its files, in the order they were added, removed ones included.
+    #[serde(default)]
+    pub files: Vec<super::files::File>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -105,7 +116,7 @@ mod tests {
     fn a_reply_is_json_with_nothing_quoted() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes \"A\"").unwrap();
+        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3]).unwrap();
         let written = fake.written();
         assert_eq!(written.len(), 1);
         let (method, url, body) = &written[0];
@@ -114,7 +125,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "cc": []})
+            serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "cc": [], "files": [3]})
         );
     }
 
@@ -135,10 +146,10 @@ mod tests {
         let fake = Fake::console();
         fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x"),
+            reply(&fake, ORIGIN, 10, "x", &[]),
             Err(WriteError::Refused("closed".into()))
         );
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
-        assert_eq!(reply(&fake, ORIGIN, 10, "x"), Err(WriteError::SignIn));
+        assert_eq!(reply(&fake, ORIGIN, 10, "x", &[]), Err(WriteError::SignIn));
     }
 }
