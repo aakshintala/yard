@@ -979,7 +979,9 @@ impl BuildSlots {
         if !taken.keys.contains_key(key) {
             return Ok(false);
         }
-        if taken.unclaimed.contains_key(key) {
+        // A claimed hold is written again when its guard names a new `pid`:
+        // the command's group, once the command runs.
+        if taken.unclaimed.contains_key(key) || pid.is_some() {
             if let Some((_, ledger)) = self.ledger.get() {
                 ledger.claimed(key, pid)?;
             }

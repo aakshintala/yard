@@ -253,8 +253,13 @@ fn call_worker(
     }
 }
 
-/// Whether the guard of `hold` is running on `host`: known only for a host
-/// yardd runs, where its process can be asked after.
+/// Whether anything of `hold`'s build is running on `host`: its guard, or the
+/// command's process group, which outlives a guard that was killed. Known
+/// only for a host yardd runs, where its processes can be asked after.
+///
+/// The guard records its own pid at its claim, and the command's group (the
+/// command's pid) once the command runs, so the one recorded is checked as a
+/// process and as a group.
 pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) -> bool {
     let Some(pid) = hold
         .guard_pid
@@ -262,10 +267,12 @@ pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) ->
     else {
         return false;
     };
-    // SAFETY: signal 0 only asks whether the process exists.
-    let found = unsafe { libc::kill(pid, 0) } == 0
-        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-    pid > 0 && !config.remote(host) && found
+    let found = |target: libc::pid_t| {
+        // SAFETY: signal 0 only asks whether the process or group exists.
+        let sent = unsafe { libc::kill(target, 0) };
+        sent == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    };
+    pid > 0 && !config.remote(host) && (found(pid) || found(-pid))
 }
 
 /// How long a reading of a host's slot directories is used before the next
@@ -650,6 +657,9 @@ mod tests {
             let kept = ledger.0.lock().unwrap();
             assert_eq!((kept[0].claim_by_ms, kept[0].guard_pid), (None, Some(7)));
         }
+        // The guard names the command's group once it runs: kept over its own.
+        claim(&config, &store, &shared, id, &key, Some(9)).unwrap();
+        assert_eq!(ledger.0.lock().unwrap()[0].guard_pid, Some(9));
         free(&config, &store, &shared, id, &key).unwrap();
         assert!(ledger.0.lock().unwrap().is_empty());
     }
@@ -774,7 +784,20 @@ mod tests {
             guard_pid: Some(i64::from(i32::MAX)),
             ..hold("gone", 4)
         };
-        for held in [&unclaimed, &overdue, &running, &gone] {
+        // The command's group lives on after its leader is gone: the id
+        // recorded is of a process that no longer exists.
+        let mut leader = std::process::Command::new("sh");
+        leader.args(["-c", "sleep 300 &"]);
+        std::os::unix::process::CommandExt::process_group(&mut leader, 0);
+        let mut leader = leader.spawn().unwrap();
+        let leader_pid = libc::pid_t::try_from(leader.id()).unwrap();
+        leader.wait().unwrap();
+        let group = SlotHold {
+            until_ms: Some(1),
+            guard_pid: Some(i64::from(leader_pid)),
+            ..hold("group", 5)
+        };
+        for held in [&unclaimed, &overdue, &running, &gone, &group] {
             store.keep_slot_hold(held).unwrap();
         }
         let shared = Shared::new(8);
@@ -787,16 +810,29 @@ mod tests {
         assert_eq!(slots.number(&running.key), Some(3));
         assert!(!slots.is_unclaimed(&running.key));
         assert_eq!(slots.number(&gone.key), None);
+        assert_eq!(slots.number(&group.key), Some(5));
         let left: Vec<String> = store
             .slot_holds(&host)
             .unwrap()
             .into_iter()
             .map(|held| held.key)
             .collect();
-        assert_eq!(left, [unclaimed.key.clone(), running.key.clone()]);
+        assert_eq!(
+            left,
+            [unclaimed.key.clone(), running.key.clone(), group.key.clone()]
+        );
         // The running guard's hold is kept past its end for one more grace.
-        let kept = store.slot_holds(&host).unwrap().pop().unwrap();
+        let kept = store.slot_holds(&host).unwrap().remove(1);
         assert!(kept.until_ms.unwrap() > now);
+        // Once the group is gone, so is the hold.
+        // SAFETY: kill takes plain integers; a negative pid names the group.
+        while unsafe { libc::kill(-leader_pid, libc::SIGKILL) } == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        store.extend_slot_hold(&group.key, 1).unwrap();
+        let again = Shared::new(8);
+        crate::service::reserve_unfinished(&store, &config, &host, &again, &jobs, None).unwrap();
+        assert_eq!(again.slots(&host).number(&group.key), None);
     }
 
     #[test]

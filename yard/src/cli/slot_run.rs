@@ -210,10 +210,13 @@ impl Ended {
 /// Run `command` in a process group of its own until it exits, `timeout`
 /// passes (`None`: no limit) or `caller_gone` says the caller died. Then
 /// kill the group, wait until no process of it is left, and call `free`.
+/// `started` is called with the group's id as soon as the command runs, so
+/// whoever holds the slot for it can tell the group from a guard that died.
 pub fn guard(
     command: &mut Process,
     timeout: Option<Duration>,
     caller_gone: &Receiver<()>,
+    started: impl FnOnce(libc::pid_t),
     free: impl FnOnce(),
 ) -> std::io::Result<Ended> {
     // Its stdin is the caller's, unless the caller of `guard` set another.
@@ -226,6 +229,7 @@ pub fn guard(
         }
     };
     let group = libc::pid_t::try_from(child.id()).unwrap_or(0);
+    started(group);
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
     let ended = loop {
         if let Some(status) = child.try_wait()? {
@@ -390,6 +394,16 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
                     .and_then(|taken| slot_env(&taken))
             },
+            // The guard's own pid was recorded at the claim; now the
+            // command's group is, so a guard killed meanwhile does not let
+            // the slot go while the group runs. Yardd that cannot be reached
+            // leaves the guard's pid, which is no worse than before.
+            started: &|group| {
+                let group = vec!["--pid".to_string(), group.to_string()];
+                if let Err(error) = slot_call(config, "claim", &key, &group) {
+                    eprintln!("yard slot-guard: recording the command's group: {error}");
+                }
+            },
             free: &|| free_slot(&key, config),
         },
     )
@@ -401,6 +415,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
 struct Steps<'a> {
     claim: &'a dyn Fn() -> bool,
     env: &'a dyn Fn() -> Result<Vec<String>, CliError>,
+    /// The command's process group is running: its id.
+    started: &'a dyn Fn(libc::pid_t),
     free: &'a dyn Fn(),
 }
 
@@ -435,7 +451,7 @@ fn run_guarded(
             command.env(name, value);
         }
     }
-    match guard(command, timeout, caller_gone, steps.free) {
+    match guard(command, timeout, caller_gone, steps.started, steps.free) {
         Ok(Ended::TimedOut) => {
             eprintln!("yard: the command ran past the repo's check timeout and was killed");
             EXIT_TIMEOUT
@@ -509,7 +525,7 @@ mod tests {
         });
         let left = Arc::new(Mutex::new(None));
         let at_free = left.clone();
-        let ended = guard(&mut command, None, &caller_gone, || {
+        let ended = guard(&mut command, None, &caller_gone, |_| {}, || {
             let group = pid_in(&pid_file).unwrap();
             let child = pid_in(&child_file).unwrap();
             // SAFETY: signal 0 only asks.
@@ -575,6 +591,7 @@ mod tests {
             &mut command,
             Some(Duration::from_millis(200)),
             &caller_gone,
+            |_| {},
             || *at_free.lock().unwrap() = true,
         )
         .unwrap();
@@ -611,6 +628,7 @@ mod tests {
                     note("env");
                     env.borrow_mut().take().unwrap()
                 },
+                started: &|_| note("started"),
                 free: &|| note("free"),
             },
         );
@@ -622,7 +640,7 @@ mod tests {
     fn the_slot_is_claimed_before_its_directory_is_made_and_freed_after_the_command() {
         let (code, events) = steps_run(true, Ok(vec!["X=1".into()]), false, "test \"$X\" = 1");
         assert_eq!(code, 0);
-        assert_eq!(events, ["claim", "env", "free"]);
+        assert_eq!(events, ["claim", "env", "started", "free"]);
     }
 
     #[test]
@@ -658,8 +676,27 @@ mod tests {
         command
             .args(["-c", "read x; test \"$x\" = data"])
             .stdin(std::fs::File::open(dir.join("in")).unwrap());
-        let ended = guard(&mut command, None, &caller_gone, || {}).unwrap();
+        let ended = guard(&mut command, None, &caller_gone, |_| {}, || {}).unwrap();
         assert_eq!(ended, Ended::Exited(0));
+    }
+
+    #[test]
+    fn the_command_s_group_is_told_once_it_runs_and_before_the_slot_frees() {
+        let (_gone, caller_gone) = mpsc::channel::<()>();
+        let mut command = Process::new("sh");
+        command.args(["-c", "echo $$"]);
+        command.stdout(Stdio::null());
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (at_start, at_free) = (told.clone(), told.clone());
+        guard(
+            &mut command,
+            None,
+            &caller_gone,
+            |group| at_start.lock().unwrap().push(format!("group {}", group > 0)),
+            || at_free.lock().unwrap().push("free".to_string()),
+        )
+        .unwrap();
+        assert_eq!(*told.lock().unwrap(), ["group true", "free"]);
     }
 
     #[test]
@@ -667,7 +704,7 @@ mod tests {
         let (_gone, caller_gone) = mpsc::channel::<()>();
         let mut command = Process::new("sh");
         command.args(["-c", "exit 3"]);
-        let ended = guard(&mut command, None, &caller_gone, || {}).unwrap();
+        let ended = guard(&mut command, None, &caller_gone, |_| {}, || {}).unwrap();
         assert_eq!(ended, Ended::Exited(3));
     }
 }

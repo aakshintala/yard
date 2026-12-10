@@ -805,8 +805,9 @@ pub enum SlotCommand {
     #[command(hide = true)]
     Claim {
         key: String,
-        /// The guard's process id, kept so a restart of yardd can tell a
-        /// guard still running from one gone.
+        /// The guard's process id, or its command's group once it runs,
+        /// kept so a restart of yardd can tell a build still running from
+        /// one gone.
         #[arg(long)]
         pid: Option<u32>,
     },
