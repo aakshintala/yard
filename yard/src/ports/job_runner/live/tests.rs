@@ -1579,9 +1579,11 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
     assert_eq!(setup.runs(), 1);
 }
 
-/// A model job's supervisor killed before it removed the token file: when
-/// the file cannot be removed, the job is not recorded ended, and the
-/// error names it; once it can, the job is `lost` and the file is gone.
+/// A model job's supervisor killed before it removed the token file: while
+/// the file cannot be removed the job is not recorded ended and is not an
+/// error either, only still running; a wait already blocked on it retries
+/// the removal by itself, and once it works the job is `lost` and the file
+/// is gone.
 #[test]
 fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
     let setup = Setup::new("lost-token-held");
@@ -1596,20 +1598,30 @@ fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
     let token = dir.join(super::builtin::TOKEN_FILE);
     fs::create_dir_all(token.join("held")).unwrap();
 
-    let error = runner.wait(&job).unwrap_err().to_string();
-    assert!(error.contains(&token.display().to_string()), "{error}");
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_millis(300)).unwrap(),
+        None
+    );
     assert!(!dir.join("exit").exists());
 
-    fs::remove_dir_all(&token).unwrap();
-    fs::write(&token, "yard_lane_left").unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| runner.wait(&job));
+        let failed = super::builtin::failed_removals(&dir);
+        wait_until("a retried removal", || {
+            super::builtin::failed_removals(&dir) > failed
+        });
+        fs::remove_dir_all(&token).unwrap();
+        fs::write(&token, "yard_lane_left").unwrap();
+        assert_eq!(waiting.join().unwrap().unwrap(), JobState::Failed);
+    });
     assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
     assert!(!token.exists());
 }
 
 /// A token file the supervisor could not remove when its run ended holds
-/// the job: each wait tries the removal again, and the job is taken as
-/// ended, with the end the supervisor recorded, only once the file is gone.
+/// the job: each wait tries the removal again and reads the job as still
+/// running, not as an error, and the job is taken as ended, with the end the
+/// supervisor recorded, only once the file is gone.
 #[test]
 fn a_token_file_left_at_the_end_is_removed_on_a_later_wait_before_the_job_ends() {
     let setup = Setup::new("token-retry");
@@ -1626,9 +1638,9 @@ fn a_token_file_left_at_the_end_is_removed_on_a_later_wait_before_the_job_ends()
     wait_for_file(&dir.join("exit"));
 
     for _ in 0..2 {
-        let error = runner.wait_for(&job, wait::bound()).unwrap_err();
-        let error = error.to_string();
-        assert!(error.contains(&token.display().to_string()), "{error}");
+        let failed = super::builtin::failed_removals(&dir);
+        assert_eq!(runner.wait_for(&job, Duration::ZERO).unwrap(), None);
+        assert!(super::builtin::failed_removals(&dir) > failed);
     }
 
     fs::remove_dir_all(&token).unwrap();
