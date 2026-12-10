@@ -560,6 +560,57 @@ fn a_blocked_load_is_taken_without_origin_or_session_once_a_minute_for_a_file() 
     assert_eq!(blocked().len(), 2);
 }
 
+/// A page's blocked loads are reported together, each on its own
+/// connection, so the console stores them in no fixed order: whichever comes
+/// first is the file's one row for the minute, and it names a host the page
+/// posted (t-479).
+#[test]
+fn reports_for_one_file_at_once_keep_one_row_naming_a_reported_host() {
+    let (world, phone) = enrolled_with("files-blocked-race", false);
+    let file = uploaded(&world, &phone.session, "a.html", HTML);
+    thread(&world, &phone.session, &[file]);
+    let hosts = [
+        "far.example",
+        "far.example",
+        "far.example",
+        "127.0.0.1",
+        "127.0.0.1",
+    ];
+    let document = format!("http://localhost:{}/api/files/{file}", world.addr.port());
+    let addr = world.addr;
+    let posts: Vec<_> = hosts
+        .iter()
+        .map(|host| {
+            let body = json!({ "csp-report": {
+                "document-uri": document,
+                "blocked-uri": format!("http://{host}/x"),
+                "violated-directive": "connect-src",
+            } })
+            .to_string();
+            std::thread::spawn(move || {
+                let request = format!(
+                    "POST /api/files/blocked HTTP/1.1\r\nContent-Type: application/csp-report\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                send(addr, request.as_bytes())
+            })
+        })
+        .collect();
+    for post in posts {
+        let answer = post.join().unwrap();
+        assert_eq!(status(&answer), "200", "{answer}");
+    }
+    let blocked = audited(&world, crate::store::FILE_BLOCKED);
+    assert_eq!(blocked.len(), 1, "one row a minute for a file: {blocked:?}");
+    let row: Value = serde_json::from_str(&blocked[0]).unwrap();
+    assert_eq!(row["file"], json!(file));
+    assert!(
+        hosts.contains(&row["host"].as_str().unwrap_or_default()),
+        "{row}"
+    );
+}
+
 /// An HTML file that probes what it may do, then leaves by `leave`.
 fn probe(leave: &str) -> Vec<u8> {
     format!(
@@ -573,8 +624,6 @@ fn probe(leave: &str) -> Vec<u8> {
 <script>
 const r = {{ ran: true, listed: typeof listedLoaded !== "undefined" }};
 try {{ r.cookie = document.cookie; }} catch (e) {{ r.cookie = "refused " + e.name; }}
-// The unlisted host first: a file's blocked loads are reported once a minute,
-// so the console address its reads try must not be the one that is reported.
 fetch("http://far.example/fetch").then(() => "reached", () => "refused").then(far => Promise.all([
   fetch("/api/topics").then(x => x.text()).then(t => "read " + t.length, () => "refused"),
   fetch("/api/topics", {{ method: "POST", headers: {{ "content-type": "application/json" }},
@@ -791,13 +840,42 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
     )
     .unwrap();
     let base = format!("http://{}", world.addr);
-    let out = std::process::Command::new(node)
+    let child = std::process::Command::new(node)
         .arg(&script)
         .arg(chrome)
         .args([&base, &session, &files.join(",")])
         .arg(&work)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let output = std::thread::spawn(move || child.wait_with_output());
+    // Each file's blocked loads are reported, and the one row a file keeps
+    // a minute names a host it was blocked from. That is far.example or the
+    // console's own address (its read and write), whichever report the
+    // console stores first: they arrive together on their own connections,
+    // in no fixed order (t-479). Wait for every file's row while Chrome still
+    // runs, not a fixed time: the script holds the browser open until the
+    // `release` file appears, because killing it drops reports not yet sent.
+    let console = world.addr.ip().to_string();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let blocked = loop {
+        let blocked = audited(&world, crate::store::FILE_BLOCKED);
+        let rows: Vec<Value> = blocked
+            .iter()
+            .map(|subject| serde_json::from_str(subject).unwrap())
+            .collect();
+        let all = ids
+            .iter()
+            .all(|id| rows.iter().any(|row| row["file"] == json!(id)));
+        if all || output.is_finished() || std::time::Instant::now() > deadline {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::fs::write(work.join("release"), "").unwrap();
+    let out = output.join().unwrap().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{browser}: {stderr}");
     let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -851,13 +929,22 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
         before,
         "no form or fetch wrote a post"
     );
-    let blocked = audited(&world, crate::store::FILE_BLOCKED);
-    assert!(
-        blocked
+    for id in &ids {
+        let row: Vec<&Value> = blocked
             .iter()
-            .any(|subject| subject.contains("far.example")),
-        "a blocked load is reported with its host: {blocked:?}"
-    );
+            .filter(|row| row["file"] == json!(id))
+            .collect();
+        assert_eq!(
+            row.len(),
+            1,
+            "{browser}: file {id}'s blocked loads are reported once: {blocked:?}"
+        );
+        let host = row[0]["host"].as_str().unwrap_or_default();
+        assert!(
+            host == "far.example" || host == console,
+            "{browser}: file {id}'s report names a host it was blocked from: {blocked:?}"
+        );
+    }
 }
 
 #[test]
