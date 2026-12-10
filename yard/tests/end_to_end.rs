@@ -7581,9 +7581,9 @@ fn on_harness(model: &str, family: &str, harness: &str) -> yard::ports::job_runn
 
 /// move.md section 9: every job of a ticket marked `not-harness:<name>`,
 /// its review included, skips that harness's entries; with none left the
-/// ticket waits, the wait naming the mark, and nothing parks.
+/// ticket parks `host_fit`, the park naming the marks (models.md M6).
 #[test]
-fn a_not_harness_mark_keeps_every_job_off_that_harness_and_waits_with_none_left() {
+fn a_not_harness_mark_keeps_every_job_off_that_harness_and_parks_with_none_left() {
     let world = World::new();
     world.jobs.use_list(
         JobKind::Build,
@@ -7625,28 +7625,26 @@ fn a_not_harness_mark_keeps_every_job_off_that_harness_and_waits_with_none_left(
             .unwrap();
     }
     let outcome = drive(&world, both);
-    let Outcome::Wait {
-        on: Wait::NoModel(why),
-        ..
-    } = &outcome
-    else {
+    let Outcome::Park(report) = &outcome else {
         panic!("{outcome:?}");
     };
+    assert_eq!(report.reason, ParkReason::HostFit);
     assert!(
-        why.contains("a-1 (the ticket is marked not-harness:fiber)"),
-        "{why}"
+        report
+            .seen
+            .contains("a-1 (the ticket is marked not-harness:fiber)"),
+        "{}",
+        report.seen
     );
-    assert!(!world.record(both).contains(&"parked".to_string()));
-    // No host's wait: the host refuses nothing.
+    assert!(world.record(both).contains(&"parked".to_string()));
     assert!(world.store.open_conditions().unwrap().is_empty());
 }
 
-/// D-164-1: two tickets marked for a host that can run no harness entry of
-/// their step open one `host:<name>:harness` wait, which alerts once after
-/// the wait and clears when an entry appears for one and the other's host
-/// mark is removed.
+/// models.md M6: a pass on a host that refuses one entry's harness, with the
+/// ticket's marks passing over the rest, parks `host_fit`: the park names the
+/// host and the harness, frees the ticket's lane, and opens no wait.
 #[test]
-fn a_host_with_no_harness_entry_for_its_marked_tickets_opens_one_wait() {
+fn a_pass_with_every_entry_refused_or_marked_off_parks_host_fit_and_frees_its_lane() {
     let world = World::new();
     world.jobs.use_list(
         JobKind::Build,
@@ -7658,112 +7656,68 @@ fn a_host_with_no_harness_entry_for_its_marked_tickets_opens_one_wait() {
     );
     world.jobs.refuse_harness(&["claude"]);
     let lane = world.conductor("run@mac");
-    let name = yard::store::harness_condition("mac");
-    let (a, b) = (
-        world.ticket(TicketKind::Task, &[]),
-        world.ticket(TicketKind::Task, &[]),
-    );
-    for ticket in [a, b] {
-        world
-            .store
-            .set_host_mark(ticket, Some("mac"), "surveyor")
-            .unwrap();
-        world
-            .store
-            .set_not_harness(ticket, "fiber", false, "surveyor")
-            .unwrap();
-        let outcome = drive_with(&world, &lane, ticket);
-        assert!(
-            matches!(
-                &outcome,
-                Outcome::Wait {
-                    on: Wait::NoModel(_),
-                    ..
-                }
-            ),
-            "{outcome:?}"
-        );
-    }
-    // Again: still one condition, with both tickets.
-    drive_with(&world, &lane, a);
-    let open = world.store.open_conditions().unwrap();
-    assert_eq!(open.len(), 1, "{open:?}");
-    assert_eq!(
-        (open[0].name.as_str(), open[0].tickets.as_slice()),
-        (name.as_str(), &[a, b][..])
-    );
-    assert_eq!(
-        open[0].detail.as_deref(),
-        Some(format!("{a} at build; {b} at build").as_str())
-    );
-    assert!(!world.record(a).contains(&"parked".to_string()));
-
-    assert_eq!(world.store.alert_due_conditions(30).unwrap(), 0);
-    world.clock.advance(std::time::Duration::from_secs(31 * 60));
-    assert_eq!(world.store.alert_due_conditions(30).unwrap(), 1);
-    assert_eq!(world.store.alert_due_conditions(30).unwrap(), 0);
-
-    // An entry the host can run appears: `a`'s next pass lets go.
-    world
-        .store
-        .set_not_harness(a, "fiber", true, "surveyor")
-        .unwrap();
-    drive_with(&world, &lane, a);
-    let jobs = world.store.jobs(a).unwrap();
-    assert!(
-        jobs.iter()
-            .any(|job| job.kind == JobKind::Build && job.model.as_deref() == Some("b-1")),
-        "{jobs:?}"
-    );
-    let open = world.store.open_conditions().unwrap();
-    assert_eq!(open[0].tickets, [b]);
-    // `b`'s host mark is removed: it waits still, on no host, and the
-    // condition closes.
-    world.store.set_host_mark(b, None, "surveyor").unwrap();
-    drive_with(&world, &lane, b);
-    assert!(world.store.open_conditions().unwrap().is_empty());
-}
-
-/// D-164-1: a ticket marked for a host whose marks pass over every entry of
-/// its step holds the host's harness wait though the host refuses none.
-#[test]
-fn a_host_marked_ticket_with_every_entry_marked_off_opens_the_wait() {
-    let world = World::new();
-    world.jobs.use_list(
-        JobKind::Build,
-        Tier::Normal,
-        vec![
-            on_harness("a-1", "a", "fiber"),
-            on_harness("b-1", "b", "codex"),
-        ],
-    );
-    let lane = world.conductor("run@mac");
     let ticket = world.ticket(TicketKind::Task, &[]);
     world
         .store
         .set_host_mark(ticket, Some("mac"), "surveyor")
         .unwrap();
-    for harness in ["fiber", "codex"] {
-        world
-            .store
-            .set_not_harness(ticket, harness, false, "surveyor")
-            .unwrap();
-    }
+    world
+        .store
+        .set_not_harness(ticket, "fiber", false, "surveyor")
+        .unwrap();
+
     let outcome = drive_with(&world, &lane, ticket);
+    let Outcome::Park(report) = &outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(report.reason, ParkReason::HostFit);
+    assert!(report.seen.contains("host mac"), "{}", report.seen);
+    assert!(
+        report
+            .seen
+            .contains("a-1 (this host refuses harness claude)"),
+        "{}",
+        report.seen
+    );
+    assert!(world.record(ticket).contains(&"parked".to_string()));
+    assert!(!yard::dispatcher::takes_lane(&world.store, ticket).unwrap());
+    assert!(world.store.open_conditions().unwrap().is_empty());
+    let jobs = world.store.jobs(ticket).unwrap();
+    assert!(jobs.iter().all(|job| job.state.is_some()), "{jobs:?}");
+}
+
+/// models.md M6: with one entry refused and the other out of quota, the
+/// pass waits on quota: a mixed case is a section 4 wait, not a park.
+#[test]
+fn a_pass_with_one_entry_out_of_quota_and_the_rest_refused_waits() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Build,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "claude"),
+            on_harness("b-1", "b", "fiber"),
+        ],
+    );
+    world.jobs.refuse_harness(&["claude"]);
+    world
+        .store
+        .quota_depleted("p-b", Timestamp(10_000_000))
+        .unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let outcome = with_limits(&world).run(ticket).unwrap().outcome;
     assert!(
         matches!(
             &outcome,
             Outcome::Wait {
-                on: Wait::NoModel(_),
+                on: Wait::Quota(JobKind::Build, _),
                 ..
             }
         ),
         "{outcome:?}"
     );
-    let open = world.store.open_conditions().unwrap();
-    assert_eq!(open.len(), 1, "{open:?}");
-    assert_eq!(open[0].name, yard::store::harness_condition("mac"));
-    assert_eq!(open[0].tickets, [ticket]);
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
 }
 
 /// A job a pass started on an entry and left with its inputs written, before

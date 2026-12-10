@@ -2392,12 +2392,17 @@ impl Store {
                     .as_ref()
                     .map(|tokens| tokens.held(self.now()))
                     .unwrap_or_default();
-                redactor.redact(text, &held, &|word| {
-                    matches!(
-                        self.token_by_hash(&crate::service::actor::hash(word)),
-                        Ok(Some(_))
-                    )
-                })
+                redactor.redact_hosts(
+                    text,
+                    &held,
+                    &|word| {
+                        matches!(
+                            self.token_by_hash(&crate::service::actor::hash(word)),
+                            Ok(Some(_))
+                        )
+                    },
+                    !self.keep_hosts.get(),
+                )
             }
             None => text.to_string(),
         }
@@ -3546,6 +3551,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -3600,6 +3606,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4417,6 +4424,7 @@ mod thread_tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
@@ -4465,6 +4473,7 @@ mod thread_tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            keep_hosts: std::cell::Cell::new(false),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,
