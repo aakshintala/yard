@@ -129,6 +129,7 @@
   "replies": 1,
   "root_more": false,
   "root_tags": [],
+  "triage_note": false,
   "root_text": "Should lanes on the Mac pause while it runs on battery?",
   "sightings_7d": null,
   "state": "closed",

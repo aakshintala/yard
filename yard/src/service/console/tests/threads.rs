@@ -2495,11 +2495,20 @@ fn a_general_thread_tagging_only_the_triage_role_stays_in_general() {
     let tagged =
         start(json!({"text": "Surveyor, a look?", "work": null, "to": null, "tags": ["surveyor"]}));
     let untagged = start(json!({"text": "Where does this go?"}));
+    // Sent `to` the role and tagging it, as the Direct composer does when the
+    // owner picks its own role: not a triage note, so still Direct.
+    let explicit = start(json!({"text": "Hi", "to": "surveyor", "tags": ["surveyor"]}));
     let read = json_of(&world, &format!("/api/topics/{tagged}"));
     assert_eq!(read["members"], json!(["owner", "surveyor"]));
     assert_eq!(read["root_tags"], json!(["surveyor"]));
+    assert_eq!(read["triage_note"], true);
     assert_eq!(ids(&json_of(&world, "/api/topics?general=1")), [tagged]);
-    let direct = ids(&json_of(&world, "/api/direct/surveyor"));
-    assert_eq!(direct, [untagged], "the untagged thread is still Direct");
+    let mut direct = ids(&json_of(&world, "/api/direct/surveyor"));
+    direct.sort();
+    assert_eq!(
+        direct,
+        [untagged, explicit],
+        "the untagged and the explicitly addressed threads are still Direct"
+    );
     assert_eq!(json_of(&world, "/api/nav")["general"]["open"], 1);
 }

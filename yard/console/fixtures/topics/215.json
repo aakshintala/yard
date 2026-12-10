@@ -51,6 +51,7 @@
   "replies": 0,
   "root_more": false,
   "root_tags": [],
+  "triage_note": false,
   "root_text": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "sightings_7d": null,
   "state": "open",

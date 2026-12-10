@@ -183,6 +183,7 @@
   "replies": 2,
   "root_more": false,
   "root_tags": [],
+  "triage_note": false,
   "root_text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
   "sightings_7d": null,
   "state": "open",

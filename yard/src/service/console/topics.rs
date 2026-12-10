@@ -494,6 +494,8 @@ struct Thread {
     muted: bool,
     /// The newest post the owner has seen in it, `None` when never.
     read: Option<i64>,
+    /// Its root was sent with no role named, so it went to the triage role.
+    triage_note: bool,
 }
 
 impl Thread {
@@ -504,6 +506,7 @@ impl Thread {
             key: store.key_of(root)?,
             muted: store.muted(root, OWNER)?,
             read: store.read_of(root)?,
+            triage_note: store.is_triage_note(root)?,
             topic: without_events(topic),
         })
     }
@@ -528,16 +531,17 @@ impl Thread {
         self.member(OWNER) && (!self.in_stream() || self.owed())
     }
 
-    /// Direct with `role`: no piece of work, its members are the owner and
-    /// that role only, and its root tags no one but the owner. A General
-    /// thread that tags the triage role, its addressee, has the same two
-    /// members, and the tag keeps it in General (D-408-1, t-439).
+    /// Direct with `role`: no piece of work, and its members are the owner
+    /// and that role only. A General thread that tags the triage role, its
+    /// addressee, has the same two members, and the tag keeps it in General
+    /// (D-408-1, t-439); a thread sent `to` a role is Direct whatever it
+    /// tags, since only a triage note is General.
     fn direct_with(&self, role: &str) -> bool {
         self.work.is_none()
             && self.topic.members.len() == 2
             && self.member(OWNER)
             && self.member(role)
-            && self.topic.root.tags.iter().all(|name| name == OWNER)
+            && !(self.triage_note && self.topic.root.tags.iter().any(|name| name != OWNER))
     }
 
     /// Direct with any of `roles`.
@@ -710,6 +714,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "headline": last.headline,
         "members": topic.members,
         "root_tags": topic.root.tags,
+        "triage_note": thread.triage_note,
         "sightings_7d": sightings,
         "last_id": last.id,
         "last_from": last.sender,

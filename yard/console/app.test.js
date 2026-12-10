@@ -79,10 +79,11 @@ test("fixture paging follows closing-post ids, even with one closed_at", async (
 
 test("a General thread whose one tag is the triage role is not Direct and is listed in General (t-439)", async () => {
   const page = boot({ fixtures: true, fetch: down });
-  const row = (id, root_tags) => ({ id, work: null, state: "open", owes: [], members: ["owner", "surveyor"], root_tags });
-  const all = JSON.stringify({ topics: [row(1, ["surveyor"]), row(2, [])] });
-  assert.equal(page.run(`isDirect(${JSON.stringify(row(1, ["surveyor"]))})`), false, "tagged: General");
+  const row = (id, root_tags, triage_note = true) => ({ id, work: null, state: "open", owes: [], members: ["owner", "surveyor"], root_tags, triage_note });
+  const all = JSON.stringify({ topics: [row(1, ["surveyor"]), row(2, []), row(3, ["surveyor"], false)] });
+  assert.equal(page.run(`isDirect(${JSON.stringify(row(1, ["surveyor"]))})`), false, "tagged triage note: General");
   assert.equal(page.run(`isDirect(${JSON.stringify(row(2, []))})`), true, "untagged: Direct, as before");
+  assert.equal(page.run(`isDirect(${JSON.stringify(row(3, ["surveyor"], false))})`), true, "sent to the role and tagging it: still Direct");
   assert.equal(page.run(`isDirect({ work: null, members: ["owner", "surveyor"] })`), true, "a row without root_tags reads as before");
   assert.deepEqual(JSON.parse(page.run(`fixtureThreads("threads?general=1", ${JSON.stringify(all)})`)).topics.map(t => t.id), [1]);
 });
