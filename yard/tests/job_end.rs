@@ -694,7 +694,20 @@ fn three_findings(world: &World, ticket: TicketId) {
 fn a_fix_is_sent_the_verify_s_why_and_an_answer_without_it_is_a_smell() {
     const WHY: &str = "The real-time smoke test's child (`sleep 30`) races the watchdog, \
                        and the test fails if it is descheduled for 32 s.";
-    let world = World::new("fix-why");
+    fix_why_round("fix-why", WHY, "round 3 already closes the finding", true);
+}
+
+/// t-292, D-292-1: a `why` the verify wrapped over lines is quoted by a
+/// one-line claim that folds the wrap, and that is no smell.
+#[test]
+fn a_one_line_claim_quoting_a_wrapped_why_is_no_smell() {
+    const WHY: &str = "The real-time smoke test's child (`sleep 30`) races\nthe watchdog, and the test fails\nif it is descheduled for 32 s.";
+    let line = "already fixed: \"races the watchdog, and the test fails if it is descheduled\" no longer holds";
+    fix_why_round("fix-why-wrap", WHY, line, false);
+}
+
+fn fix_why_round(name: &str, why: &str, answer: &str, smell: bool) {
+    let world = World::new(name);
     let ticket = world.ticket();
     world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
     let findings = json!({"findings": [
@@ -730,7 +743,7 @@ fn a_fix_is_sent_the_verify_s_why_and_an_answer_without_it_is_a_smell() {
     );
     let kept = json!({
         "findings": {"1": "open", "2": "closed"},
-        "quotes": {"1": {"file": "tests/smoke.rs", "line": "Command::new(\"sleep\").arg(\"30\")", "why": WHY}},
+        "quotes": {"1": {"file": "tests/smoke.rs", "line": "Command::new(\"sleep\").arg(\"30\")", "why": why}},
     });
     world.ends_with(JobKind::Verify, ticket, "findings", kept.to_string());
     // Round 2 answers it as already fixed, quoting none of the `why`.
@@ -739,7 +752,7 @@ fn a_fix_is_sent_the_verify_s_why_and_an_answer_without_it_is_a_smell() {
         ticket,
         "done",
         fix(
-            json!({"F-1": {"claim": "not_a_defect", "line": "round 3 already closes the finding"}}),
+            json!({"F-1": {"claim": "not_a_defect", "line": answer}}),
         ),
     );
     world.verify_closes(ticket);
@@ -782,14 +795,20 @@ fn a_fix_is_sent_the_verify_s_why_and_an_answer_without_it_is_a_smell() {
         body.contains("    > Command::new(\"sleep\").arg(\"30\")"),
         "{body}"
     );
-    assert!(body.contains(&format!("    > {WHY}")), "{body}");
+    for part in why.lines() {
+        assert!(body.contains(&format!("> {part}")), "{body}");
+    }
 
     let smells = world.named(ticket, "pipeline.smell");
+    if !smell {
+        assert!(smells.is_empty(), "{smells:?}");
+        return;
+    }
     assert_eq!(smells.len(), 1, "{smells:?}");
     assert_eq!(smells[0]["finding"], 1);
     assert_eq!(smells[0]["smell"], "why_not_quoted");
-    assert_eq!(smells[0]["line"], "round 3 already closes the finding");
-    assert_eq!(smells[0]["why"], WHY);
+    assert_eq!(smells[0]["line"], answer);
+    assert_eq!(smells[0]["why"], why);
 }
 
 /// P3: a fix ends through the tool. Its `claims` replace the finding lines:
