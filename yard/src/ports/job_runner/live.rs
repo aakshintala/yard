@@ -350,6 +350,7 @@ impl Harnesses {
             idle_secs: self.idle_secs,
             tool_idle_secs: self.tool_idle_secs,
             session_log: self.session_log.clone(),
+            carries_env: harness.carries_env,
         })
     }
 }
@@ -371,6 +372,17 @@ pub struct HarnessOrder {
     /// the events it writes. The defaults in older orders.
     #[serde(default)]
     pub session_log: crate::session_log::LogRules,
+    /// Whether the harness gives its session the job's environment
+    /// (`[harness.<name>] carries_env`). When it does not, the supervisor
+    /// puts the lane's token in a file in the job dir and tells the session
+    /// in its prompt how to end the job (`docs/design/harness.md`,
+    /// section 1). Older orders: yes.
+    #[serde(default = "carries")]
+    pub carries_env: bool,
+}
+
+fn carries() -> bool {
+    true
 }
 
 /// A `--model` argument as the model and the `:<effort>` an entry may add.
@@ -1026,14 +1038,21 @@ impl LiveJobRunner {
 
     /// How the supervisor recorded the job ended, waiting at most `timeout`:
     /// `None` while it still runs. A supervisor gone with no `exit` written
-    /// is recorded as `lost`.
+    /// is recorded as `lost`. A job is not taken as ended while its token
+    /// file is left: each wait tries to remove it again, and it is an error
+    /// until it is gone, as [`Self::end`] holds a lost job.
     fn supervised(&self, key: &str, timeout: Duration) -> Result<Option<String>, PortError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
+        let token = dir.join(builtin::TOKEN_FILE);
+        let cleaned = |ended: String| {
+            builtin::remove_token(&dir).map_err(io_failed(&token))?;
+            Ok(Some(ended))
+        };
         let until = Instant::now() + timeout;
         loop {
             if let Some(ended) = read(&exit)? {
-                return Ok(Some(ended));
+                return cleaned(ended);
             }
             let lock = dir.join("lock");
             let lock = read(&lock)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
@@ -1045,7 +1064,7 @@ impl LiveJobRunner {
             if !alive(&lock) {
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
-                    return Ok(Some(ended));
+                    return cleaned(ended);
                 }
                 self.record_lost(key, &lock)?;
                 return Ok(Some("lost".to_string()));
@@ -1096,7 +1115,11 @@ impl LiveJobRunner {
             stop_session(lock)?;
         }
         // A model job's harness ran in the supervisor's session: nothing
-        // else to stop.
+        // else to stop. A token file it left, killed before it removed it,
+        // goes with it.
+        if model {
+            builtin::remove_token(&dir).map_err(io_failed(&dir.join(builtin::TOKEN_FILE)))?;
+        }
         if !model {
             let tmp = self.config.check_tmp.join(key);
             supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;

@@ -30,6 +30,11 @@
 //! to the `end` event with its secrets removed: unredacted text is never
 //! written to the other files.
 //!
+//! - `token`: on a harness that does not carry the job's environment
+//!   (`carries_env = false`), the lane's token, mode 0600, from the start
+//!   of the run to its end. The session is told its path, never its value
+//!   ([`ending`]).
+//!
 //! The harness gets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN`, set to the
 //! job's key: the older ticket tools refuse to run where they are set, while
 //! they are installed on a lane host.
@@ -58,6 +63,9 @@ pub const SESSION: &str = "session";
 pub const EVENTS: &str = "events.jsonl";
 /// The socket the supervisor listens on.
 pub const CTL: &str = "ctl";
+/// The file the lane's token is kept in while a job runs on a harness that
+/// does not carry its environment.
+pub const TOKEN_FILE: &str = "token";
 /// Between the stop signal and the kill.
 const GRACE: Duration = Duration::from_secs(10);
 
@@ -99,7 +107,7 @@ pub fn run(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let spec = harness::Spec {
+    let mut spec = harness::Spec {
         driver,
         program: picked.program.clone(),
         cwd: order.worktree.clone(),
@@ -163,6 +171,18 @@ pub fn run(
     // so its usage is kept, but it does not end as a success, since a
     // resume would find no session or an account short of turns.
     let mut unwritten: Option<io::Error> = None;
+    // A session that does not get the job's environment is told in its
+    // prompt how to end the job; the token stays in a file it is pointed at.
+    let token = dir.join(TOKEN_FILE);
+    if !picked.carries_env {
+        // The supervisor runs as `yardd supervise` when yardd launched it,
+        // and `job end` is a command of the `yard` CLI beside it.
+        let yard = crate::ports::git::live::cli_binary(&std::env::current_exe()?);
+        let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        if let Some(lines) = ending(dir, &var, &yard)? {
+            spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
+        }
+    }
     let finished = harness::run(&spec, &handle, &mut |event| {
         if let Event::Session(id) = event
             && let Err(error) = supervise::write_atomic(&session, id)
@@ -176,6 +196,9 @@ pub fn run(
         }
     });
     let _ = fs::remove_file(dir.join(CTL));
+    // A token left on disk is noted in stderr; the runner removes it before
+    // it takes the job as ended, and holds the job until it can.
+    let kept = remove_token(dir).err();
     if let Some(path) = send_socket {
         let _ = fs::remove_file(path);
     }
@@ -205,6 +228,12 @@ pub fn run(
     if let Some(note) = &note {
         errors.push_str(note);
     }
+    if let Some(error) = &kept {
+        errors.push_str(&format!(
+            "\nyard: could not remove {}: {error}\n",
+            token.display()
+        ));
+    }
     supervise::append(&dir.join("stderr"), &errors)?;
     supervise::write_atomic(
         &dir.join(RECORD),
@@ -233,6 +262,105 @@ pub fn run(
         )),
         _ => Ok(ended),
     }
+}
+
+/// What a session that does not get the job's environment is told so it
+/// can end its job (`docs/design/harness.md`, section 1): the `yard`
+/// program, the job's key (`YARD_JOB`), how to reach `yardd` (`YARD_URL`,
+/// else `YARD_CONFIG`) and the file the lane's token (`YARD_TOKEN`) is
+/// written to here, mode 0600, with the one command that ends the job.
+/// `var` reads the supervisor's environment. The token's value is never in
+/// the text. `None` for a job with no key, such as an activation.
+fn ending(
+    dir: &Path,
+    var: &dyn Fn(&str) -> Option<String>,
+    yard: &Path,
+) -> io::Result<Option<String>> {
+    let Some(key) = var("YARD_JOB") else {
+        return Ok(None);
+    };
+    let mut facts = vec![
+        format!("- the `yard` program: `{}`", yard.display()),
+        format!("- this job's key: `{key}`"),
+    ];
+    let mut set = Vec::new();
+    if let Some(url) = var("YARD_URL") {
+        facts.push(format!("- yardd's address: `{url}`"));
+        set.push(format!("YARD_URL={}", quote(&url)));
+    } else if let Some(config) = var("YARD_CONFIG") {
+        facts.push(format!("- yard's config, which names yardd: `{config}`"));
+        set.push(format!("YARD_CONFIG={}", quote(&config)));
+    }
+    if let Some(token) = var("YARD_TOKEN") {
+        let path = dir.join(TOKEN_FILE);
+        write_private(&path, &token)?;
+        let shown = path.display().to_string();
+        facts.push(format!("- the file that holds this job's token: `{shown}`"));
+        set.push(format!("YARD_TOKEN_FILE={}", quote(&shown)));
+    }
+    let command = format!(
+        "env -u YARD_CONFIG -u YARD_TOKEN {} {} job end <outcome> --job {} --form - <<'EOF'",
+        set.join(" "),
+        quote(&yard.display().to_string()),
+        quote(&key),
+    );
+    Ok(Some(format!(
+        "## Ending this job\n\n\
+         This session does not get the job's environment, so `yard job end` cannot find the \
+         job or its token by itself. These are what it needs:\n\n{}\n\n\
+         End the job with this command, with the outcome and the form \"How to end\" gives: \
+         the form goes on the lines after it, then a line `EOF`. yard reads the token from the \
+         file: do not print or copy it.\n\n```\n{command}\n<the form>\nEOF\n```",
+        facts.join("\n"),
+    )))
+}
+
+/// Remove the token file from the job dir `dir`; there being none is not an
+/// error.
+pub fn remove_token(dir: &Path) -> io::Result<()> {
+    match fs::remove_file(dir.join(TOKEN_FILE)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// `text` quoted for a POSIX shell.
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Write `text` to `path`, readable and writable by its owner only. A file
+/// left there before is replaced, so the mode is always this one. A write
+/// that fails part way removes the file, so no part of `text` stays.
+fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    write_private_with(path, |file| file.write_all(text.as_bytes()))
+}
+
+/// [`write_private`], with `write` filling the new file.
+fn write_private_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    write(&mut file).map_err(|error| match fs::remove_file(path) {
+        Ok(()) => error,
+        Err(removal) => io::Error::new(
+            error.kind(),
+            format!(
+                "{error}, and {} could not be removed: {removal}",
+                path.display()
+            ),
+        ),
+    })
 }
 
 /// The writer of the job's events: `[session_log]` as the order carries
@@ -524,4 +652,35 @@ pub fn session(dir: &Path) -> Option<String> {
     let id = fs::read_to_string(dir.join(SESSION)).ok()?;
     let id = id.trim();
     (!id.is_empty()).then(|| id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A token write that fails part way leaves no part of the token on
+    /// disk.
+    #[test]
+    fn a_token_write_that_fails_part_way_leaves_no_file() {
+        let dir = crate::testing::TempDir::new("builtin", "token-write");
+        let path = dir.join(TOKEN_FILE);
+        let failed = write_private_with(&path, |file| {
+            file.write_all(b"yard_lane_part")?;
+            Err(io::Error::other("the disk is full"))
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "the disk is full");
+        assert!(!path.exists());
+    }
+
+    /// No token file is not an error; one that cannot be removed is.
+    #[test]
+    fn removing_the_token_fails_only_when_one_is_left() {
+        let dir = crate::testing::TempDir::new("builtin", "token-remove");
+        remove_token(&dir).unwrap();
+        write_private(&dir.join(TOKEN_FILE), "yard_lane_x").unwrap();
+        remove_token(&dir).unwrap();
+        assert!(!dir.join(TOKEN_FILE).exists());
+        fs::create_dir_all(dir.join(TOKEN_FILE).join("held")).unwrap();
+        assert!(remove_token(&dir).is_err());
+    }
 }

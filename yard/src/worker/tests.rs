@@ -6911,6 +6911,7 @@ fn a_harness_left_out_of_the_skills_table_is_recorded_unpinned() {
         idle_secs: 1,
         tool_idle_secs: 1,
         session_log: Default::default(),
+        carries_env: true,
     });
     fs::write(
         job.join("order.json"),
@@ -7442,6 +7443,7 @@ fn a_review_job_holds_its_reviewer_token_and_never_the_review_workers() {
             idle_secs: 60,
             tool_idle_secs: 60,
             session_log: Default::default(),
+            carries_env: true,
         }),
         review: Some(ReviewOrder {
             repo: "o/r".to_string(),
