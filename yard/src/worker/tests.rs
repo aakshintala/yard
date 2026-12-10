@@ -4448,6 +4448,41 @@ fn a_failed_removal_of_a_forgotten_worktree_ends_the_registration_and_the_next_o
 }
 
 #[test]
+fn a_heartbeat_during_forgotten_worktree_cleanup_sets_the_hosts_gauges() {
+    let dir = temp_dir("removal-gauges");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let ticket = forgotten_ticket(&config);
+
+    let mut worker = register_raw(&dir, &addr);
+    let id = removal_call(&mut worker, ticket);
+    // The worker's immediate first heartbeat arrives while yardd waits on
+    // the removal.
+    let reading = crate::gauges::Gauges {
+        min_avail_mem_pct: 10,
+        ..Default::default()
+    };
+    worker.send(&Message::Heartbeat {
+        seq: 1,
+        running: 0,
+        gauges: Some(reading.clone()),
+    });
+    let ack = worker.recv("heartbeat_ack");
+    assert!(matches!(ack, Message::HeartbeatAck { seq: 1 }), "{ack:?}");
+    worker.send(&Message::Reply {
+        id,
+        ok: serde_json::Value::Null,
+    });
+    wait_until("the registration to complete", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    let slots = shared.slots("lane-host");
+    assert!(!slots.unread(), "the heartbeat's gauges were dropped");
+    assert_eq!(slots.gauges(), Some(reading));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn forget_waits_for_a_registration_in_progress_and_then_refuses_because_the_worker_is_connected() {
     use crate::service::hosts::forget;
     let dir = temp_dir("forget-registering");
