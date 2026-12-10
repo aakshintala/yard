@@ -122,6 +122,9 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
     await until(`file ${n} never finished its attempts`, () => attempted.includes(phase));
     if (way === "frame") await until(`the browser never blocked file ${n}'s frame`, () => framesBlocked.includes(phase));
   }
+  // Killing the browser drops the reports it has not sent yet, so stay up until the Rust test has read them
+  // (it writes `release` then), or for a minute at most.
+  for (let i = 0; i < 600 && !fs.existsSync(path.join(work, "release")); i++) await sleep(100);
   process.stdout.write(JSON.stringify({ reports, far, bare }) + "\n");
   finish(0);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -12,7 +12,9 @@
 //! those held for surveyor), `preexisting` (closed ones the change did not
 //! introduce, filed as tickets of their own), `causes` (a cause changed, by
 //! finding), `elsewhere` (defects in code the fix did not touch) and
-//! `quotes` (for each finding kept open, `{"file", "line", "why"}`). Its
+//! `quotes` (for each finding kept open, `{"file", "line", "why"}`) and
+//! `titles` (the title of each ticket filed, by finding id or
+//! `elsewhere:<index>`). Its
 //! outcome is `approved` when nothing is open and nothing new, and
 //! `findings` otherwise.
 
@@ -56,6 +58,8 @@ struct VerifyForm {
     elsewhere: Vec<String>,
     #[serde(default)]
     quotes: BTreeMap<String, Quote>,
+    #[serde(default)]
+    titles: BTreeMap<String, String>,
 }
 
 /// The fault of a field that does not decode.
@@ -75,6 +79,7 @@ fn decode_fields(form: &Value, fields: &[&str]) -> Vec<String> {
             }
             "causes" => serde_json::from_value::<BTreeMap<String, Cause>>(value.clone()).map(drop),
             "quotes" => serde_json::from_value::<BTreeMap<String, Quote>>(value.clone()).map(drop),
+            "titles" => serde_json::from_value::<BTreeMap<String, String>>(value.clone()).map(drop),
             _ => Ok(()),
         }
     };
@@ -143,6 +148,7 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             "causes",
             "elsewhere",
             "quotes",
+            "titles",
         ],
     );
     if !faults.is_empty() {
@@ -253,6 +259,7 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             elsewhere: parsed.elsewhere,
             reading: None,
             quotes,
+            titles: parsed.titles,
         }),
         false => Err(faults),
     }
@@ -351,7 +358,8 @@ mod tests {
             "surveyor": [7],
             "causes": {"7": "spec_gap"},
             "quotes": {"7": {"file": "src/a.rs", "line": "x()", "why": "untested"}},
-            "elsewhere": ["b.rs:9: old bug"]
+            "elsewhere": ["b.rs:9: old bug"],
+            "titles": {"elsewhere:0": "An old bug in b stops"}
         });
         let JobOutput::Verify {
             open,
@@ -362,6 +370,7 @@ mod tests {
             elsewhere,
             preexisting,
             reading,
+            titles,
         } = verify_verdict(&form, &sent()).unwrap()
         else {
             panic!("not a verify");
@@ -372,6 +381,7 @@ mod tests {
         assert_eq!(causes, vec![(FindingId(7), Cause::SpecGap)]);
         assert_eq!(quotes[0].0, FindingId(7));
         assert_eq!(elsewhere, vec!["b.rs:9: old bug"]);
+        assert_eq!(titles["elsewhere:0"], "An old bug in b stops");
         assert!(preexisting.is_empty());
         assert_eq!(reading, None);
         assert!(faults("verify", "findings", &form, &sent()).is_empty());
@@ -423,6 +433,10 @@ mod tests {
             (
                 json!({"findings": {"7": "open", "8": "open"}, "new": "x"}),
                 "`new`",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"}, "titles": ["x"]}),
+                "`titles`",
             ),
             (
                 json!({"findings": {"7": "closed", "8": "closed"}, "preexisting": [9]}),

@@ -126,6 +126,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 3,
                 check_timeout: std::time::Duration::from_secs(1800),
+                title_max: 80,
             },
         }
     }
@@ -1242,6 +1243,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -1312,6 +1314,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -1405,6 +1408,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         world
             .jobs
@@ -1500,6 +1504,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     // Round 1's verify quotes a line its commit holds; round 2's repeats a
     // line the fix replaced; the retry closes the finding.
@@ -1523,6 +1528,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -4577,6 +4583,7 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
         failed: names(failed),
         failed_on_base: names(failed_on_base),
         exit: "exit 101".to_string(),
+        flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
     }
@@ -4625,12 +4632,125 @@ fn a_local_failure_the_base_shares_while_base_ci_is_red_parks_with_no_repair() {
     assert!(!world.record(ticket).contains(&"check.failed".to_string()));
 }
 
+/// A local check whose first run failed `failed` and `flaky`, and whose
+/// rerun passed `flaky`: succeeded when nothing failed again.
+fn rerun_check(failed: &[&str], flaky: &[&str]) -> (JobState, JobOutput) {
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    let state = match failed.is_empty() {
+        true => JobState::Succeeded,
+        false => JobState::Failed,
+    };
+    let output = JobOutput::Check {
+        failed: names(failed),
+        failed_on_base: Vec::new(),
+        exit: "exit 101".to_string(),
+        flaky: names(flaky),
+        running: Vec::new(),
+        base_timed_out: false,
+    };
+    (state, output)
+}
+
+/// The `flake.seen` payloads on `ticket`'s record.
+fn sightings(world: &World, ticket: TicketId) -> Vec<serde_json::Value> {
+    let events = world.store.events(ticket).unwrap();
+    let seen = events.into_iter().filter(|e| e.name == "flake.seen");
+    seen.map(|e| e.payload).collect()
+}
+
+#[test]
+fn a_local_test_that_passes_its_rerun_passes_the_check_and_its_second_sighting_files() {
+    let world = World::new();
+    let flaky = "widgets::holds_three";
+    for n in [1, 2] {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let (state, output) = rerun_check(&[], &[flaky]);
+        world.jobs.script(JobKind::Check, state, output);
+        assert_eq!(world.run(ticket), done());
+        let record = world.record(ticket);
+        let at = record.iter().position(|name| name == "build.done").unwrap();
+        let expected: &[&str] = match n {
+            1 => &["build.done", "flake.seen", "check.done"],
+            _ => &["build.done", "flake.filed", "flake.seen", "check.done"],
+        };
+        assert_eq!(record[at..at + expected.len()], *expected, "ticket {n}");
+        let seen = &sightings(&world, ticket)[0];
+        assert_eq!(seen["test"], flaky);
+        assert_eq!(seen["host"], "test-host");
+        assert_eq!(seen["source"], "local");
+        assert!(!record.contains(&"check.failed".to_string()));
+    }
+    let tickets = world.store.list_tickets().unwrap();
+    let filed: Vec<_> = tickets
+        .iter()
+        .filter(|t| t.title == format!("Flaky test: {flaky}"))
+        .collect();
+    assert_eq!(filed.len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+}
+
+#[test]
+fn a_whole_check_that_passes_its_rerun_is_sighted_as_the_repos_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (state, output) = rerun_check(&[], &[]);
+    world.jobs.script(JobKind::Check, state, output);
+
+    assert_eq!(world.run(ticket), done());
+
+    let seen = sightings(&world, ticket);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["test"], format!("check:{REPO}"));
+    assert_eq!(seen[0]["source"], "local");
+}
+
+#[test]
+fn a_known_flake_that_fails_its_rerun_goes_to_repair_naming_its_ticket() {
+    let world = World::new();
+    let known = "widgets::holds_three";
+    let earlier = world.ticket(TicketKind::Task, &[]);
+    let payload = serde_json::json!({"test": known, "commit": "c0"});
+    world
+        .store
+        .append_event(earlier, "flake.seen", &payload)
+        .unwrap();
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: format!("Flaky test: {known}"),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (state, output) = rerun_check(&[known], &["widgets::other"]);
+    world.jobs.script(JobKind::Check, state, output);
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"check.failed".to_string()), "{record:?}");
+    let builds = jobs_of(&world, JobKind::Build);
+    let repair = builds.iter().find(|job| job.repair.is_some()).unwrap();
+    assert_eq!(repair.repair.as_ref().unwrap().tests, [known]);
+    let note = format!("`{known}` has an open flake ticket, {flake}, seen flaky 1 times");
+    assert!(repair.brief.contains(&note), "{}", repair.brief);
+    // The test that passed its rerun is sighted all the same.
+    let seen = sightings(&world, ticket);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["test"], "widgets::other");
+}
+
 /// A check that failed naming `widgets::a`, which ended as `exit`.
 fn check_ended(exit: &str) -> JobOutput {
     JobOutput::Check {
         failed: vec!["widgets::a".to_string()],
         failed_on_base: Vec::new(),
         exit: exit.to_string(),
+        flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
     }
@@ -4651,6 +4771,7 @@ fn timed_out(
         exit: "timeout".to_string(),
         running: names(running),
         base_timed_out,
+        flaky: Vec::new(),
     }
 }
 
@@ -5023,6 +5144,50 @@ fn a_fix_that_changes_no_file_is_checked_by_the_receipt_and_runs_no_second_check
     assert_eq!(checked[1]["commit"], "c2");
     assert_eq!(checked[1]["receipt"], checked[0]["job"]);
     assert_eq!(checked[1]["job"], checked[0]["job"]);
+}
+
+/// A check that passed its rerun leaves its sighting before its receipt: a
+/// pass that fails between the two finds no receipt to pass the check on,
+/// so its sighting is not lost.
+#[test]
+fn a_flaky_check_leaves_no_receipt_when_its_sighting_is_not_recorded() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (state, output) = rerun_check(&[], &["widgets::holds_three"]);
+    world.jobs.script(JobKind::Check, state, output);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    // The claim goes while the check runs: the write that records the
+    // sighting is refused.
+    let started = |kind| {
+        match kind {
+            JobKind::Check => world.store.release_claim(ticket, "lane-a").unwrap(),
+            _ => world.git.touch(),
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+
+    assert!(conductor.run(ticket).is_err());
+
+    assert!(sightings(&world, ticket).is_empty());
+    let command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    let key = ReceiptKey {
+        repo: REPO.to_string(),
+        tree: "tree-c1".to_string(),
+        command_hash: command_hash(&command),
+        tools: String::new(),
+        host: "test-host".to_string(),
+    };
+    assert_eq!(world.store.receipt(&key, RECEIPT_DAYS).unwrap(), None);
 }
 
 #[test]
@@ -5708,12 +5873,18 @@ fn unparked_after_a_repair_that_changed_nothing(world: &World) -> TicketId {
 /// A check that fails, then a repair build that leaves the worktree as it
 /// was and a check run again that fails too, then the park that follows.
 fn parked_after_a_repair_that_changed_nothing(world: &World) -> TicketId {
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    parked_after_a_check_failed(world, JobState::Failed, output)
+}
+
+/// [`parked_after_a_repair_that_changed_nothing`] for a first check with
+/// this result.
+fn parked_after_a_check_failed(world: &World, state: JobState, output: JobOutput) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
-    // The check fails, and fails again when it runs after the repair.
-    for _ in 0..2 {
-        let output = local_failure(&["widgets::holds_three"], &[]);
-        world.jobs.script(JobKind::Check, JobState::Failed, output);
-    }
+    world.jobs.script(JobKind::Check, state, output);
+    // The check run after the repair fails too.
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
     let builds = Cell::new(0);
     let started = |kind| {
         if kind == JobKind::Build && builds.replace(builds.get() + 1) == 1 {
@@ -5920,6 +6091,26 @@ fn unparking_after_a_repair_that_changed_nothing_checks_the_same_head_again() {
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
+}
+
+/// A test that passed its rerun in two check jobs on one head is two
+/// sightings, though another test fails both times.
+#[test]
+fn a_test_that_passes_its_rerun_in_two_checks_on_one_head_is_sighted_twice() {
+    let world = World::new();
+    let flaky = "widgets::other";
+    let (state, output) = rerun_check(&["widgets::holds_three"], &[flaky]);
+    let ticket = parked_after_a_check_failed(&world, state, output);
+    unpark(&world, ticket);
+    let (state, output) = rerun_check(&["widgets::holds_three"], &[flaky]);
+    world.jobs.script(JobKind::Check, state, output);
+
+    world.run(ticket);
+
+    let seen = sightings(&world, ticket);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_ne!(seen[0]["job"], seen[1]["job"]);
+    assert_eq!(seen[0]["commit"], seen[1]["commit"]);
 }
 
 /// `yard unpark --ruling` with `ruling`, by flywheel.
@@ -6407,6 +6598,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6454,6 +6646,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6514,6 +6707,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6568,6 +6762,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6782,6 +6977,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         preexisting: vec![FindingId(1)],
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs
@@ -6805,6 +7001,253 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
             .title
             .contains("the widget crashes on an empty list")
     );
+}
+
+/// A behaviour review that finds `texts`, then a verify that judges every
+/// one pre-existing, sees `elsewhere` and gives `titles`.
+fn verify_files(world: &World, texts: &[&str], elsewhere: &[&str], titles: &[(&str, &str)]) {
+    let review = JobOutput::Review {
+        findings: texts
+            .iter()
+            .map(|text| (text.to_string(), Cause::Implementation))
+            .collect(),
+    };
+    world
+        .jobs
+        .script(JobKind::Behaviour, JobState::Succeeded, review);
+    let verify = JobOutput::Verify {
+        quotes: Vec::new(),
+        reading: None,
+        open: Vec::new(),
+        new: Vec::new(),
+        surveyor: Vec::new(),
+        preexisting: (1..=texts.len() as i64).map(FindingId).collect(),
+        causes: Vec::new(),
+        elsewhere: elsewhere.iter().map(|text| text.to_string()).collect(),
+        titles: titles
+            .iter()
+            .map(|(key, title)| (key.to_string(), title.to_string()))
+            .collect(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, verify);
+}
+
+/// The titles of the tickets after the first, as filed.
+fn filed_titles(world: &World) -> Vec<String> {
+    let tickets = world.store.list_tickets().unwrap();
+    tickets[1..]
+        .iter()
+        .map(|ticket| ticket.title.clone())
+        .collect()
+}
+
+/// descriptions.md, section 7: yardd files a pre-existing finding and an
+/// `elsewhere` string under the titles the verify gave, with the finding's
+/// text first in the body; a title key naming neither is ignored and the
+/// verify's event records it.
+#[test]
+fn a_verify_s_titles_name_the_tickets_it_files() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    verify_files(
+        &world,
+        &["src/widget.rs:4: the widget crashes on an empty list"],
+        &["src/list.rs:9: the list loses its last item"],
+        &[
+            ("1", "An empty widget no longer crashes"),
+            ("elsewhere:0", "A list keeps its last item"),
+            ("99", "Nothing"),
+            ("elsewhere:5", "Nothing either"),
+        ],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    assert_eq!(
+        filed_titles(&world),
+        [
+            "An empty widget no longer crashes",
+            "A list keeps its last item"
+        ]
+    );
+    let tickets = world.store.list_tickets().unwrap();
+    assert!(
+        tickets[1]
+            .body
+            .starts_with("src/widget.rs:4: the widget crashes on an empty list"),
+        "{}",
+        tickets[1].body
+    );
+    assert!(
+        tickets[2]
+            .body
+            .starts_with("src/list.rs:9: the list loses its last item"),
+        "{}",
+        tickets[2].body
+    );
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    assert!(warning.contains("99, elsewhere:5"), "{warning}");
+    let started = world.jobs.started();
+    let verify = started.iter().find(|s| s.kind == JobKind::Verify).unwrap();
+    assert!(
+        verify
+            .brief
+            .contains("Each title in `titles` is at most 80 characters."),
+        "{}",
+        verify.brief
+    );
+}
+
+/// A missing, an empty and an over-long title each fall back: to `Review
+/// finding in <path>` for text with a `path:line` prefix, to the text's
+/// words cut at a word otherwise, within `title_max` characters, and the
+/// verify is not failed.
+#[test]
+fn a_missing_empty_or_long_title_falls_back_within_the_limit() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let words = "the widget drops its fourth item whenever the list it was handed is \
+                 already full and nobody is told";
+    let long = "é".repeat(81);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: the widget crashes on an empty list",
+            words,
+        ],
+        &["src/list.rs:9-12: the list loses its last item", words],
+        &[("2", ""), ("elsewhere:0", &long), ("elsewhere:1", "  ")],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let cut = "the widget drops its fourth item whenever the list it was handed is already…";
+    assert_eq!(
+        filed_titles(&world),
+        [
+            "Review finding in src/widget.rs",
+            cut,
+            "Review finding in src/list.rs",
+            cut
+        ]
+    );
+    assert!(cut.chars().count() <= 80);
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    assert!(verified.payload.get("warning").is_none(), "{verified:?}");
+}
+
+/// A `titles` key spelled ` 1 ` or `elsewhere:00` names its finding: its
+/// title is used and no warning is recorded. A title with a carriage return
+/// is not one line and falls back.
+#[test]
+fn a_title_key_is_read_whatever_its_spelling_and_a_title_is_one_line() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: the widget crashes on an empty list",
+            "src/gadget.rs:8: the gadget hangs",
+        ],
+        &["src/list.rs:9: the list loses its last item"],
+        &[
+            (" 1 ", "An empty widget no longer crashes"),
+            ("2", "first\rsecond"),
+            ("elsewhere:00", "A list keeps its last item"),
+        ],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    assert_eq!(
+        filed_titles(&world),
+        [
+            "An empty widget no longer crashes",
+            "Review finding in src/gadget.rs",
+            "A list keeps its last item"
+        ]
+    );
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    assert!(verified.payload.get("warning").is_none(), "{verified:?}");
+}
+
+/// An imported ticket keeps a title over `title_max`; its question pass
+/// sends the filer a note naming the title as too long, and the build goes
+/// on.
+#[test]
+fn an_imported_ticket_with_a_long_title_gets_a_note_naming_it() {
+    let world = World::new();
+    let title = "w".repeat(81);
+    let new = NewTicket {
+        github_issue: Some(IssueNumber(7)),
+        repo: REPO.to_string(),
+        title: title.clone(),
+        body: "## Problem\n\nA.\n\n## After this\n\nB.\n\n## Done when\n\n- [ ] C.".to_string(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let ticket = world
+        .store
+        .new_ticket_by(Some("surveyor"), &new)
+        .unwrap()
+        .id;
+    description_is(&world, Description::Ok, None);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert!(world.job_kinds().contains(&JobKind::Build));
+    let posts = posts_on(&world, ticket);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].addressee, "surveyor");
+    let body = &posts[0].body;
+    assert!(body.contains(&title), "{body}");
+    assert!(body.contains("title is too long: 81 characters"), "{body}");
+    assert!(body.contains("limit of 80"), "{body}");
+    assert!(!body.contains("## Problem"), "{body}");
+
+    // A missing part and a long title go in one post.
+    let new = NewTicket {
+        github_issue: Some(IssueNumber(8)),
+        ..new
+    };
+    let both = world
+        .store
+        .new_ticket_by(Some("surveyor"), &new)
+        .unwrap()
+        .id;
+    description_is(&world, Description::After, None);
+    assert_eq!(world.run(both), done());
+    let posts = posts_on(&world, both);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(
+        posts[0].body.contains("`## After this`"),
+        "{}",
+        posts[0].body
+    );
+    assert!(posts[0].body.contains("too long"), "{}", posts[0].body);
 }
 
 /// Each job's model and family are recorded when it starts, and a review is
@@ -8764,6 +9207,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             merge: Default::default(),
             receipt_days: 0,
             check_timeout: std::time::Duration::from_secs(1800),
+            title_max: 80,
         },
     };
     conductor.run(ticket).unwrap()
@@ -9309,6 +9753,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        titles: Default::default(),
     };
     world
         .jobs

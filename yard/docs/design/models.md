@@ -237,3 +237,31 @@ Done when:
 - [ ] The choice holds for that step on that ticket until merge or close, and `job.model_picked` carries `chosen_by`.
 - [ ] `GET /api/system` returns `model_moves`.
 - [ ] Tests: a lane is refused; a model off the list is refused; with one model listed at two efforts, `--model <model>:<effort>` picks the second and the bare model name is refused as ambiguous; after `--model`, the next two fix jobs both run on it; a review is refused an entry of the build's family.
+
+## Amendment 2026-12-09: a host that cannot run a ticket's steps
+
+Section 3 takes a host's refused harnesses out of a step's list, and section 4 makes the pass wait when nothing is left. A wait is right for quota, which time cures. Time does not cure a refusal. On 2026-12-09 every review model was on one harness and one host refused that harness; each ticket built there reached its review and waited, and the host ran nothing for seven hours.
+
+| Item | Rule |
+|---|---|
+| A host fits a ticket | When every step the ticket's pipeline can reach at its tier has at least one list entry that the host's `refuse_harness` and the ticket's `not-harness` marks leave in. Quota is not read: it changes by the hour, and section 4 already handles it |
+| Placement | Offers a ticket only to a host that fits it. This replaces section 4's check of the first step alone for refusals and marks; the quota check of the first step stays |
+| No host fits | The ticket stays ready and unplaced. The dispatcher opens the condition `fit:<step>` for the first step no host can run, and section 4's alert rule applies to it after one tick, not `alert_after_minutes`, naming the step, each host and the harness it refuses. The alert goes to the role `[alerts] host` names |
+| A ticket in flight that stops fitting | A list or a `refuse_harness` changed under it, or it was placed before this rule. When a pass finds no entry and every entry was passed over for a refusal or a mark, the pass does not wait: the ticket parks, cause `host_fit`, taken by the role `[alerts] host` names, and its lane is free. The park names the step, the host and the harness |
+| Ending that park | `yard ticket mark <ticket> host:<name>` to a host that fits moves it and unparks it (parks.md section 3). So does a config change after which the host fits: the dispatcher unparks it at the next tick |
+| A mixed case | Some entries refused and at least one out of quota: section 4's wait, since time can cure it |
+| The lane | A wait under section 4 holds no lane, as section 4 says. A `no_model` wait that keeps its lane is a defect against that row |
+
+The config this guards against is still wrong. A list whose every entry is on one harness leaves a host that refuses the harness with no work, and the cure is a list entry or the harness on that host. The alert says so.
+
+Rejected: running the review on another host that accepts the harness. A review needs only the PR head, but a lane host runs a job in the ticket's worktree, which exists on one host. A second host needs a checkout, a token for the fetch and a place for the result, and the review worker is that mechanism already (worker.md section 3). A second copy of it on lane hosts doubles the trust rules for one config error. Rejected: leaving it a wait with a faster alert. The lane or the claim stays tied to a host that will never run the step, and the ticket cannot go elsewhere without a role noticing.
+
+### M6. A host must fit a ticket's steps
+
+Done when:
+- [ ] Placement offers a ticket only to a host with a usable entry for every step its pipeline can reach at its tier, by `refuse_harness` and `not-harness` (tests: a host refusing the only review harness is offered nothing; a second host is offered the ticket).
+- [ ] With no host fitting, the ticket stays ready, `fit:<step>` opens, and one alert naming the step, the hosts and the harnesses goes out within one tick; it closes when a host fits (test).
+- [ ] A pass with no entry left, every entry passed over for a refusal or a mark, parks the ticket with cause `host_fit` and frees its lane; with one entry out of quota it waits instead (tests for both).
+- [ ] A `host:` mark to a host that fits, or a config change that makes the host fit, ends the park (tests).
+- [ ] A section 4 wait holds no lane: a ticket waiting `no_model` does not count against its host's lane cap (test).
+- [ ] contracts.md names the condition, the park cause and the rule.

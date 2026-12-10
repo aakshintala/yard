@@ -432,8 +432,9 @@ fn default_owner_after_minutes() -> u32 {
     60
 }
 
-/// `[tickets]`: who hears of a ticket whose filer is not a role.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// `[tickets]`: who hears of a ticket whose filer is not a role, and how
+/// long a title may be.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tickets {
     /// The role sent the missing-part note of a ticket whose filer is not
@@ -441,6 +442,27 @@ pub struct Tickets {
     /// default: a role's name is config, and an empty one fails the load.
     #[serde(default)]
     pub unknown_filer: String,
+    /// The longest title, in Unicode characters, that `yard ticket create`
+    /// and `yard ticket edit --title` take and yardd files
+    /// (`docs/design/descriptions.md`, section 7).
+    #[serde(default = "default_title_max")]
+    pub title_max: usize,
+}
+
+impl Default for Tickets {
+    fn default() -> Tickets {
+        Tickets {
+            unknown_filer: String::new(),
+            title_max: default_title_max(),
+        }
+    }
+}
+
+/// The default `[tickets] title_max`.
+pub const DEFAULT_TITLE_MAX: usize = 80;
+
+fn default_title_max() -> usize {
+    DEFAULT_TITLE_MAX
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -1316,10 +1338,12 @@ pub struct Repo {
     #[serde(default)]
     pub check_env: Option<Vec<String>>,
     /// A regex with one group, the test's name, matched against each line
-    /// of a failed check's log. Unset: the libtest line
-    /// `test <name> ... FAILED`. Checked to compile, with a group, at load.
+    /// of a failed check's log, or a list of them, so one repo can read
+    /// several runners: a line is read by the first that matches. Unset: the
+    /// libtest line `test <name> ... FAILED`. Each is checked to compile,
+    /// with a group, at load.
     #[serde(default)]
-    pub failed_test_pattern: Option<String>,
+    pub failed_test_pattern: Option<crate::ports::github::TestPatterns>,
     /// Optional: a shell command run at the merge step, before the merge
     /// call, on the pushed head merged with the base branch as fetched then,
     /// as a check is: under a build slot, with `check_env` and the check
@@ -2783,8 +2807,8 @@ impl Config {
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
-            if let Some(pattern) = &repo.failed_test_pattern {
-                crate::ports::github::FailedTestPattern::new(pattern).map_err(|error| {
+            if let Some(patterns) = &repo.failed_test_pattern {
+                patterns.compile().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                 })?;
             }
@@ -3041,6 +3065,14 @@ impl Config {
                     console.quota_warn_pct
                 )));
             }
+        }
+        // A fallback title is a word and `…`, so a limit under 2 cannot hold
+        // one (`docs/design/descriptions.md`, section 7).
+        if config.tickets.title_max < 2 {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] title_max is {}: it is at least 2",
+                config.tickets.title_max
+            )));
         }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
@@ -3777,10 +3809,16 @@ mod tests {
         for bad in [
             "failed_test_pattern = '('",
             "failed_test_pattern = 'FAIL .*'",
+            "failed_test_pattern = ['^FAIL (.+)$', 'FAIL .*']",
+            "failed_test_pattern = []",
         ] {
             let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
             assert!(error.to_string().contains("failed_test_pattern"), "{error}");
         }
+        let list = with("failed_test_pattern = ['^test (\\S+) \\.\\.\\. FAILED$', '^FAIL (.+)$']");
+        let config = Config::parse(&list, Path::new("")).unwrap();
+        let patterns = config.repos["example/widgets"].failed_test_pattern.clone();
+        assert_eq!(patterns.map(|p| p.list().len()), Some(2));
         for bad in [
             "running_test_pattern = '('",
             "running_test_pattern = 'running .*'",
@@ -5019,7 +5057,7 @@ mod tests {
         let config = Config::parse(&full, Path::new("")).unwrap();
         assert_eq!(config.tickets.unknown_filer, "surveyor");
         assert_eq!(config.park_routing().unknown_filer, "surveyor");
-        let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
+        let line = "[tickets]\nunknown_filer = \"surveyor\"\ntitle_max = 80\n";
         assert!(full.contains(line));
         let absent = full.replacen(line, "", 1);
         let error = Config::parse(&absent, Path::new(""))
@@ -5047,6 +5085,31 @@ mod tests {
         ) + "\n[roles.triage]\n";
         let config = Config::parse(&added, Path::new("")).unwrap();
         assert_eq!(config.park_routing().unknown_filer, "triage");
+    }
+
+    #[test]
+    fn tickets_title_max_loads_and_defaults_to_80() {
+        let full = testing::text("yard.db");
+        assert!(full.contains("\ntitle_max = 80\n"));
+        let absent = full.replacen("\ntitle_max = 80\n", "\n", 1);
+        let config = Config::parse(&absent, Path::new("")).unwrap();
+        assert_eq!(config.tickets.title_max, 80);
+        let set = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 60\n", 1);
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.tickets.title_max, 60);
+        for bad in ["0", "1"] {
+            let text = full.replacen("\ntitle_max = 80\n", &format!("\ntitle_max = {bad}\n"), 1);
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[tickets] title_max"), "{error}");
+        }
+        let two = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 2\n", 1);
+        assert_eq!(
+            Config::parse(&two, Path::new(""))
+                .unwrap()
+                .tickets
+                .title_max,
+            2
+        );
     }
 
     #[test]

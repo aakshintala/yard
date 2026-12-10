@@ -425,6 +425,12 @@ pub enum JobOutput {
         /// commit does not hold, is unverified (D-203-1).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         quotes: Vec<(FindingId, Quote)>,
+        /// The title for each ticket filed from this verify: `"<finding
+        /// id>"` for a finding in `preexisting`, `"elsewhere:<index>"` for an
+        /// `elsewhere` string, counted from 0 (descriptions.md, section 7).
+        /// A title missing, empty or too long falls back when filed.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        titles: std::collections::BTreeMap<String, String>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
@@ -445,11 +451,22 @@ pub enum JobOutput {
     /// were still running (`running_test_pattern`); empty otherwise.
     /// `base_timed_out`: the base run was killed at `base_timeout_secs`, so
     /// the tests it names as failed or still running fail on the base.
+    ///
+    /// A check that failed as a run ([`CheckEnd::Failed`]) was run again
+    /// once on the same head before this result (D-424-1): its failed tests
+    /// with the repo's `check_tests`, or the whole check when it names none
+    /// or has no `check_tests`. `failed` holds only the tests that failed
+    /// again, and `flaky` those that passed on the rerun. A rerun that passed
+    /// leaves the job succeeded with `exit` still the first run's failure:
+    /// that is how a check that passed on its rerun is told from one that
+    /// passed at once.
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
         #[serde(default)]
         exit: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        flaky: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         running: Vec<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -495,6 +512,9 @@ pub enum Diagnosis {
     /// The cause, where it is, and a reproduction that fails now: a test,
     /// a command, or both. `local` says whether it fails where the repo's
     /// local check runs; `ci_job` names the CI job that runs where it does.
+    /// `written`: the diagnosis wrote the test itself; `test_patch` is the
+    /// worktree's diff that holds it, which the conductor reads after the
+    /// job (review-rounds.md, section 2e).
     Confirmed {
         file: String,
         line: u64,
@@ -505,6 +525,10 @@ pub enum Diagnosis {
         local: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ci_job: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        written: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_patch: Option<String>,
     },
     /// No cause found: what was ruled out, and how. Never empty.
     NotFound { ruled_out: Vec<String> },
