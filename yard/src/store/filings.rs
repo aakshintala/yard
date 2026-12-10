@@ -292,7 +292,8 @@ impl Store {
             .unwrap_or("fixed")
             .to_string();
         let ended = |name: &str| events.iter().rev().find(|event| event.name == name);
-        let (seq, at) = ended("after_merge.done")
+        let (seq, at) = ended(super::tickets::TICKET_CLOSED)
+            .or_else(|| ended("after_merge.done"))
             .or_else(|| ended("close.requested"))
             .or(events.last())
             .map_or((0, row.created_at), |event| (event.seq, event.at));
@@ -622,6 +623,21 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains("Its cause"), "{body}");
+    }
+
+    /// A flake ticket closed by hand, with no close event of its own, still
+    /// closes at the close: a sighting just before it does not count.
+    #[test]
+    fn a_sighting_before_a_hand_close_does_not_count_toward_a_new_ticket() {
+        let (store, _) = store();
+        let (old, sight) = filed_flake(&store);
+        assert!(sight("c3").is_empty());
+        store.close_ticket(old).unwrap();
+
+        assert!(sight("c4").is_empty());
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(old));
+        let filed = sight("c5");
+        assert_eq!(filed.len(), 1);
     }
 
     #[test]
