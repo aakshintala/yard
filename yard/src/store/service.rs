@@ -308,16 +308,15 @@ impl Store {
     /// it has none. The spend brake counts such a job at a median, and as $0
     /// when its step has no job with a cost, so this is the blind spot made
     /// visible. A job ended before `cost_source` existed is counted too, and
-    /// apart in `before_source`. A check is not a model job, and a job never
-    /// started is left out: one has started when it has a handle, or names the
-    /// harness it ran on (a job stopped before its handle was stored).
+    /// apart in `before_source`. A check is not a model job; every other
+    /// ended job with no cost is counted, whether or not it got a handle or
+    /// a harness (one stopped before its handle was stored has neither).
     pub fn jobs_without_cost(&self) -> Result<CostlessJobs, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT jobs.kind, COALESCE(jobs.harness, 'unknown'), COUNT(*),
                     SUM(jobs.cost_source IS NULL)
              FROM jobs
              WHERE jobs.kind != ?1 AND jobs.state IS NOT NULL
-               AND (jobs.handle IS NOT NULL OR jobs.harness IS NOT NULL)
                AND jobs.cost_usd IS NULL
              GROUP BY 1, 2",
         )?;
