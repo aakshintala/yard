@@ -2502,8 +2502,8 @@ pub fn write_bundle(mut output: Output, out: &Path) -> Result<Output, CliError> 
     Ok(output)
 }
 
-/// Refuse `command` in a job an activation delegated (`YARD_DELEGATED` set
-/// and not empty) unless it only reads (roles.md section 3, "An activation
+/// Refuse `command` in a job an activation delegated (`YARD_DELEGATED` set,
+/// even to the empty string) unless it only reads (roles.md section 3, "An activation
 /// delegates"): the activation makes every write itself. Checked before any
 /// token is looked for, so a write never falls back to the role user's
 /// token file, and before `--direct`, which writes the store itself.
@@ -2511,7 +2511,7 @@ fn refuse_delegated_write(
     command: &Command,
     delegated: Option<std::ffi::OsString>,
 ) -> Result<(), CliError> {
-    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) {
+    if delegated.is_none() || reads_only(command) {
         return Ok(());
     }
     Err(CliError::Usage(
@@ -2734,7 +2734,7 @@ fn env_git_token() -> Option<String> {
 }
 
 /// `YARD_TOKEN` from the environment, if set. In a job an activation
-/// delegated (`YARD_DELEGATED` set), which has no `YARD_TOKEN`, the
+/// delegated (`YARD_DELEGATED` set, even empty), which has no `YARD_TOKEN`, the
 /// activation's token its `delegate` shim passed as `YARD_READ_TOKEN`: the
 /// job reads as the role, and [`refuse_delegated_write`] has already
 /// refused every write (roles.md section 3). Passed as a function so the
@@ -2744,7 +2744,7 @@ fn env_token() -> Option<String> {
     if own.as_deref().is_some_and(|token| !token.is_empty()) {
         return own;
     }
-    let delegated = std::env::var_os("YARD_DELEGATED").is_some_and(|value| !value.is_empty());
+    let delegated = std::env::var_os("YARD_DELEGATED").is_some();
     match delegated {
         true => std::env::var("YARD_READ_TOKEN").ok().or(own),
         false => own,
@@ -14266,7 +14266,9 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             refuse_delegated_write(&parse(write), set.clone()).unwrap_err();
         }
         refuse_delegated_write(&write, None).unwrap();
-        refuse_delegated_write(&write, Some(std::ffi::OsString::new())).unwrap();
+        // Set to the empty string is still set (roles.md section 3): refused.
+        refuse_delegated_write(&write, Some(std::ffi::OsString::new())).unwrap_err();
+        refuse_delegated_write(&parse(&["status"]), Some(std::ffi::OsString::new())).unwrap();
     }
 }
 

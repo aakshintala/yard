@@ -98,6 +98,8 @@ run|resume)
     printf '%s' "${YARD_READ_TOKEN-unset}" > "$dir/d-$n.read"
     printf '%s' "${DELEGATE_TAG-unset}" > "$dir/d-$n.tag"
     if [ "$cmd" = resume ]; then
+        # A resume that fails and starts no job.
+        [ -f "$dir/$old.fails" ] && { echo "delegate: cannot resume" >&2; exit 1; }
         # The old record's tag, whatever the resumer's environment.
         [ -f "$dir/$old.tag" ] && cp "$dir/$old.tag" "$dir/job-$n.tag"
         # A resume stopped after it started the job and before it printed.
@@ -930,10 +932,91 @@ fn a_resume_stopped_before_its_id_was_saved_is_still_found_by_the_old_jobs_recor
         "job-5\n"
     );
     fs::write(setup.bin("job-6.running"), "").unwrap();
+    // F-2047: job-6 still carries activation 8's tag, and 8's end, which
+    // comes first, neither cancels nor counts it: it is 9's, through the
+    // old job's record, though the shim saved no id for it.
+    let first = JobHandle("t-0-activation-1000-8".to_string());
+    let ended = runner
+        .end_delegated("activation:8", std::slice::from_ref(&first), true)
+        .unwrap();
+    assert!(!setup.bin("job-6.cancelled").exists());
+    assert_eq!(
+        ended,
+        Some(crate::store::Delegated {
+            jobs: 1,
+            tokens: 2,
+            unknown: 0
+        })
+    );
     let ended = runner
         .end_delegated("activation:9", std::slice::from_ref(&job), true)
         .unwrap();
     assert!(setup.bin("job-6.cancelled").exists());
+    assert_eq!(
+        ended,
+        Some(crate::store::Delegated {
+            jobs: 1,
+            tokens: 1200,
+            unknown: 0
+        })
+    );
+}
+
+/// F-2049: an activation (9) whose attempt to resume a helper failed, and
+/// that never started a job, does not own the job that a later activation
+/// (10) resumed it as, though the old job's record names it.
+#[test]
+fn a_resume_that_failed_does_not_make_the_next_resumers_job_the_failed_ones() {
+    let setup = Setup::new("delegated-resume-failed");
+    let runner = setup.runner();
+    setup.record("DONE", "Read the diff.");
+    fs::write(setup.bin("job-5.tag"), "activation:8").unwrap();
+    fs::write(setup.bin("job-5.fails"), "").unwrap();
+    fs::write(setup.bin("delegate.count"), "5").unwrap();
+    let spec = |id: i64| JobSpec {
+        head: None,
+        kind: JobKind::Activation,
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: format!("role-token-for-{id}"),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let start = |id: i64| {
+        fs::write(setup.bin("resume"), "job-5").unwrap();
+        let key = format!("t-0-activation-1000-{id}");
+        let job = runner.start(&key, &spec(id)).unwrap();
+        wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(JobState::Succeeded)
+        );
+        job
+    };
+    // 9's resume fails: no job-6.
+    let failed = start(9);
+    assert!(!setup.bin("job-6.tag").exists());
+    fs::remove_file(setup.bin("job-5.fails")).unwrap();
+    // 10's resume starts job-7, which runs; job-5's record names it.
+    let resumer = start(10);
+    fs::write(setup.bin("job-7.running"), "").unwrap();
+    fs::write(
+        setup.bin("job-5.record"),
+        r#"{"status":"DONE","supersededBy":"job-7","result":{"usage":{"inputTokens":1,"outputTokens":1}}}"#,
+    )
+    .unwrap();
+    let ended = runner
+        .end_delegated("activation:9", std::slice::from_ref(&failed), true)
+        .unwrap();
+    assert!(!setup.bin("job-7.cancelled").exists());
+    assert_eq!(ended, Some(crate::store::Delegated::default()));
+    let ended = runner
+        .end_delegated("activation:10", std::slice::from_ref(&resumer), true)
+        .unwrap();
+    assert!(setup.bin("job-7.cancelled").exists());
     assert_eq!(
         ended,
         Some(crate::store::Delegated {
@@ -991,6 +1074,16 @@ fn a_delegated_jobs_usage_that_cannot_be_read_is_retried_not_counted_as_none() {
             unknown: 0
         })
     );
+    // F-2051: a record cut short is not read: an error to try again, though
+    // `delegate watch` exited 0.
+    fs::write(
+        setup.bin("job-9.record"),
+        "{\"status\":\"DONE\",\"result\":{\"usa",
+    )
+    .unwrap();
+    let error = runner.end_delegated("activation:5", &[], true).unwrap_err();
+    assert!(error.to_string().contains("no readable record"), "{error}");
+    fs::remove_file(setup.bin("job-9.record")).unwrap();
     // A record that was read and gives no usage is unknown, not an error.
     fs::write(setup.bin("delegate.record"), "{\"status\":\"DONE\"}").unwrap();
     assert_eq!(

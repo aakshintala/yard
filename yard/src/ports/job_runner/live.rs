@@ -1212,49 +1212,78 @@ impl LiveJobRunner {
         Ok(find_delegate(&path))
     }
 
+    /// The lines of `file` in the shim dir of the job `key`, blank ones left
+    /// out.
+    fn shim_lines(&self, key: &str, file: &str) -> Result<Vec<String>, PortError> {
+        let path = self.dir(key).join(SHIM_DIR).join(file);
+        let text = read(&path)?.unwrap_or_default();
+        let lines = text.lines().map(str::trim).filter(|id| !id.is_empty());
+        Ok(lines.map(str::to_string).collect())
+    }
+
     /// The ids in the lines of `file` in the shim dir of the job `key`, each
     /// once.
     fn shim_ids(&self, key: &str, file: &str) -> Result<Vec<String>, PortError> {
-        let path = self.dir(key).join(SHIM_DIR).join(file);
-        let text = read(&path)?.unwrap_or_default();
         let mut ids: Vec<String> = Vec::new();
-        for id in text.lines().map(str::trim).filter(|id| !id.is_empty()) {
-            if !ids.iter().any(|seen| seen == id) {
-                ids.push(id.to_string());
+        for id in self.shim_lines(key, file)? {
+            if !ids.contains(&id) {
+                ids.push(id);
             }
         }
         Ok(ids)
     }
 
-    /// The jobs the activation jobs `own` resumed: the ids their shims saw
-    /// `delegate resume` print, and the job that supersedes each one it
-    /// tried to resume, which stands for a resume that was stopped before
-    /// the shim saved the id (F-1935). Each once.
-    fn resumed_by(&self, real: &Path, own: &[JobHandle]) -> Result<Vec<String>, PortError> {
-        let mut ids: Vec<String> = Vec::new();
+    /// The jobs the shim of the activation job `key` saw resume, as `(saved,
+    /// recovered)`: the ids it saw `delegate resume` print, and the job that
+    /// supersedes each job it tried to resume and did not see end, which
+    /// stands for a resume that was stopped (or still runs) before the shim
+    /// saved the id (F-1935, F-2047). A try that ended without a signal is
+    /// not one: `delegate` made no job for it, and the job that later
+    /// supersedes the old one is another resumer's (F-2049).
+    fn resumed_in(&self, real: &Path, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let saved = self.shim_ids(key, RESUMED)?;
+        let ended = self.shim_lines(key, RESUME_ENDED)?;
+        let tries = self.shim_lines(key, RESUMING)?;
+        let mut recovered: Vec<String> = Vec::new();
+        for tried in self.shim_ids(key, RESUMING)? {
+            let count = |lines: &[String]| lines.iter().filter(|line| **line == tried).count();
+            if count(&tries) > count(&ended) {
+                recovered.extend(self.superseded_by(real, &tried)?);
+            }
+        }
+        Ok((saved, recovered))
+    }
+
+    /// The jobs the activation jobs `own` resumed: those their shims saw and
+    /// those recovered through `delegate`'s record (see [`Self::resumed_in`]),
+    /// as `(saved, recovered)`, each once.
+    fn resumed_by(
+        &self,
+        real: &Path,
+        own: &[JobHandle],
+    ) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let mut all = (Vec::new(), Vec::new());
         for job in own {
             check_key(&job.0)?;
-            let mut found = self.shim_ids(&job.0, RESUMED)?;
-            for tried in self.shim_ids(&job.0, RESUMING)? {
-                found.extend(self.superseded_by(real, &tried)?);
-            }
-            for id in found {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
+            let (saved, recovered) = self.resumed_in(real, &job.0)?;
+            extend_new(&mut all.0, saved);
+            extend_new(&mut all.1, recovered);
         }
-        Ok(ids)
+        Ok(all)
     }
 
-    /// The ids another activation's shim saw resumed: they carry the tag of
-    /// the activation that started them, but belong to the one that resumed
-    /// them (F-1934). Those of `own`'s dirs are left out.
-    fn resumed_elsewhere(&self, own: &[JobHandle]) -> Result<Vec<String>, PortError> {
-        let mut ids: Vec<String> = Vec::new();
+    /// The same for the activations other than `own`: their jobs carry the
+    /// tag of the activation that started them, but belong to the one that
+    /// resumed them (F-1934, F-2047).
+    fn resumed_elsewhere(
+        &self,
+        real: &Path,
+        own: &[JobHandle],
+    ) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let mut all = (Vec::new(), Vec::new());
         let entries = match fs::read_dir(&self.config.state) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ids),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(all),
             Err(error) => return Err(io_failed(&self.config.state)(error)),
         };
         for entry in entries.flatten() {
@@ -1262,13 +1291,11 @@ impl LiveJobRunner {
             if own.iter().any(|job| job.0 == key) || check_key(&key).is_err() {
                 continue;
             }
-            for id in self.shim_ids(&key, RESUMED)? {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
+            let (saved, recovered) = self.resumed_in(real, &key)?;
+            extend_new(&mut all.0, saved);
+            extend_new(&mut all.1, recovered);
         }
-        Ok(ids)
+        Ok(all)
     }
 
     /// The job `delegate` recorded as having taken over from the job `id`
@@ -1315,9 +1342,10 @@ impl LiveJobRunner {
 
     /// Input plus output tokens of the ended `delegate` job `id`, from its
     /// record's `result.usage`: `Ok(None)` when `delegate watch` ran and its
-    /// record gives none (or no record, or a count that is not a whole
-    /// number, which a retry would not mend), `Err` when it could not run or
-    /// exited nonzero, so the caller tries again and no job is counted as
+    /// record gives none (or a count that is not a whole
+    /// number, which a retry would not mend), `Err` when it could not run,
+    /// exited nonzero or printed something that is not a JSON record (cut
+    /// short, say), so the caller tries again and no job is counted as
     /// using nothing for want of a read. Never its cost, which reads as
     /// cumulative on a resumed job (switchyard#2337).
     fn delegated_tokens(&self, real: &Path, id: &str) -> Result<Option<u64>, PortError> {
@@ -1325,9 +1353,13 @@ impl LiveJobRunner {
         if out.status.code() != Some(0) {
             return Err(watch_error(id, &out));
         }
-        Ok(watched(&out.stdout)
-            .record
-            .and_then(|record| tokens(&record).ok().flatten()))
+        let Some(record) = watched(&out.stdout).record else {
+            return Err(failed(format!(
+                "delegate watch {id}: no readable record in {:?}",
+                String::from_utf8_lossy(&out.stdout)
+            )));
+        };
+        Ok(tokens(&record).ok().flatten())
     }
 
     fn watch_once(&self, real: &Path, id: &str, seconds: &str) -> Result<Output, PortError> {
@@ -2191,6 +2223,11 @@ const RESUMED: &str = "resumed";
 /// resume and the id above leaves the job's id unsaved, and `delegate`'s
 /// record of the old job names its successor.
 const RESUMING: &str = "resuming";
+/// The file in [`SHIM_DIR`] that the shim appends the id of each job it was
+/// asked to resume to once `delegate resume` has exited, unless a signal
+/// ended it. A line in `resuming` with none here is a try that was stopped
+/// or still runs.
+const RESUME_ENDED: &str = "resume_ended";
 /// The file in [`SHIM_DIR`] with the path of the real `delegate`.
 const REAL: &str = "real";
 
@@ -2240,10 +2277,11 @@ fn delegate_shim(command: &mut Command, dir: &Path, real: &Path) -> Result<(), P
     let real_file = shim_dir.join(REAL);
     supervise::write_atomic(&real_file, &real.to_string_lossy()).map_err(io_failed(&real_file))?;
     let quote = |path: &Path| path.to_string_lossy().replace('\'', "'\\''");
-    let (quoted, resumed, resuming) = (
+    let (quoted, resumed, resuming, ended) = (
         quote(real),
         quote(&shim_dir.join(RESUMED)),
         quote(&shim_dir.join(RESUMING)),
+        quote(&shim_dir.join(RESUME_ENDED)),
     );
     // `delegate resume` keeps the old record's tag, so a helper an earlier
     // activation started and this one resumes still carries the earlier
@@ -2263,6 +2301,7 @@ fn delegate_shim(command: &mut Command, dir: &Path, real: &Path) -> Result<(), P
          \x20 code=$?\n\
          \x20 [ -n \"$out\" ] && printf '%s\\n' \"$out\"\n\
          \x20 [ \"$code\" -eq 0 ] && printf '%s\\n' \"$out\" | tail -n 1 >> '{resumed}'\n\
+         \x20 [ \"$code\" -le 128 ] && printf '%s\\n' \"$2\" >> '{ended}'\n\
          \x20 exit \"$code\"\n\
          fi\n\
          exec '{quoted}' \"$@\"\n"
@@ -2276,6 +2315,15 @@ fn delegate_shim(command: &mut Command, dir: &Path, real: &Path) -> Result<(), P
     let path = std::env::join_paths(paths).map_err(|error| failed(error.to_string()))?;
     command.env("PATH", path);
     Ok(())
+}
+
+/// Add each of `more` to `ids` that it does not hold.
+fn extend_new(ids: &mut Vec<String>, more: Vec<String>) {
+    for id in more {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
 }
 
 fn stderr_of(out: &Output) -> String {
@@ -3178,12 +3226,27 @@ impl JobRunner for LiveJobRunner {
         let Some(real) = self.control_delegate(own)? else {
             return Ok(Some(crate::store::Delegated::default()));
         };
-        let elsewhere = self.resumed_elsewhere(own)?;
+        // A job another activation saw resumed is theirs. One recovered for
+        // both (each stopped before it saved the id) stays with this one, as
+        // the one asking; a limit, in a case that needs two stops.
+        let (own_saved, own_recovered) = self.resumed_by(&real, own)?;
+        let (else_saved, else_recovered) = self.resumed_elsewhere(&real, own)?;
+        let mut resumed = own_saved;
+        for id in own_recovered {
+            if !else_saved.contains(&id) && !resumed.contains(&id) {
+                resumed.push(id);
+            }
+        }
+        let elsewhere: Vec<String> = else_saved
+            .into_iter()
+            .chain(else_recovered)
+            .filter(|id| !resumed.contains(id))
+            .collect();
         let mut running = self.tagged(&real, tag, true)?;
         let mut all = self.tagged(&real, tag, false)?;
         running.retain(|id| !elsewhere.contains(id));
         all.retain(|id| !elsewhere.contains(id));
-        for id in self.resumed_by(&real, own)? {
+        for id in resumed {
             if !all.contains(&id) {
                 all.push(id.clone());
             }
