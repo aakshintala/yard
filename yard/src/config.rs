@@ -202,12 +202,16 @@ pub struct StoreSettings {
     /// from 1 to 90, the longest window `GET /api/rounds` takes.
     #[serde(default = "default_wait_days")]
     pub wait_days: u32,
+    /// Days a row of `github_calls` is kept: at least 1.
+    #[serde(default = "default_github_call_days")]
+    pub github_call_days: u32,
 }
 
 impl Default for StoreSettings {
     fn default() -> StoreSettings {
         StoreSettings {
             wait_days: default_wait_days(),
+            github_call_days: default_github_call_days(),
         }
     }
 }
@@ -247,6 +251,10 @@ impl SessionLog {
 
 fn default_wait_days() -> u32 {
     90
+}
+
+fn default_github_call_days() -> u32 {
+    30
 }
 
 /// `[quota]` (`docs/design/models.md`, section 2): the limit messages a
@@ -2920,6 +2928,11 @@ impl Config {
                 config.store.wait_days
             )));
         }
+        if config.store.github_call_days == 0 {
+            return Err(serde::de::Error::custom(
+                "[store] github_call_days is 0: it is at least 1",
+            ));
+        }
         if config.owner.once_days == 0 {
             return Err(serde::de::Error::custom(
                 "[owner] once_days is 0: it is at least 1",
@@ -4446,6 +4459,19 @@ mod tests {
                 Err(error) => assert!(!ok && error.to_string().contains("wait_days"), "{days}"),
             }
         }
+    }
+
+    #[test]
+    fn store_github_call_days_defaults_to_30_and_is_at_least_1() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.store.github_call_days, 30);
+        let set = full.replace("github_call_days = 30", "github_call_days = 7");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.store.github_call_days, 7);
+        let zero = full.replace("github_call_days = 30", "github_call_days = 0");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("github_call_days"), "{error}");
     }
 
     #[test]

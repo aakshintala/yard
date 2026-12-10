@@ -13,7 +13,8 @@ use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
 
 /// The version both sides must run: a skewed worker is refused. The package
-/// version and the commit built (`build.rs`), so it differs between commits.
+/// version and the commit built, or a hash of the sources when there is no
+/// git checkout (`build.rs`), so it differs between builds of different code.
 pub const VERSION: &str = env!("YARD_VERSION");
 
 /// A job dir under the worker's state root, as `register` lists it.
@@ -770,8 +771,9 @@ mod tests {
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;
 
-    /// Built from a git checkout, the version names the commit, so two
-    /// builds of different commits are refused to each other (D24).
+    /// The version names the commit built, or the sources when there is no git
+    /// checkout: 12 hex digits either way, so two builds of different code are
+    /// refused to each other (D24).
     #[test]
     fn the_version_names_the_commit_built() {
         let commit = VERSION

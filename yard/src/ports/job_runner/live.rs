@@ -179,6 +179,24 @@ const POLL: Duration = Duration::from_millis(20);
 /// How often a wait on a job asks the host whether its supervisor still
 /// runs: each ask starts `ps`, so it is not done at every [`POLL`].
 const LIVENESS: Duration = Duration::from_secs(1);
+
+/// When a wait asks whether the supervisor lives: at once, then at most
+/// once a [`LIVENESS`]. It is told the time since the wait began, so a test
+/// gives it the times and never waits for them.
+#[derive(Default)]
+struct AskAlive {
+    next: Duration,
+}
+
+impl AskAlive {
+    fn due(&mut self, elapsed: Duration) -> bool {
+        let due = elapsed >= self.next;
+        if due {
+            self.next = elapsed + LIVENESS;
+        }
+        due
+    }
+}
 /// How long a stop waits for a `builtin` job's supervisor to stop its
 /// harness and record the end, before its session is killed.
 const CTL_STOP_WAIT: Duration = Duration::from_secs(15);
@@ -1029,7 +1047,8 @@ impl LiveJobRunner {
         let until = Instant::now() + timeout;
         // `exit` is read at every poll; whether the supervisor lives, which
         // starts `ps`, at most once a [`LIVENESS`].
-        let mut ask_alive = Instant::now();
+        let begun = Instant::now();
+        let mut ask_alive = AskAlive::default();
         loop {
             if let Some(ended) = read(&exit)? {
                 return Ok(Some(ended));
@@ -1041,11 +1060,7 @@ impl LiveJobRunner {
                 self.end(key, &lock, "stopped", "the job was stopped")?;
                 return Ok(Some("stopped".to_string()));
             }
-            let asked = Instant::now() >= ask_alive;
-            if asked {
-                ask_alive = Instant::now() + LIVENESS;
-            }
-            if asked && !alive(&lock) {
+            if ask_alive.due(begun.elapsed()) && !alive(&lock) {
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
                     return Ok(Some(ended));

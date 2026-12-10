@@ -63,6 +63,18 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Delete the calls logged before `before`, keeping each App's last call
+    /// that reported a budget, which [`Store::github_budgets`] reads. Returns
+    /// how many rows went.
+    pub fn prune_github_calls(&self, before: Timestamp) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM github_calls WHERE at < ?1
+             AND id NOT IN (SELECT MAX(id) FROM github_calls
+                            WHERE remaining IS NOT NULL GROUP BY app)",
+            [before.0],
+        )?)
+    }
+
     /// Every call logged from `since` on, oldest first.
     pub fn github_calls(
         &self,
@@ -156,6 +168,40 @@ mod tests {
                 ("switchyard".to_string(), 900, Timestamp(1_000)),
             ]
         );
+    }
+
+    #[test]
+    fn calls_before_a_time_go_and_each_apps_last_budget_stays() {
+        let (store, clock) = store();
+        let of = |app: &str, route: &str, remaining| GithubCall {
+            app: app.to_string(),
+            remaining,
+            ..call(route, Some(200))
+        };
+        store
+            .record_github_call(&of("agents", "/old", Some(10)))
+            .unwrap();
+        store
+            .record_github_call(&of("agents", "/last", Some(9)))
+            .unwrap();
+        store
+            .record_github_call(&of("agents", "/none", None))
+            .unwrap();
+        clock.advance(Duration::from_secs(10));
+        let cut = clock.now();
+        store
+            .record_github_call(&of("agents", "/new", None))
+            .unwrap();
+        // `/old` and `/none` go; `/last` is the budget read, `/new` is new.
+        assert_eq!(store.prune_github_calls(cut).unwrap(), 2);
+        let routes: Vec<_> = store
+            .github_calls(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .map(|(_, call)| call.route)
+            .collect();
+        assert_eq!(routes, ["/last", "/new"]);
+        assert_eq!(store.github_budgets().unwrap()[0].1, 9);
     }
 
     #[test]

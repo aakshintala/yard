@@ -271,13 +271,27 @@ impl Dispatcher {
     /// The session log (`docs/design/harness.md`, section 3) of the jobs
     /// this host ran itself: the new events of each, as a worker sends a
     /// lane host's. Then the events past `[session_log] keep_days` go.
+    /// A job directory of a closed ticket, merged or not, goes once its
+    /// job has ended and its log is stored whole (D21): one not yet whole
+    /// stays for a later tick, and a parked ticket is open, so its
+    /// directories stay.
     fn keep_session_log(&self) {
         let state = &self.config.jobs.state;
         if let Ok(dirs) = std::fs::read_dir(state) {
             for dir in dirs.flatten() {
                 let key = dir.file_name().to_string_lossy().into_owned();
-                if let Err(error) = self.read_local_log(&key, &dir.path()) {
-                    eprintln!("yardd: storing the session log of {key}: {error}");
+                let whole = match self.read_local_log(&key, &dir.path()) {
+                    Ok(whole) => whole,
+                    Err(error) => {
+                        eprintln!("yardd: storing the session log of {key}: {error}");
+                        continue;
+                    }
+                };
+                if whole
+                    && self.ticket_closed(&key)
+                    && let Err(error) = std::fs::remove_dir_all(dir.path())
+                {
+                    eprintln!("yardd: removing the job directory {key}: {error}");
                 }
             }
         }
@@ -289,16 +303,27 @@ impl Dispatcher {
         }
     }
 
+    /// Whether `key` names a job of a closed ticket.
+    fn ticket_closed(&self, key: &str) -> bool {
+        crate::worker::key_ticket(key)
+            .and_then(|ticket| ticket.strip_prefix("t-")?.parse().ok())
+            .and_then(|id| self.store.ticket(TicketId(id)).ok())
+            .is_some_and(|ticket| ticket.state == crate::store::TicketState::Closed)
+    }
+
     /// Store the events of the job in `dir` past those stored, unless its
-    /// run has ended and so is whole.
-    fn read_local_log(&self, key: &str, dir: &std::path::Path) -> Result<(), String> {
+    /// run has ended and so is whole. Returns whether the log is whole: the
+    /// job has ended and no event of it is left unstored.
+    fn read_local_log(&self, key: &str, dir: &std::path::Path) -> Result<bool, String> {
+        let ended = dir.join("exit").is_file();
         let path = dir.join(crate::ports::job_runner::builtin::EVENTS);
         if !path.is_file() || crate::worker::key_kind(key).is_none() {
-            return Ok(());
+            // No log to store; a job that wrote none is whole once it ended.
+            return Ok(ended && !path.is_file());
         }
         let run = self.store.session_run(key).map_err(|e| e.to_string())?;
         if run.as_ref().is_some_and(|run| run.ended_at.is_some()) {
-            return Ok(());
+            return Ok(ended);
         }
         let mut next = self.store.log_next(key).map_err(|e| e.to_string())?;
         loop {
@@ -306,21 +331,22 @@ impl Dispatcher {
                 crate::ports::job_runner::builtin::read_events(dir, next, crate::worker::LOG_BATCH)
                     .map_err(|e| e.to_string())?;
             if lines.is_empty() {
-                return Ok(());
+                return Ok(ended);
             }
             next = self
                 .store
                 .log_append(key, next, &lines)
                 .map_err(|e| e.to_string())?;
             if eof {
-                return Ok(());
+                return Ok(ended);
             }
         }
     }
 
     /// Once a day, delete the closed rows of `condition_spans` and
     /// `ticket_waits` older than `[store] wait_days` and move each report's
-    /// cut forward (D-158-1, worker.md section 6b).
+    /// cut forward (D-158-1, worker.md section 6b), and the rows of
+    /// `github_calls` older than `[store] github_call_days` (D21).
     fn delete_old_spans(&mut self, now: Timestamp) {
         let day = Duration::from_secs(24 * 60 * 60);
         let since = self.clock.monotonic();
@@ -332,7 +358,12 @@ impl Dispatcher {
         let pruned = self
             .store
             .prune_condition_spans(before)
-            .and_then(|_| self.store.prune_waits(before));
+            .and_then(|_| self.store.prune_waits(before))
+            .and_then(|_| {
+                let kept = day * self.config.store.github_call_days;
+                let before = Timestamp(now.0.saturating_sub(kept.as_millis() as i64));
+                self.store.prune_github_calls(before)
+            });
         match pruned {
             Ok(_) => self.last_span_delete = Some(since),
             Err(error) => eprintln!("yardd: deleting old wait spans: {error}"),
@@ -1261,22 +1292,46 @@ impl Dispatcher {
 
     /// Write a backup when none was tried in this run of the service or the
     /// next is due, then delete the oldest beyond `backup_keep`. The
-    /// schedule runs on the monotonic clock: `backup_secs` after a backup
-    /// written, `backup_retry_secs` after one that failed. The name carries
-    /// the wall clock, so after the wall clock steps back the new backup
-    /// sorts first, and the prune never deletes it.
+    /// schedule runs on the monotonic clock, read after the attempt ends:
+    /// `backup_secs` after a backup written, `backup_retry_secs` after one
+    /// that failed, however long the failing one took. A failure alerts the
+    /// owner, once a UTC day. The name carries the wall clock, so after the
+    /// wall clock steps back the new backup sorts first, and the prune never
+    /// deletes it.
     fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
-        let service = &self.config.service;
-        let since = self.clock.monotonic();
-        if self.next_backup.is_some_and(|next| since < next) {
+        self.backup_by(now, Self::write_backup)
+    }
+
+    /// [`Dispatcher::backup`] with the attempt `write` makes.
+    fn backup_by(
+        &mut self,
+        now: Timestamp,
+        write: impl FnOnce(&Self, Timestamp) -> Result<(), DispatchError>,
+    ) -> Result<(), DispatchError> {
+        if self
+            .next_backup
+            .is_some_and(|next| self.clock.monotonic() < next)
+        {
             return Ok(());
         }
-        let written = self.write_backup(now);
+        let written = write(self, now);
+        let service = &self.config.service;
         let wait = match written {
             Ok(()) => service.backup_secs,
             Err(_) => service.backup_retry_secs,
         };
-        self.next_backup = Some(since + Duration::from_secs(wait));
+        self.next_backup = Some(self.clock.monotonic() + Duration::from_secs(wait));
+        if let Err(error) = &written {
+            let day = crate::store::format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
+            let key = format!("the store's backup on {}", &day[..10]);
+            let body = format!(
+                "{key} (UTC) failed: {error}. yardd tries again every {} s and alerts once a day.",
+                service.backup_retry_secs
+            );
+            if let Err(error) = self.store.alert_owner_once(None, &key, &body) {
+                eprintln!("yardd: alerting {key}: {error}");
+            }
+        }
         written
     }
 
@@ -2922,6 +2977,59 @@ mod tests {
         (config, dir)
     }
 
+    /// A failed backup that took longer than `backup_retry_secs` still waits
+    /// that long after it ends (D22): the deadline is read after the
+    /// attempt, not before it. A failure alerts the owner, once a day.
+    #[test]
+    fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
+        let (config, _dir) = config("backup-slow");
+        let retry = config.service.backup_retry_secs;
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let mut dispatcher =
+            Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+        let tries = std::cell::Cell::new(0);
+        let fail = |took: u64| {
+            let fake = fake.clone();
+            let tries = &tries;
+            move |_: &Dispatcher, _: Timestamp| {
+                tries.set(tries.get() + 1);
+                fake.advance(Duration::from_secs(took));
+                Err(DispatchError::Backup {
+                    path: PathBuf::from("backups"),
+                    source: std::io::Error::other("no space left"),
+                })
+            }
+        };
+        let now = Timestamp(1_000);
+        // An attempt that ran twice the retry delay before it failed.
+        assert!(dispatcher.backup_by(now, fail(2 * retry)).is_err());
+        assert_eq!(tries.get(), 1);
+        // Half the delay after it ended, the next tick does not try again.
+        fake.advance(Duration::from_secs(retry / 2));
+        assert!(dispatcher.backup_by(now, fail(0)).is_ok());
+        assert_eq!(tries.get(), 1);
+        // The whole delay after it ended, it does.
+        fake.advance(Duration::from_secs(retry / 2));
+        assert!(dispatcher.backup_by(now, fail(0)).is_err());
+        assert_eq!(tries.get(), 2);
+
+        let alerts = dispatcher
+            .store
+            .posts_since(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.kind == crate::store::PostKind::Alert)
+            .collect::<Vec<_>>();
+        assert_eq!(alerts.len(), 1, "one alert a day, however many attempts");
+        assert_eq!(alerts[0].addressee, "owner");
+        assert!(
+            alerts[0].body.contains("no space left"),
+            "{}",
+            alerts[0].body
+        );
+    }
+
     /// The tick stores the session log of a job this host ran itself, and
     /// past `keep_days` a run of a closed ticket loses its events and keeps
     /// its row while one of an open ticket keeps both.
@@ -2965,6 +3073,98 @@ mod tests {
         assert_eq!(gone.events, 2);
         let kept = store.session_run(&key(open)).unwrap().unwrap();
         assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
+    }
+
+    /// A job directory of a closed ticket goes once its job has ended and
+    /// its log is stored; one still running, one of an open ticket and one
+    /// whose job has not ended stay (D21).
+    #[test]
+    fn the_tick_removes_the_job_directories_of_a_closed_ticket_once_stored() {
+        let (config, _dir) = config("job-dirs");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let open = ticket(&store, "open", &[]).id;
+        let closed = ticket(&store, "closed", &[]).id;
+        store.close_ticket(closed).unwrap();
+        let make = |key: String, events: bool, exit: bool| {
+            let dir = config.jobs.state.join(&key);
+            std::fs::create_dir_all(&dir).unwrap();
+            if events {
+                let lines = [
+                    serde_json::json!({"kind": "said", "at": 1_000, "text": "kept"}),
+                    serde_json::json!({"kind": "end", "at": 1_001, "status": "DONE", "text": ""}),
+                ];
+                let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+                std::fs::write(dir.join("events.jsonl"), text).unwrap();
+            }
+            if exit {
+                std::fs::write(dir.join("exit"), "ended").unwrap();
+            }
+            dir
+        };
+        let model = |ticket: TicketId| format!("t-{}-build-1000-1", ticket.0);
+        let ended_model = make(model(closed), true, true);
+        let ended_check = make(format!("t-{}-check-1000-2", closed.0), false, true);
+        let ended_base = make(format!("t-{}-check-1000-2-base", closed.0), false, true);
+        let running = make(format!("t-{}-build-1000-3", closed.0), true, false);
+        let of_open = make(model(open), true, true);
+        let dispatcher = Dispatcher::new(
+            config.clone(),
+            clock,
+            Arc::new(Failing),
+            Arc::new(Shared::new(1)),
+        )
+        .unwrap();
+        dispatcher.keep_session_log();
+        for gone in [&ended_model, &ended_check, &ended_base] {
+            assert!(!gone.exists(), "{gone:?} stays");
+        }
+        for kept in [&running, &of_open] {
+            assert!(kept.exists(), "{kept:?} goes");
+        }
+        // Its log was stored before the directory went.
+        let run = store.session_run(&model(closed)).unwrap().unwrap();
+        assert_eq!(store.session_events(run.id).unwrap().len(), 2);
+    }
+
+    /// Once a day the dispatcher deletes the GitHub calls older than
+    /// `[store] github_call_days` (D21).
+    #[test]
+    fn the_daily_delete_removes_github_calls_past_their_days() {
+        let (config, _dir) = config("github-calls");
+        let days = u64::from(config.store.github_call_days);
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let mut dispatcher = Dispatcher::new(
+            config,
+            clock.clone(),
+            Arc::new(Failing),
+            Arc::new(Shared::new(1)),
+        )
+        .unwrap();
+        let call = |route: &str| crate::store::GithubCall {
+            app: "agents".to_string(),
+            method: "GET".to_string(),
+            route: route.to_string(),
+            status: Some(200),
+            remaining: None,
+            ticket: None,
+            actor: None,
+            outcome: None,
+        };
+        let routes = |store: &Store| -> Vec<String> {
+            let all = store.github_calls(Timestamp(0)).unwrap();
+            all.into_iter().map(|(_, call)| call.route).collect()
+        };
+        dispatcher.store.record_github_call(&call("/old")).unwrap();
+        fake.advance(Duration::from_secs((days - 1) * 86_400));
+        dispatcher.store.record_github_call(&call("/new")).unwrap();
+        dispatcher.delete_old_spans(clock.now());
+        assert_eq!(routes(&dispatcher.store), ["/old", "/new"]);
+        fake.advance(Duration::from_secs(2 * 86_400));
+        dispatcher.delete_old_spans(clock.now());
+        assert_eq!(routes(&dispatcher.store), ["/new"]);
     }
 
     /// With a cap of one, ticket A finishing and ticket B starting never

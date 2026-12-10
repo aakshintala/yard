@@ -977,24 +977,49 @@ fn a_check_that_outlasts_its_timeout_is_killed_and_fails() {
     assert!(!setup.root.join("tmp").join(key).exists());
 }
 
-/// A wait on a running check reads `exit` every poll but asks the host
-/// whether the supervisor lives (a `ps` start) at most once a second (D26).
+/// A wait asks the host whether the supervisor lives at once, then at most
+/// once a second however often it polls (D26). The times are given, so
+/// nothing here waits or depends on the clock.
 #[test]
-fn a_wait_on_a_check_asks_whether_its_supervisor_lives_once_a_second() {
-    let setup = Setup::new("check-liveness");
+fn a_wait_asks_whether_the_supervisor_lives_once_a_second() {
+    let mut ask = super::AskAlive::default();
+    // A two-second wait polling every 20 ms.
+    let asks = (0..=100)
+        .filter(|poll| ask.due(super::POLL * *poll))
+        .count();
+    assert_eq!(asks, 3, "at 0 s, 1 s and 2 s");
+    // A wait that starts later is asked at once, whatever the last wait did.
+    assert!(super::AskAlive::default().due(Duration::ZERO));
+    assert!(!ask.due(Duration::from_secs(2) + super::LIVENESS / 2));
+}
+
+/// A wait on a check that is held running sees it run, and asks the host
+/// about its supervisor only once in a wait that polls many times: at most
+/// twice even when the test thread stalls past a second mid-wait. The check
+/// is released by a file, not by a time.
+#[test]
+fn a_wait_on_a_held_check_sees_it_run_and_asks_the_host_once() {
+    let setup = Setup::new("check-held");
+    let release = setup.root.join("release");
     let mut config = setup.config();
-    config.check = "sleep 2".to_string();
+    config.check = format!("while [ ! -e {} ]; do sleep 0.01; done", release.display());
     let runner = LiveJobRunner::new(config);
     let job = runner
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap();
     let before = super::ALIVE_ASKS.with(|asks| asks.get());
     assert_eq!(
+        runner.wait_for(&job, Duration::from_millis(100)).unwrap(),
+        None,
+        "the check is held, so the wait ends still running"
+    );
+    let asks = super::ALIVE_ASKS.with(|asks| asks.get()) - before;
+    assert!((1..=2).contains(&asks), "{asks} liveness asks in one wait");
+    fs::write(&release, "").unwrap();
+    assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
-    let asks = super::ALIVE_ASKS.with(|asks| asks.get()) - before;
-    assert!(asks < 10, "{asks} liveness asks over a two-second check");
 }
 
 /// Contract test: every record field this adapter reads is one the
