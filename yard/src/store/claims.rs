@@ -412,13 +412,66 @@ impl Store {
         holder: &str,
         lease: Duration,
     ) -> Result<bool, StoreError> {
-        let now = self.now();
-        let changed = self.conn.execute(
-            "UPDATE merge_locks SET expires_at = ?5
-             WHERE repo = ?1 AND ticket_id = ?2 AND holder = ?3 AND expires_at > ?4",
-            params![repo, ticket.0, holder, now.0, now.plus(lease).0],
-        )?;
-        Ok(changed == 1)
+        Ok(renew_merge_lock_on(
+            &self.conn,
+            repo,
+            ticket,
+            holder,
+            self.now(),
+            lease,
+        )?)
+    }
+
+    /// Keep `ticket`'s merge lock on `repo` renewed from now until the
+    /// returned keeper drops, at a third of `lease`, whatever the calling
+    /// thread is doing meanwhile: a synchronous GitHub call or a long wait
+    /// does not let the lease run out under a live holder (contracts.md, the
+    /// merge step; t-473). The keeper writes through a connection of its
+    /// own, so it needs a database file: `None` for a store in memory,
+    /// whose holder renews by [`Store::renew_merge_lock`] alone. A keeper
+    /// that finds the lock gone stops; the holder finds out when it comes to
+    /// merge.
+    pub fn keep_merge_lock(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Option<MergeLockKeeper> {
+        let path = self
+            .conn
+            .path()
+            .filter(|path| !path.is_empty())?
+            .to_string();
+        let clock = self.clock.clone();
+        let (repo, holder) = (repo.to_string(), holder.to_string());
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let conn = match Connection::open(&path) {
+                Ok(conn) => conn,
+                Err(error) => {
+                    eprintln!("yardd: keeping {ticket}'s merge lock on {repo}: {error}");
+                    return;
+                }
+            };
+            let _ = conn.busy_timeout(Duration::from_secs(5));
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(lease / 3)
+            {
+                match renew_merge_lock_on(&conn, &repo, ticket, &holder, clock.now(), lease) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    // A busy or failed write: the next tick tries again.
+                    Err(error) => {
+                        eprintln!("yardd: renewing {ticket}'s merge lock on {repo}: {error}")
+                    }
+                }
+            }
+        });
+        Some(MergeLockKeeper {
+            stop: Some(stop),
+            thread: Some(thread),
+        })
     }
 
     /// The ticket holding `repo`'s merge lock live, when one does.
@@ -449,12 +502,105 @@ impl Store {
     }
 }
 
+/// The renewal [`Store::renew_merge_lock`] and a keeper both write.
+fn renew_merge_lock_on(
+    conn: &Connection,
+    repo: &str,
+    ticket: TicketId,
+    holder: &str,
+    now: Timestamp,
+    lease: Duration,
+) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE merge_locks SET expires_at = ?5
+         WHERE repo = ?1 AND ticket_id = ?2 AND holder = ?3 AND expires_at > ?4",
+        params![repo, ticket.0, holder, now.0, now.plus(lease).0],
+    )?;
+    Ok(changed == 1)
+}
+
+/// A thread that renews one merge lock until it drops
+/// ([`Store::keep_merge_lock`]).
+pub struct MergeLockKeeper {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for MergeLockKeeper {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    /// t-473: a keeper renews the lock from its own thread while the
+    /// holder's thread is busy (a synchronous call), so the lease outlasts
+    /// the clock passing it many times over; once it drops, the lease ends
+    /// the lock as before.
+    #[test]
+    fn a_merge_lock_keeper_renews_the_lease_while_the_holder_is_busy() {
+        let dir = std::env::temp_dir().join(format!("yard-keeper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock =
+            std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        let repo = "example/widgets";
+        // A short lease, so the keeper ticks at once; the clock is the fake's.
+        let lease = Duration::from_millis(300);
+        assert_eq!(
+            store.take_merge_lock(repo, first, "run@a", lease).unwrap(),
+            None
+        );
+        let keeper = store.keep_merge_lock(repo, first, "run@a", lease).unwrap();
+
+        let expires = || -> i64 {
+            store
+                .conn
+                .query_row(
+                    "SELECT expires_at FROM merge_locks WHERE repo = ?1",
+                    [repo],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        for _ in 0..5 {
+            // 200ms is inside the lease the keeper last wrote; wait for its
+            // next write, which puts the end 300ms past the new time.
+            clock.advance(Duration::from_millis(200));
+            let want = store.now().0 + 250;
+            let start = std::time::Instant::now();
+            while expires() < want {
+                assert!(start.elapsed() < Duration::from_secs(10), "no renewal");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        // A full second of fake time has passed, over three leases.
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", lease).unwrap(),
+            Some(first)
+        );
+
+        drop(keeper);
+        clock.advance(lease + Duration::from_millis(1));
+        assert_eq!(
+            store.take_merge_lock(repo, second, "run@b", lease).unwrap(),
+            None
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// t-473: one ticket at a time holds a repo's merge lock; the lease
     /// frees a dead holder's, and two repos' locks are apart.

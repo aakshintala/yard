@@ -187,14 +187,17 @@ impl<E: Into<ConductorError>> From<E> for Halt {
 
 /// A repo's merge lock, held by this pass from before the merge check until
 /// the merge call returns or fails (contracts.md, the merge step; t-473).
-/// Dropping it releases the lock, on every way out of the step; a pass that
-/// dies leaves it to its lease.
+/// Its keeper renews the lease from the take until the drop, whatever the
+/// pass is doing, so a slow git, job or GitHub call never lets it run out
+/// under a live holder. Dropping it releases the lock, on every way out of
+/// the step; a pass that dies leaves it to its lease.
 struct MergeLock<'a> {
     store: &'a Store,
     repo: &'a str,
     ticket: TicketId,
     holder: &'a str,
     lease: Duration,
+    keeper: Option<crate::store::MergeLockKeeper>,
 }
 
 impl MergeLock<'_> {
@@ -207,6 +210,8 @@ impl MergeLock<'_> {
 
 impl Drop for MergeLock<'_> {
     fn drop(&mut self) {
+        // The keeper stops first, so no renewal follows the release.
+        drop(self.keeper.take());
         if let Err(error) = self
             .store
             .release_merge_lock(self.repo, self.ticket, self.holder)
@@ -1361,12 +1366,16 @@ impl Conductor<'_> {
         {
             return Err(merge_lock_wait(&ticket.repo, other, lease));
         }
+        let keeper = self
+            .store
+            .keep_merge_lock(&ticket.repo, ticket.id, holder, lease);
         Ok(MergeLock {
             store: self.store,
             repo: &ticket.repo,
             ticket: ticket.id,
             holder,
             lease,
+            keeper,
         })
     }
 
@@ -4780,19 +4789,10 @@ impl Conductor<'_> {
         let key = job.key.clone();
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
-        // The merge check renews the repo's merge lock too, at a third of
-        // its lease; one lost meanwhile is found before the merge call.
-        let merge_lock = match (step, &self.config.merge_check) {
-            (Step::Merge, Some(_)) => Some(self.store.ticket(spec.ticket)?.repo),
-            _ => None,
-        };
+        // The merge lock is kept by its own keeper, not renewed here.
         let state = loop {
             let (holder, lease) = (&self.config.holder, self.config.lease);
-            let slice = match merge_lock {
-                Some(_) => (lease / 2).min(self.config.merge_lock_lease / 3),
-                None => lease / 2,
-            };
-            match self.jobs.wait_for(&handle, slice)? {
+            match self.jobs.wait_for(&handle, lease / 2)? {
                 Some(state) => break state,
                 // The host marks are read at every renewal, so a mark set,
                 // changed or cleared while the job runs ends the pass at the
@@ -4813,14 +4813,7 @@ impl Conductor<'_> {
                         }
                         Err(other) => return Err(other.into()),
                     },
-                } =>
-                {
-                    if let Some(repo) = &merge_lock {
-                        let lease = self.config.merge_lock_lease;
-                        self.store
-                            .renew_merge_lock(repo, spec.ticket, holder, lease)?;
-                    }
-                }
+                } => {}
                 None => Err(StoreError::ClaimLost {
                     ticket: spec.ticket,
                     holder: holder.clone(),

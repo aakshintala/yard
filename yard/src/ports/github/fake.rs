@@ -32,6 +32,7 @@ pub struct FakeGitHub {
     fail_body: Cell<bool>,
     fail_remove_label: Cell<bool>,
     before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    before_merge: RefCell<Option<Box<dyn FnOnce() + Send>>>,
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
     die_after_rerun: Cell<bool>,
@@ -90,6 +91,7 @@ impl FakeGitHub {
             fail_body: Cell::new(false),
             fail_remove_label: Cell::new(false),
             before_open: RefCell::new(None),
+            before_merge: RefCell::new(None),
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
             die_after_rerun: Cell::new(false),
@@ -420,6 +422,12 @@ impl FakeGitHub {
         self.before_open.replace(Some(Box::new(act)));
     }
 
+    /// Run `act` as the next `merge` call begins and hold it there until
+    /// `act` returns: a merge call that is slow, with the caller inside it.
+    pub fn before_next_merge(&self, act: impl FnOnce() + Send + 'static) {
+        self.before_merge.replace(Some(Box::new(act)));
+    }
+
     pub fn fail_next_close_issue(&self) {
         self.fail_close.set(true);
     }
@@ -572,6 +580,9 @@ impl GitHub for FakeGitHub {
     }
 
     fn merge(&self, _repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        if let Some(act) = self.before_merge.take() {
+            act();
+        }
         let index = self.index(pr)?;
         let mut prs = self.prs.borrow_mut();
         let snapshot = &mut prs[index];
