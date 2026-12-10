@@ -705,6 +705,15 @@ test("fonts are served locally and the page names no other origin", () => {
   assert.doesNotMatch(src.replace(/https:\\\/\\\/\[\^\\s<\]\+/g, ""), /fetch\(["'`]https?:|src=["'`]https?:/);
 });
 
+test("every weight the CSS names has a face of its own", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const faces = [...css.matchAll(/@font-face \{[^}]*font-weight: (\d+);[^}]*font-display: swap;[^}]*url\("(fonts\/[\w-]+\.woff2)"\)/g)];
+  assert.deepEqual(faces.map(m => m[1]).sort(), ["400", "500", "600", "700"]);
+  for (const m of faces) assert.ok(fs.existsSync(path.join(__dirname, m[2])), m[2]);
+  const used = new Set([...css.matchAll(/font-weight:\s*([^;}\s]+)/g)].map(m => m[1]));
+  assert.deepEqual([...used].filter(w => !["400", "500", "600", "700"].includes(w)), [], "a weight with no face is drawn from another one");
+});
+
 test("every request the page makes goes to its own origin", async () => {
   const urls = [];
   const page = boot({ fixtures: false, fetch: async (url, opt) => { urls.push(String(url)); return live([])(url, opt); }, hash: "#needs/topic/10", wide: true });
