@@ -1480,10 +1480,7 @@ fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
     let mut world = World::new("fixes-order");
     world.pending_ci();
     let ready = |world: &World| -> Vec<(TicketId, String)> {
-        let ordered = world
-            .store
-            .ready_ordered()
-            .unwrap();
+        let ordered = world.store.ready_ordered().unwrap();
         ordered
             .into_iter()
             .map(|(ticket, effective)| (ticket.id, effective.level.to_string()))
@@ -1672,7 +1669,13 @@ fn urgent_goes_before_the_milestone_and_a_new_rank_applies_at_the_next_tick() {
         .unwrap();
     // The running ticket keeps its lane.
     assert_eq!(world.tick(), []);
-    assert!(world.store.held_by("run@lane-host").unwrap().contains(&urgent));
+    assert!(
+        world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&urgent)
+    );
     park(&world, urgent, "job_failed");
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [later]);
