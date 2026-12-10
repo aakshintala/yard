@@ -1,6 +1,10 @@
 //! `GET /api/topics/{id}`: one thread, and `POST /api/topics/{id}/reply`: the owner's reply in it.
+//! The cards a thread carries, and their answers: `POST /api/questions/{id}/answer` for a
+//! question's option or a form card's button (console-cards.md), and `POST /api/permissions/{id}`
+//! (console-api.md, Amendment 8).
 
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use super::picture::{WriteError, write};
 use super::{Fetch, Method, ReadError};
@@ -25,6 +29,59 @@ pub fn seen(fetch: &dyn Fetch, origin: &str, id: u64, post: u64) -> Result<(), W
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
 }
 
+/// The most a form card's answer may be as sent (console-cards.md, Pressing a button).
+pub const CARD_BODY: usize = 24 * 1024;
+
+/// `POST <origin>/api/questions/<id>/answer` with the option chosen, and the note under it when
+/// one was written.
+pub fn answer(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    option: &str,
+    note: &str,
+) -> Result<(), WriteError> {
+    let mut body = serde_json::json!({ "option": option });
+    if !note.trim().is_empty() {
+        body["text"] = note.trim().into();
+    }
+    let url = format!("{origin}/api/questions/{id}/answer");
+    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
+}
+
+/// `POST <origin>/api/questions/<id>/answer` with the button pressed on a form card and its
+/// values. A body over [`CARD_BODY`] is not sent.
+pub fn answer_card(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    source: &str,
+    values: &Map<String, Value>,
+) -> Result<(), WriteError> {
+    let body = serde_json::json!({ "source": source, "values": values }).to_string();
+    if body.len() > CARD_BODY {
+        return Err(WriteError::Refused(
+            "your answers are too long. Shorten them".into(),
+        ));
+    }
+    let url = format!("{origin}/api/questions/{id}/answer");
+    write(fetch, Method::Json, &url, body.as_bytes()).map(|_| ())
+}
+
+/// `POST <origin>/api/permissions/<id>`: `allow` or `deny`, with the note a deny may carry.
+pub fn permission(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: &str,
+    allow: bool,
+    note: &str,
+) -> Result<(), WriteError> {
+    let body =
+        serde_json::json!({ "answer": if allow { "allow" } else { "deny" }, "note": note.trim() });
+    let url = format!("{origin}/api/permissions/{id}");
+    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Thread {
     pub id: u64,
@@ -32,6 +89,9 @@ pub struct Thread {
     pub state: String,
     #[serde(default)]
     pub members: Vec<String>,
+    /// Who owes the next move: `owner` among them while a question waits for the owner.
+    #[serde(default)]
+    pub owes: Vec<String>,
     pub posts: Vec<Post>,
 }
 
@@ -46,8 +106,26 @@ pub struct Post {
     /// A card's fold from `yardd`: a command and log names (Amendment 14, "The detail").
     #[serde(default)]
     pub detail: Option<String>,
+    /// `true` on a card `yardd` wrote (Amendment 14); a role's form card on a question
+    /// (console-cards.md), drawn when [`FormCard::of`] reads it; null on any other post.
     #[serde(default)]
-    pub card: bool,
+    pub card: Value,
+    /// A form card's text form, for a client that does not draw its version.
+    #[serde(default)]
+    pub card_text: Option<String>,
+    /// On the owner's answer to a form card: the button pressed and the values sent.
+    #[serde(default)]
+    pub card_answer: Option<CardAnswer>,
+    #[serde(default)]
+    pub question: Option<Question>,
+    /// On a question: the post that answered it.
+    #[serde(default)]
+    pub answered: Option<u64>,
+    /// On a question: whom it asks, `owner` or a role.
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub permission: Option<Permission>,
     /// On the owner's posts: each role that has picked it up, and when.
     #[serde(default)]
     pub picked_up: Vec<PickedUp>,
@@ -55,10 +133,192 @@ pub struct Post {
     pub picked_up_by_all: bool,
 }
 
+impl Post {
+    /// A card `yardd` wrote, with its detail.
+    pub fn alert(&self) -> bool {
+        self.card == Value::Bool(true)
+    }
+
+    /// A role's form card, whatever its version.
+    pub fn form(&self) -> Option<&Value> {
+        self.card.as_object().map(|_| &self.card)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PickedUp {
     pub role: String,
     pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Question {
+    #[serde(default)]
+    pub context: Vec<String>,
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub recommendation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct QuestionOption {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub recommended: bool,
+    /// The option's prose; an older option has `for` and `against` lines instead.
+    #[serde(default)]
+    pub body: Vec<String>,
+    #[serde(default, rename = "for")]
+    pub pros: Vec<String>,
+    #[serde(default)]
+    pub against: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CardAnswer {
+    pub source: String,
+    #[serde(default)]
+    pub values: Map<String, Value>,
+}
+
+/// A permission request from a role's harness (console-api.md, Amendment 8).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Permission {
+    /// A number or a string: it goes in the write's address as it is.
+    pub id: Value,
+    pub tool: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub input: String,
+    /// The input is longer than what is drawn before "Show all".
+    #[serde(default)]
+    pub input_more: bool,
+    /// Values secret removal took out of the input.
+    #[serde(default)]
+    pub hidden: u32,
+    pub asked_at: i64,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// `waiting`, `allowed`, `denied` or `expired`.
+    pub state: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Times the same tool and input was asked in the last 7 days.
+    #[serde(default)]
+    pub asked_before: u32,
+    /// When it was allowed or denied, when `yardd` says.
+    #[serde(default)]
+    pub answered_at: Option<i64>,
+}
+
+impl Permission {
+    /// The id as it goes in an address.
+    pub fn key(&self) -> String {
+        match &self.id {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        }
+    }
+}
+
+/// The form card version the app draws (console-cards.md, The format).
+pub const CARD_VERSION: u64 = 1;
+
+/// A form card the app draws: version [`CARD_VERSION`], every field of a kind it knows.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FormCard {
+    pub v: u64,
+    pub fields: Vec<Field>,
+    pub buttons: Vec<CardButton>,
+    #[serde(default)]
+    pub values: Map<String, Value>,
+}
+
+impl FormCard {
+    /// The card in `card`, or `None` when its version is not [`CARD_VERSION`] or a field is of a
+    /// kind the app does not know: it then shows its text form.
+    pub fn of(card: &Value) -> Option<FormCard> {
+        serde_json::from_value::<FormCard>(card.clone())
+            .ok()
+            .filter(|c| c.v == CARD_VERSION)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Field {
+    Note {
+        text: String,
+    },
+    Text {
+        key: String,
+        label: String,
+        /// `one` (the default) or `many`.
+        #[serde(default)]
+        lines: Option<String>,
+    },
+    Number {
+        key: String,
+        label: String,
+        #[serde(default)]
+        min: Option<f64>,
+        #[serde(default)]
+        max: Option<f64>,
+        #[serde(default)]
+        step: Option<f64>,
+    },
+    Date {
+        key: String,
+        label: String,
+        #[serde(default)]
+        time: bool,
+        #[serde(default)]
+        min: Option<String>,
+        #[serde(default)]
+        max: Option<String>,
+    },
+    Check {
+        key: String,
+        label: String,
+    },
+    Pick {
+        key: String,
+        label: String,
+        options: Vec<PickOption>,
+        #[serde(default)]
+        many: bool,
+    },
+}
+
+impl Field {
+    /// The key and label of a field that takes a value.
+    pub fn named(&self) -> Option<(&str, &str)> {
+        match self {
+            Field::Note { .. } => None,
+            Field::Text { key, label, .. }
+            | Field::Number { key, label, .. }
+            | Field::Date { key, label, .. }
+            | Field::Check { key, label }
+            | Field::Pick { key, label, .. } => Some((key, label)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PickOption {
+    pub label: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CardButton {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub primary: bool,
 }
 
 #[cfg(test)]
@@ -140,5 +400,101 @@ mod tests {
         );
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
         assert_eq!(reply(&fake, ORIGIN, 10, "x"), Err(WriteError::SignIn));
+    }
+
+    fn bodies(fake: &Fake) -> Vec<(String, serde_json::Value)> {
+        fake.written()
+            .into_iter()
+            .map(|(m, url, body)| {
+                assert_eq!(m, Method::Json);
+                (url, serde_json::from_slice(&body).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_question_reads_its_options_and_whom_it_asks() {
+        let t = get(&Fake::console(), ORIGIN, 10).unwrap();
+        assert_eq!(t.owes, ["owner"]);
+        let q = t.posts.iter().find(|p| p.id == 18).unwrap();
+        assert_eq!(q.to.as_deref(), Some("owner"));
+        assert_eq!(q.answered, None);
+        let question = q.question.as_ref().unwrap();
+        assert_eq!(question.options[0].key, "A");
+        assert!(question.options[0].recommended);
+        assert_eq!(question.options[0].pros, ["No touches after sign-in."]);
+        let t = get(&Fake::console(), ORIGIN, 30).unwrap();
+        assert_eq!(
+            t.posts.iter().find(|p| p.id == 34).unwrap().answered,
+            Some(35)
+        );
+    }
+
+    #[test]
+    fn an_answer_sends_the_option_and_a_note_when_there_is_one() {
+        let fake = Fake::console();
+        answer(&fake, ORIGIN, 18, "A", "  ").unwrap();
+        answer(&fake, ORIGIN, 18, "B", " Only this week. ").unwrap();
+        let sent = bodies(&fake);
+        assert_eq!(sent[0].0, format!("{ORIGIN}/api/questions/18/answer"));
+        assert_eq!(sent[0].1, serde_json::json!({"option": "A"}));
+        assert_eq!(
+            sent[1].1,
+            serde_json::json!({"option": "B", "text": "Only this week."})
+        );
+    }
+
+    #[test]
+    fn a_card_answer_sends_the_button_and_values_up_to_24_kb() {
+        let fake = Fake::console();
+        let mut values = Map::new();
+        values.insert("day".into(), "2026-12-10".into());
+        answer_card(&fake, ORIGIN, 40, "go", &values).unwrap();
+        let sent = bodies(&fake);
+        assert_eq!(sent[0].0, format!("{ORIGIN}/api/questions/40/answer"));
+        assert_eq!(
+            sent[0].1,
+            serde_json::json!({"source": "go", "values": {"day": "2026-12-10"}})
+        );
+        // `{"source":"go","values":{"note":""}}` is 36 bytes around the note.
+        values.insert("note".into(), "x".repeat(CARD_BODY - 36 - 25).into());
+        assert!(
+            answer_card(&fake, ORIGIN, 40, "go", &values).is_ok(),
+            "24 KB is sent"
+        );
+        values.insert("note".into(), "\"".repeat(CARD_BODY / 2).into());
+        let refused = answer_card(&fake, ORIGIN, 40, "go", &values).unwrap_err();
+        assert!(refused.line().contains("too long"), "{refused:?}");
+        assert_eq!(fake.written().len(), 2, "the long one is not sent");
+    }
+
+    #[test]
+    fn a_permission_answer_is_allow_or_deny_with_its_note() {
+        let fake = Fake::console();
+        permission(&fake, ORIGIN, "p7", true, "").unwrap();
+        permission(&fake, ORIGIN, "p7", false, " Not on main. ").unwrap();
+        let sent = bodies(&fake);
+        assert_eq!(sent[0].0, format!("{ORIGIN}/api/permissions/p7"));
+        assert_eq!(
+            sent[0].1,
+            serde_json::json!({"answer": "allow", "note": ""})
+        );
+        assert_eq!(
+            sent[1].1,
+            serde_json::json!({"answer": "deny", "note": "Not on main."})
+        );
+    }
+
+    #[test]
+    fn a_form_card_of_another_version_or_an_unknown_field_is_not_drawn() {
+        let card = serde_json::json!({"v": 1, "fields": [{"type": "check", "key": "k", "label": "K"}],
+            "buttons": [{"id": "go", "label": "Go", "says": "Go"}], "values": {"k": false}});
+        assert!(FormCard::of(&card).is_some());
+        let mut later = card.clone();
+        later["v"] = 2.into();
+        assert!(FormCard::of(&later).is_none());
+        let mut unknown = card.clone();
+        unknown["fields"][0]["type"] = "colour".into();
+        assert!(FormCard::of(&unknown).is_none());
     }
 }

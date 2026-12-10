@@ -14,7 +14,7 @@ use rune_kit::markdown::MissingImage;
 use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
-use super::{Device, Screen, State, home, mark};
+use super::{Device, Screen, State, cards, home, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -68,6 +68,8 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
+    /// What the owner has done to the thread's question, form and permission cards.
+    pub(super) cards: super::cards::Cards,
 }
 
 pub enum Read {
@@ -107,6 +109,10 @@ enum Check {
 }
 
 impl Thread {
+    pub(super) fn uid(&self) -> u64 {
+        self.uid
+    }
+
     /// Nothing is out for this thread: its read, and the tell of what the owner has seen. A
     /// read that lands starts the tell in the same step, so there is no gap between them.
     pub fn idle(&self) -> bool {
@@ -140,7 +146,7 @@ fn unsure_key(origin: &str, id: u64) -> String {
 }
 
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
-fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
+pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
     st.screens
         .iter_mut()
@@ -152,7 +158,7 @@ fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
 }
 
 /// [`find`] for the screen `uid` only.
-fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
+pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
     find(st, id).filter(|t| t.uid == uid)
 }
 
@@ -191,6 +197,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
+        cards: Default::default(),
     };
     super::open_thread(st, Screen::Thread(thread));
     refresh(st, id);
@@ -268,6 +275,7 @@ fn land(t: &mut Thread, thread: client::Thread) {
         t.seen = newest;
     }
     t.title = thread.title.clone();
+    t.cards.start(&thread);
     t.read = Read::Ready(thread);
 }
 
@@ -440,7 +448,7 @@ pub fn send(st: &mut State, id: u64) {
 
 /// The console has the reply that `sent` was the draft of: that draft is done with, unless the
 /// owner has written on since, whether or not the thread is still open.
-fn taken(st: &mut State, id: u64, sent: &str, tx: &mut Tx) {
+pub(super) fn taken(st: &mut State, id: u64, sent: &str, tx: &mut Tx) {
     if let Some(t) = find(st, id) {
         let origin = t.origin.clone();
         if t.draft.text == sent {
@@ -523,10 +531,15 @@ fn day_line(at: i64) -> String {
 
 /// The first part of a long body: up to [`LONG`] bytes, cut at a line end.
 fn cut(body: &str) -> Option<&str> {
-    if body.len() <= LONG {
+    cut_at(body, LONG)
+}
+
+/// The first part of `body` when it is longer than `long` bytes, cut at a line end.
+pub(super) fn cut_at(body: &str, long: usize) -> Option<&str> {
+    if body.len() <= long {
         return None;
     }
-    let mut end = LONG;
+    let mut end = long;
     while !body.is_char_boundary(end) {
         end -= 1;
     }
@@ -577,7 +590,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
             ),
         );
     }
-    if let (true, Some(detail)) = (p.card, &p.detail) {
+    if let (true, Some(detail)) = (p.alert(), &p.detail) {
         let open = t.detail.contains(&p.id);
         out = out.child(
             row().child(
@@ -676,7 +689,12 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
         }
         main = main.child(head);
     }
-    let mut text_row = row().w_full().gap(6.0).child(body(t, p, k).grow(1.0));
+    let shown = match (&t.read, &p.question, &p.permission) {
+        (Read::Ready(thread), Some(q), _) => cards::question(t, thread, p, q, k),
+        (_, None, Some(perm)) => cards::permission(t, p, perm, k),
+        _ => body(t, p, k),
+    };
+    let mut text_row = row().w_full().gap(6.0).child(shown.grow(1.0));
     if grouped && owner {
         text_row = text_row.child(tick_mark(p, k));
     }
@@ -687,7 +705,12 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
 fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
     let mut out = col().w_full().gap(2.0);
     let mut last: Option<&Post> = None;
-    for p in shown {
+    // An answer that chose an option shows on its question's card, not as a post.
+    let folded = match &t.read {
+        Read::Ready(thread) => cards::folded(thread),
+        _ => HashSet::new(),
+    };
+    for p in shown.iter().filter(|p| !folded.contains(&p.id)) {
         let new_day = last.is_none_or(|l| day(l.at) != day(p.at));
         if new_day {
             out = out.child(
@@ -780,7 +803,7 @@ fn reply(t: &Thread, k: &Kit) -> El {
         .return_inserts_newline(cfg!(target_os = "ios"))
         .on_edit(edits(id))
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
-        .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
+        .on_submit(move |st: &mut State, _: &mut Tx| send_or_answer(st, id))
         .build(k)
         .key("reply");
     let mut out = col()
@@ -803,14 +826,29 @@ fn reply(t: &Thread, k: &Kit) -> El {
             .w_full()
             .gap(8.0)
             .child(el().grow(1.0).min_w(0.0).child(field))
-            .child(
-                Button::new("Send")
+            .child(match &t.cards.pick {
+                // A picked option makes Send send the answer, with the draft as its note.
+                Some(_) => Button::new("Send answer")
+                    .disabled(t.cards.sending)
+                    .on_press(move |st: &mut State| cards::send_answer(st, id))
+                    .build(k)
+                    .key("send"),
+                None => Button::new("Send")
                     .disabled(t.sending || t.checking() || t.draft.text.trim().is_empty())
                     .on_press(move |st: &mut State| send(st, id))
                     .build(k)
                     .key("send"),
-            ),
+            }),
     )
+}
+
+/// Return in the reply box: the answer when an option is picked, else the reply.
+fn send_or_answer(st: &mut State, id: u64) {
+    if find(st, id).is_some_and(|t| t.cards.pick.is_some()) {
+        cards::send_answer(st, id);
+    } else {
+        send(st, id);
+    }
 }
 
 pub fn view(t: &Thread, k: &Kit, back: bool, _device: &Device) -> El {
@@ -1022,6 +1060,17 @@ mod tests {
         // The last table column starts outside the column, and the end of the code line is
         // outside it.
         for part in ["Why it matters to the change", "yard decision record"] {
+            // The question card under it is tall: scroll the part into sight first.
+            for _ in 0..20 {
+                let r = at(&rt, part);
+                if r[1] >= column[1] + 20.0 {
+                    break;
+                }
+                rt.wheel_xy(column[0] + 60.0, column[1] + 100.0, 0.0, 200.0);
+                for _ in 0..20 {
+                    rt.frame(1.0 / 60.0);
+                }
+            }
             let before = at(&rt, part);
             assert!(before[0] + before[2] > right, "{part} is wider: {before:?}");
             let y = before[1] + before[3] / 2.0;

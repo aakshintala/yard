@@ -234,6 +234,17 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "compose-panel",
         "compose-line",
         "new-replies",
+        "needs-recorded",
+        "system",
+        "system-list",
+        "confirm-D-131-1",
+        "confirm-D-131-1-yes",
+        "confirm-D-131-1-no",
+        "confirm-state-D-118-2",
+        "question-18",
+        "question-34",
+        "form-18",
+        "permission-19",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -818,6 +829,14 @@ struct Owing(usize);
 
 impl Fetch for Owing {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if url.ends_with("/api/nav") {
+            // `n` owed and nothing else: no recorded answer waits either.
+            let mut answer = Fake::console().get(url)?;
+            let mut nav: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+            nav["pending_answers"] = 0.into();
+            answer.body = nav.to_string();
+            return Ok(answer);
+        }
         if !url.ends_with("/api/needs-you") {
             return Fake::console().get(url);
         }
@@ -927,7 +946,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         ("channel-general", "General", false),
         ("channel-eval", "eval", false),
         ("role-surveyor", "Surveyor", false),
-        ("bar-system", "System", true),
+        ("bar-system", "System", false),
         ("bar-new", "New thread", true),
     ] {
         rt.click(key);
@@ -937,6 +956,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         } else {
             read(&mut rt, |st| match st.top() {
                 Screen::Channel(c) => c.place.title(),
+                Screen::System(_) => "System".into(),
                 _ => String::new(),
             })
         };

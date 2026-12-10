@@ -172,6 +172,11 @@ Depends on 24. Done when:
 - [ ] A question's card, a confirm card and a permission card draw and answer as on the page, each with its answered and expired states (rendered tests; tests of each write).
 - [ ] A card of a version the app does not draw shows its text form.
 
+How the app draws them (D-300-1):
+- The form card of `console-cards.md` version 1, its six field kinds, buttons, starting values and 24 KB bound, under the options question card of console-api.md Amendment (20). A card above version 1, or with a field kind the app does not know, shows its `card_text` and "This card needs a newer Yard to draw it. Answer it in a reply." A `date` field is a text box that takes `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time`, until Rune's date picker can be drawn inside a card.
+- A question has no expiry. Answered, it folds to one row: a tick, the question, the option chosen and Show. Never answered in a closed thread, it is drawn read-only with "Not answered", as a permission card is.
+- The confirm card is one component, drawn on System under "Answers recorded for you"; Needs you opens it there. The thread shows the recorded answer's event as the page does, with no card. A confirm card that is not pending stays drawn, with no buttons and one line for its state: `holds` "Holds", `used` "Confirmed", `retracted` "Not what I said", `expired` "Expired <time>", `ended` "Ended", `replaced` "Replaced by a later answer".
+
 The first four screens (4 to 7), the install (8), sign-in (3), the pin (26) and ticket 25 come first. The order after that: pictures (13) and files (21) first, then acting on a thread, System and hidden channels, the ticket screen (23), Settings (22), the Mac's own, search (20), the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
 
 ### 8. Install on the Mac and the iPhone

@@ -46,9 +46,11 @@ screens! {
     Picture: picture,
     Settings: settings,
     Stub: stub,
+    System: system,
     Thread: thread,
 }
 
+pub mod cards;
 pub mod compose;
 pub mod mark;
 
@@ -494,7 +496,7 @@ fn wide(st: &State, home: &home::Home, width: f32, k: &Kit) -> El {
         (Some(s), Some(i)) => draw(s, k, i > 0, &st.device),
         _ => needs::view_home(home, k),
     };
-    let system = matches!(place, Some(Screen::Stub(s)) if s.name == "System");
+    let system = matches!(place, Some(Screen::System(_)));
     let mut middle = el().key("main").grow(1.0).h_full().min_w(0.0).child(main);
     if let (Some(t), false) = (rail, system) {
         let drawn = el()

@@ -1,8 +1,10 @@
-//! `GET /api/system`: the parts Home's status line reads.
+//! `GET /api/system`: the parts Home's status line reads, and the answers roles recorded in the
+//! owner's name, with `POST /api/decisions/{id}/confirm` and `/retract` for one that is pending.
 
 use serde::Deserialize;
 
-use super::{Fetch, ReadError};
+use super::picture::{WriteError, write};
+use super::{Fetch, Method, ReadError};
 
 /// `GET <origin>/api/system`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<System, ReadError> {
@@ -15,6 +17,59 @@ pub struct System {
     pub mains: Vec<Main>,
     #[serde(default)]
     pub trouble: Vec<Trouble>,
+    #[serde(default)]
+    pub recorded_answers: Vec<Recorded>,
+}
+
+/// `POST <origin>/api/decisions/<decision>/confirm`: the record is what the owner said.
+pub fn confirm(fetch: &dyn Fetch, origin: &str, decision: &str) -> Result<(), WriteError> {
+    decide(fetch, origin, decision, "confirm")
+}
+
+/// `POST <origin>/api/decisions/<decision>/retract`: it is not what the owner said.
+pub fn retract(fetch: &dyn Fetch, origin: &str, decision: &str) -> Result<(), WriteError> {
+    decide(fetch, origin, decision, "retract")
+}
+
+fn decide(fetch: &dyn Fetch, origin: &str, decision: &str, what: &str) -> Result<(), WriteError> {
+    // A decision is named `D-<ticket>-<n>` or `D-P<topic>-<n>`: anything else is not sent.
+    if decision.is_empty()
+        || !decision
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(WriteError::Refused("no such answer".into()));
+    }
+    let url = format!("{origin}/api/decisions/{decision}/{what}");
+    write(fetch, Method::Json, &url, b"{}").map(|_| ())
+}
+
+/// An answer a role recorded in the owner's name (identities.md section 4a).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Recorded {
+    pub decision: String,
+    /// The owner's words, quoted.
+    pub text: String,
+    pub role: String,
+    pub said_at: i64,
+    #[serde(default)]
+    pub asked: Option<String>,
+    #[serde(default)]
+    pub covers: Option<String>,
+    /// `once`, `until` or `standing`.
+    #[serde(default)]
+    pub life: String,
+    #[serde(default)]
+    pub until: Option<i64>,
+    #[serde(default)]
+    pub ends_when: Option<String>,
+    #[serde(default)]
+    pub keep_list: Option<String>,
+    /// The roles it lets act.
+    #[serde(default, rename = "for")]
+    pub roles: Vec<String>,
+    /// `pending`, `holds`, `used`, `expired`, `ended`, `replaced` or `retracted`.
+    pub state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -52,5 +107,33 @@ mod tests {
         assert_eq!(s.hosts.len(), 2);
         assert_eq!(s.mains[0].repo, "fiber");
         assert_eq!(s.trouble[0].kind, "unstarted");
+        assert_eq!(s.recorded_answers[0].decision, "D-131-1");
+        assert_eq!(s.recorded_answers[0].state, "pending");
+        assert_eq!(
+            s.recorded_answers[0].keep_list.as_deref(),
+            Some("credentials")
+        );
+    }
+
+    #[test]
+    fn confirm_and_retract_post_an_empty_body_to_the_decision() {
+        let fake = Fake::console();
+        confirm(&fake, "https://y", "D-131-1").unwrap();
+        retract(&fake, "https://y", "D-P412-1").unwrap();
+        let written = fake.written();
+        assert_eq!(written[0].1, "https://y/api/decisions/D-131-1/confirm");
+        assert_eq!(written[1].1, "https://y/api/decisions/D-P412-1/retract");
+        assert!(
+            written
+                .iter()
+                .all(|(m, _, b)| *m == Method::Json && b == b"{}")
+        );
+    }
+
+    #[test]
+    fn a_decision_name_that_is_not_one_is_not_sent() {
+        let fake = Fake::console();
+        assert!(confirm(&fake, "https://y", "../x").is_err());
+        assert!(fake.written().is_empty());
     }
 }
