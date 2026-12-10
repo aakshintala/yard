@@ -1799,7 +1799,7 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
         ));
     }
     match claimed_name(command) {
-        Some(name) if name == "owner" || (board && name == "admin") => {
+        Some(name) if name == crate::store::OWNER || (board && name == "admin") => {
             Err(CliError::Service(format!(
                 "yardd takes no {} from {name} on the socket; the owner writes from the console",
                 command_word(command)
@@ -1948,7 +1948,7 @@ fn resume_line(
     role: bool,
     why: Option<&str>,
 ) -> Result<String, CliError> {
-    if role && paused_by == "owner" {
+    if role && paused_by == crate::store::OWNER {
         return Err(CliError::Service(
             "the owner paused launching: a role does not lift it; ask the owner".to_string(),
         ));

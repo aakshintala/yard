@@ -100,7 +100,7 @@ impl Console {
         };
         let hash = crate::service::owner::sha256_hex(token.as_bytes());
         if store.session(&hash)?.is_some() {
-            return Ok(store.with_caller("owner"));
+            return Ok(store.with_caller(crate::store::OWNER));
         }
         if !request.bearer {
             return Err(sign_in("sign in with your passkey"));

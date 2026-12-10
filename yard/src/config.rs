@@ -2420,7 +2420,7 @@ pub enum ConfigError {
 /// Names that are not roles: the owner, yardd's own uid and every
 /// addressee. A role name also lands in URL paths and identity names, so
 /// it is held to a plain charset.
-const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
+const RESERVED_NAMES: [&str; 4] = [crate::store::OWNER, "admin", "all", "yardd"];
 
 /// Why a job `yardd` starts as its own child has no network API to reach.
 pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \

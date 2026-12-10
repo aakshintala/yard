@@ -859,7 +859,7 @@ impl Console {
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
-                    let owner = topics::OWNER;
+                    let owner = crate::store::OWNER;
                     let value = match method {
                         "POST" => {
                             let set = store.set_picture(owner, body, owner)?;

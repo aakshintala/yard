@@ -13,8 +13,8 @@ use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
-    Cause, EventRow, FindingState, PostFilter, PostKind, Spent, Store, StoreError, Ticket,
-    TicketState,
+    Cause, DecisionKind, EventRow, FindingState, OWNER, PostFilter, PostKind, Spent, Store,
+    StoreError, Ticket, TicketState,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -204,12 +204,16 @@ fn running_step(position: Position) -> Option<Step> {
 pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
     let mut rows: Vec<(u8, Timestamp, TicketId, &str, String)> = Vec::new();
     let mut parked = std::collections::BTreeSet::new();
+    // The kind of a wait on the owner is the decision kind's word, not the
+    // owner's name: the console compares it with its own constant for it.
+    let owner_kind = serde_json::to_value(DecisionKind::Owner)?;
+    let owner_kind = owner_kind.as_str().unwrap_or_default();
     for park in store.parks()? {
         if !parked.insert(park.ticket) {
             continue;
         }
         let (rank, kind) = match park.taker.as_str() {
-            "owner" => (0, "owner"),
+            OWNER => (0, owner_kind),
             _ => (1, "role"),
         };
         rows.push((rank, park.since, park.ticket, kind, park.taker));
@@ -347,7 +351,7 @@ fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreErr
     };
     let question = store
         .read_posts(&PostFilter {
-            addressee: "owner",
+            addressee: OWNER,
             after: 0,
             kind: Some(PostKind::Question),
             open_questions: true,
@@ -1014,6 +1018,23 @@ mod tests {
         ] {
             assert_eq!(title_group(title), None, "{title}");
         }
+    }
+
+    #[test]
+    fn a_wait_on_the_owner_has_the_owner_decision_kind_as_its_kind() {
+        let (store, _) = crate::store::testing::store();
+        let id = crate::store::testing::ticket(&store, "Fix the socket path", &[]).id;
+        let payload = json!({"step": "build", "reason": "ci_failed", "seen": "", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        store
+            .move_park(id, OWNER, "flywheel", "only you can merge past it", || {
+                Ok(())
+            })
+            .unwrap();
+        let waits = waiting(&store).unwrap();
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert_eq!(waits[0]["kind"], json!(DecisionKind::Owner));
+        assert_eq!(waits[0]["on"], OWNER);
     }
 
     #[test]
