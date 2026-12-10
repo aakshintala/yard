@@ -101,7 +101,7 @@ The parser also reports a compaction when the stream shows one. roles.md reads t
 
 Each harness moved to the layer by a `via` value on its `[harness.<name>]`, `"delegate"` for today's path and `"builtin"` for the layer, one ticket at a time. H10 removed the value and the `delegate` path with it: every harness yard drives runs through the layer, and a `[harness.<name>]` that names a harness yard has no driver for, or still sets `via`, fails config load. `[jobs] delegate`, `worker.toml`'s `delegate`, the `doctor` check for it and the `delegate` part of a tools version (worker.md section 9) went with it.
 
-`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn by H9 (below). R11 uses them until then (D-196-4).
+`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn by H9 (below), and R11 is built on H9's helper jobs, not on them.
 
 ### A role's helper jobs
 
@@ -352,7 +352,9 @@ A deployment whose review lists name the harness of H3 has no H2: one harness is
 
 - [ ] `yard job run` and `yard job wait` from an activation; kind `helper`, `parent` set; the environment of section 1; refused for a harness with `carries_env = false`, for a lane's token and outside an activation.
 - [ ] `delegated_jobs` and `delegated_tokens` are sums over helper rows; ending the activation cancels them.
-- [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built first on `DELEGATE_TAG` (D-196-4), and this ticket moves its jobs to helper jobs and retires the tag.
+- [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built to this ticket and not to `DELEGATE_TAG`.
+
+As built (D-223-1): `yard job run` prints the job's id. `yard job wait <id>`, for the role whose activation started it, prints a helper that ended done's final text and exits 0, or with no text prints nothing and says "the helper ended with no text" on stderr; one that failed or was cancelled prints nothing, exits 1 and says `failed: <reason>` or `cancelled: <why>` on stderr. A helper's row has `run_id` NULL, `parent` set and `reason` saying why it did not end done. A helper that reported no usage adds 0 to the day cap and is counted apart in the activation's delegated sums, which show `at least <n> tokens (<k> of them unknown)` or `unknown tokens`, never 0. `briefs/activation.md`'s budget rose from 6,000 to 6,500 bytes to hold the two commands.
 
 ### H10. The last of `delegate` in yard (after every harness in a configured list is `builtin`)
 
