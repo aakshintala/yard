@@ -1593,6 +1593,7 @@ impl Store {
         )?;
         // So does a merge hold (move.md, section 3).
         tx.execute("DELETE FROM merge_holds WHERE ticket_id = ?1", [id.0])?;
+        tx.execute("DELETE FROM merge_attempts WHERE ticket_id = ?1", [id.0])?;
         // A ticket that ends parked (a settled round-limit park merges with
         // no `unparked`) has no park left to take.
         self.close_park(id, "closed: the ticket closed")?;

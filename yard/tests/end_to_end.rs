@@ -1348,6 +1348,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         on_read: Cell::new(false),
         after_read: &settle,
         before_open: &|| {},
+        before_merge: &|| {},
         refusals: Cell::new(0),
         runs_down: Cell::new(false),
     };
@@ -1435,6 +1436,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         on_read: Cell::new(false),
         after_read: &settle,
         before_open: &|| {},
+        before_merge: &|| {},
         refusals: Cell::new(0),
         runs_down: Cell::new(false),
     };
@@ -1828,6 +1830,8 @@ struct Limited<'a> {
     /// Called as the PR opens: something that lands after the caller built
     /// the request and before GitHub opens the PR.
     before_open: &'a dyn Fn(),
+    /// Called as the merge call starts: something that lands during it.
+    before_merge: &'a dyn Fn(),
 }
 
 const LIMIT_WAIT: Duration = Duration::from_secs(300);
@@ -1890,6 +1894,7 @@ impl GitHub for Limited<'_> {
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+        (self.before_merge)();
         if self.refusals.get() > 0 {
             self.refusals.set(self.refusals.get() - 1);
             return Err(PortError::NotMergeable {
@@ -1964,6 +1969,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -2007,6 +2013,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             runs_down: Cell::new(false),
             after_read: &|| {},
             before_open: &|| {},
+            before_merge: &|| {},
         };
         let conductor = Conductor {
             github: &github,
@@ -2051,6 +2058,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             runs_down: Cell::new(false),
             after_read: &|| {},
             before_open: &|| {},
+            before_merge: &|| {},
         };
         let conductor = Conductor {
             github: &github,
@@ -2105,6 +2113,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -3570,6 +3579,7 @@ fn a_failed_read_of_the_stuck_runs_delays_the_ci_alert_instead_of_posting_it_bar
         runs_down: Cell::new(true),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     world.clock.advance(Duration::from_secs(61 * 60));
     conductor_with(&world, &limited, &[]).run(ticket).unwrap();
@@ -3642,6 +3652,7 @@ fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once()
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     conductor_with(&world, &limited, &[]).run(ticket).unwrap();
     assert_eq!(owner_notes(&world), Vec::<String>::new());
@@ -3666,6 +3677,7 @@ fn an_outage_alerts_the_owner_after_the_window_not_before_and_a_note_clears_it()
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     let down = || {
         conductor_with(&world, &limited, &[])
@@ -3709,6 +3721,7 @@ fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     conductor_with(&world, &limited, &[]).run(ticket).unwrap();
     world.clock.advance(Duration::from_secs(10 * 60));
@@ -3768,6 +3781,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     for _ in 0..4 {
         for ticket in &tickets {
@@ -3849,6 +3863,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     for ticket in &tickets {
         conductor_with(&world, &limited, &[]).run(*ticket).unwrap();
@@ -3884,6 +3899,7 @@ fn an_outage_of_ten_minutes_posts_nothing() {
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     conductor_with(&world, &limited, &[]).run(ticket).unwrap();
     world.clock.advance(Duration::from_secs(5 * 60));
@@ -10297,6 +10313,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &|| {},
+        before_merge: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -12274,6 +12291,7 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
         runs_down: Cell::new(false),
         after_read: &|| {},
         before_open: &edit,
+        before_merge: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -14765,6 +14783,54 @@ fn a_hold_set_while_the_merge_check_runs_stops_the_merge() {
 
     assert_eq!(checks.get(), 2);
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// A hold set while the merge call runs is refused, not passed by the merge:
+/// the hold command never succeeds on a ticket the pass then merges. Once the
+/// call has ended without a merge, a hold is set and the next pass waits.
+#[test]
+fn a_hold_set_during_the_merge_call_is_refused() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let refused = Cell::new(false);
+    let try_hold = || {
+        let result = world
+            .store
+            .set_merge_hold(ticket, true, "flywheel", Some("measure first"));
+        refused.set(result.is_err());
+    };
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        after_read: &|| {},
+        before_open: &|| {},
+        before_merge: &try_hold,
+        refusals: Cell::new(1),
+        runs_down: Cell::new(false),
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::MergeRefused(_),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(refused.get(), "the hold was set during the merge call");
+    assert_eq!(world.store.merge_hold(ticket).unwrap(), None);
+
+    // The call ended: the hold is set now and holds the next pass.
+    hold_merge(&world, ticket);
+    assert_eq!(drive(&world, ticket), merge_held());
 }
 
 /// D-252-1: the hold is the reason a ticket shows when a check is pending at

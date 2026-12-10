@@ -2705,10 +2705,19 @@ impl Conductor<'_> {
                     }
                 }
                 // The merge check can run for minutes: a hold set while it
-                // ran is read again here, so the last read before the merge
-                // call is the hold's.
-                self.check_merge_hold(ticket.id)?;
-                let commit = match github.merge(&ticket.repo, pr, head) {
+                // ran is read again here. The read and a record that the call
+                // is under way are one transaction, and a hold set after it
+                // is refused until the call ends, so no hold that was set
+                // is passed by the merge.
+                if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
+                    return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
+                }
+                let merged = github.merge(&ticket.repo, pr, head);
+                if let Err(error) = self.store.end_merge(ticket.id) {
+                    // The record lapses with the lease.
+                    eprintln!("yardd: ending {}'s merge record: {error}", ticket.id);
+                }
+                let commit = match merged {
                     Err(PortError::NotMergeable { message, .. }) => {
                         let event = Event::MergeRefused {
                             commit: head.clone(),

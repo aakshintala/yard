@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::tickets::bad_why;
-use super::{EventRow, Store, StoreError, TicketState};
+use super::{EventRow, Held, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
 /// The event that sets or clears a merge hold: `{by, set, why}`, `why` null
@@ -44,6 +44,11 @@ impl Store {
         if self.ticket(id)?.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
         }
+        if set && self.merge_under_way(id)? {
+            return Err(refuse(
+                "the merge call is under way, a few seconds; set the hold when it ends".to_string(),
+            ));
+        }
         match (set, why) {
             (true, None) => {
                 return Err(refuse(
@@ -72,6 +77,44 @@ impl Store {
             tx.commit()?;
         }
         Ok(row)
+    }
+
+    /// Begin the merge call under the claim, as one transaction: the ticket's
+    /// merge hold when it has one (nothing is begun), else a record that the
+    /// call is under way until the lease ends, which a hold set meanwhile is
+    /// refused for. Pair it with [`Store::end_merge`].
+    pub fn begin_merge(&self, held: Held<'_>) -> Result<Option<MergeHold>, StoreError> {
+        self.while_held(held, || {
+            if let Some(hold) = self.merge_hold(held.ticket)? {
+                return Ok(Some(hold));
+            }
+            self.conn.execute(
+                "INSERT INTO merge_attempts (ticket_id, until) VALUES (?1, ?2)
+                 ON CONFLICT (ticket_id) DO UPDATE SET until = excluded.until",
+                params![held.ticket.0, self.now().plus(held.lease).0],
+            )?;
+            Ok(None)
+        })
+    }
+
+    /// The merge call has ended, whatever it answered.
+    pub fn end_merge(&self, id: TicketId) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM merge_attempts WHERE ticket_id = ?1", [id.0])?;
+        Ok(())
+    }
+
+    /// Whether a merge call began and its lease has not run out.
+    fn merge_under_way(&self, id: TicketId) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT until > ?2 FROM merge_attempts WHERE ticket_id = ?1",
+                params![id.0, self.now().0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// The ticket's merge hold, or `None`.
@@ -197,5 +240,47 @@ mod tests {
         store.close_ticket(id).unwrap();
         assert_eq!(store.merge_hold(id).unwrap(), None);
         assert!(store.merge_holds().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_hold_set_during_the_merge_call_is_refused_and_one_set_before_stops_it() {
+        let (store, clock) = store();
+        let id = ticket(&store, "merging", &[]).id;
+        let lease = std::time::Duration::from_secs(60);
+        store.claim(id, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease,
+        };
+
+        // A hold set before the call begins stops it, and nothing begins.
+        store
+            .set_merge_hold(id, true, "flywheel", Some("first"))
+            .unwrap();
+        assert_eq!(store.begin_merge(held).unwrap().unwrap().why, "first");
+        assert_eq!(store.begin_merge(held).unwrap().unwrap().by, "flywheel");
+        store.set_merge_hold(id, false, "flywheel", None).unwrap();
+
+        // With no hold the call begins; a hold is then refused, and set once
+        // the call ends.
+        assert_eq!(store.begin_merge(held).unwrap(), None);
+        assert!(matches!(
+            store.set_merge_hold(id, true, "flywheel", Some("late")),
+            Err(StoreError::Refused { .. })
+        ));
+        assert_eq!(store.merge_hold(id).unwrap(), None);
+        store.end_merge(id).unwrap();
+        store
+            .set_merge_hold(id, true, "flywheel", Some("late"))
+            .unwrap();
+
+        // A call whose pass died stops refusing when the lease runs out.
+        store.set_merge_hold(id, false, "flywheel", None).unwrap();
+        assert_eq!(store.begin_merge(held).unwrap(), None);
+        clock.advance(lease + std::time::Duration::from_secs(1));
+        store
+            .set_merge_hold(id, true, "flywheel", Some("after a death"))
+            .unwrap();
     }
 }
