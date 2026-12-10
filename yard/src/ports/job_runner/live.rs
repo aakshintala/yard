@@ -176,6 +176,9 @@ fn sccache_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Optio
 /// How long a supervisor may take to lock its job dir once started.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
+/// How often a wait on a job asks the host whether its supervisor still
+/// runs: each ask starts `ps`, so it is not done at every [`POLL`].
+const LIVENESS: Duration = Duration::from_secs(1);
 /// How long a stop waits for a `builtin` job's supervisor to stop its
 /// harness and record the end, before its session is killed.
 const CTL_STOP_WAIT: Duration = Duration::from_secs(15);
@@ -1024,6 +1027,9 @@ impl LiveJobRunner {
         let dir = self.dir(key);
         let exit = dir.join("exit");
         let until = Instant::now() + timeout;
+        // `exit` is read at every poll; whether the supervisor lives, which
+        // starts `ps`, at most once a [`LIVENESS`].
+        let mut ask_alive = Instant::now();
         loop {
             if let Some(ended) = read(&exit)? {
                 return Ok(Some(ended));
@@ -1035,7 +1041,11 @@ impl LiveJobRunner {
                 self.end(key, &lock, "stopped", "the job was stopped")?;
                 return Ok(Some("stopped".to_string()));
             }
-            if !alive(&lock) {
+            let asked = Instant::now() >= ask_alive;
+            if asked {
+                ask_alive = Instant::now() + LIVENESS;
+            }
+            if asked && !alive(&lock) {
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
                     return Ok(Some(ended));
@@ -1733,10 +1743,18 @@ fn base_key(key: &str) -> String {
     format!("{key}{BASE_SUFFIX}")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread called [`alive`].
+    pub(crate) static ALIVE_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether the process a `lock` file names, `<pid> <start time>`, still runs:
 /// a pid that is gone, or that something else has since taken, does not.
 /// A pid with no process at all is known gone without running `ps`.
 pub(crate) fn alive(lock: &str) -> bool {
+    #[cfg(test)]
+    ALIVE_ASKS.with(|asks| asks.set(asks.get() + 1));
     let (pid, start) = lock.split_once(' ').unwrap_or((lock, ""));
     let Ok(pid) = pid.parse::<u32>() else {
         return false;

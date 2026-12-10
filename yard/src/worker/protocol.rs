@@ -12,8 +12,9 @@ use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
 
-/// The version both sides must run: a skewed worker is refused.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version both sides must run: a skewed worker is refused. The package
+/// version and the commit built (`build.rs`), so it differs between commits.
+pub const VERSION: &str = env!("YARD_VERSION");
 
 /// A job dir under the worker's state root, as `register` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -768,6 +769,17 @@ mod tests {
     use super::*;
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;
+
+    /// Built from a git checkout, the version names the commit, so two
+    /// builds of different commits are refused to each other (D24).
+    #[test]
+    fn the_version_names_the_commit_built() {
+        let commit = VERSION
+            .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+"))
+            .unwrap_or_else(|| panic!("{VERSION} names no commit"));
+        assert_eq!(commit.len(), 12, "{VERSION}");
+        assert!(commit.bytes().all(|b| b.is_ascii_hexdigit()), "{VERSION}");
+    }
 
     fn round_trip(message: Message, kind: &str) {
         let line = message.line();

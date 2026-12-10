@@ -2563,6 +2563,42 @@ fn a_backup_written_after_the_wall_clock_steps_back_is_kept() {
     assert_eq!(backups(), ["yard--78200000.db", "yard-4600000.db"]);
 }
 
+/// A failed backup is tried again `backup_retry_secs` later, not every
+/// tick, and once one is written the next waits `backup_secs` (D22).
+#[test]
+fn a_failed_backup_is_tried_again_after_the_retry_delay() {
+    let mut world = World::new("backup-retry");
+    let dir = world.config().service.backup_dir.clone();
+    // A file where the directory goes: every attempt fails.
+    std::fs::write(&dir, "").unwrap();
+    let attempt = |world: &mut World, secs: u64| {
+        world.clock.advance(Duration::from_secs(secs));
+        let tried = world.dispatcher.tick();
+        world.dispatcher.settle();
+        tried.is_err()
+    };
+    let failed: Vec<bool> = [0, 30, 30, 240]
+        .iter()
+        .map(|s| attempt(&mut world, *s))
+        .collect();
+    assert_eq!(failed, [true, false, false, true]);
+
+    let copies = |dir: &std::path::Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().path().extension() == Some("db".as_ref()))
+            .count()
+    };
+    std::fs::remove_file(&dir).unwrap();
+    assert!(!attempt(&mut world, 300));
+    assert_eq!(copies(&dir), 1);
+    // Written, the next backup waits the hour.
+    assert!(!attempt(&mut world, 300));
+    assert_eq!(copies(&dir), 1);
+    assert!(!attempt(&mut world, 3_300));
+    assert_eq!(copies(&dir), 2);
+}
+
 #[test]
 fn a_backup_whose_name_is_taken_after_a_step_back_is_still_written() {
     let mut world = World::with("backup-collide", |text| {

@@ -286,6 +286,9 @@ wait_secs = 60
 backup_dir = "backups"
 # Optional: how often, in seconds. Default 3600.
 backup_secs = 3600
+# Optional: how long after a failed backup the next is tried, in seconds.
+# Default 300.
+backup_retry_secs = 300
 # Optional: how many backups to keep. Default 24.
 backup_keep = 24
 # Optional: the address yardd listens on for workers, the box's tailnet

@@ -1,11 +1,14 @@
 //! Lists `src/store/migrations/*.sql` in name order for the store to include,
-//! so adding a migration is adding a file and no shared line.
+//! so adding a migration is adding a file and no shared line. Sets
+//! `YARD_VERSION`, the version `yardd` and a worker compare: the package
+//! version and the commit built, so two builds of different commits differ.
 
 use std::error::Error;
 use std::fmt::Write;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn Error>> {
+    version();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/migrations");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut names = Vec::new();
@@ -35,6 +38,32 @@ fn main() -> Result<(), Box<dyn Error>> {
     let target = Path::new(&std::env::var("OUT_DIR")?).join("migrations.rs");
     std::fs::write(target, out)?;
     Ok(())
+}
+
+/// `YARD_VERSION`: `<package version>+<first 12 hex of HEAD>`, or the package
+/// version alone when the source is not a git checkout. Rebuilt when HEAD or
+/// the branch it names moves.
+fn version() {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).output().ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        (out.status.success() && !text.trim().is_empty()).then(|| text.trim().to_string())
+    };
+    let package = env!("CARGO_PKG_VERSION");
+    let version = match git(&["rev-parse", "--short=12", "HEAD"]) {
+        Some(commit) => format!("{package}+{commit}"),
+        None => package.to_string(),
+    };
+    let mut watched = vec!["HEAD".to_string(), "packed-refs".to_string()];
+    watched.extend(git(&["symbolic-ref", "-q", "HEAD"]));
+    for name in watched {
+        // A path that does not exist would rerun this script on every build.
+        let path = git(&["rev-parse", "--git-path", &name]);
+        if let Some(path) = path.filter(|path| Path::new(path).exists()) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    println!("cargo:rustc-env=YARD_VERSION={version}");
 }
 
 /// `<digits>_<slug>`: twelve digits (UTC date and time), or four for the

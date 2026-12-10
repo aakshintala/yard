@@ -745,6 +745,25 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_that_does_not_read_whole_fails_its_check() {
+        let dir = std::env::temp_dir().join(format!("yard-backup-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (store, _) = store();
+        let copy = dir.join("copy.db");
+        store.backup_into(&copy).unwrap();
+        assert_eq!(crate::store::check_backup(&copy), Ok(()));
+        // Cut short, the copy no longer reads.
+        let bytes = std::fs::read(&copy).unwrap();
+        std::fs::write(&copy, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(crate::store::check_backup(&copy).is_err());
+        let garbage = dir.join("garbage.db");
+        std::fs::write(&garbage, "not a database at all, padded out to a page").unwrap();
+        assert!(crate::store::check_backup(&garbage).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn backup_into_writes_a_database_that_opens() {
         let dir = std::env::temp_dir().join(format!("yard-backup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

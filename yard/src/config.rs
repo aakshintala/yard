@@ -1230,6 +1230,9 @@ pub struct Service {
     /// How often a backup is made, in seconds.
     #[serde(default = "default_backup_secs")]
     pub backup_secs: u64,
+    /// How long after a failed backup the next is tried, in seconds.
+    #[serde(default = "default_backup_retry_secs")]
+    pub backup_retry_secs: u64,
     /// How many backups are kept; the oldest beyond this are deleted.
     #[serde(default = "default_backup_keep")]
     pub backup_keep: usize,
@@ -1286,6 +1289,10 @@ fn default_wait_secs() -> u64 {
 
 fn default_backup_secs() -> u64 {
     60 * 60
+}
+
+fn default_backup_retry_secs() -> u64 {
+    300
 }
 
 fn default_backup_keep() -> usize {

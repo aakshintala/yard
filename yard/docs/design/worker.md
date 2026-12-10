@@ -75,7 +75,7 @@ The review worker (identities.md section 3, ticket 6) speaks the same protocol. 
 
 This splits `LiveJobRunner::start` in two: `prepare(spec) -> Order` (model pick, cross-family refusal, brief fill; stays in `yardd`) and `launch(key, order)` (job dir, supervisor; runs in the worker). `wait_for`, `result` and output parsing run in the worker as today.
 
-Every message gets a version: `register.version` must equal `yardd`'s `CARGO_PKG_VERSION`. A skewed worker is refused, which is stricter than spec 4.1's alert and simpler: one parse rule at a time.
+Every message gets a version: `register.version` must equal `yardd`'s version: the package version and the commit it was built from, `<CARGO_PKG_VERSION>+<12 hex>` (`build.rs`; the package version alone when built outside a git checkout). A skewed worker is refused, which is stricter than spec 4.1's alert and simpler: one parse rule at a time.
 
 ## 3. Worktrees, clones, git and GitHub
 

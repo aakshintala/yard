@@ -93,8 +93,10 @@ pub struct Dispatcher {
     lanes: Arc<dyn Lanes>,
     shared: Arc<Shared>,
     passes: Vec<JoinHandle<()>>,
-    /// When the last backup was made, on the clock's monotonic reading.
-    last_backup: Option<Duration>,
+    /// When the next backup is due, on the clock's monotonic reading: now
+    /// when none was tried, `backup_secs` after one written,
+    /// `backup_retry_secs` after one that failed.
+    next_backup: Option<Duration>,
     /// When the closed wait spans were last deleted, on the same clock.
     last_span_delete: Option<Duration>,
     /// When each repo's issues were last polled, on the same clock.
@@ -133,7 +135,7 @@ impl Dispatcher {
             lanes,
             shared,
             passes: Vec::new(),
-            last_backup: None,
+            next_backup: None,
             last_span_delete: None,
             last_poll: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
@@ -1257,18 +1259,30 @@ impl Dispatcher {
         }
     }
 
-    /// Write a backup when none was made in this run of the service or the
-    /// last is `backup_secs` old, then delete the oldest beyond
-    /// `backup_keep`. The schedule runs on the monotonic clock; the name
-    /// carries the wall clock, so after the wall clock steps back the new
-    /// backup sorts first, and the prune never deletes it.
+    /// Write a backup when none was tried in this run of the service or the
+    /// next is due, then delete the oldest beyond `backup_keep`. The
+    /// schedule runs on the monotonic clock: `backup_secs` after a backup
+    /// written, `backup_retry_secs` after one that failed. The name carries
+    /// the wall clock, so after the wall clock steps back the new backup
+    /// sorts first, and the prune never deletes it.
     fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
         let service = &self.config.service;
-        let every = Duration::from_secs(service.backup_secs);
         let since = self.clock.monotonic();
-        if self.last_backup.is_some_and(|last| since < last + every) {
+        if self.next_backup.is_some_and(|next| since < next) {
             return Ok(());
         }
+        let written = self.write_backup(now);
+        let wait = match written {
+            Ok(()) => service.backup_secs,
+            Err(_) => service.backup_retry_secs,
+        };
+        self.next_backup = Some(since + Duration::from_secs(wait));
+        written
+    }
+
+    /// Write one backup, check it opens and reads whole, and prune.
+    fn write_backup(&self, now: Timestamp) -> Result<(), DispatchError> {
+        let service = &self.config.service;
         let dir = &service.backup_dir;
         let error = |source| DispatchError::Backup {
             path: dir.clone(),
@@ -1283,9 +1297,17 @@ impl Dispatcher {
         }
         let written = dir.join(format!("yard-{at}.db"));
         self.store.backup_into(&written)?;
+        // A copy that does not read whole is no backup: it goes, so the
+        // prune never keeps it in place of a good one.
+        if let Err(source) = crate::store::check_backup(&written) {
+            let _ = std::fs::remove_file(&written);
+            return Err(DispatchError::Backup {
+                path: written,
+                source: std::io::Error::other(source),
+            });
+        }
         // One `files/` beside the copies, synced after each (D-318-1 part 2).
         crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
-        self.last_backup = Some(since);
         let mut kept: Vec<(i64, PathBuf)> = std::fs::read_dir(dir)
             .map_err(error)?
             .filter_map(|entry| {

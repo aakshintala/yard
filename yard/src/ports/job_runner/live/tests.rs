@@ -977,6 +977,26 @@ fn a_check_that_outlasts_its_timeout_is_killed_and_fails() {
     assert!(!setup.root.join("tmp").join(key).exists());
 }
 
+/// A wait on a running check reads `exit` every poll but asks the host
+/// whether the supervisor lives (a `ps` start) at most once a second (D26).
+#[test]
+fn a_wait_on_a_check_asks_whether_its_supervisor_lives_once_a_second() {
+    let setup = Setup::new("check-liveness");
+    let mut config = setup.config();
+    config.check = "sleep 2".to_string();
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    let before = super::ALIVE_ASKS.with(|asks| asks.get());
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let asks = super::ALIVE_ASKS.with(|asks| asks.get()) - before;
+    assert!(asks < 10, "{asks} liveness asks over a two-second check");
+}
+
 /// Contract test: every record field this adapter reads is one the
 /// supervisor writes to `record.json`, and the usage it reads is the
 /// harness's.
