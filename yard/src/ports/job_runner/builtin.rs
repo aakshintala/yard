@@ -641,6 +641,29 @@ pub fn tokens_so_far(dir: &Path) -> Option<u64> {
     total
 }
 
+/// Every count over the turns the job has reported so far, from its
+/// `usage` events; `None` when it reported none. What a job whose
+/// supervisor died before writing `record.json` used.
+pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
+    let text = fs::read_to_string(dir.join(EVENTS)).ok()?;
+    let mut total: Option<harness::Usage> = None;
+    for line in text.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if event["kind"] == "usage" {
+            let count = |field: &str| event[field].as_u64().unwrap_or(0);
+            total.get_or_insert_default().add(&harness::Usage {
+                input: count("input"),
+                output: count("output"),
+                cache_read: count("cache_read"),
+                cache_write: count("cache_write"),
+            });
+        }
+    }
+    total
+}
+
 /// The whole lines of the `events.jsonl` in `dir` from line `from` on: at
 /// least one, and no more once `max` bytes are read, and whether none
 /// follow them. A line still being written, with no newline yet, is left
