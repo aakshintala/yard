@@ -1455,6 +1455,28 @@ mod tests {
     }
 
     #[test]
+    fn an_admin_wait_for_a_role_turns_the_owners_post_picked_up_by_that_role() {
+        let (store, clock) = store();
+        let note = post(&store, OWNER, "flywheel", None, &[]).id;
+        let store = store.with_caller("admin");
+        let pace = crate::cli::Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let waited =
+            crate::cli::wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
+        assert_eq!(waited.value[0]["id"], note);
+        let thread = one(&store, &ROLES, note).unwrap().unwrap();
+        assert_eq!(
+            (
+                &thread["posts"][0]["picked_up"],
+                &thread["posts"][0]["picked_up_by_all"]
+            ),
+            (&json!([{"role": "flywheel", "at": 1_000}]), &json!(true))
+        );
+    }
+
+    #[test]
     fn direct_shows_the_roles_working_thread_and_among_equals_the_newest() {
         let (store, clock) = store();
         let one = post(&store, OWNER, "flywheel", None, &[]).id;

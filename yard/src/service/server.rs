@@ -31,7 +31,7 @@ use crate::cli::{
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{self, admit, held_and_running, lanes_in_use, parked, pass};
+use crate::dispatcher::{self, admit, host_lanes, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
 use crate::ports::github::redact::{Redacting, Redactor};
@@ -1360,8 +1360,7 @@ pub fn status(
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
     let conditions = store.open_conditions()?;
-    let (here, running) = held_and_running(&store, config, shared, &config.service.host)?;
-    let lanes = lanes_in_use(&store, &here, &running, None)?;
+    let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
     let slots = shared.slots(&config.service.host);
@@ -1387,8 +1386,7 @@ pub fn status(
     for name in config.host_order() {
         let caps = dispatcher::caps(&store, config, shared, name)?;
         let host_slots = shared.slots(name);
-        let (held_here, running_here) = held_and_running(&store, config, shared, name)?;
-        let taking = lanes_in_use(&store, &held_here, &running_here, None)?.taking;
+        let taking = host_lanes(&store, config, shared, name)?.taking;
         let in_use = taking.len();
         let waiting_here = waiting(&taking, &host_slots);
         let job_cap_here = dispatcher::job_caps(&store, config, shared, name, caps.lanes)?.cap;
