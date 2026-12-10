@@ -19,7 +19,7 @@ const OWNER: &str = "owner";
 
 /// `GET /api/activity`. Pushes and CI results are left out unless `all`.
 pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let mut tickets = BTreeMap::new();
     let mut items: Vec<(Timestamp, Value)> = Vec::new();
     for row in store.events_since(today)? {

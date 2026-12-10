@@ -77,7 +77,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// (`ticket.fixes_main`) says it fixes a red main, a host mark
 /// (`ticket.marked`) names where it runs, a placement move
 /// (`placement.moved`) moves it there, a harness mark
-/// (`ticket.not_harness`) names where it does not, a wip save records
+/// (`ticket.not_harness`) names where it does not, a run mark
+/// (`ticket.run_marked`) says roles work it by hand, a wip save records
 /// where a job's work is kept, and a clear (`build.cleared`) deleted its
 /// build output; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
@@ -94,6 +95,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_MARKED,
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
+        super::TICKET_RUN_MARKED,
         WIP_SAVED,
         WIP_FAILED,
         BUILD_CLEARED,

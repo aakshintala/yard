@@ -15,6 +15,8 @@ use crate::service::owner::code_hash;
 
 const USER_PRESENT: u8 = 0x01;
 const USER_VERIFIED: u8 = 0x04;
+const BACKUP_ELIGIBLE: u8 = 0x08;
+const BACKUP_STATE: u8 = 0x10;
 const ATTESTED: u8 = 0x40;
 
 /// A passkey in software: what a phone's authenticator does, with no
@@ -681,6 +683,73 @@ fn concurrent_assertions_never_leave_the_stored_counter_behind_an_accepted_one()
     assert_eq!(stored.sign_count, 6);
     let passkey: Value = serde_json::from_str(&stored.passkey).unwrap();
     assert_eq!(passkey["cred"]["counter"], 6);
+}
+
+#[test]
+fn two_assertions_checked_against_one_stored_passkey_each_update_the_newest() {
+    // A synced passkey that keeps no counter: every assertion carries 0.
+    let world = world_with_signed_writes("stale-passkey", true);
+    let mut phone = Authenticator::new(7);
+    phone.flags |= BACKUP_ELIGIBLE;
+    code(&world, "abcde-12345", "phone");
+    let answer = enrol(world.addr, &phone, "abcde-12345");
+    assert_eq!(status(&answer), "200", "{answer}");
+    sign_in(world.addr, &mut phone);
+    let console = console(&world);
+    // Both assertions are checked while the stored passkey is backed up
+    // nowhere, before either consumes its challenge.
+    phone.flags |= BACKUP_STATE;
+    let (first, second) = (
+        sign(world.addr, &phone, TEST_WRITE, "{}"),
+        sign(world.addr, &phone, TEST_WRITE, "{}"),
+    );
+    let admit = |assertion: &str| {
+        console
+            .admit(&super::super::Request {
+                method: "POST",
+                path: TEST_WRITE,
+                target: TEST_WRITE,
+                content_type: Some("application/json"),
+                assertion: Some(assertion),
+                challenge: None,
+                session: Some(&phone.session),
+                fetch: (None, None),
+                file_name: None,
+                bearer: false,
+                body: b"{}",
+            })
+            .unwrap()
+    };
+    let (first, second) = (admit(&first), admit(&second));
+    let stored = || -> Value {
+        let credential = world.store.owner_credentials().unwrap().remove(0);
+        serde_json::from_str(&credential.passkey).unwrap()
+    };
+    let run = |admitted: &super::super::passkey::Admitted| {
+        admitted
+            .run(&world.store, || Ok((json!({}), None)))
+            .unwrap();
+    };
+    run(&first);
+    assert_eq!(stored()["cred"]["backup_state"], true);
+    // The stored passkey moves on past what both assertions were checked
+    // against, in a part no assertion carries: here, its transports.
+    let mut newer = stored();
+    newer["cred"]["transports"] = json!(["usb"]);
+    rusqlite::Connection::open(&world.config.database)
+        .unwrap()
+        .execute(
+            "UPDATE owner_credentials SET passkey = ?1",
+            [newer.to_string()],
+        )
+        .unwrap();
+    run(&second);
+    // The second write updated the passkey as stored when it ran, not the
+    // snapshot it was checked against.
+    let now = stored();
+    assert_eq!(now["cred"]["transports"], json!(["usb"]), "{now}");
+    assert_eq!(now["cred"]["backup_state"], true, "{now}");
+    assert_eq!(now["cred"]["counter"], 0, "{now}");
 }
 
 #[test]
