@@ -77,6 +77,48 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The stack clap builds the root parser on. clap's derive emits one
+/// function for all of `Command`'s variants, and a debug build gives each
+/// builder temporary its own stack slot: about 1.4 MB for that function,
+/// 2 MB in all with the nested enums, the whole of a test thread's default
+/// stack. Each new variant adds to it. 32 MiB is reserved, not committed:
+/// only the pages the build touches are used.
+const PARSER_STACK: usize = 32 << 20;
+
+/// Runs `build` on a thread with [`PARSER_STACK`], so building the parser
+/// never draws on the caller's stack, whatever it has left.
+fn on_parser_stack<T: Send>(build: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("yard-cli-parser".into())
+            .stack_size(PARSER_STACK)
+            .spawn_scoped(scope, build)
+            .unwrap_or_else(|error| panic!("start the parser thread: {error}"))
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// These shadow clap's `Parser::try_parse_from` and
+/// `CommandFactory::command`, so `Cli::try_parse_from(..)` and
+/// `Cli::command()` build the parser on [`on_parser_stack`].
+impl Cli {
+    /// Parses `args` as clap does, on the parser's own stack.
+    pub fn try_parse_from<I, T>(args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        on_parser_stack(move || <Self as Parser>::try_parse_from(args))
+    }
+
+    /// The root `clap::Command`, built on the parser's own stack.
+    pub fn command() -> clap::Command {
+        on_parser_stack(<Self as clap::CommandFactory>::command)
+    }
+}
+
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
@@ -5995,6 +6037,25 @@ mod tests {
     /// Console 43: `post --file` stores the files and puts them on the post,
     /// a refused one posts nothing, and the client's chunked upload and
     /// `file get` carry the bytes whole.
+    /// Building the root parser takes about 2 MB of stack in a debug build,
+    /// all a test thread has by default (t-493). `Cli::try_parse_from` and
+    /// `Cli::command` build it on their own thread, so a caller with a
+    /// 256 KiB stack, an eighth of a test thread's, parses and gets the
+    /// command; a new root `Command` variant grows only the parser's stack.
+    #[test]
+    fn the_parser_builds_on_its_own_stack_not_the_callers() {
+        let small = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(|| {
+                let cli = Cli::try_parse_from(["yard", "--config", "c", "ticket", "list"]).unwrap();
+                assert!(matches!(cli.command, Command::Ticket { .. }));
+                assert!(Cli::try_parse_from(["yard", "no-such-command"]).is_err());
+                assert!(Cli::command().find_subcommand("ticket").is_some());
+            })
+            .unwrap();
+        small.join().unwrap();
+    }
+
     #[test]
     fn post_file_stores_reads_and_gets_its_files() {
         let mut world = World::new("cli-files");
@@ -10863,7 +10924,6 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
 
     #[test]
     fn the_help_of_every_by_says_it_is_checked_against_the_token() {
-        use clap::CommandFactory;
         let mut root = Cli::command();
         let ticket = |root: &mut clap::Command, name: &str| {
             let ticket = root.find_subcommand_mut("ticket").unwrap();

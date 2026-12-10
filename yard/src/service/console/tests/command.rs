@@ -3,8 +3,6 @@
 
 use std::time::Duration;
 
-use clap::Parser;
-
 use super::*;
 use crate::cli::{Cli, CliError, Output};
 use crate::service::actor;
