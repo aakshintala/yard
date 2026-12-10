@@ -43,7 +43,9 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, no
   const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
   const resize = w => { isWide = w; winListeners.resize(); };
   const fire = (name, e) => { const ev = { prevented: false, preventDefault() { this.prevented = true; }, ...e }; listeners[name](ev); return ev; };
-  return { el, run, click, key, go, ctx, resize, timeouts, fire, input: (target, data, inputType) => listeners.input({ target, data, inputType }), change: target => listeners.change({ target }), document, store };
+  /* A press on an element that is no button or link: `at` maps a selector closest() is asked for to what it finds. */
+  const press = at => listeners.click({ target: { closest: sel => at[sel] || null }, preventDefault() {} });
+  return { el, run, click, press, key, go, ctx, resize, timeouts, fire, input: (target, data, inputType) => listeners.input({ target, data, inputType }), change: target => listeners.change({ target }), document, store };
 }
 const booted = [];
 const tick = () => new Promise(r => setTimeout(r, 0));
@@ -1324,7 +1326,7 @@ test("Answers recorded for you lists each with its words, who and when; Not what
   const posts = [];
   const page = await liveAt("#system", posts);
   const html = page.el("#thread").innerHTML;
-  assert.match(html, /<div class="said md"><p>Yes, ship it without the flag\.<\/p>\s*<\/div><p>Recorded by Surveyor, said \d\d:\d\d\./);
+  assert.match(html, /<div class="said md"><p>Yes, ship it without the flag\.<\/p>\s*<\/div><p>Recorded by Surveyor, said [^<]*\d\d:\d\d\. Holds\./);
   assert.ok(html.indexOf("ship it without") < html.indexOf("Use the second disk"), "newest first, as served");
   assert.match(html, /data-retract="D-118-2"/);
   assert.doesNotMatch(html, /data-retract="D-P412-1"/, "a retracted answer offers no second retract");
@@ -1335,11 +1337,57 @@ test("Answers recorded for you lists each with its words, who and when; Not what
   await page.click({ dataset: { sheet: "ok" } });
   assert.deepEqual(posts.map(p => p[0]), ["api/decisions/D-118-2/retract"]);
   assert.deepEqual(posts[0][1], {});
-  assert.equal(page.document.title, `(${fixture("nav.json").needs_you}) Yard`, "recorded answers add nothing to Needs you")
+  assert.equal(page.document.title, `(${fixture("nav.json").needs_you}) Yard`, "the title counts what nav counts")
+});
+
+test("a pending answer shows what was asked, the words, what it covers, its life and who recorded it, with Confirm and Not what I said", async () => {
+  const posts = [];
+  const page = await liveAt("#system", posts);
+  const html = page.el("#thread").innerHTML;
+  const row = id => html.split("<li ").find(li => li.includes(`"${id}"`)) || "";
+  const pending = row("D-131-1");
+  assert.match(pending, /Yes, rotate the deploy key\./);
+  assert.match(pending, /Recorded by Coordinator/);
+  assert.match(pending, /<dt>Asked<\/dt><dd>May I rotate the deploy key for the docs repo\?<\/dd>/);
+  assert.match(pending, /<dt>Covers<\/dt><dd>rotating the docs repo&#39;s deploy key, once<\/dd>/);
+  assert.match(pending, /<dt>Lasts<\/dt><dd>Once<\/dd>/);
+  assert.match(pending, /<dt>Keep-list<\/dt><dd>credentials<\/dd>/);
+  assert.match(pending, /data-confirm-answer="D-131-1"/);
+  assert.match(pending, /data-retract="D-131-1"/);
+  assert.doesNotMatch(pending, /data-end-answer/, "a pending record is confirmed or retracted, not ended");
+  const standing = row("D-P301-1");
+  assert.match(standing, /<dt>Lasts<\/dt><dd>Standing, until the docs move to their own repo<\/dd>/);
+  assert.match(standing, /data-retract="D-P301-1"/);
+  assert.match(standing, /data-end-answer="D-P301-1"/);
+  assert.doesNotMatch(standing, /data-confirm-answer/);
+  assert.doesNotMatch(row("D-P412-1"), /<button/, "a record that neither holds nor waits has no button");
+  assert.match(html, /One waits for you to confirm what was recorded\./);
+
+  await page.click({ dataset: { confirmAnswer: "D-131-1" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /May I rotate the deploy key for the docs repo\?/);
+  assert.equal(posts.length, 0, "nothing goes out before the confirm");
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts, [["auth/challenge", "/api/decisions/D-131-1/confirm", false], ["api/decisions/D-131-1/confirm", {}, true]], "Confirm is a one-use write");
+
+  posts.length = 0;
+  await page.click({ dataset: { endAnswer: "D-P301-1" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.equal(posts.length, 0);
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts.map(p => p[0]), ["api/decisions/D-P301-1/end"], "End is a session write");
+  assert.deepEqual(posts[0][1], {});
+});
+
+test("Needs you names the answers that wait to be confirmed, and links to System", async () => {
+  const page = await liveAt("#needs", []);
+  assert.match(page.el("#list").innerHTML, /<a href="#system">An answer a role recorded in your name waits for you to confirm\.<\/a>/);
 });
 
 test("empty lists say what is true in one line, and an empty piece of work offers New thread", async () => {
-  const empty = async (url, opt) => String(url).endsWith("fixtures/threads.json") ? { ok: true, status: 200, text: async () => '{"topics":[]}' } : fromFixtures(url, opt);
+  const quiet = JSON.stringify({ ...fixture("nav.json"), pending_answers: 0 });   // no answer waits to be confirmed either
+  const empty = async (url, opt) => String(url).endsWith("fixtures/threads.json") ? { ok: true, status: 200, text: async () => '{"topics":[]}' }
+    : String(url).endsWith("fixtures/nav.json") ? { ok: true, status: 200, text: async () => quiet } : fromFixtures(url, opt);
   const needs = boot({ fixtures: true, fetch: empty, hash: "#needs", wide: true });
   await settle();
   assert.match(needs.el("#list").innerHTML, /<p class="empty">Nothing needs you\.<\/p>/);
@@ -3321,7 +3369,7 @@ test("the activity line: the indicator, then the names in the list's order, at t
   assert.match(foot, /^><span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span aria-hidden="true">flywheel, surveyor<\/span><span class="sr">Flywheel is working and Surveyor has it<\/span>/);
   const shown = foot.replace(/<span class="sr">[^<]*<\/span>/g, "").split("</p>")[0];
   assert.doesNotMatch(shown, /working|has it|min/, "the names alone are drawn, no words for the state");
-  const row = page.el("#list").innerHTML.split('data-row="30"')[1].split("</div>")[0];
+  const row = entryOf(page.el("#list").innerHTML, 30);
   assert.match(row, /<span class="eact"><span class="activity moving">[^]*Flywheel is working and Surveyor has it<\/span><\/span><\/span>/, "on its entry, after the reply line");
   // One holding: drawn still, with the indicator and the name.
   page.go("w/identities/topic/85"); await settle();
@@ -4141,7 +4189,7 @@ function measured(page, entries = []) {
 }
 /* The chat's entries as last drawn: a whole drawing writes the column, a redraw only the entries. */
 const chatNow = page => page.el("#chat-posts").innerHTML || page.el("#thread").innerHTML;
-const entryOf = (html, id) => (html.match(new RegExp(`<div class="trow entry[^"]*" data-row="${id}">[\\s\\S]*?</div>`)) || [""])[0];
+const entryOf = (html, id) => (html.match(new RegExp(`<div class="trow entry[^"]*" data-row="${id}">[\\s\\S]*?(?=<div class="trow entry|<p class="day"|$)`)) || [""])[0];
 const listOf = (id, extra = {}) => ({ ...fixture("threads.json").topics.find(t => t.id === id), ...extra });
 
 test("fixtures in started order page 30 roots at a time below before, oldest first within the page", async () => {
@@ -4202,8 +4250,8 @@ test("an entry shows the root text, cut with Show more, and the reply line with 
   const e10 = entryOf(html, 10);
   assert.ok(e10.includes(`<b>${page.run(`nameOf(${JSON.stringify(t10.from)})`)}</b> <time>${page.run(`when(${t10.at})`)}</time>`), "who started it and when");
   assert.ok(e10.includes(`data-role="${t10.from}"`), "with its mark");
-  assert.ok(e10.includes(`<span class="etext">${page.run(`esc(${JSON.stringify(t10.root_text)})`)}</span>`), "the root's text");
-  const line = e10.match(/<span class="rl[^"]*">[\s\S]*?<\/span><\/span>(?=<\/span>|<i|<span class="eact")/)[0];
+  assert.ok(e10.includes(page.run(`mdHtml(${JSON.stringify(t10.root_text)}, null, "etext")`)), "the root's text, as Markdown");
+  const line = e10.match(/<span class="rl[^"]*">[\s\S]*?<\/span><\/span>(?=<\/span>|<\/div>|<i|<span class="eact")/)[0];
   assert.deepEqual([...line.matchAll(/data-role="([a-z]+)"/g)].map(m => m[1]), t10.repliers, "the marks of the roles that replied, latest first");
   assert.match(line, /<span class="rn">8 replies<\/span> <span class="rt">last [^<]+<\/span>/);
   assert.ok(line.includes(`last ${page.run(`when(${t10.last_at})`)}`), "the time of the last reply");
@@ -4212,11 +4260,12 @@ test("an entry shows the root text, cut with Show more, and the reply line with 
   // Cut at 600 bytes, with Show more; Show more shows the whole root from the thread's read, and Show less cuts it again.
   const e85 = entryOf(html, 85);
   assert.ok(t85.root_more && Buffer.byteLength(t85.root_text) <= 600);
-  assert.match(e85, /…<\/span>/);
+  assert.ok(e85.includes(page.run(`mdHtml(${JSON.stringify(t85.root_text)}, null, "etext")`)), "the cut root, as Markdown");
+  assert.doesNotMatch(e85.match(/<div class="etext md">[\s\S]*?<\/div>/)[0].replace(/<[^>]+>/g, "").trim(), /…$/, "a cut entry ends with no …");
   assert.match(e85, /<button type="button" class="showmore" data-whole="85" aria-expanded="false">Show more<\/button>/);
   await page.click({ dataset: { whole: "85" } });
   const whole = entryOf(chatNow(page), 85), full = fixture("threads/85.json").posts[0].text;
-  assert.ok(whole.includes(page.run(`esc(${JSON.stringify(full)})`)), "the whole root");
+  assert.ok(whole.includes(page.run(`mdHtml(${JSON.stringify(full)}, null, "etext")`)), "the whole root, as Markdown");
   assert.match(whole, /aria-expanded="true">Show less</);
   await page.click({ dataset: { whole: "85" } });
   assert.match(entryOf(chatNow(page), 85), />Show more</);
@@ -4224,6 +4273,42 @@ test("an entry shows the root text, cut with Show more, and the reply line with 
   assert.match(e10, /<span class="rowacts"><button[^>]*data-mute="10"[^>]*>[\s\S]*?<\/button><\/span>/, "an open entry has Mute alone on hover and focus");
   assert.doesNotMatch(e10, /data-done/, "and no Done");
   assert.doesNotMatch(entryOf(html, 80), /data-done|rowacts/, "a done entry has no row actions");
+});
+
+/* A root with bold, a list, a quote and inline code; the cut ends inside a bold marker. */
+const MD_ROOT = "Status: **bold** and `code`\n\n- one\n- two\n\n> quoted\n\nSee [the doc](https://example.com/doc)";
+const MD_CUT = "Status: **bold** and `code`\n\n- one\n- two\n\n> quoted\n\nand **unclosed";
+test("an entry draws its root as Markdown, as a thread's post does, cut and whole, with no button holding a block or a link", async () => {
+  const page = await at("#w/identities");
+  const d = `data["topics?work=identities&state=any&order=started"].topics`;
+  page.run(`Object.assign(${d}.find(t => t.id === 85), { root_text: ${JSON.stringify(MD_CUT)}, root_more: true }); renderPane()`);
+  const post = page.run(`mdHtml(${JSON.stringify(MD_ROOT)}, null, "text")`);
+  assert.match(post, /<strong>bold<\/strong>[\s\S]*<code>code<\/code>[\s\S]*<ul>[\s\S]*<blockquote>[\s\S]*<a href="https:\/\/example.com\/doc"/, "what a thread's post draws");
+  const cut = entryOf(chatNow(page), 85);
+  assert.ok(cut.includes(page.run(`mdHtml(${JSON.stringify(MD_CUT)}, null, "etext")`)), "the cut root through the post's renderer");
+  assert.match(cut, /<strong>bold<\/strong>[\s\S]*<ul>[\s\S]*<blockquote>/);
+  assert.match(cut, /and \*\*unclosed<\/p>/, "a marker left open by the cut is drawn as markdown-it gives it");
+  assert.doesNotMatch(cut.match(/<div class="etext md">[\s\S]*?<\/div>/)[0], /…/, "no … after the cut");
+  assert.match(cut, />Show more<\/button>/);
+  await page.click({ dataset: { whole: "85" } });
+  page.run(`data["topics/85"].posts[0].text = ${JSON.stringify(MD_ROOT)}; renderPane()`);
+  const whole = entryOf(chatNow(page), 85);
+  assert.ok(whole.includes(post.replace('class="text md"', 'class="etext md"')), "the whole root as the thread's post draws it");
+  for (const html of [cut, whole, chatNow(page)])
+    for (const b of html.match(/<button[\s\S]*?<\/button>/g)) assert.doesNotMatch(b, /<(p|div|ul|ol|li|blockquote|pre|table|h[1-6]|a)[\s>]/, "a button holds no block or link: " + b);
+});
+
+test("a press on an entry's text opens the thread; a press on a link in it is left to the link", async () => {
+  const page = await at("#w/identities");
+  await page.press({ ".ew": { dataset: { entry: "85" } } });
+  assert.equal(page.ctx.location.hash, "w/identities/topic/85", "the text opens its thread");
+  page.go(page.ctx.location.hash); await settle();
+  const before = page.ctx.location.hash;
+  await page.click({ dataset: {}, getAttribute: () => "https://example.com/doc" });
+  assert.equal(page.ctx.location.hash, before, "a link opens nothing in the page");
+  page.ctx.window.getSelection = () => "selected words";
+  await page.press({ ".ew": { dataset: { entry: "10" } } });
+  assert.equal(page.ctx.location.hash, before, "a press that selected text opens nothing");
 });
 
 test("the needs you tag and the bold reply line follow the reads; a done entry has neither", async () => {
