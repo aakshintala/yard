@@ -2143,6 +2143,17 @@ fn status_shows_the_jobs_without_cost_per_step_and_runner() {
         .store
         .finish_job(job.id, JobState::Failed, "not started", None)
         .unwrap();
+    // A job stopped before its handle was stored still ran on its harness:
+    // it is counted, under that runner.
+    let stopped = world.store.new_job(run, ticket, JobKind::Fix).unwrap();
+    let usage = Usage {
+        harness: Some("claude".to_string()),
+        ..Usage::default()
+    };
+    world
+        .store
+        .finish_job_using(stopped.id, JobState::Failed, "stopped", None, &usage)
+        .unwrap();
     world.store.end_run(run, "done").unwrap();
     // A build on `fiber` that reported no usage, and a costless build ended
     // before `cost_source` was kept.
@@ -2184,6 +2195,7 @@ fn status_shows_the_jobs_without_cost_per_step_and_runner() {
                 "fiber": {"count": 2, "before_source": 1},
             },
             "diagnose": {"unknown": {"count": 1, "before_source": 0}},
+            "fix": {"claude": {"count": 1, "before_source": 0}},
         })
     );
     // The two builds have a costed build to take a median from; both

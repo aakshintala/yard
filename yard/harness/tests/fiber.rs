@@ -260,7 +260,17 @@ fn a_clean_end() {
     assert!(done.cost_estimated);
     assert!(matches!(events[0], Event::Told(_)));
     assert_eq!(events[1], Event::Session(SESSION.into()));
-    assert!(events.contains(&Event::Usage(done.usage)));
+    // The usage came as the hub reported it, and sums to the run's.
+    let mut given = Usage::default();
+    let mut gave = 0;
+    for event in &events {
+        if let Event::Usage(more) = event {
+            given.add(more);
+            gave += 1;
+        }
+    }
+    assert_eq!(given, done.usage);
+    assert!(gave >= 1);
     // The model's text and the tool call with its result, as they happened.
     let said_and_run: Vec<&Event> = events
         .iter()

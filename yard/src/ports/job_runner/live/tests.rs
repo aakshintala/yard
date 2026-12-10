@@ -1581,54 +1581,54 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
 
 /// t-456: a job whose supervisor died before it wrote `record.json` takes
 /// its usage from the usage lines of its session log, priced at its model,
-/// and is recorded under its order's harness, on each runner.
+/// and is recorded under its order's harness. That each runner writes such
+/// lines from its recorded stream is `tests/job_cost.rs`.
 #[test]
-fn a_lost_job_takes_its_usage_from_its_session_log_on_each_runner() {
-    for name in ["claude", "fiber"] {
-        let setup = Setup::new(&format!("lost-usage-{name}"));
-        setup.record("DONE", "Done.");
-        fs::write(setup.bin("hold"), "").unwrap();
-        let key = "t-3-build-1-1";
-        let runner = setup.runner();
-        let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-        wait_for_file(&setup.bin("run-started"));
-        kill_supervisor(&setup, key);
-        // The order as yardd would write it for a priced model on `name`.
-        let dir = setup.job_dir(key);
-        let mut order: Order =
-            serde_json::from_str(&fs::read_to_string(dir.join(ORDER)).unwrap()).unwrap();
-        let picked = order.harness.as_mut().unwrap();
-        picked.name = name.to_string();
-        picked.model = "claude-sonnet-5-5".to_string();
-        fs::write(dir.join(ORDER), serde_json::to_string(&order).unwrap()).unwrap();
-        let line = |input, output| {
-            serde_json::json!({"kind": "usage", "at": 1, "input": input, "output": output,
-                "cache_read": 1_000_000, "cache_write": 0})
-            .to_string()
-        };
-        fs::write(
-            dir.join(builtin::EVENTS),
-            format!("{}\n{}\n", line(400_000, 50_000), line(600_000, 50_000)),
-        )
-        .unwrap();
+fn a_lost_job_takes_its_usage_from_its_session_log() {
+    let name = "claude";
+    let setup = Setup::new("lost-usage");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, key);
+    // The order as yardd would write it for a priced model on `name`.
+    let dir = setup.job_dir(key);
+    let mut order: Order =
+        serde_json::from_str(&fs::read_to_string(dir.join(ORDER)).unwrap()).unwrap();
+    let picked = order.harness.as_mut().unwrap();
+    picked.name = name.to_string();
+    picked.model = "claude-sonnet-5-5".to_string();
+    fs::write(dir.join(ORDER), serde_json::to_string(&order).unwrap()).unwrap();
+    let line = |input, output| {
+        serde_json::json!({"kind": "usage", "at": 1, "input": input, "output": output,
+            "cache_read": 1_000_000, "cache_write": 0})
+        .to_string()
+    };
+    fs::write(
+        dir.join(builtin::EVENTS),
+        format!("{}\n{}\n", line(400_000, 50_000), line(600_000, 50_000)),
+    )
+    .unwrap();
 
-        assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
-        let result = runner.result(&job).unwrap();
-        assert_eq!(result.tokens, Some(1_100_000), "{name}");
-        let usage = result.usage;
-        assert_eq!(usage.harness.as_deref(), Some(name));
-        assert_eq!(
-            (
-                usage.input_tokens,
-                usage.output_tokens,
-                usage.cache_read_tokens
-            ),
-            (Some(1_000_000), Some(100_000), Some(2_000_000))
-        );
-        // $2 input, $1 output, $0.40 cache reads, per million at Sonnet's price.
-        assert_eq!(usage.cost_usd, Some(3.4), "{name}");
-        assert_eq!(usage.cost_source(), "estimated");
-    }
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(1_100_000), "{name}");
+    let usage = result.usage;
+    assert_eq!(usage.harness.as_deref(), Some(name));
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens
+        ),
+        (Some(1_000_000), Some(100_000), Some(2_000_000))
+    );
+    // $2 input, $1 output, $0.40 cache reads, per million at Sonnet's price.
+    assert_eq!(usage.cost_usd, Some(3.4), "{name}");
+    assert_eq!(usage.cost_source(), "estimated");
 }
 
 /// t-456: a job that reported no usage has no cost, says so, and still
