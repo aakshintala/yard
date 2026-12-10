@@ -1927,11 +1927,15 @@ fn fetch_token_from(config: &WorkerConfig, token: &str, repo: &str) -> Result<St
 }
 
 /// Stop the job `key` that `registered.stop` names. A check's base run
-/// (`<check key>-base`) is stopped with its check, which owns it. A key
+/// (`<check key>-base`) and rerun (`<check key>-rerun`) are stopped with
+/// their check, which owns them. A key
 /// that names no job kind was never launched by a worker: logged, and
 /// nothing to stop.
 fn stop_named(link: &Link, key: &str) -> Result<(), PortError> {
-    let owner = key.strip_suffix("-base").unwrap_or(key);
+    let owner = key
+        .strip_suffix("-base")
+        .or_else(|| key.strip_suffix("-rerun"))
+        .unwrap_or(key);
     match key_kind(owner) {
         Some(kind) => {
             let key = owner.to_string();
