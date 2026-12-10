@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use super::*;
+use crate::config::Config;
 use crate::ports::clock::fake::FakeClock;
 use crate::service::holder;
 use crate::store::{NewTicket, TicketKind};
@@ -217,7 +218,7 @@ fn world_from(
     }
     let lanes = Arc::new(Stops::default());
     let console = Console {
-        config: config.clone(),
+        config: config.clone().into(),
         clock,
         shared: shared.clone(),
         lanes: lanes.clone(),
@@ -1259,7 +1260,7 @@ fn the_app_site_association_lists_app_ids_and_is_404_while_unset() {
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),

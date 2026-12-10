@@ -189,7 +189,7 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
 fn yard(world: &World, argv: &[&str]) -> crate::service::server::Response {
     use clap::Parser;
     let server = crate::service::server::Server {
-        config: world.config.clone(),
+        config: world.config.clone().into(),
         clock: world.clock.clone(),
         lanes: world.lanes.clone(),
         shared: world.shared.clone(),

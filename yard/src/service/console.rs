@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{Lanes, Shared};
-use crate::config::Config;
+
 use crate::dispatcher::{held_and_running, lanes_in_use};
 use crate::ports::clock::Clock;
 use crate::store::Store;
@@ -117,7 +117,7 @@ const FONT_REGULAR: &[u8] =
 const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
-    pub config: Config,
+    pub config: crate::config::Live,
     pub clock: Arc<dyn Clock>,
     pub shared: Arc<Shared>,
     /// What stop-lane cancels a ticket's jobs through.
@@ -293,7 +293,12 @@ impl Console {
                 return;
             }
         };
-        let origin = self.config.console.as_ref().and_then(|c| c.origin.clone());
+        let origin = self
+            .config
+            .get()
+            .console
+            .as_ref()
+            .and_then(|c| c.origin.clone());
         let names = Arc::new(Names::new(listen, origin.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
@@ -337,7 +342,7 @@ impl Console {
             host,
             origin,
             (fetch_dest, fetch_site, file_name),
-        ) = match read_request(&mut request, self.config.file_limits().max_bytes) {
+        ) = match read_request(&mut request, self.config.get().file_limits().max_bytes) {
             Incoming::Request {
                 method,
                 target,
@@ -514,7 +519,7 @@ impl Console {
             && path == TEST_WRITE
         {
             let reply = json!({ "ok": true, "by": by.label, "signed": by.signed() });
-            let done = Store::open(&self.config.database, self.clock.clone())
+            let done = Store::open(&self.config.get().database, self.clock.clone())
                 .map_err(writes::Refusal::from)
                 .and_then(|store| by.run(&store, || Ok((reply, None))));
             return match done {
@@ -604,7 +609,8 @@ impl Console {
             }
             "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
             "/api/roles" => {
-                let names = self.config.role_names();
+                let config = self.config.get();
+                let names = config.role_names();
                 self.read("/api/roles", |store| roles::list(store, &names).map(Some))
             }
             "/api/rounds" => {
@@ -622,7 +628,8 @@ impl Console {
             }
             "/api/topics" => match topics::Query::parse(query_of(target)) {
                 Some(query) => {
-                    let roles = self.config.role_names();
+                    let config = self.config.get();
+                    let roles = config.role_names();
                     self.read("/api/topics", |store| {
                         topics::list(store, &roles, &query).map(Some)
                     })
@@ -630,7 +637,8 @@ impl Console {
                 None => Answer::error(400, true),
             },
             "/api/nav" => {
-                let roles = self.config.role_names();
+                let config = self.config.get();
+                let roles = config.role_names();
                 let paused = self.shared.lock().paused;
                 self.read("/api/nav", |store| {
                     topics::nav(store, &roles, paused).map(Some)
@@ -642,7 +650,7 @@ impl Console {
                 } else if let Some(id) = path.strip_prefix("/api/tickets/") {
                     match id.parse::<TicketId>() {
                         Ok(id) => {
-                            let models = &self.config.models;
+                            let models = &self.config.get().models;
                             self.read("/api/tickets/{id}", |store| tickets::one(store, models, id))
                         }
                         Err(_) => Answer::error(404, true),
@@ -651,7 +659,8 @@ impl Console {
                     .strip_prefix("/api/roles/")
                     .and_then(|rest| rest.strip_suffix("/activations"))
                 {
-                    let names = self.config.role_names();
+                    let config = self.config.get();
+                    let names = config.role_names();
                     match rounds::days(query_of(target)) {
                         Some(days) => self.read("/api/roles/{name}/activations", |store| {
                             roles::activations(store, &names, name, days)
@@ -659,10 +668,12 @@ impl Console {
                         None => Answer::error(400, true),
                     }
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
-                    let names = self.config.role_names();
+                    let config = self.config.get();
+                    let names = config.role_names();
                     self.read("/api/roles/{name}", |store| roles::one(store, &names, name))
                 } else if let Some(role) = path.strip_prefix("/api/direct/") {
-                    let roles = self.config.role_names();
+                    let config = self.config.get();
+                    let roles = config.role_names();
                     let before = query_of(target).split('&').find_map(|pair| {
                         pair.strip_prefix("before=")
                             .map(|value| value.parse::<i64>())
@@ -678,7 +689,8 @@ impl Console {
                 } else if let Some(id) = path.strip_prefix(VIEWER) {
                     self.viewer(request, id)
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
-                    let roles = self.config.role_names();
+                    let config = self.config.get();
+                    let roles = config.role_names();
                     match id.parse::<i64>() {
                         Ok(id) => {
                             self.read("/api/topics/{id}", |store| topics::one(store, &roles, id))
@@ -695,7 +707,7 @@ impl Console {
     /// `GET /.well-known/apple-app-site-association`: the app identifiers
     /// of `[console] app_ids` under `webcredentials`; 404 while it is unset.
     fn app_site_association(&self) -> Answer {
-        match self.config.console.as_ref().map(|c| &c.app_ids) {
+        match self.config.get().console.as_ref().map(|c| &c.app_ids) {
             Some(apps) if !apps.is_empty() => {
                 Answer::json(200, &json!({ "webcredentials": { "apps": apps } }))
             }
@@ -801,7 +813,7 @@ impl Console {
                 415,
                 "send the body as Content-Type: application/json",
             )),
-            true => Store::open_configured(&self.config, self.clock.clone())
+            true => Store::open_configured(&self.config.get(), self.clock.clone())
                 .map(|store| {
                     store
                         .with_held_tokens(self.shared.tokens.clone())
@@ -809,8 +821,10 @@ impl Console {
                 })
                 .map_err(writes::Refusal::from)
                 .and_then(|store| {
-                    let roles = self.config.role_names();
-                    let triage = self.config.triage();
+                    let config = self.config.get();
+                    let roles = config.role_names();
+                    let config = self.config.get();
+                    let triage = config.triage();
                     by.run(&store, || writes::run(&store, &roles, triage, target, body))
                 }),
         };
@@ -840,7 +854,7 @@ impl Console {
             )
             .answer();
         }
-        let done = Store::open_configured(&self.config, self.clock.clone())
+        let done = Store::open_configured(&self.config.get(), self.clock.clone())
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
@@ -871,15 +885,16 @@ impl Console {
     /// to a signed-in session only; 404 without one. Cached a year when
     /// `v` is its hash, so a new picture is a new address.
     fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
-        let found = Store::open_configured(&self.config, self.clock.clone()).and_then(|store| {
-            let hash = request
-                .session
-                .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
-            match hash {
-                Some(hash) if store.session(&hash)?.is_some() => store.picture(name).map(Ok),
-                _ => Ok(Err(())),
-            }
-        });
+        let found =
+            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
+                let hash = request
+                    .session
+                    .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
+                match hash {
+                    Some(hash) if store.session(&hash)?.is_some() => store.picture(name).map(Ok),
+                    _ => Ok(Err(())),
+                }
+            });
         match found {
             Ok(Ok(Some(picture))) => {
                 let current = query_of(request.target)
@@ -909,7 +924,8 @@ impl Console {
         what: &str,
         read: impl FnOnce(&Store) -> Result<Option<Value>, crate::store::StoreError>,
     ) -> Answer {
-        let value = Store::open_configured(&self.config, self.clock.clone()).and_then(|s| read(&s));
+        let value =
+            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|s| read(&s));
         match value {
             Ok(Some(value)) => Answer::json(200, &value),
             Ok(None) => Answer::error(404, true),
@@ -923,17 +939,19 @@ impl Console {
     /// `GET /api/status`: the whole `yard status` payload, to a signed-in
     /// session only.
     fn status(&self, request: &Request<'_>) -> Answer {
-        let value = Store::open_configured(&self.config, self.clock.clone()).and_then(|store| {
-            let hash = request
-                .session
-                .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
-            match hash {
-                Some(hash) if store.session(&hash)?.is_some() => {
-                    super::server::status(&self.config, &self.clock, &self.shared).map(Some)
+        let value =
+            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
+                let hash = request
+                    .session
+                    .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
+                match hash {
+                    Some(hash) if store.session(&hash)?.is_some() => {
+                        super::server::status(&self.config.get(), &self.clock, &self.shared)
+                            .map(Some)
+                    }
+                    _ => Ok(None),
                 }
-                _ => Ok(None),
-            }
-        });
+            });
         match value {
             Ok(Some((value, _))) => Answer::json(200, &value),
             Ok(None) => passkey::sign_in("sign in with your passkey").answer(),
@@ -946,16 +964,17 @@ impl Console {
 
     /// The system table of the console API, from slots, claims and memory.
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let state = self.shared.lock().clone();
         let mut hosts = Vec::new();
         let mut running = Vec::new();
-        for name in self.config.hosts.keys() {
-            let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
+        for name in self.config.get().hosts.keys() {
+            let caps = crate::dispatcher::caps(&store, &self.config.get(), &self.shared, name)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
-            let (held, running_here) = held_and_running(&store, &self.config, &self.shared, name)?;
+            let (held, running_here) =
+                held_and_running(&store, &self.config.get(), &self.shared, name)?;
             let lanes = lanes_in_use(&store, &held, &running_here, None)?;
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
@@ -974,6 +993,7 @@ impl Console {
         }
         let mains: Vec<Value> = self
             .config
+            .get()
             .repos
             .keys()
             .map(|repo| {
@@ -1059,7 +1079,7 @@ impl Console {
         trouble.extend(store.untriaged()?.into_iter().map(|untriaged| {
             json!({
                 "kind": "untriaged",
-                "role": self.config.triage(),
+                "role": self.config.get().triage(),
                 "count": 1,
                 "since": untriaged.since.0,
                 "topic": untriaged.topic,
@@ -1080,7 +1100,7 @@ impl Console {
             "conditions": conditions,
             "quota": [],
             "backup": {
-                "last_at": newest_backup(&self.config.service.backup_dir).map(|at| at.0),
+                "last_at": newest_backup(&self.config.get().service.backup_dir).map(|at| at.0),
                 "target": "a directory on the yardd host",
                 "nightly_at": null,
                 "nightly_ok": null,
@@ -1091,7 +1111,7 @@ impl Console {
             "running": running,
             "roles_running": topics::roles_running(&store)?,
             "merged_today": tickets::merged_today(&store)?,
-            "quota_warn_pct": self.config.quota_warn_pct(),
+            "quota_warn_pct": self.config.get().quota_warn_pct(),
             "version": crate::worker::protocol::VERSION,
         }))
     }

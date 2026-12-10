@@ -121,7 +121,7 @@ impl Console {
                 .and_then(|ticket| ticket.parse::<TicketId>().ok())
         });
         let known = |id: TicketId| {
-            Store::open_configured(&self.config, self.clock.clone())
+            Store::open_configured(&self.config.get(), self.clock.clone())
                 .ok()
                 .is_some_and(|store| store.ticket(id).is_ok())
         };
@@ -143,7 +143,7 @@ impl Console {
         let mut refused = None;
         let mut effect = None;
         let mut state = self.shared.lock();
-        let done = Store::open_configured(&self.config, self.clock.clone())
+        let done = Store::open_configured(&self.config.get(), self.clock.clone())
             .map(|store| store.with_held_tokens(self.shared.tokens.clone()))
             .map_err(Refusal::from)
             .and_then(|store| {
@@ -259,7 +259,7 @@ impl Console {
                         }
                         "restart-role" => {
                             let RestartRole { role } = parse(value)?;
-                            if !self.config.role_names().contains(&role.as_str()) {
+                            if !self.config.get().role_names().contains(&role.as_str()) {
                                 return Err(Refusal::new(404, format!("no role is named {role}")));
                             }
                             // debt: no role activation runs through yardd's
@@ -341,7 +341,7 @@ impl Console {
             let text = super::super::restart_text(&reached, &down, &missed);
             let noted = match reached.is_empty() {
                 true => Ok(()),
-                false => Store::open_configured(&self.config, self.clock.clone())
+                false => Store::open_configured(&self.config.get(), self.clock.clone())
                     .map(|store| store.with_held_tokens(self.shared.tokens.clone()))
                     .and_then(|store| store.action_post(OWNER, None, &text).map(|_| ())),
             };
@@ -365,7 +365,7 @@ impl Console {
     /// The hosts that run a worker, in config order: those with a worker
     /// connected, and those not connected.
     pub(super) fn workers_up(&self) -> (Vec<String>, Vec<String>) {
-        super::super::workers_up(&self.config, &self.shared)
+        super::super::workers_up(&self.config.get(), &self.shared)
     }
 
     /// Send `restart` to the worker of each of `hosts`, in order, and return

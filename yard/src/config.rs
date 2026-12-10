@@ -14,8 +14,10 @@ use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 pub mod glob;
+pub mod live;
 
 pub use glob::Glob;
+pub use live::Live;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2733,6 +2735,12 @@ impl Config {
 
     /// Read and check the config file.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        Ok(Config::load_with_file(path)?.0)
+    }
+
+    /// [`Config::load`], with the file's keys as it read them: a reload
+    /// names the keys that changed from them (`docs/design/settings.md`).
+    pub fn load_with_file(path: &Path) -> Result<(Config, toml::Table), ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
             source,
@@ -2751,7 +2759,9 @@ impl Config {
         for warning in config.warnings() {
             eprintln!("yard: config {}: {warning}", path.display());
         }
-        Ok(config)
+        // It parsed as a config, so it parses as a table.
+        let file = text.parse::<toml::Table>().unwrap_or_default();
+        Ok((config, file))
     }
 
     /// Each repo's `milestones`, for the ready list's order.

@@ -936,7 +936,7 @@ fn a_console_with_no_relying_party_takes_no_writes_and_enrols_nothing() {
 /// [`Admitted::run`](super::super::passkey::Admitted::run) apart.
 fn console(world: &World) -> Console {
     Console {
-        config: world.config.clone(),
+        config: world.config.clone().into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),

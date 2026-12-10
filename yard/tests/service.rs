@@ -292,7 +292,7 @@ impl World {
 
     fn server(&self) -> Server {
         Server {
-            config: self.config().clone(),
+            config: self.config().clone().into(),
             clock: self.clock.clone(),
             lanes: self.lanes.clone(),
             shared: self.shared.clone(),

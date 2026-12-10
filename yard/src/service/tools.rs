@@ -29,7 +29,7 @@ const LISTED: usize = 30;
 pub type PrText = Box<dyn Fn(&str, Option<i64>, &str) -> Option<(String, String)> + Send>;
 
 pub struct Deployer {
-    pub config: Config,
+    pub config: crate::config::Live,
     pub workers: Arc<Workers>,
     round: Option<Round>,
     pr_text: PrText,
@@ -44,9 +44,9 @@ struct Round {
 }
 
 impl Deployer {
-    pub fn new(config: Config, workers: Arc<Workers>) -> Deployer {
+    pub fn new(config: impl Into<crate::config::Live>, workers: Arc<Workers>) -> Deployer {
         Deployer {
-            config,
+            config: config.into(),
             workers,
             round: None,
             pr_text: Box::new(|_, _, _| None),
@@ -62,9 +62,11 @@ impl Deployer {
     /// Run until `yardd` is killed.
     pub fn run(mut self) {
         loop {
-            let pass =
-                Store::open_configured(&self.config, Arc::new(crate::ports::clock::SystemClock))
-                    .and_then(|store| self.pass(&store, Instant::now()));
+            let pass = Store::open_configured(
+                &self.config.get(),
+                Arc::new(crate::ports::clock::SystemClock),
+            )
+            .and_then(|store| self.pass(&store, Instant::now()));
             if let Err(error) = pass {
                 eprintln!("yardd: deploying tools: {error}");
             }
@@ -74,10 +76,10 @@ impl Deployer {
 
     /// One look: send, read answers, and post the note when it is due.
     pub fn pass(&mut self, store: &Store, now: Instant) -> Result<(), StoreError> {
-        let Some(tools) = self.config.tools.clone() else {
+        let Some(tools) = self.config.get().tools.clone() else {
             return Ok(());
         };
-        if let Err(error) = settle_moves(store, &self.config, &self.workers) {
+        if let Err(error) = settle_moves(store, &self.config.get(), &self.workers) {
             eprintln!("yardd: settling a tools move: {error}");
         }
         let Some(newest) = store.newest_tools()? else {
@@ -92,7 +94,7 @@ impl Deployer {
         let Some(round) = self.round.as_mut() else {
             return Ok(());
         };
-        let notify = self.config.tools_notify();
+        let notify = self.config.get().tools_notify();
         let mut unpinned = BTreeSet::new();
         for connection in self.workers.connections() {
             let host = connection.host.clone();
@@ -149,9 +151,10 @@ impl Deployer {
         }
         let waiting: Vec<String> = self
             .config
+            .get()
             .hosts
             .keys()
-            .filter(|host| self.config.remote(host))
+            .filter(|host| self.config.get().remote(host))
             .filter(|host| !unpinned.contains(*host) && !round.answered.contains_key(*host))
             .cloned()
             .collect();
@@ -190,7 +193,7 @@ impl Deployer {
             .filter(|connection| !connection.tools().pinned)
             .map(|connection| connection.host.clone())
             .collect();
-        let notify = self.config.tools_notify();
+        let notify = self.config.get().tools_notify();
         for old in store.tools_unnoted_before(newest)? {
             let round = match self.round.take() {
                 Some(round) if round.n == old.n => round,
@@ -198,9 +201,10 @@ impl Deployer {
             };
             let waiting: Vec<String> = self
                 .config
+                .get()
                 .hosts
                 .keys()
-                .filter(|host| self.config.remote(host))
+                .filter(|host| self.config.get().remote(host))
                 .filter(|host| !unpinned.contains(*host) && !round.answered.contains_key(*host))
                 .cloned()
                 .collect();

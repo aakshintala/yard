@@ -87,7 +87,11 @@ pub const MAX_ERRORS: u32 = 3;
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct Dispatcher {
-    config: Config,
+    /// The config in force, which a reload replaces.
+    live: crate::config::Live,
+    /// The config in force when this tick began: each tick takes it afresh
+    /// (`docs/design/settings.md`, "`yard config reload`").
+    config: Arc<Config>,
     store: Store,
     clock: Arc<dyn Clock>,
     lanes: Arc<dyn Lanes>,
@@ -117,16 +121,19 @@ pub enum DispatchError {
 
 impl Dispatcher {
     pub fn new(
-        config: Config,
+        config: impl Into<crate::config::Live>,
         clock: Arc<dyn Clock>,
         lanes: Arc<dyn Lanes>,
         shared: Arc<Shared>,
     ) -> Result<Dispatcher, StoreError> {
+        let live = config.into();
+        let config = live.get();
         let store = Store::open_configured(&config, clock.clone())?;
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
         Ok(Dispatcher {
+            live,
             config,
             store,
             clock,
@@ -148,15 +155,27 @@ impl Dispatcher {
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
     /// the next tick runs as usual.
     pub fn run(mut self) {
-        let every = Duration::from_secs(self.config.service.tick_secs);
         loop {
             match std::panic::catch_unwind(AssertUnwindSafe(|| self.tick())) {
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
                 Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
-            std::thread::sleep(every);
+            std::thread::sleep(Duration::from_secs(self.live.get().service.tick_secs));
         }
+    }
+
+    /// Take the config in force for this tick. After a reload, the store
+    /// is opened again under the new config, so what it was given from the
+    /// file (park routing, `[owner] once_days`, the tools' repo) is the
+    /// file's in force too.
+    fn take_config(&mut self) -> Result<(), StoreError> {
+        let config = self.live.get();
+        if !Arc::ptr_eq(&config, &self.config) {
+            self.store = Store::open_configured(&config, self.clock.clone())?;
+            self.config = config;
+        }
+        Ok(())
     }
 
     /// Wait for every pass this dispatcher launched to end.
@@ -169,6 +188,7 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         self.passes.retain(|pass| !pass.is_finished());
+        self.take_config()?;
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config
