@@ -8313,9 +8313,9 @@ fn a_pass_running_on_another_host_than_its_claim_counts_on_the_running_host() {
     let hosts: Vec<&str> = flying.iter().map(|(host, _)| host.as_str()).collect();
     assert_eq!(hosts, ["far-host"]);
     let counted = |host: &str| {
-        let (held, running) =
-            yard::dispatcher::held_and_running(&world.store, config, &world.shared, host).unwrap();
-        held.len() + running.len()
+        let lanes =
+            yard::dispatcher::host_lanes(&world.store, config, &world.shared, host).unwrap();
+        lanes.taking.len() + lanes.held_parked.len()
     };
     assert_eq!((counted("lane-host"), counted("far-host")), (0, 1));
 }
