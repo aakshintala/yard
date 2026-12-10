@@ -12,19 +12,23 @@ COMMIT is any commit of Rune's repository, the tip of `dev` when left out. The s
    `cargo clippy --all-targets -- -D warnings`;
 3. runs the tests with UPDATE_SCREENS=1, so a rendered screen that moved is rewritten in
    screens/ rather than failing, and its diff is reported;
-4. on a Mac, runs the start check (`yard-app --start-check`, ticket 9) once src/main.rs takes it;
+4. on a Mac, runs the start check (`yard-app --start-check`, ticket 9) once a file under src/ names
+   the flag and the host build passed;
 5. writes the report for the bump's pull request: what changed in Rune between the two commits,
    what the bump changed in the app, each step's result, and the diff of the rendered screens.
 
 The report goes to target/rune-bump.md unless --out names another file. The exit status is 1
-when a step failed; the report is written either way. Fix what the bump broke and run the script
-again with --from naming the old commit, since Cargo.toml then already holds the new one.
+when a step failed, 3 when none failed but a step that needs a Mac was skipped (the bump is not
+complete), 2 when the script refused to start; the report is written whenever the bump ran. Fix
+what the bump broke and run the script again with --from naming the old commit, since Cargo.toml
+then already holds the new one; the app's side of the bump is read back from target/rune-bump.json.
 Runs on the Mac's own python3 (3.9), so it reads TOML with patterns rather than tomllib.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -45,14 +49,19 @@ class Refused(Exception):
 def run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> tuple[bool, str]:
     """Runs `cmd`, echoing its output; whether it passed, and the last lines it wrote."""
     print(f"$ {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(
-        cmd,
-        cwd=cwd,
-        env={**os.environ, **(env or {})},
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env={**os.environ, **(env or {})},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    except OSError as e:
+        message = f"could not run {cmd[0]}: {e}"
+        print(message, flush=True)
+        return False, message
     sys.stdout.write(proc.stdout)
     tail = "\n".join(proc.stdout.rstrip().splitlines()[-15:])
     return proc.returncode == 0, tail
@@ -147,7 +156,7 @@ def rune_changes(clone: Path, url: str, old: str, new: str) -> list[str]:
         lines += [f"Compare: {url.removesuffix('.git')}/compare/{old}...{new}", ""]
     if git(clone, "merge-base", old, new).strip() != old:
         lines += [f"{old[:12]} is not an ancestor of {new[:12]}: this bump moves the pin back or sideways.", ""]
-    log = git(clone, "log", "--no-merges", "--format=%h %s", f"{old}..{new}").splitlines()
+    log = git(clone, "log", "--format=%h %s", f"{old}..{new}").splitlines()
     added = [
         line[1:]
         for line in git(clone, "diff", "--unified=0", old, new, "--", "CHANGELOG.md").splitlines()
@@ -163,16 +172,22 @@ def rune_changes(clone: Path, url: str, old: str, new: str) -> list[str]:
     return lines
 
 
+def takes_start_check(app: Path) -> bool:
+    """Whether any source file under src/ names the start check's flag."""
+    return any("--start-check" in p.read_text() for p in sorted((app / "src").rglob("*.rs")))
+
+
 def screens_diff(app: Path) -> list[str]:
     """The report's section on the rendered screens the tests rewrote."""
-    stat = git(app, "diff", "--stat", "--", "screens/").rstrip()
+    # Against the commit the bump started from, so a drawing staged before a rerun still shows.
+    stat = git(app, "diff", "HEAD", "--stat", "--", "screens/").rstrip()
     new = git(app, "ls-files", "--others", "--exclude-standard", "--", "screens/").split()
     lines = ["## Rendered screens", ""]
     if not stat and not new:
         return lines + ["No rendered screen changed.", ""]
     if stat:
         lines += ["```", stat, "```", "", "<details><summary>The diff</summary>", ""]
-        lines += ["```diff", git(app, "diff", "--", "screens/").rstrip(), "```", "", "</details>", ""]
+        lines += ["```diff", git(app, "diff", "HEAD", "--", "screens/").rstrip(), "```", "", "</details>", ""]
     lines += [f"New drawing: `{path}`" for path in new] + ([""] if new else [])
     lines += ["Say in the pull request why each screen moved."]
     return lines + [""]
@@ -194,6 +209,7 @@ def main(argv: list[str]) -> int:
         url, pinned = rune_pin(manifest)
         clone = rune_clone(app, url)
         new = commit(clone, args.commit)
+        pinned = commit(clone, pinned)
         old = commit(clone, args.old or pinned)
         if old == new:
             raise Refused(f"the pin is already {new[:12]}; name the commit it moved from with --from")
@@ -206,18 +222,30 @@ def main(argv: list[str]) -> int:
         print(f"bump-rune: {e}", file=sys.stderr)
         return 2
 
-    before_patches = patch_names(manifest)
+    # What the app held before the bump. A rerun finds the files already bumped, so it reads the
+    # first run's record when that was made from the commit --from names.
+    state_path = app / "target" / "rune-bump.json"
+    before_patches, before_channel = patch_names(manifest), toolchain(toolchain_path.read_text())
+    if pinned != new:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"pin": old, "patches": before_patches, "channel": before_channel}))
+    else:
+        try:
+            state = json.loads(state_path.read_text())
+            if state["pin"] == old:
+                before_patches, before_channel = state["patches"], state["channel"]
+        except (OSError, ValueError, KeyError):
+            pass
     # The app's order is kept, so an unchanged list leaves an unchanged table.
     patches = [n for n in before_patches if n in patches] + [n for n in patches if n not in before_patches]
     manifest_path.write_text(rewrite_manifest(manifest, url, new, patches))
-    before_channel = toolchain(toolchain_path.read_text())
-    if channel and channel != before_channel:
+    if channel and channel != toolchain(toolchain_path.read_text()):
         toolchain_path.write_text(
             re.sub(r'^(\s*channel\s*=\s*")[^"]+(")', r"\g<1>" + channel + r"\2", toolchain_path.read_text(), flags=re.M)
         )
 
     app_lines = ["## What the bump changed in the app", ""]
-    app_lines.append(f"- Every Rune `rev` in Cargo.toml: {pinned[:12]} to {new[:12]}.")
+    app_lines.append(f"- Every Rune `rev` in Cargo.toml: {old[:12]} to {new[:12]}.")
     gone = [n for n in before_patches if n not in patches]
     came = [n for n in patches if n not in before_patches]
     app_lines.append(
@@ -225,6 +253,7 @@ def main(argv: list[str]) -> int:
         + ("; ".join(filter(None, [came and f"added {', '.join(came)}", gone and f"removed {', '.join(gone)}"])) or "the same crates")
         + ", as Rune's Cargo.toml lists them."
     )
+    channel = channel or before_channel
     app_lines.append(f"- Rust toolchain: {before_channel} to {channel}." if channel != before_channel else f"- Rust toolchain: {before_channel}, unchanged.")
     app_lines.append("")
 
@@ -236,25 +265,36 @@ def main(argv: list[str]) -> int:
         return ok
 
     mac = sys.platform == "darwin"
-    step("Build for this host", ["cargo", "build", "--all-targets"])
+    incomplete: list[str] = []  # steps that need a Mac, skipped here
+    host_ok = step("Build for this host", ["cargo", "build", "--all-targets"])
     for target in IOS_TARGETS:
         if mac:
             step(f"Build for {target}", ["cargo", "build", "--target", target])
         else:
             steps.append((f"Build for {target}", None, "skipped: the iPhone builds need a Mac"))
+            incomplete.append(f"Build for {target}")
     step("Clippy", ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"])
     step("Tests, rewriting moved screens", ["cargo", "test"], {"UPDATE_SCREENS": "1"})
-    takes_check = "--start-check" in (app / "src" / "main.rs").read_text() if (app / "src" / "main.rs").exists() else False
-    if not takes_check:
-        steps.append(("Start check", None, "skipped: src/main.rs does not take --start-check yet (app.md, ticket 9)"))
+    if not takes_start_check(app):
+        steps.append(("Start check", None, "skipped: no file under src/ takes --start-check yet (app.md, ticket 9)"))
     elif not mac:
         steps.append(("Start check", None, "skipped: it checks the Mac's application delegate and needs a Mac"))
+        incomplete.append("Start check")
+    elif not host_ok:
+        steps.append(("Start check", None, "skipped: the host build failed, so there is no fresh yard-app to run"))
     else:
         step("Start check", [str(app / "target" / "debug" / "yard-app"), "--start-check"])
 
     failed = [name for name, ok, _ in steps if ok is False]
     report = [f"# Rune bump: {old[:12]} to {new[:12]}", ""]
-    report += [f"Made by `app/bump-rune.py`. {'Failed: ' + ', '.join(failed) + '.' if failed else 'Every step passed.'}", ""]
+    verdict = (
+        "Failed: " + ", ".join(failed) + "."
+        if failed
+        else "Incomplete, run it on a Mac: skipped " + ", ".join(incomplete) + "."
+        if incomplete
+        else "Every step passed."
+    )
+    report += [f"Made by `app/bump-rune.py`. {verdict}", ""]
     report += ["## Checks", "", "| Step | Result |", "|---|---|"]
     for name, ok, tail in steps:
         report.append(f"| {name} | {'passed' if ok else 'FAILED' if ok is False else tail} |")
@@ -268,7 +308,9 @@ def main(argv: list[str]) -> int:
     print(f"\nbump-rune: report written to {out}")
     if failed:
         print(f"bump-rune: failed: {', '.join(failed)}", file=sys.stderr)
-    return 1 if failed else 0
+    if incomplete and not failed:
+        print(f"bump-rune: incomplete: {', '.join(incomplete)} need a Mac", file=sys.stderr)
+    return 1 if failed else 3 if incomplete else 0
 
 
 if __name__ == "__main__":

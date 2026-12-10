@@ -43,6 +43,14 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+fn which(program: &str) -> String {
+    let out = Command::new("sh")
+        .args(["-c", &format!("command -v {program}")])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -157,18 +165,27 @@ fi
 }
 
 struct Run {
-    ok: bool,
     code: Option<i32>,
     stderr: String,
     log: String,
     report: String,
 }
 
+/// The exit status of a bump where nothing failed: 0 on a Mac; elsewhere 3, since the iPhone
+/// builds were skipped and the bump is not complete.
+fn complete_here() -> Option<i32> {
+    Some(if cfg!(target_os = "macos") { 0 } else { 3 })
+}
+
 fn bump(app: &Path, args: &[&str], fail_on: &str) -> Run {
     let bin = fake_cargo(app);
-    let log = app.join("cargo.log");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let out = Command::new("python3")
+    bump_with_path(app, args, fail_on, &path)
+}
+
+fn bump_with_path(app: &Path, args: &[&str], fail_on: &str, path: &str) -> Run {
+    let log = app.join("cargo.log");
+    let out = Command::new(which("python3"))
         .arg(app_dir().join("bump-rune.py"))
         .arg("--app")
         .arg(app)
@@ -180,7 +197,6 @@ fn bump(app: &Path, args: &[&str], fail_on: &str) -> Run {
         .output()
         .expect("python3 runs");
     Run {
-        ok: out.status.success(),
         code: out.status.code(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         log: std::fs::read_to_string(&log).unwrap_or_default(),
@@ -195,7 +211,7 @@ fn a_bump_moves_the_pin_checks_each_platform_and_reports() {
     let url = format!("file://{}", repo.display());
     let app = app(&dir, &url, &old, "fn main() {}\n");
     let run = bump(&app, &[], "");
-    assert!(run.ok, "{}\n{}", run.stderr, run.report);
+    assert_eq!(run.code, complete_here(), "{}\n{}", run.stderr, run.report);
 
     // The pin, the patch list and the toolchain are Rune's at the tip of dev.
     let manifest = std::fs::read_to_string(app.join("Cargo.toml")).unwrap();
@@ -231,9 +247,16 @@ fn a_bump_moves_the_pin_checks_each_platform_and_reports() {
         r.contains(&format!("# Rune bump: {} to {}", &old[..12], &new[..12])),
         "{r}"
     );
-    assert!(r.contains("Every step passed."));
+    if cfg!(target_os = "macos") {
+        assert!(r.contains("Every step passed."), "{r}");
+    } else {
+        // No iPhone build ran, so the report and the exit status do not call the bump complete.
+        assert!(!r.contains("Every step passed."), "{r}");
+        assert!(r.contains("Incomplete, run it on a Mac: skipped Build for aarch64-apple-ios"));
+        assert!(run.stderr.contains("incomplete"), "{}", run.stderr);
+    }
     assert!(r.contains("| Clippy | passed |"));
-    assert!(r.contains("does not take --start-check yet"), "{r}");
+    assert!(r.contains("takes --start-check yet"), "{r}");
     assert!(!run.log.contains("start check"));
     // The rendered screen that moved, and only that one.
     assert!(r.contains("screens/home.txt"));
@@ -281,10 +304,29 @@ fn a_failed_step_fails_the_run_and_the_report_says_why() {
     let again = bump(&app, &[], "");
     assert_eq!(again.code, Some(2));
     assert!(again.stderr.contains("already"), "{}", again.stderr);
+    // A screen staged before the rerun still shows in the report.
+    git(&app, &["add", "screens"]);
     let again = bump(&app, &["--from", &old], "");
-    assert!(again.ok, "{}", again.stderr);
-    assert!(again.report.contains("Every step passed."));
+    assert_eq!(again.code, complete_here(), "{}", again.stderr);
     assert!(again.report.contains("- Buttons are 2 points taller."));
+    assert!(
+        again
+            .report
+            .contains("-button 10 10 80 32\n+button 10 10 80 34"),
+        "{}",
+        again.report
+    );
+    // The app's side is the first run's: the pin moved from the old commit, not new to new.
+    let r = &again.report;
+    assert!(
+        r.contains(&format!("{} to {}.", &old[..12], &new[..12])),
+        "{r}"
+    );
+    assert!(
+        r.contains("`[patch.crates-io]`: added skrifa; removed winit"),
+        "{r}"
+    );
+    assert!(r.contains("Rust toolchain: 1.99.1 to 1.100.0."), "{r}");
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -295,7 +337,7 @@ fn the_start_check_runs_once_the_app_takes_it() {
     let main = "fn main() { if std::env::args().any(|a| a == \"--start-check\") {} }\n";
     let app = app(&dir, &format!("file://{}", repo.display()), &old, main);
     let run = bump(&app, &[], "");
-    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.code, complete_here(), "{}", run.stderr);
     if cfg!(target_os = "macos") {
         assert!(
             run.log.contains("start check: --start-check"),
@@ -333,5 +375,113 @@ fn a_manifest_with_two_rune_pins_is_refused_and_left_alone() {
     assert!(run.stderr.contains("one URL and commit"), "{}", run.stderr);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), split);
     assert!(run.log.is_empty());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn the_start_check_is_found_in_any_source_file() {
+    let dir = scratch("startmod");
+    let (repo, old, _) = rune(&dir);
+    let app = app(
+        &dir,
+        &format!("file://{}", repo.display()),
+        &old,
+        "fn main() {}\n",
+    );
+    write(
+        &app.join("src/platform/mac.rs"),
+        "pub const FLAG: &str = \"--start-check\";\n",
+    );
+    let run = bump(&app, &[], "");
+    assert!(
+        !run.report.contains("takes --start-check yet"),
+        "{}",
+        run.report
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_failed_host_build_does_not_run_a_stale_start_check() {
+    let dir = scratch("stale");
+    let (repo, old, _) = rune(&dir);
+    let main = "fn main() { if std::env::args().any(|a| a == \"--start-check\") {} }\n";
+    let app = app(&dir, &format!("file://{}", repo.display()), &old, main);
+    // A binary left by an earlier build.
+    let stale = app.join("target/debug/yard-app");
+    write(&stale, "#!/bin/sh\necho \"start check: $*\" >> \"$LOG\"\n");
+    let mut perm = std::fs::metadata(&stale).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    std::fs::set_permissions(&stale, perm).unwrap();
+    let run = bump(&app, &[], "build --all-targets");
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(!run.log.contains("start check"), "{}", run.log);
+    assert!(run.report.contains("| Build for this host | FAILED |"));
+    assert!(!run.report.contains("| Start check | passed |"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_missing_cargo_is_a_failed_step_and_the_report_is_written() {
+    let dir = scratch("nocargo");
+    let (repo, old, _) = rune(&dir);
+    let app = app(
+        &dir,
+        &format!("file://{}", repo.display()),
+        &old,
+        "fn main() {}\n",
+    );
+    // A PATH that holds git and nothing else.
+    let bin = dir.join("gitonly");
+    write(
+        &bin.join("git"),
+        &format!("#!/bin/sh\nexec {} \"$@\"\n", which("git")),
+    );
+    let mut perm = std::fs::metadata(bin.join("git")).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    std::fs::set_permissions(bin.join("git"), perm).unwrap();
+    let run = bump_with_path(&app, &[], "", &bin.display().to_string());
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.report.contains("| Clippy | FAILED |"), "{}", run.report);
+    assert!(run.report.contains("could not run cargo"), "{}", run.report);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_merge_commit_in_rune_is_in_the_commit_summary() {
+    let dir = scratch("merge");
+    let (repo, old, _) = rune(&dir);
+    git(&repo, &["checkout", "-q", "-b", "side"]);
+    write(&repo.join("side.txt"), "side\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "Side work"]);
+    git(&repo, &["checkout", "-q", "dev"]);
+    write(&repo.join("dev.txt"), "dev\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "Dev work"]);
+    git(
+        &repo,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "side",
+            "-m",
+            "Merge side into dev",
+        ],
+    );
+    let app = app(
+        &dir,
+        &format!("file://{}", repo.display()),
+        &old,
+        "fn main() {}\n",
+    );
+    let run = bump(&app, &[], "");
+    assert!(run.report.contains("### Commits (4)"), "{}", run.report);
+    assert!(
+        run.report.contains(" Merge side into dev\n"),
+        "{}",
+        run.report
+    );
     std::fs::remove_dir_all(dir).ok();
 }
