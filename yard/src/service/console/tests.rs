@@ -503,6 +503,42 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 /// marked, and each says whether it holds; one recorded 31 days ago that
 /// still holds, and so replaces an answer the owner said before it, is
 /// listed too.
+/// Order O7: `mains[].note` names a red release run, alone and with a red
+/// main.
+#[test]
+fn api_system_mains_note_names_the_release_hold() {
+    let world = world("system-release", Duration::from_secs(5));
+    let note = || {
+        let answer = get(world.addr, "/api/system");
+        let value: Value = serde_json::from_str(body(&answer)).unwrap();
+        value["mains"].clone()
+    };
+    let red = crate::service::hold::Release::Red(crate::service::hold::RedRun {
+        run: 7,
+        url: String::new(),
+        failed: Vec::new(),
+        since: Timestamp(1),
+    });
+    world
+        .shared
+        .lock()
+        .release
+        .insert("example/widgets".to_string(), red);
+    assert_eq!(
+        note(),
+        json!([{"repo": "widgets", "state": "green", "note": "the release run is red, so merges are held"}])
+    );
+    world
+        .shared
+        .lock()
+        .red
+        .insert("example/widgets".to_string());
+    assert_eq!(
+        note(),
+        json!([{"repo": "widgets", "state": "red", "note": "main is red and the release run is red, so merges are held"}])
+    );
+}
+
 #[test]
 fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
     let world = world("system-answers", Duration::from_secs(5));

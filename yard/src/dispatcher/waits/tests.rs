@@ -245,6 +245,12 @@ fn every_wait_maps_to_its_reason() {
         ),
         (held(HeldBy::MainRed), false, Reason::MainRed, None),
         (
+            held(HeldBy::ReleaseRed),
+            false,
+            Reason::Merge,
+            Some("release_red"),
+        ),
+        (
             held(HeldBy::JobCap {
                 ahead: None,
                 placed: true,

@@ -103,7 +103,10 @@ pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
     format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
-pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
+pub use conditions::{
+    OpenCondition, WaitStat, condition_roles, harness_condition, harness_host, release_cleared,
+    release_condition, release_headline,
+};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
 };
@@ -181,9 +184,10 @@ pub use service::{
 };
 pub use slots::Caps;
 pub use tickets::{
-    Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
-    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, Ticket,
-    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
+    Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
+    RETURNED, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
+    TICKET_NOT_HARNESS, TICKET_RETURNED, Ticket, TicketEdit, TicketKind, TicketState,
+    UNKNOWN_FILER, mark_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};

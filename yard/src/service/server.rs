@@ -1440,11 +1440,51 @@ pub fn status(
         .collect();
     let costless = store.jobs_without_cost()?;
     let at_zero = store.jobs_at_zero()?;
+    // Each repo's release hold (order.md, Amendment 2026-12-09): the merges
+    // held are the tickets waiting on `release:<repo>`.
+    let releases: Vec<(String, Value, String)> = state
+        .release
+        .iter()
+        .map(|(repo, release)| {
+            let held = conditions
+                .iter()
+                .find(|open| open.name == crate::store::release_condition(repo))
+                .map_or(0, |open| open.tickets.len());
+            let (value, line) = match release {
+                super::hold::Release::Unread => (
+                    json!({"repo": repo, "state": "unread"}),
+                    "release: not read yet, so merges are held".to_string(),
+                ),
+                super::hold::Release::Green => (
+                    json!({"repo": repo, "state": "green"}),
+                    "release: green".to_string(),
+                ),
+                super::hold::Release::Red(run) => (
+                    json!({
+                        "repo": repo,
+                        "state": "red",
+                        "since": run.since,
+                        "run": run.run,
+                        "url": run.url,
+                        "failed": run.failed,
+                        "held": held,
+                    }),
+                    format!(
+                        "release: red since {}, run {}, {held} merges held",
+                        crate::store::format_at(run.since),
+                        run.run
+                    ),
+                ),
+            };
+            (repo.clone(), value, line)
+        })
+        .collect();
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
         "red": state.red,
+        "release": releases.iter().map(|(_, value, _)| value).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
         "parks": parks.iter().map(|park| json!({
@@ -1483,6 +1523,9 @@ pub fn status(
         "\nred main, merges held: {}",
         list(state.red.into_iter().collect())
     );
+    for (repo, _, line) in &releases {
+        text += &format!("\nrepo {repo}:\n  {line}");
+    }
     let running = state.running.iter().map(ToString::to_string).collect();
     text += &format!("\nrunning: {}", list(running));
     let parked = parked.iter().map(ToString::to_string).collect();
