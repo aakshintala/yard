@@ -3043,7 +3043,7 @@ The session log (harness.md, section 3) keeps what each run of a session was tol
 | Where a run is reached | From its ticket's page, and any run through search; a run found by search opens the same run page | A list of runs on a role's page. A role's activations are already listed there, and search finds a role's run by its words |
 | A run that has not ended | The page reads the events after the last it holds on each refresh, as the ticket page reads its current stage, and appends them. A reader at the end stays at the end; a reader scrolled up is not moved | A Refresh control: one more thing to press, for a page the poll already keeps current |
 
-These three reads want a reader, unlike the console's others: the owner's console session, or a job's bearer token, which the readers of harness.md section 3 then apply. Without one the answer is 401 `sign_in`, and the page offers Sign in in that place, never "Could not reach yardd".
+These three reads want a reader, unlike the console's others: the owner's console session, or a job's bearer token, which the readers of harness.md section 3 then apply. Without one the answer is 401 `sign_in`, and the page offers Sign in in that place, never "Could not reach yardd". On a run page already drawn, a read that fails later (the session ended while the run was open) puts that notice above the events, which stay, and a good read clears it.
 
 ### GET /api/tickets/{id}/sessions
 

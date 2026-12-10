@@ -5067,6 +5067,57 @@ test("a running run asks only for events after the last one, appends them, and s
   assert.equal(asked.length, n, "an ended run is not asked again");
 });
 
+/* A run opened on a stub page: its events request answered by `answer()`, as [status, body]. */
+function liveRun(answer) {
+  return boot({ fixtures: false, wide: true, hash: "#needs/s/14", fetch: async url => {
+    if (!/^api\/sessions\/14\/events/.test(url)) return fixtureFetch({})(url);
+    const [status, body] = answer();
+    return { ok: status === 200, status, text: async () => JSON.stringify(body) };
+  } });
+}
+const runEvent = n => ({ run: 14, n, at: "2026-12-10T10:00:00Z", kind: "said", text: `event ${n}`, meta: null });
+
+test("a 401 after a running run has loaded offers Sign in above its events, which stay; a good read clears it", async () => {
+  let reply = [200, { run: { id: 14, ended_at: null, started_at: 1, kind: "review" }, events: [runEvent(0)] }];
+  const page = liveRun(() => reply);
+  await settle();
+  assert.doesNotMatch(page.el("#thread").innerHTML, /data-sess-signin/);
+  assert.match(page.el("#thread").innerHTML, /<div id="run-notice"><\/div>/);
+  // From here a poll draws in place: the run's elements stand, as in a browser.
+  const list = page.el("#run-events");
+  list.dataset.run = "14"; list.insertAdjacentHTML = (where, html) => { list.innerHTML += html; };
+  page.el("#thread").innerHTML = "SENTINEL";
+  reply = [401, { error: "sign_in" }];
+  await page.run(`refresh()`); await settle();
+  assert.equal(page.el("#thread").innerHTML, "SENTINEL", "the events are not drawn again");
+  assert.match(page.el("#run-notice").innerHTML, /Sessions are read signed in\.<\/p><button type="button" class="btn" data-sess-signin>Sign in/);
+  assert.equal(page.run(`runs["14"].events.length`), 1, "the events read before stay");
+  reply = [200, { run: { id: 14, ended_at: null, started_at: 1, kind: "review" }, events: [runEvent(0), runEvent(1)] }];
+  await page.run(`refresh()`); await settle();
+  assert.equal(page.el("#run-notice").innerHTML, "");
+  // A full draw, such as one on opening the page again, shows the notice too.
+  reply = [401, { error: "sign_in" }];
+  await page.run(`refresh()`); await settle();
+  page.run(`renderRun(true)`);
+  assert.match(page.el("#thread").innerHTML, /<div id="run-notice">[^]*data-sess-signin[^]*<\/div><div class="events" id="run-events"[^]*event 1/);
+});
+
+test("the first event of a run that had none is appended in place, not by drawing the page again", async () => {
+  let events = [];
+  const page = liveRun(() => [200, { run: { id: 14, ended_at: null, started_at: 1, kind: "review" }, events }]);
+  await settle();
+  assert.match(page.el("#run-events").innerHTML || page.el("#thread").innerHTML, /No events yet\./);
+  const list = page.el("#run-events");
+  list.dataset.run = "14"; list.innerHTML = '<p class="empty">No events yet.</p>';
+  list.insertAdjacentHTML = (where, html) => { list.innerHTML += html; };
+  page.el("#thread").innerHTML = "SENTINEL";
+  events = [runEvent(0)];
+  await page.run(`refresh()`); await settle();
+  assert.equal(page.el("#thread").innerHTML, "SENTINEL", "no full draw");
+  assert.doesNotMatch(list.innerHTML, /No events yet/);
+  assert.match(list.innerHTML, /id="ev-0"/);
+});
+
 test("search: a hit names its ticket and title, bolds the found word, opens the run at its event, and an older answer is dropped", async () => {
   const page = await at("#search");
   assert.match(page.el("#list").innerHTML, /id="sq"/);
@@ -5079,8 +5130,44 @@ test("search: a hit names its ticket and title, bolds the found word, opens the 
   assert.match(page.run(`hitRow({ run: 9, n: 40, kind: "said", ticket: null, title: null, role: "surveyor", at: "2026-12-10T10:00:00Z", snippet: "s" }, "s")`), /Surveyor|surveyor/);
   assert.equal(page.run(`keyAction({ key: "k", metaKey: true }, { typing: false, composer: false, sheet: false, g: false, touch: false })`), "search");
   assert.equal(page.run(`keyAction({ key: "k", ctrlKey: true }, { typing: true, composer: true, sheet: false, g: false, touch: false })`), "search");
-  // Two queries in flight: the first answers last and is dropped.
+});
+
+/* Answers the test holds: the request for a query is answered when the test calls its release. */
+function heldSearch() {
+  const release = {};
+  const fetch = url => {
+    const m = /^api\/sessions\/search\?q=(.+)$/.exec(String(url));
+    if (!m) return fixtureFetch({})(url);
+    const q = decodeURIComponent(m[1]);
+    return new Promise(res => { release[q] = () => res({ ok: true, status: 200, text: async () => JSON.stringify({ hits: [{ run: 12, n: 2, kind: "said", ticket: "t-49", title: "T", role: null, at: 1765380030000, snippet: `a [${q}] word` }] }) }); });
+  };
+  return { fetch, release };
+}
+
+test("search: the answer to the newer query stays when the older one answers last", async () => {
+  const { fetch, release } = heldSearch();
+  const page = boot({ fixtures: false, fetch, hash: "#search", wide: true });
+  await settle();
   page.run(`search.q = "old"; globalThis.p1 = runSearch(); search.q = "new"; globalThis.p2 = runSearch();`);
-  await page.run(`Promise.all([p1, p2])`);
+  release.new(); await page.run(`p2`);
   assert.equal(page.run(`search.answer.q`), "new");
+  release.old(); await page.run(`p1`);
+  assert.equal(page.run(`search.answer.q`), "new", "the older answer, arriving last, is not drawn");
+  assert.match(page.el("#list #sres").innerHTML, /<b>new<\/b>/);
+});
+
+test("search: a key invalidates the answer in flight, before the 200 ms wait ends, and under two bytes too", async () => {
+  const { fetch, release } = heldSearch();
+  const page = boot({ fixtures: false, fetch, hash: "#search", wide: true });
+  await settle();
+  page.run(`search.q = "old"; globalThis.p1 = runSearch();`);
+  page.run(`searchInput("")`);   // the box is cleared; its request has not started
+  release.old(); await page.run(`p1`);
+  assert.equal(page.run(`search.answer`), null, "the old hits are not drawn for an empty box");
+  assert.equal(page.el("#list #sres").innerHTML, "");
+  page.run(`clearTimeout(search.timer); search.q = "older"; globalThis.p2 = runSearch();`);
+  page.run(`searchInput("newer")`);   // typed; its request starts in 200 ms
+  release.older(); await page.run(`p2`);
+  assert.equal(page.run(`search.answer`), null, "the old hits are not drawn, or opened, for the new query");
+  page.run(`clearTimeout(search.timer)`);
 });

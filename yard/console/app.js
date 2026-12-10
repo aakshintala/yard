@@ -2048,21 +2048,29 @@ function eventHtml(e) {
 function runBody(r) {
   if (!r) return `<p class="empty">Loading…</p>`;
   if (!r.run) return sessFailed(r);
+  /* An error after the run loaded (a 401 once the owner's session ends) shows above the events, which stay: the notice is
+     its own element so a poll can set or clear it without drawing the events again. */
   const events = r.run.pruned_at != null && !r.events.length
     ? `<p class="empty">Its events were deleted ${esc(when(r.run.pruned_at))}, by age. The run's row stays.</p>`
     : r.events.length ? r.events.map(eventHtml).join("") : `<p class="empty">No events yet.</p>`;
-  return `${runHead(r.run)}<div class="events" id="run-events" data-run="${esc(r.run.id)}">${events}</div>`;
+  return `${runHead(r.run)}<div id="run-notice">${r.error ? sessFailed(r) : ""}</div><div class="events" id="run-events" data-run="${esc(r.run.id)}">${events}</div>`;
 }
 /* Whether the end of the events is in view: then an append keeps it in view; else the reader's place does not move. */
 function atEnd(box) { return box.scrollHeight - box.scrollTop - box.clientHeight < 4; }
 function renderRun(full) {
   const col = $("#thread"), id = String(state.open.id), r = runs[id], list = col.querySelector("#run-events");
   col.dataset.topic = ""; col.dataset.state = "";
-  if (!full && r && r.run && list && list.dataset.run === id && r.drawn > 0) {   // a poll: the line is redrawn and new events appended
-    const box = canMeasure() ? scrollBox(list) : null, end = box ? atEnd(box) : false;
+  if (!full && r && r.run && list && list.dataset.run === id) {   // a poll: the line and notice are redrawn and new events appended
+    const before = canMeasure() ? scrollBox(list) : null, end = before ? atEnd(before) : false;
     col.querySelector("#run-head").outerHTML = runHead(r.run);
-    if (r.events.length > r.drawn) { list.insertAdjacentHTML("beforeend", r.events.slice(r.drawn).map(eventHtml).join("")); r.drawn = r.events.length; }
-    if (end) box.scrollTop = box.scrollHeight;
+    col.querySelector("#run-notice").innerHTML = r.error ? sessFailed(r) : "";
+    if (r.events.length > r.drawn) {
+      if (!r.drawn) list.innerHTML = "";   // the "No events yet." line, or the note that they were deleted
+      list.insertAdjacentHTML("beforeend", r.events.slice(r.drawn).map(eventHtml).join(""));
+      r.drawn = r.events.length;
+    }
+    /* The box is chosen again after the append: a run that just grew past the window scrolls in its column, not the page. */
+    if (end && canMeasure()) { const box = scrollBox(list); box.scrollTop = box.scrollHeight; }
     jumpRun();
     return;
   }
@@ -2088,6 +2096,7 @@ function openSearch() {
 }
 function searchInput(q) {
   search.q = q;
+  search.turn++;   // an answer to the query before this key is not drawn, while the next waits out its 200 ms
   clearTimeout(search.timer);
   search.timer = setTimeout(runSearch, 200);   // asked 200 ms after the last key
 }

@@ -302,6 +302,41 @@ function opened() {
   }));
 }
 </script>`;
+/* A running run (t-225, D-225-1 (3)): the page opens run 14 at `w` px, with no event yet. A big event arrives (/run-grow), so
+   the run first outgrows the window with this append; then a small one while the reader is at the end, one while
+   scrolled to the top, and one at the end again. Measured from the page's boxes: the box that scrolls is the thread's
+   column when it overflows, else the page. */
+const runHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#needs/s/14"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const list = () => D() && D().querySelector("#run-events");
+const count = () => list() ? list().querySelectorAll(".ev").length : -1;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+${settled}
+const box = () => { const t = D().getElementById("thread"); return W().getComputedStyle(t).overflowY === "auto" && t.scrollHeight > t.clientHeight ? t : D().scrollingElement; };
+const atEnd = () => { const b = box(); return b.scrollHeight - b.scrollTop - b.clientHeight < 4; };
+const settle = then => settled(W(), then, done);
+const grow = (label, lines, then) => { const n = count(); fetch("/run-grow?lines=" + lines).then(() => { W().refresh(); wait(label, () => count() > n, () => settle(then)); }); };
+const state = () => ({ top: box().scrollTop, end: atEnd(), thread: box() === D().getElementById("thread") });
+wait("the run with no event", () => list() && count() === 0 && /No events yet/.test(list().textContent), () => settle(() => {
+  const node = list();
+  out.start = state();
+  grow("the big event", 80, () => {
+    out.big = { ...state(), same: list() === node, empty: /No events yet/.test(list().textContent), overflows: box().scrollHeight > box().clientHeight };
+    box().scrollTop = 0;
+    wait("the top", () => box().scrollTop === 0, () => settle(() => grow("an event while scrolled up", 3, () => {
+      out.up = state();
+      box().scrollTop = box().scrollHeight;
+      wait("the end", atEnd, () => settle(() => grow("an event at the end", 3, () => { out.end = state(); done(); })));
+    })));
+  });
+}));
+</script>`;
+
 /* Where the owner reads, scrolled up (t-368): the page opens `hash` `w` px wide and the box is scrolled to the middle. Then,
    one at a time, a row is added at the top, the bottom row is removed, and a row above the screen grows (the fixture `f`
    changes through /anchor-step, and the page polls). The page settles first (its faces loaded, its positions still). After
@@ -893,6 +928,7 @@ function olderPage(d) {
   const farLog = [];
   const farUrl = `http://127.0.0.1:${far.address().port}`;
   const nearLog = [], added = {}, older = new Set(), anchorSteps = {};
+  const runEvents = [];   // run 14's events, as /run-grow adds them
   let pad45 = false;
   const near = await serve((req, res) => {
     const url = new URL(req.url, "http://x");
@@ -902,6 +938,8 @@ function olderPage(d) {
     if (url.pathname === "/anchor-step") { const f = url.searchParams.get("f"); (anchorSteps[f] = anchorSteps[f] || []).push(url.searchParams.get("s")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
+    if (url.pathname === "/run.html") return res.writeHead(200, { "content-type": "text/html" }).end(runHarness(url.searchParams.get("w")));
+    if (url.pathname === "/run-grow") { const n = runEvents.length, lines = Number(url.searchParams.get("lines")); runEvents.push({ run: 14, n, at: 1765380600000 + n * 1000, kind: "said", text: Array.from({ length: lines }, (_, i) => `event ${n} line ${i}`).join("\n"), meta: {} }); return res.writeHead(204).end(); }
     if (url.pathname === "/paging.html") return res.writeHead(200, { "content-type": "text/html" }).end(pagingHarness(url.searchParams.get("w")));
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
@@ -946,6 +984,7 @@ function olderPage(d) {
       d.last_id = 79;
       body = JSON.stringify(d);
     }
+    if (url.pathname === "/fixtures/sessions/14/events.json") { const d = JSON.parse(body); d.events = runEvents.slice(); d.run.events = d.events.length; body = JSON.stringify(d); }
     if (pad45 && url.pathname === "/fixtures/threads.json") body = JSON.stringify(paddedThreads(JSON.parse(body)));
     // A page before (?before=) holds only threads that started earlier, as yardd's would: never one /follow-grow added,
     // which a page before fetched while the top of a Direct page shows would otherwise bring in as older (t-426).
@@ -1091,6 +1130,25 @@ function olderPage(d) {
         if (f.includes("/direct/")) assert.ok(v.older && !v.older.button.shown, at + "Show older, with newer posts in older threads, shows no New messages" + show);
       }
     }
+    // A running run, at both widths: an append follows a reader at the end, even the one that first outgrows the window, and
+    // does not move a reader scrolled up (t-225).
+    for (const w of [390, 1280]) {
+      runEvents.length = 0;
+      const o = await dump(`${base}/run.html?w=${w}`, BUDGET);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `a run at ${w}px: the run harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+      const at = `a run at ${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.ok(v.start.end, at + "with no event the reader is at the end" + show);
+      assert.ok(v.big.overflows && v.big.same && !v.big.empty, at + "the first event is added to the list that stood, and the run now outgrows the window" + show);
+      assert.ok(v.big.end && v.big.top > 0, at + "the first event, which outgrows the window, is scrolled to for a reader at the end" + show);
+      assert.equal(v.big.thread, w >= 900, at + "the thread's column scrolls from 900px, else the page" + show);
+      assert.equal(v.up.top, 0, at + "an event arriving while the reader is at the top moves nothing" + show);
+      assert.ok(v.end.end, at + "an event arriving at the end is followed" + show);
+    }
+    console.log("ok   headless Chrome: a running run's new event is scrolled to for a reader at the end, including the event that first outgrows the window, and moves nothing for a reader scrolled up, at 390px and 1280px");
+
     // Scrolled up, rows changing above or below keep the first row on screen in place (t-368).
     for (const w of [390, 1280]) {
       for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["the Direct page", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
