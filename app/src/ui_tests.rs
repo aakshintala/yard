@@ -1074,7 +1074,29 @@ fn under_1100_the_rail_covers_the_main_column() {
     let mut rt = runtime(&fake, kept(KEPT), (1000.0, 800.0));
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
+    // The tell's answer is held, to show the wait does not end before it.
+    fake.hold_writes();
     rt.click("owed-1");
+    let told = |fake: &Fake| {
+        fake.written()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/seen"))
+    };
+    let start = Instant::now();
+    while !told(&fake) {
+        rt.frame(1.0 / 60.0);
+        assert!(start.elapsed() < Duration::from_secs(10), "the tell never went");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            !read(&mut rt, |st| seen_told(&fake, st)),
+            "the wait ends while the tell's answer is out"
+        );
+    }
+    fake.release_writes();
     // The drawing is taken once the open's two requests are over: the thread's read, and the
     // tell of the post it has seen, its write recorded by the console and its answer applied.
     until(&mut rt, |st| seen_told(&fake, st));

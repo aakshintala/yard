@@ -62,6 +62,8 @@ pub struct Fake {
     lost: Mutex<Option<bool>>,
     /// What a stored write changes: each body is served at its path from then on.
     after: Mutex<Vec<(String, String)>>,
+    /// While set, a write is recorded but its answer is held back.
+    held: std::sync::atomic::AtomicBool,
 }
 
 impl Fake {
@@ -75,6 +77,7 @@ impl Fake {
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
             after: Mutex::default(),
+            held: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -104,6 +107,16 @@ impl Fake {
     /// else it never arrives. Either way the sender hears nothing.
     pub fn lose_writes(&self, stored: bool) {
         *self.lost.lock().unwrap() = Some(stored);
+    }
+
+    /// Holds back the answer to every write, once it is recorded, until `release_writes`.
+    pub fn hold_writes(&self) {
+        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Lets the held answers go.
+    pub fn release_writes(&self) {
+        self.held.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// From now on, when a write is stored serve `body` at `path`, as the console's list would
@@ -224,6 +237,9 @@ impl Fetch for Fake {
         }
         if lost.is_some() {
             return Err(NoAnswer);
+        }
+        while self.held.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let (status, body) = self.writes.lock().unwrap().clone();
         Ok(Answer { status, body })
