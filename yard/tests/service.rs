@@ -2751,13 +2751,20 @@ fn cli(config: &Path, args: &[&str]) -> Cli {
     Cli::try_parse_from(base.iter().chain(args)).unwrap()
 }
 
+/// `cli::run` with an empty environment: a lane's check sets `YARD_URL` and
+/// `YARD_TOKEN`, which win over `--config` (t-350, D27) and would send the
+/// command to the live `yardd` in place of this test's socket.
+fn run_cli(cli: &Cli) -> Result<Output, cli::CliError> {
+    cli::run_in(cli, &|_| None)
+}
+
 #[test]
 fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
     let world = World::new("socket");
     let socket = &world.config().service.socket;
     let path = &world.config_path;
 
-    let error = cli::run(&cli(path, &["ticket", "list"])).unwrap_err();
+    let error = run_cli(&cli(path, &["ticket", "list"])).unwrap_err();
     assert!(error.to_string().contains("--direct"), "{error}");
 
     let listener = yard::service::bind(socket, None).unwrap();
@@ -2780,25 +2787,25 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
         "--body-file",
         body.to_str().unwrap(),
     ];
-    let made = cli::run(&cli(path, &new)).unwrap();
+    let made = run_cli(&cli(path, &new)).unwrap();
     assert_eq!(made.value["body"], "Make the widget.");
 
-    let done = cli::run(&cli(path, &["run", "t-1"])).unwrap();
+    let done = run_cli(&cli(path, &["run", "t-1"])).unwrap();
     assert_eq!((done.code, done.text.as_str()), (cli::EXIT_DONE, "done"));
-    let refused = cli::run(&cli(path, &["run", "t-1", "--host", "elsewhere"])).unwrap_err();
+    let refused = run_cli(&cli(path, &["run", "t-1", "--host", "elsewhere"])).unwrap_err();
     assert!(refused.to_string().contains("host elsewhere"), "{refused}");
 
-    let shown = cli::run(&cli(path, &["ticket", "show", "t-1"])).unwrap();
+    let shown = run_cli(&cli(path, &["ticket", "show", "t-1"])).unwrap();
     assert_eq!(shown.value["state"], "closed");
-    let status = cli::run(&cli(path, &["status"])).unwrap();
+    let status = run_cli(&cli(path, &["status"])).unwrap();
     assert_eq!(status.value["paused"], false);
 
-    let direct = cli::run(&cli(path, &["--direct", "pause"])).unwrap_err();
+    let direct = run_cli(&cli(path, &["--direct", "pause"])).unwrap_err();
     assert_eq!(
         direct.to_string(),
         "pause needs yardd: run it without --direct"
     );
-    let listed = cli::run(&cli(path, &["--direct", "ticket", "list"])).unwrap();
+    let listed = run_cli(&cli(path, &["--direct", "ticket", "list"])).unwrap();
     assert_eq!(listed.value.as_array().unwrap().len(), 1);
 }
 
@@ -3537,7 +3544,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     let waiter = {
         let path = path.clone();
         std::thread::spawn(move || {
-            cli::run(&cli(
+            run_cli(&cli(
                 &path,
                 &["wait", "--for", "owner", "--after", "0", "--timeout", "30"],
             ))
@@ -3549,7 +3556,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
 
     let body = world.dir.join("question.md");
     std::fs::write(&body, question("Which tier?")).unwrap();
-    let posted = cli::run(&cli(
+    let posted = run_cli(&cli(
         &path,
         &[
             "post",
@@ -3588,7 +3595,7 @@ fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_so
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
-    let refused = cli::run(&cli(
+    let refused = run_cli(&cli(
         &world.config_path,
         &[
             "wait",
@@ -3646,7 +3653,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     let ticket = world.ticket("one", TicketKind::Task);
     let t = ticket.to_string();
 
-    let made = cli::run(&cli(
+    let made = run_cli(&cli(
         path,
         &[
             "--direct",
@@ -3665,7 +3672,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     ))
     .unwrap();
     assert_eq!(made.text, "1");
-    let answer = cli::run(&cli(
+    let answer = run_cli(&cli(
         path,
         &[
             "--direct",
@@ -3685,7 +3692,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     .unwrap();
     assert_eq!(answer.value["reply_to"], 1);
 
-    let flywheel = cli::run(&cli(path, &["--direct", "read", "--for", "flywheel"])).unwrap();
+    let flywheel = run_cli(&cli(path, &["--direct", "read", "--for", "flywheel"])).unwrap();
     // `--direct` reads the system clock, so the time is not checked here.
     assert!(
         flywheel
@@ -3699,13 +3706,13 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
         "{}",
         flywheel.text
     );
-    let open = cli::run(&cli(
+    let open = run_cli(&cli(
         path,
         &["--direct", "read", "--for", "all", "--open-questions"],
     ))
     .unwrap();
     assert_eq!(open.text, "", "the answer closed question 1");
-    let body = cli::run(&cli(path, &["--direct", "read", "--id", "2"])).unwrap();
+    let body = run_cli(&cli(path, &["--direct", "read", "--id", "2"])).unwrap();
     assert_eq!(body.text, "normal");
 
     // clap refuses these before anything is sent.
@@ -3766,12 +3773,9 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
         ],
         vec!["--direct", "read", "--id", "77"],
     ] {
-        assert!(
-            cli::run(&cli(path, &args)).is_err(),
-            "{args:?} was accepted"
-        );
+        assert!(run_cli(&cli(path, &args)).is_err(), "{args:?} was accepted");
     }
-    let everyone = cli::run(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
+    let everyone = run_cli(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
     // The question and its answer: the refused posts wrote nothing.
     assert_eq!(everyone.text.lines().count(), 2);
 }
@@ -3784,7 +3788,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
     let yard = |args: &[&str]| {
         let mut all = vec!["--direct"];
         all.extend(args);
-        cli::run(&cli(path, &all))
+        run_cli(&cli(path, &all))
     };
     let root = yard(&[
         "post",
@@ -5552,19 +5556,19 @@ fn direct_writes_carry_the_uid_whatever_by_says() {
     let a = world.ticket("a", TicketKind::Task);
     let path = &world.config_path;
     let direct = format!("direct:{}", own());
-    cli::run(&cli(path, &["--direct", "ack", "t-1", "--by", "surveyor"])).unwrap();
+    run_cli(&cli(path, &["--direct", "ack", "t-1", "--by", "surveyor"])).unwrap();
     assert_eq!(
         last_by(&world, a),
         ("rounds.acknowledged".into(), direct.clone())
     );
-    cli::run(&cli(path, &["--direct", "unpark", "t-1"])).unwrap();
+    run_cli(&cli(path, &["--direct", "unpark", "t-1"])).unwrap();
     assert_eq!(last_by(&world, a), ("unparked".into(), direct.clone()));
-    cli::run(&cli(path, &["--direct", "ticket", "tier", "t-1", "deep"])).unwrap();
+    run_cli(&cli(path, &["--direct", "ticket", "tier", "t-1", "deep"])).unwrap();
     assert_eq!(last_by(&world, a), ("tier.set".into(), direct.clone()));
     let close = [
         "--direct", "ticket", "close", "t-1", "--note", "split", "--by", "x",
     ];
-    cli::run(&cli(path, &close)).unwrap();
+    run_cli(&cli(path, &close)).unwrap();
     assert_eq!(last_by(&world, a), ("close.requested".into(), direct));
 }
 
@@ -5573,7 +5577,7 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     let world = World::new("board-question-body");
     let path = &world.config_path;
     let post = |kind: &str, text: &str| {
-        cli::run(&cli(
+        run_cli(&cli(
             path,
             &[
                 "--direct", "post", "--from", "surveyor", "--to", "owner", "--kind", kind,
@@ -5597,7 +5601,7 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
             "{error}"
         );
     }
-    let read = cli::run(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
+    let read = run_cli(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
     assert_eq!(read.text, "");
     // Every other kind keeps a plain-text body.
     assert_eq!(post("note", "Tier?").unwrap().text, "1");
@@ -5611,7 +5615,7 @@ fn a_question_option_takes_body_or_for_and_against_and_is_refused_with_neither_o
     let post = |option: serde_json::Value| {
         let mut body = serde_json::from_str::<serde_json::Value>(&question("Tier?")).unwrap();
         body["options"] = json!([option]);
-        cli::run(&cli(
+        run_cli(&cli(
             path,
             &[
                 "--direct",
@@ -5656,7 +5660,7 @@ fn a_question_option_takes_body_or_for_and_against_and_is_refused_with_neither_o
         let error = post(bad).unwrap_err().to_string();
         assert!(error.contains(says), "{error}");
     }
-    let read = cli::run(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
+    let read = run_cli(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
     assert_eq!(read.text, "", "a refused question writes nothing");
     let prose = with(json!({"body": ["First paragraph.", "Second paragraph."]}));
     assert_eq!(post(prose).unwrap().text, "1");

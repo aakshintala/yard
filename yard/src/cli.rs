@@ -2339,6 +2339,13 @@ pub struct Env<'a> {
 /// Run the command: by asking the yardd the config names, or with
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
+    run_in(cli, &|name| std::env::var(name).ok())
+}
+
+/// [`run`], with `env` standing for the process environment where it decides
+/// how `yardd` is reached (`YARD_URL`, `YARD_TOKEN`), so a test passes its
+/// own and never the one a lane's check runs under.
+pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action, socket } = &cli.command {
@@ -2367,7 +2374,9 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         };
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
-    let token = token(config.as_ref(), &env_token)?;
+    let token = token(config.as_ref(), &|| env("YARD_TOKEN"))?;
+    let url = env("YARD_URL");
+    let send = |config: Option<&Config>, request: &Request| send_to(config, request, url.clone());
     let mut ask = |command: Command, stdin: String| {
         let request = Request {
             command,
