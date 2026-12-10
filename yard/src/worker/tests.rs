@@ -84,7 +84,9 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         clones: dir.join("worker/clones"),
         worktrees: dir.join("worker/worktrees"),
         // The test's own PATH, as a host's file names its toolchain's.
-        path: std::env::var("PATH").unwrap(),
+        path: crate::testing::path_with(&["git", "sh"])
+            .into_string()
+            .unwrap(),
         lanes: None,
         builds: None,
         jobs: None,
@@ -399,6 +401,7 @@ fn worker_toml_without_path_is_refused_naming_the_key_and_this_path() {
         .lines()
         .find(|line| line.starts_with("path = "))
         .unwrap();
+    // hermetic: the refusal names this process's own PATH, and the test compares it.
     let copy = crate::config::path_line(&std::env::var("PATH").unwrap());
     let dir = temp_dir("no-path");
     for text in [

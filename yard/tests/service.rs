@@ -8739,7 +8739,7 @@ fn activation_cost_quality_lists_each_figure_with_its_ids() {
 /// run` is: a role's own token, outside an activation, is refused.
 #[test]
 fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
-    let charter = std::env::temp_dir().join(format!("yard-wait-charter-{}.md", std::process::id()));
+    let charter = hermetic::temp_path("wait-charter.md");
     std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
     let world = enforcing_with(
         "wait",

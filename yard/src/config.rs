@@ -4219,6 +4219,7 @@ mod tests {
             .find(|line| line.starts_with("path = "))
             .unwrap()
             .to_string();
+        // hermetic: the refusal names this process's own PATH, and the test compares it.
         let here = std::env::var("PATH").unwrap();
         let copy = path_line(&here);
         for text in [
@@ -4228,7 +4229,7 @@ mod tests {
             let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
             assert!(error.contains("[jobs] path is not set"), "{error}");
             assert!(error.contains(&copy), "{error}");
-            let dir = std::env::temp_dir().join(format!("yard-no-path-{}", std::process::id()));
+            let dir = crate::testing::temp_path("no-path");
             std::fs::create_dir_all(&dir).unwrap();
             let file = dir.join("yard.toml");
             std::fs::write(&file, &text).unwrap();
