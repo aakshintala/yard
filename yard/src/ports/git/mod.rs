@@ -349,6 +349,11 @@ pub trait Git {
     /// untracked file. Cut at 60 KiB.
     fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError>;
 
+    /// The worktree's files against its head, as a patch: `git diff HEAD`
+    /// after marking each untracked file with `git add -N`, so a new file
+    /// shows whole. Empty when nothing changed (review-rounds.md, 2e).
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError>;
+
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
