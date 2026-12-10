@@ -2,8 +2,8 @@
 //! own refusals, whatever review trust routes the review to.
 
 use super::*;
-use crate::service::{Lanes, LiveLanes};
 use crate::service::tokens::LaneTokens;
+use crate::service::{Lanes, LiveLanes};
 
 /// With review trust on and the review worker refusing nothing, a lane host
 /// that refuses the review harness is still a gap for the review step, and
