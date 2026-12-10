@@ -5915,8 +5915,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
 /// The days `yard flake list` counts recent sightings over.
 const FLAKE_DAYS: i64 = 7;
 
-/// `yard flake list`: each test seen flaky, with its open flake ticket,
-/// its sightings in the last [`FLAKE_DAYS`] days by host, and its total.
+/// `yard flake list`: each test seen flaky, with its flake ticket (marked
+/// `closed` when it is), its sightings in the last [`FLAKE_DAYS`] days by
+/// host, and its total.
 fn flake_list(store: &Store) -> Result<Output, CliError> {
     let days = FLAKE_DAYS;
     let since = Timestamp(store.now().0 - days * 24 * 60 * 60 * 1000);
@@ -5926,9 +5927,11 @@ fn flake_list(store: &Store) -> Result<Output, CliError> {
         text += "\nno flakes seen";
     }
     for line in &lines {
-        let ticket = line
-            .ticket
-            .map_or_else(|| "-".to_string(), |ticket| ticket.to_string());
+        let ticket = match (line.ticket, line.closed) {
+            (None, _) => "-".to_string(),
+            (Some(ticket), false) => ticket.to_string(),
+            (Some(ticket), true) => format!("{ticket} closed"),
+        };
         let hosts: Vec<String> = line
             .hosts
             .iter()
@@ -5946,6 +5949,7 @@ fn flake_list(store: &Store) -> Result<Output, CliError> {
             json!({
                 "test": line.test,
                 "ticket": line.ticket,
+                "closed": line.closed,
                 "hosts": line.hosts.iter().map(|(host, seen)| (host.clone(), json!(seen)))
                     .collect::<serde_json::Map<String, Value>>(),
                 "recent": line.recent(),
@@ -6306,8 +6310,8 @@ mod tests {
             .unwrap();
     }
 
-    /// `yard flake list` gives each test seen flaky with its open ticket or
-    /// `-`, its sightings in the window by host, and its total, most first.
+    /// `yard flake list` gives each test seen flaky with its ticket, marked
+    /// `closed` when it is, or `-`, its sightings in the window by host, and its total, most first.
     #[test]
     fn yard_flake_list_gives_each_flaky_test_by_host_most_first() {
         const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -6333,6 +6337,8 @@ mod tests {
         seen("widgets::b", "box");
         seen("widgets::b", "ci");
         let flake = crate::store::testing::ticket(&world.store, "Flaky test: widgets::b", &[]).id;
+        let old = crate::store::testing::ticket(&world.store, "Flaky test: widgets::old", &[]).id;
+        world.store.close_ticket(old).unwrap();
 
         let shown = world.yard(&["flake", "list"]).unwrap().text;
 
@@ -6342,12 +6348,14 @@ mod tests {
                 "flaky tests, last 7 days\n\
                  widgets::b {flake}: box 1, ci 1; 2 in all\n\
                  widgets::a -: box 1; 1 in all\n\
-                 widgets::old -: none recent; 1 in all"
+                 widgets::old {old} closed: none recent; 1 in all"
             )
         );
         let value = world.value(&["flake", "list", "--json"]);
         assert_eq!(value["flakes"][0]["hosts"]["ci"], 1);
         assert_eq!(value["flakes"][0]["total"], 2);
+        assert_eq!(value["flakes"][0]["closed"], false);
+        assert_eq!(value["flakes"][2]["closed"], true);
     }
 
     /// A temp directory with a config file and its database, the fakes, and
