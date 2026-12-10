@@ -657,7 +657,8 @@ test("a thread draws each kind of post: whole text, events, a quote, tags and co
   assert.match(html, /<p class="event" id="post-33">Flywheel recorded your answer: &quot;Install it on the box\.\nThen restart[^<]*within the hour, stop it\.&quot;<\/p>/, "an event shows its whole text, not its cut headline");
   assert.match(html, /id="post-32"[^]*?<div class="text md"><p>Most of a merge is waiting on tests/, "a role's post in the owner's thread is drawn whole");
   assert.doesNotMatch(html, /Show the detail/);
-  assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
+  assert.match(html, /id="post-38"[^]*?<button type="button" class="quote" data-goquote="32"[^>]*>Flywheel: The box can take the queue/, "the owner's quote");
+  assert.match(html, /id="post-37"[^]*?<button type="button" class="quote" data-goquote="32"[^>]*>Flywheel: The box can take the queue/, "a role's quote");
   assert.match(html, /tagged flywheel and coordinator, copied design/);
   assert.match(html, /<b>Flywheel<\/b> <time>[^<]*<\/time>[^]*?<section class="question done folded"/);
   await page.click({ dataset: { unfold: "34" } });
@@ -2741,64 +2742,252 @@ test("the ticket's review lists each finding with its cause and rounds", async (
   assert.doesNotMatch(none, /class="findings"/);
 });
 
-/* ---------- the quote line (console-cards.md, A quoted post in Direct; P-781) ---------- */
-const quoted = html => (html.match(/<div class="quote">[^<]*<\/div>/g) || []);
+/* ---------- the quote line (console-cards.md, A quoted post; P-781, t-289) ---------- */
+const quoted = html => (html.match(/<button type="button" class="quote"[^>]*>[^<]*<\/button>/g) || []).map(b => b.replace(/^[^>]*>|<\/button>$/g, ""));
+const Q = (id, sender, line) => ({ id, sender, line });
 
-test("a role's thread reply shows no quote line; the owner's Reply does, unless it quotes the root or the post above", async () => {
+test("a quote line is drawn from quote alone, for a role's post and the owner's, unless it quotes the root or the post above", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const t = { id: 60, posts: [
     post({ id: 60, kind: "note", sender: "owner", text: "Root note" }),
-    post({ id: 61, headline: "First", text: "First", reply_to: 60 }),                 // role, the root
-    post({ id: 62, headline: "Second", text: "Second", reply_to: 61 }),               // role, directly above
+    post({ id: 61, headline: "First", text: "First", reply_to: 60 }),                 // role, no quote chosen
+    post({ id: 62, headline: "Second", text: "Second", reply_to: 61 }),
     post({ id: 63, kind: "event", sender: "yardd", text: "flywheel added by design" }),
-    post({ id: 64, headline: "Third", text: "Third", reply_to: 62 }),                 // role, above past an event
-    post({ id: 65, headline: "Fourth", text: "Fourth", reply_to: 62 }),               // role, earlier, a real post between
-    post({ id: 66, sender: "owner", text: "Mine", reply_to: 60 }),                    // owner, the root
-    post({ id: 67, sender: "owner", text: "Mine too", reply_to: 66 }),                // owner, directly above
-    post({ id: 68, sender: "owner", text: "Mine again", reply_to: 62 }),              // owner, earlier
+    post({ id: 64, headline: "Third", text: "Third", reply_to: 62 }),
+    post({ id: 66, sender: "owner", text: "Mine", reply_to: 61 }),                    // owner, reply_to and no quote: nothing
+    post({ id: 67, sender: "owner", text: "Mine too", reply_to: 60, quote: Q(60, "owner", "Root note") }),     // owner, the root
+    post({ id: 68, sender: "owner", text: "Mine again", reply_to: 62, quote: Q(62, "design", "Second") }),     // owner, earlier
     post({ id: 69, kind: "event", sender: "yardd", text: "design copied in flywheel" }),
-    post({ id: 70, sender: "owner", text: "Past the event", reply_to: 68 }),          // owner, directly above past an event
-    post({ id: 71, sender: "owner", text: "By quote", reply_to: 60, quote: { id: 64, sender: "design", line: "Third" } }), // quote.id rules
-    post({ id: 72, sender: "owner", text: "By quote, above", reply_to: 62, quote: { id: 71, sender: "owner", line: "By quote" } }),
-    post({ id: 73, headline: "Role quote earlier", text: "x", reply_to: 72, quote: { id: 62, sender: "design", line: "Second" } }), // role, quote.id earlier
-    post({ id: 74, headline: "Role quote root", text: "x", reply_to: 73, quote: { id: 60, sender: "owner", line: "Root note" } }),    // role, quote.id root
-    post({ id: 75, headline: "Role quote above", text: "x", reply_to: 60, quote: { id: 74, sender: "design", line: "Role quote root" } }), // role, quote.id above
+    post({ id: 70, sender: "owner", text: "Past the event", reply_to: 68, quote: Q(68, "owner", "Mine again") }), // above past an event
+    post({ id: 73, headline: "Role quote earlier", text: "x", reply_to: 70, quote: Q(62, "design", "Second") }),
+    post({ id: 74, headline: "Role quote root", text: "x", reply_to: 73, quote: Q(60, "owner", "Root note") }),
+    post({ id: 75, headline: "Role quote above", text: "x", reply_to: 60, quote: Q(74, "design", "Role quote root") }),
+    // A quote of a post this page has not loaded is drawn all the same, from quote alone.
+    post({ id: 76, headline: "Long ago", text: "x", reply_to: 60, quote: Q(7, "flywheel", "Long ago <b>") }),
   ] };
   const html = id => page.run(`(() => { const t = ${JSON.stringify(t)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
-  assert.deepEqual(quoted(html(73)), ['<div class="quote">Design: Second</div>'], "a role's quote.id to an earlier post draws the row");
-  assert.deepEqual(quoted(html(74)), [], "a role's quote of the root draws none");
-  assert.deepEqual(quoted(html(75)), [], "a role's quote of the post above draws none");
-  for (const id of [61, 62, 64, 65]) assert.deepEqual(quoted(html(id)), [], `post ${id} shows no quote`);
-  assert.deepEqual(quoted(html(66)), [], "the owner's reply to the root shows no quote");
-  assert.deepEqual(quoted(html(67)), [], "the owner's reply to the post directly above shows no quote");
-  assert.deepEqual(quoted(html(68)), ['<div class="quote">Design: Second</div>']);
+  for (const id of [60, 61, 62, 64]) assert.deepEqual(quoted(html(id)), [], `post ${id} chose no quote`);
+  assert.deepEqual(quoted(html(66)), [], "reply_to by itself draws nothing, the owner's too");
+  assert.deepEqual(quoted(html(67)), [], "the root");
+  assert.deepEqual(quoted(html(68)), ["Design: Second"], "the owner's quote of an earlier post");
   assert.deepEqual(quoted(html(70)), [], "an event line between does not make the post above an earlier one");
-  assert.deepEqual(quoted(html(71)), ['<div class="quote">Design: Third</div>'], "quote.id, not reply_to, names the quoted post");
-  assert.deepEqual(quoted(html(72)), [], "quote.id names the post above");
+  assert.deepEqual(quoted(html(73)), ["Design: Second"], "a role's quote of an earlier post");
+  assert.deepEqual(quoted(html(74)), [], "a role's quote of the root");
+  assert.deepEqual(quoted(html(75)), [], "a role's quote of the post above");
+  assert.deepEqual(quoted(html(76)), ["Flywheel: Long ago &lt;b&gt;"]);
+  assert.match(html(76), /data-goquote="7"/);
   // A Direct conversation has no root: its first message quoted from further down keeps the quote; the post above does not.
   const d = { id: 80, work: null, members: ["owner", "design"], posts: [
     post({ id: 80, kind: "note", text: "Opening", headline: "Opening" }),
     post({ id: 81, sender: "owner", text: "Ok" }),
-    post({ id: 82, sender: "owner", text: "Back to the start", reply_to: 80 }),
-    post({ id: 83, sender: "owner", text: "And again", reply_to: 82 }),
+    post({ id: 82, sender: "owner", text: "Back to the start", reply_to: 80, quote: Q(80, "design", "Opening") }),
+    post({ id: 83, sender: "owner", text: "And again", reply_to: 82, quote: Q(82, "owner", "Back to the start") }),
   ] };
   const dm = id => page.run(`(() => { const t = ${JSON.stringify(d)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
-  assert.deepEqual(quoted(dm(82)), ['<div class="quote">Design: Opening</div>'], "in Direct the first message is quoted like any other");
+  assert.deepEqual(quoted(dm(82)), ["Design: Opening"], "in Direct the first message is quoted like any other");
   assert.deepEqual(quoted(dm(83)), []);
+  // A question draws a quote its writer chose, as any post does (yard post --kind question --reply-to --quote).
+  const qs = { id: 90, posts: [
+    post({ id: 90, kind: "note", sender: "owner", text: "Root note" }),
+    post({ id: 91, headline: "First", text: "First", reply_to: 90 }),
+    post({ id: 92, headline: "Second", text: "Second", reply_to: 91 }),
+    post({ id: 93, kind: "question", headline: "Which?", text: "Which?", reply_to: 92, quote: Q(91, "design", "First") }),
+  ] };
+  assert.deepEqual(quoted(page.run(`(() => { const t = ${JSON.stringify(qs)}; return postHtml(t.posts.find(p => p.id === 93), threadCtx(t)); })()`)), ["Design: First"], "a question's chosen quote of an earlier post");
   assert.match(dm(80), /class="pb" data-replyto="80"/, "in Direct the first message keeps Reply");
 });
 
-test("the fixtures draw a quote row only for a reply to an earlier post that is not the root", async () => {
+test("a reply made with the passage Quote control draws its > passage and no quote line; one made with Reply draws the line (D-289-1)", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  const t = { id: 60, posts: [
+    post({ id: 60, kind: "note", sender: "owner", text: "Root note" }),
+    post({ id: 61, headline: "First", text: "The box is ready.\nThe queue is not.", reply_to: 60 }),
+    post({ id: 62, headline: "Second", text: "Second", reply_to: 61 }),
+    post({ id: 63, sender: "owner", text: "> The queue is not.\n\nWhy not?", reply_to: 61, quote: Q(61, "design", "First") }),
+    post({ id: 64, sender: "owner", text: "Why not?\n\n> The queue is not.", reply_to: 61, quote: Q(61, "design", "First") }),
+  ] };
+  const html = id => page.run(`(() => { const t = ${JSON.stringify(t)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
+  assert.deepEqual(quoted(html(63)), [], "the passage is the quote the reader sees");
+  assert.match(html(63), /<blockquote>\s*<p>The queue is not\.<\/p>\s*<\/blockquote>/);
+  assert.deepEqual(quoted(html(64)), ["Design: First"], "a body that does not begin with a > block draws the line");
+});
+
+test("the fixtures draw a quote row only for a quote of an earlier post that is not the root", async () => {
   const quoteOf = (hash, id) => at(hash).then(page => {
     const m = new RegExp(`<article[^>]*id="post-${id}"[^]*?</article>`).exec(page.el("#thread").innerHTML);
     assert.ok(m, `post ${id} is drawn`);
     return quoted(m[0]);
   });
-  assert.equal(fixture("threads/75.json").posts.find(p => p.id === 77).reply_to, 75, "the fixture's reply names the root");
-  assert.deepEqual(await quoteOf("#needs/topic/75", 77), [], "a reply to the root");
-  assert.equal(fixture("threads/10.json").posts.find(p => p.id === 13).reply_to, 12, "the fixture's reply names the post above");
-  assert.deepEqual(await quoteOf("#needs/topic/10", 13), [], "a reply to the post directly above");
-  assert.deepEqual(await quoteOf("#w/fiber-cutover/topic/30", 38), ['<div class="quote">Flywheel: The box can take the queue, but it has 2 workers to the Mac&#39;s 6, so merges would be about a third slower.</div>'], "a reply to an earlier post");
+  assert.equal(fixture("threads/75.json").posts.find(p => p.id === 77).quote.id, 75, "the fixture's reply quotes the root");
+  assert.deepEqual(await quoteOf("#needs/topic/75", 77), [], "a quote of the root");
+  assert.equal(fixture("threads/10.json").posts.find(p => p.id === 13).quote.id, 12, "the fixture's reply quotes the post above");
+  assert.deepEqual(await quoteOf("#needs/topic/10", 13), [], "a quote of the post directly above");
+  assert.deepEqual(await quoteOf("#w/fiber-cutover/topic/30", 38), ["Flywheel: The box can take the queue, but it has 2 workers to the Mac&#39;s 6, so merges would be about a third slower."], "the owner's quote of an earlier post");
+  assert.deepEqual(await quoteOf("#w/fiber-cutover/topic/30", 37), ["Flywheel: The box can take the queue, but it has 2 workers to the Mac&#39;s 6, so merges would be about a third slower."], "a role's quote of an earlier post");
+});
+
+test("a press on a quote line lands on the quoted post and marks it, and asks nothing of yardd", async () => {
+  const fetched = [], base = live([]);
+  const page = boot({ fixtures: false, wide: true, hash: "#w/fiber-cutover/topic/30", fetch: async (u, o) => { fetched.push(String(u)); return base(u, o); } });
+  await settle();
+  let went = null;
+  page.el("#post-32").scrollIntoView = o => { went = o; };
+  fetched.length = 0;
+  await page.click({ dataset: { goquote: "32" } });
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(went)), { block: "center" }, "it lands on the post");
+  assert.equal(page.run("state.marked && state.marked.id"), 32, "and marks it");
+  assert.equal(page.ctx.location.hash, "#w/fiber-cutover/topic/30", "the thread stays open");
+  assert.ok(!fetched.some(u => /topics\/32|before=/.test(u)), "nothing is fetched for it");
+  assert.equal(page.run("state.jump"), null);
+});
+
+/* Direct with coordinator: the newest page holds threads 90 and 91; thread 5, a page further back, holds post 9, which
+   quotes post 7 as `yard post --quote` stores it. `direct(before, ok)` answers each Direct request. */
+function olderDirect(direct, hash = "#dm/coordinator/topic/5") {
+  const mk = id => ({ ...fixture("direct/coordinator.json").topics[0], id, title: `thread ${id}` });
+  const pageOf = before => before === "90" ? { role: "coordinator", topics: [mk(5), mk(6)], next_before: null }
+    : { role: "coordinator", topics: [mk(90), mk(91)], next_before: 90 };
+  const five = { ...fixture("threads/90.json"), id: 5, posts: [
+    post({ id: 5, kind: "note", sender: "owner", text: "When does the queue move?" }),
+    post({ id: 7, sender: "coordinator", headline: "The queue moves on Monday", text: "The queue moves on Monday", reply_to: 5 }),
+    post({ id: 8, sender: "owner", text: "And the box?", reply_to: 5 }),
+    post({ id: 9, sender: "coordinator", headline: "As I said, Monday", text: "As I said, Monday", reply_to: 8, quote: Q(7, "coordinator", "The queue moves on Monday") }),
+  ] };
+  const fetched = [], base = live([]);
+  const fetch = async (u, o) => {
+    u = String(u); fetched.push(u.replace("https://yard.example/", ""));
+    const d = /direct\/coordinator(?:\?before=(\d+))?$/.exec(u);
+    if (d) return direct(d[1], () => ({ ok: true, status: 200, text: async () => JSON.stringify(pageOf(d[1])) }));
+    if (/api\/topics\/5$/.test(u)) return { ok: true, status: 200, text: async () => JSON.stringify(five) };
+    return base(u, o);
+  };
+  return { fetched, page: boot({ fixtures: false, wide: true, hash, fetch }) };
+}
+const rowIds = page => JSON.parse(page.run("JSON.stringify(chatTopics(data['direct/coordinator']).map(t => t.id))"));
+const older90 = fetched => fetched.filter(u => u === "api/direct/coordinator?before=90").length;
+
+test("a quote in a Direct thread outside the first page lands on the post and loads back to the thread's row", async () => {
+  const { page, fetched } = olderDirect(async (before, ok) => ok());
+  await settle();
+  assert.deepEqual(quoted(page.el("#thread").innerHTML), ["Coordinator: The queue moves on Monday"], "drawn from quote alone");
+  assert.deepEqual(rowIds(page), [90, 91], "the thread's row is not loaded yet");
+  let went = 0;
+  page.el("#post-7").scrollIntoView = () => { went++; };
+  fetched.length = 0;
+  await page.click({ dataset: { goquote: "7" } });
+  await settle(); await tick(); await settle();
+  assert.equal(went, 1, "it lands on the post");
+  assert.equal(page.run("state.marked && state.marked.id"), 7);
+  assert.equal(page.ctx.location.hash, "#dm/coordinator/topic/5", "in the thread already open");
+  assert.ok(!fetched.some(u => /topics\/7/.test(u)), "no thread is fetched for it");
+  assert.equal(older90(fetched), 1, "the older page of Direct is loaded");
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91], "and the thread's row is among the rows");
+  assert.match(page.el("#list").innerHTML, /data-id="5"/, "the list beside the thread draws it");
+  page.go("#dm/coordinator");
+  await settle();
+  assert.match(page.el("#chat-posts").innerHTML, /data-id="5"/, "Back finds it");
+});
+
+test("two quick presses on a quote fetch Direct's older page once and add its rows once", async () => {
+  let release;
+  const held = new Promise(r => { release = r; });
+  const { page, fetched } = olderDirect(async (before, ok) => { if (before === "90") await held; return ok(); });
+  await settle();
+  await page.click({ dataset: { goquote: "7" } });
+  await page.click({ dataset: { goquote: "7" } });
+  release();
+  await settle(); await tick(); await settle();
+  assert.equal(older90(fetched), 1);
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91], "each row once");
+  assert.equal(page.run("chatOlder.next"), null);
+});
+
+test("a poll's re-read of Direct's older pages waits for a quote's load and never puts back an older snapshot", async () => {
+  let release, hold = true;
+  const { page, fetched } = olderDirect(async (before, ok) => { if (before === "90" && hold) { hold = false; await new Promise(r => { release = r; }); } return ok(); });
+  await settle();
+  await page.click({ dataset: { goquote: "7" } });
+  await tick();
+  // A poll while the page is still loading: its re-read takes its turn after the load, from what the load left.
+  const polled = page.run("refresh()");
+  release();
+  await polled; await settle(); await tick(); await settle();
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91], "the loaded page stays");
+  assert.equal(page.run("chatOlder.next"), null);
+  await page.run("refresh()"); await settle();
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91], "and the next poll keeps it");
+  assert.ok(older90(fetched) >= 2, "the poll re-read the older page");
+});
+
+test("Back while a quote's older Direct page loads draws the rows once it comes", async () => {
+  let release;
+  const held = new Promise(r => { release = r; });
+  const { page } = olderDirect(async (before, ok) => { if (before === "90") await held; return ok(); });
+  await settle();
+  await page.click({ dataset: { goquote: "7" } });
+  await tick();
+  await page.click({ dataset: { back: "" } });
+  page.go(page.ctx.location.hash);   // the browser's hashchange
+  await tick();   // not settle: a poll now waits its turn behind the held load
+  assert.equal(page.run("state.open"), null, "the list is open");
+  assert.doesNotMatch(page.el("#chat-posts").innerHTML, /data-id="5"/, "not loaded yet");
+  release();
+  await settle(); await tick(); await settle();
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91]);
+  assert.match(page.el("#chat-posts").innerHTML, /data-id="5"/, "the list is drawn again with the page");
+});
+
+test("a quote's load for a view left before it came is dropped", async () => {
+  let release;
+  const held = new Promise(r => { release = r; });
+  const { page } = olderDirect(async (before, ok) => { if (before === "90") await held; return ok(); });
+  await settle();
+  await page.click({ dataset: { goquote: "7" } });
+  await tick();
+  page.go("#needs");
+  await settle();   // the new view's poll does not wait behind the held load
+  release();
+  await settle(); await tick(); await settle();
+  assert.deepEqual(JSON.parse(page.run("JSON.stringify(chatOlder.topics.map(t => t.id))")), [], "nothing from Direct is kept for another view");
+});
+
+test("a poll queued behind a load for a view left is dropped when the owner returns, and runs nothing", async () => {
+  let release, hold = true;
+  const { page, fetched } = olderDirect(async (before, ok) => { if (before === "90" && hold) { hold = false; await new Promise(r => { release = r; }); } return ok(); });
+  await settle();
+  await page.click({ dataset: { goquote: "7" } });   // the old view's load of the page before, held
+  await tick();
+  const stale = page.run("syncChatOlder()");   // its poll's re-read takes a turn behind the load
+  page.go("#needs");
+  await settle();
+  page.go("#dm/coordinator/topic/5");
+  await settle();
+  await page.click({ dataset: { goquote: "7" } });
+  await settle(); await tick(); await settle();
+  const before = older90(fetched);
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91], "the current view loaded its page");
+  release();
+  await stale; await settle(); await tick(); await settle();
+  assert.equal(older90(fetched), before, "the old view's queued poll read nothing");
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91]);
+  assert.equal(page.run("chatOlder.next"), null);
+});
+
+test("a quote pressed while the Direct list failed to load loads the thread's row once a poll brings the list", async () => {
+  let up = false;
+  const { page } = olderDirect(async (before, ok) => up ? ok() : { ok: false, status: 500, text: async () => "" });
+  await settle();
+  assert.equal(page.run("data['direct/coordinator']"), undefined, "the list failed");
+  let went = 0;
+  page.el("#post-7").scrollIntoView = () => { went++; };
+  await page.click({ dataset: { goquote: "7" } });
+  await settle();
+  assert.equal(went, 1, "it lands on the post all the same");
+  up = true;
+  await page.run("refresh()"); await settle(); await tick(); await settle();
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91], "the next poll loads the row back");
+  assert.equal(page.run("chatOlder.want"), null);
 });
 
 test("a thread's root has no Reply, in the button or the menu; every other post keeps it", async () => {

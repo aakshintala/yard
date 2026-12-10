@@ -190,6 +190,7 @@ a { color: var(--owner); }
 .head { margin: 1px 0 0; font-size: 18px; line-height: 1.38; }
 .quote { margin: 4px 0 2px; padding: 2px 0 2px 10px; border-left: 3px solid var(--rule); color: var(--quiet); font-size: 14px; }
 .post .quote { max-width: 52ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.quote { display: block; width: 100%; min-height: 44px; background: none; border-top: 0; border-right: 0; border-bottom: 0; border-radius: 0; text-align: left; }
 .quoting { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 8px; }
 .x { background: none; border: 0; color: var(--quiet); font-size: 18px; min-width: 34px; min-height: 34px; }
 details { margin-top: 4px; }
