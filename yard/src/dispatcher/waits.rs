@@ -44,6 +44,8 @@ pub enum Refusal {
         id: TicketId,
         by: String,
     },
+    /// Marked `run`: roles work it by hand. The bar's own text.
+    RunMarked(String),
     Held(TicketId),
     Blocked {
         id: TicketId,
@@ -95,6 +97,7 @@ impl fmt::Display for Refusal {
             Refusal::Stopped { id, by } => {
                 write!(f, "{id} is stopped by {by}: yard unpark it first")
             }
+            Refusal::RunMarked(bar) => f.write_str(bar),
             Refusal::Held(id) => write!(f, "{id} is held: yard ticket hold {id} --clear lifts it"),
             Refusal::Blocked { id, by } => {
                 let by: Vec<String> = by.iter().map(ToString::to_string).collect();
@@ -135,7 +138,10 @@ impl Refusal {
             | Refusal::NotListed { .. }
             | Refusal::Marked { .. }
             | Refusal::Unread(_) => Some(Reason::Host),
-            Refusal::Stopped { .. } | Refusal::Held(_) | Refusal::Blocked { .. } => None,
+            Refusal::Stopped { .. }
+            | Refusal::RunMarked(_)
+            | Refusal::Held(_)
+            | Refusal::Blocked { .. } => None,
             Refusal::LaneCap { .. } => Some(Reason::LaneCap),
             Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
             Refusal::Guard { limit, .. } => Some(limit_reason(*limit)),
@@ -151,6 +157,7 @@ impl Refusal {
             | Refusal::PassRunning(_)
             | Refusal::JobNotStopped(_)
             | Refusal::Stopped { .. }
+            | Refusal::RunMarked(_)
             | Refusal::Held(_)
             | Refusal::Blocked { .. } => None,
             Refusal::NotInHosts { host, .. }

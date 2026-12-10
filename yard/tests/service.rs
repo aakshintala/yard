@@ -418,7 +418,9 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     assert_eq!(world.tick(), [c, d]);
     let status = world.ask(&["status"]);
     assert!(
-        status.text.contains("\nparked: t-1, t-2"),
+        status
+            .text
+            .contains("\nparked: 2\nholding a lane while parked: t-1, t-2\n"),
         "{}",
         status.text
     );
@@ -436,7 +438,46 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     assert_eq!(world.tick(), [d, a]);
     let status = world.ask(&["status"]);
     assert!(
-        status.text.contains("\nparked: t-2, t-3"),
+        status
+            .text
+            .contains("\nparked: 2\nholding a lane while parked: t-2, t-3\n"),
+        "{}",
+        status.text
+    );
+}
+
+/// `yard status` counts every park on its `parked:` line and names the
+/// parked tickets this host still holds on a line of their own.
+#[test]
+fn status_counts_every_park() {
+    let mut world = World::new("parks-count");
+    world.pending_ci();
+    let status = world.ask(&["status"]);
+    assert!(status.text.contains("\nparked: none\n"), "{}", status.text);
+    assert!(!status.text.contains("holding a lane"), "{}", status.text);
+
+    // A park no host holds a lane for counts, and no holding line shows.
+    let b = world.ticket("b", TicketKind::Task);
+    park(&world, b, "questions");
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"].as_array().unwrap().len(), 1);
+    assert_eq!(status.value["parked"], json!([]));
+    assert!(status.text.contains("\nparked: 1\n"), "{}", status.text);
+    assert!(!status.text.contains("holding a lane"), "{}", status.text);
+
+    let held = world.ticket("held", TicketKind::Task);
+    assert_eq!(world.tick(), [held]);
+    park(&world, held, "job_failed");
+    let c = world.ticket("c", TicketKind::Task);
+    park(&world, c, "ci_failed");
+
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"].as_array().unwrap().len(), 3);
+    assert_eq!(status.value["parked"], json!([held.to_string()]));
+    assert!(
+        status.text.contains(&format!(
+            "\nparked: 3\nholding a lane while parked: {held}\n"
+        )),
         "{}",
         status.text
     );
@@ -927,6 +968,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
@@ -1351,6 +1393,49 @@ fn a_marked_ticket_starts_over_a_full_cap_under_the_hosts_capacity_and_merges_wh
     world.tick();
     assert_eq!(world.last_event(fix), "after_merge.done");
     assert_eq!(hold_passed(&world, fix), ["merge"]);
+}
+
+/// Record that `ticket` parked `workflow_edit`, and that an unpark released
+/// it, with the role's push recorded between the two when `pushed`.
+fn release_workflow_edit(world: &World, ticket: TicketId, pushed: bool) {
+    let store = &world.store;
+    let held = json!({"branch": "b", "commit": "c1", "paths": [], "remote": null});
+    store.append_event(ticket, "push.held", &held).unwrap();
+    let reason = "workflow_edit";
+    let parked = json!({"step": "push", "reason": reason, "seen": "", "logs": []});
+    store.append_event(ticket, "parked", &parked).unwrap();
+    if pushed {
+        let done = json!({"commit": "c1", "node": "publish", "outcome": "done"});
+        store.append_event(ticket, "push.done", &done).unwrap();
+    }
+    store
+        .append_event(ticket, "unparked", &json!({"by": "coordinator"}))
+        .unwrap();
+}
+
+/// t-293: an unpark of a `workflow_edit` park, with the head on the remote,
+/// opens the PR on the next tick even while the host's lanes are taken by
+/// the cap a role set. The host's `capacity` still bounds it, and an unpark
+/// with no push recorded waits for a lane as any unparked ticket does.
+#[test]
+fn an_unparked_workflow_edit_with_its_head_pushed_starts_over_a_full_cap_under_capacity() {
+    let mut world = World::with("workflow-cap", |text| {
+        text.replace("lanes = 2", "lanes = 3")
+            .replace("builds = 1", "builds = 3")
+    });
+    world.ask(&["caps", "--host", "lane-host", "--lanes", "2"]);
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+
+    let bare = world.ticket("bare", TicketKind::Task);
+    release_workflow_edit(&world, bare, false);
+    let pushed = world.ticket("pushed", TicketKind::Task);
+    release_workflow_edit(&world, pushed, true);
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(launched.contains(&pushed), "{launched:?}");
+    assert!(!launched.contains(&bare), "{launched:?}");
 }
 
 #[test]
@@ -4501,6 +4586,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
@@ -4575,6 +4661,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
@@ -10669,4 +10756,193 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
             "{enforce}: {error}"
         );
     }
+}
+
+/// The refusal every way a job starts gives a ticket marked `run`.
+const RUN_MARKED: &str = "t-2 is marked run: roles work it by hand; clear the mark to start a \
+                          job (`yard ticket mark t-2 run --clear`)";
+
+/// parks.md, "Tickets no lane works" (t-378): a ticket marked `run`, whose
+/// blocker has closed, is never placed or given a pass, by the dispatcher or
+/// by `yard run` and `yard claim`, which write nothing; an unpark records
+/// itself and starts nothing; `--clear` puts it back on the ready list.
+#[test]
+fn a_ticket_marked_run_is_never_placed_or_run_until_the_mark_is_cleared() {
+    let mut world = World::new("run-mark");
+    let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
+    world.store.block(b, a).unwrap();
+
+    let marked = world.ask(&["ticket", "mark", "t-2", "run"]);
+    assert_eq!(marked.value["name"], "ticket.run_marked");
+    assert_eq!(marked.value["payload"]["cleared"], false);
+    assert!(marked.text.contains("t-2 marked run by"), "{}", marked.text);
+    assert!(world.store.ticket(b).unwrap().run_mark);
+
+    // Its blocker closes; it is still placed nowhere and run by nobody.
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(
+        world.store.ticket(a).unwrap().state,
+        yard::store::TicketState::Closed
+    );
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    assert_eq!(placed_on(&world, b), None);
+    assert!(world.store.ready_list().unwrap().is_empty());
+
+    let show = world.ask(&["ticket", "show", "t-2"]);
+    assert_eq!(show.value["run_mark"], true);
+    assert!(
+        show.text.contains("\nrun: closed by hand, no lane"),
+        "{}",
+        show.text
+    );
+
+    let before = world.store.events(b).unwrap().len();
+    for args in [
+        &["run", "t-2"][..],
+        &["run", "t-2", "--host", "lane-host"],
+        &[
+            "claim",
+            "t-2",
+            "--holder",
+            "run@lane-host",
+            "--lease-secs",
+            "60",
+        ],
+        &["claim", "t-2", "--holder", "someone", "--lease-secs", "60"],
+    ] {
+        let error = refused(&world, args);
+        assert!(error.contains(RUN_MARKED), "{args:?}: {error}");
+    }
+    assert_eq!(world.store.events(b).unwrap().len(), before);
+    assert!(!world.store.is_claimed(b).unwrap());
+
+    // A park, then an unpark: recorded, and nothing starts.
+    park(&world, b, "job_failed");
+    world.ask(&["unpark", "t-2", "--by", "flywheel"]);
+    assert_eq!(world.last_event(b), "unparked");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    assert_eq!(world.last_event(b), "unparked");
+
+    let cleared = world.ask(&["ticket", "mark", "t-2", "run", "--clear"]);
+    assert_eq!(cleared.value["payload"]["cleared"], true);
+    assert!(!world.store.ticket(b).unwrap().run_mark);
+    assert!(
+        !world
+            .ask(&["ticket", "show", "t-2"])
+            .text
+            .contains("run: closed by hand")
+    );
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [b]);
+}
+
+/// D-378-1: marking a parked ticket that holds a claim releases its claim
+/// and lane in the same write; its park stays open, and its unpark takes no
+/// lane, which goes to the next ready ticket.
+#[test]
+fn marking_a_parked_held_ticket_run_frees_its_lane_and_keeps_its_park() {
+    let mut world = World::new("run-mark-held");
+    world.pending_ci();
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+    park(&world, a, "job_failed");
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    assert!(!world.store.is_claimed(a).unwrap());
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [b]);
+    assert!(
+        world
+            .store
+            .parks()
+            .unwrap()
+            .iter()
+            .any(|park| park.ticket == a)
+    );
+
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [b, c]);
+    assert!(!world.store.is_claimed(a).unwrap());
+}
+
+/// D-378-1: the mark is refused while a job of the ticket has not ended,
+/// naming the job, and writes nothing.
+#[test]
+fn the_run_mark_is_refused_while_a_job_has_not_ended() {
+    let world = World::new("run-mark-job");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let before = world.store.events(a).unwrap().len();
+    let error = refused(&world, &["ticket", "mark", "t-1", "run"]);
+    assert!(
+        error.contains(&format!(
+            "t-1 not marked run: job {} has not ended; cancel it first",
+            job.id.0
+        )),
+        "{error}"
+    );
+    assert!(!world.store.ticket(a).unwrap().run_mark);
+    assert_eq!(world.store.events(a).unwrap().len(), before);
+}
+
+/// D-378-1: a close pending on a ticket marked `run` does not let `yard run`
+/// start its pass: the dispatcher's own close goes on, an explicit run is
+/// refused and writes nothing, no wait row included.
+#[test]
+fn a_pending_close_does_not_let_yard_run_past_the_run_mark() {
+    let world = World::new("run-mark-pending-close");
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    world.ask(&["pause"]);
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "done", "--by", "surveyor",
+    ]);
+    let before = world.store.events(a).unwrap().len();
+    for args in [&["run", "t-1"][..], &["run", "t-1", "--host", "lane-host"]] {
+        let error = refused(&world, args);
+        assert!(
+            error.contains(&RUN_MARKED.replace("t-2", "t-1")),
+            "{args:?}: {error}"
+        );
+    }
+    assert_eq!(world.store.events(a).unwrap().len(), before);
+    assert!(world.store.open_wait(a).unwrap().is_none());
+    assert!(!world.store.is_claimed(a).unwrap());
+}
+
+/// D-378-1: marking a ticket that waits ends its open wait row, which no
+/// pass visits again to end.
+#[test]
+fn marking_a_waiting_ticket_run_ends_its_wait() {
+    let mut world = World::new("run-mark-wait");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    assert!(world.store.open_wait(a).unwrap().is_some());
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    assert!(world.store.open_wait(a).unwrap().is_none());
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    assert!(world.store.open_wait(a).unwrap().is_none());
+}
+
+/// parks.md, "Tickets no lane works": `yard ticket close` closes a ticket
+/// marked `run` as any other.
+#[test]
+fn a_ticket_marked_run_closes_by_hand() {
+    let mut world = World::new("run-mark-close");
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "done", "--by", "surveyor",
+    ]);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+    assert_eq!(
+        world.store.ticket(a).unwrap().state,
+        yard::store::TicketState::Closed
+    );
 }
