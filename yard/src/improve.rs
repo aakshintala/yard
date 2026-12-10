@@ -6,7 +6,8 @@
 
 use crate::brief::{Brief, Part, fit, hold, whole};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, JournalCommand, LessonCommand, TicketCommand,
+    ActivationCommand, Command, CommitmentCommand, JournalCommand, LessonCommand, PostArgs,
+    TicketCommand,
 };
 use crate::config::Role;
 use crate::store::{ImprovePeriod, OWNER, PostKind, Store, StoreError};
@@ -203,7 +204,7 @@ pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, Stri
 pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
     let allowed = match command {
         Command::Events { .. }
-        | Command::Read(crate::cli::ReadArgs { .. })
+        | Command::Read(_)
         | Command::Status { .. }
         | Command::Wait { .. }
         | Command::Improve { .. }
@@ -245,7 +246,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
                 )),
             };
         }
-        Command::Post(crate::cli::PostArgs {
+        Command::Post(PostArgs {
             to,
             kind,
             reply_to: None,

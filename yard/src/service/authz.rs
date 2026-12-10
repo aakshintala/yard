@@ -4,7 +4,7 @@
 use super::actor::{Actor, role_of};
 use crate::cli::{
     ActivationCommand, Command, CommitmentCommand, FileCommand, JobCommand, JournalCommand,
-    LessonCommand, RoleCommand, TicketCommand, TokenCommand, WorkCommand,
+    LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -261,7 +261,8 @@ pub fn authorize(
         Command::Events { .. }
         | Command::Status { .. }
         | Command::Pipeline { .. }
-        | Command::Waits { .. } => Ok(()),
+        | Command::Waits { .. }
+        | Command::Flake { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
@@ -291,7 +292,7 @@ pub fn authorize(
         },
         // An override acts under a team decision two roles made: only a
         // role records one, never a lane, a worker or the owner's console.
-        Command::Unpark(crate::cli::UnparkArgs {
+        Command::Unpark(UnparkArgs {
             overrides: true, ..
         }) => match who {
             Admin => Ok(()),
@@ -301,7 +302,7 @@ pub fn authorize(
         // A ruling is a role decision, which every later brief carries: only
         // what may `answer` may record one, so a lane's unpark takes none.
         // So is the CI job that proves a fix, or a waiver of that proof.
-        Command::Unpark(crate::cli::UnparkArgs {
+        Command::Unpark(UnparkArgs {
             ruling,
             ruling_file,
             ci_job,
@@ -316,25 +317,23 @@ pub fn authorize(
         }
         // A recheck says the host, not the change, failed the check: a
         // role's claim, never a lane's about its own work.
-        Command::Unpark(crate::cli::UnparkArgs { recheck: true, .. }) => match who {
+        Command::Unpark(UnparkArgs { recheck: true, .. }) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("rerun a failed check with --recheck: only a role may"),
         },
-        Command::Unpark(crate::cli::UnparkArgs { ticket, .. }) | Command::Adopt { ticket, .. } => {
-            match who {
-                Owner | Admin => Ok(()),
-                _ if role => Ok(()),
-                Lane(own) if own == *ticket => check(
-                    facts
-                        .last_park(*ticket)
-                        .map(|reason| reason.is_some_and(|reason| LANE_UNPARKS.contains(&reason))),
-                    "unpark its ticket: the last record is not a park a lane may lift",
-                ),
-                Lane(_) => refuse("unpark a ticket other than its own"),
-                _ => refuse("unpark a ticket"),
-            }
-        }
+        Command::Unpark(UnparkArgs { ticket, .. }) | Command::Adopt { ticket, .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            Lane(own) if own == *ticket => check(
+                facts
+                    .last_park(*ticket)
+                    .map(|reason| reason.is_some_and(|reason| LANE_UNPARKS.contains(&reason))),
+                "unpark its ticket: the last record is not a park a lane may lift",
+            ),
+            Lane(_) => refuse("unpark a ticket other than its own"),
+            _ => refuse("unpark a ticket"),
+        },
         // move.md section 3: the import files tickets as its role.
         Command::Import { .. } => match who {
             Admin => Ok(()),
@@ -502,7 +501,7 @@ pub fn authorize(
         // A decision post reaches every later brief, a lane's Amendments
         // included, and may replace another: only what may `answer` may
         // post one, as for a note on an unpark.
-        Command::Post(crate::cli::PostArgs {
+        Command::Post(PostArgs {
             kind: PostKind::Decision,
             ..
         }) => match who {
@@ -527,12 +526,12 @@ pub fn authorize(
         },
         // A lane reads and waits but posts nothing, and closes no thread:
         // it asks through its job's result, which parks (parks.md section 3).
-        Command::Read(crate::cli::ReadArgs { .. }) | Command::Wait { .. } => match who {
+        Command::Read(_) | Command::Wait { .. } => match who {
             Owner | Admin | Lane(_) => Ok(()),
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post(crate::cli::PostArgs { .. }) | Command::Close { .. } => match who {
+        Command::Post(_) | Command::Close { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(_) => {
@@ -791,7 +790,7 @@ pub fn always_applied(command: &Command) -> bool {
     // A note to the lane reaches a running job as a message from yard
     // (`docs/design/harness.md` section 2): never a lane's, whatever
     // `enforce`.
-    if let Command::Post(crate::cli::PostArgs { to: Some(to), .. }) = command
+    if let Command::Post(PostArgs { to: Some(to), .. }) = command
         && to == crate::store::LANE
     {
         return true;

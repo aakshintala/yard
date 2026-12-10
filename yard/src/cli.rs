@@ -63,7 +63,8 @@ pub const EXIT_PARK: u8 = 20;
 )]
 pub struct Cli {
     /// The config file. Without one, the CLI asks the network API at
-    /// `YARD_URL`, with the token in `YARD_TOKEN`.
+    /// `YARD_URL`, with the token in `YARD_TOKEN` or the file
+    /// `YARD_TOKEN_FILE` names.
     #[arg(long, env = "YARD_CONFIG")]
     pub config: Option<PathBuf>,
     /// Print one JSON value instead of text.
@@ -488,6 +489,20 @@ pub enum Command {
         #[command(subcommand)]
         command: CheckCommand,
     },
+    /// The flaky tests yard has seen (`docs/contracts.md`, `flake.seen`).
+    Flake {
+        #[command(subcommand)]
+        command: FlakeCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlakeCommand {
+    /// One line per test ever seen flaky: its open flake ticket or `-`, its
+    /// sightings over the last 7 days by host, and its total, most recent
+    /// sightings first.
+    List,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -2617,7 +2632,9 @@ fn env_token() -> Option<String> {
 }
 
 /// The caller's token: `env_token()` (`YARD_TOKEN`) if non-empty, else the
-/// config's `[client] token_file`, else none.
+/// file `YARD_TOKEN_FILE` names, else the config's `[client] token_file`,
+/// else none. A job on a harness that does not carry its environment is
+/// told to name its token file so (`docs/design/harness.md`, section 1).
 fn token(
     config: Option<&Config>,
     env_token: &dyn Fn() -> Option<String>,
@@ -2625,7 +2642,13 @@ fn token(
     if let Some(token) = env_token().filter(|token| !token.is_empty()) {
         return Ok(Some(token));
     }
-    let Some(path) = config.and_then(|config| config.client.token_file.as_ref()) else {
+    let named = std::env::var_os("YARD_TOKEN_FILE")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let Some(path) = named
+        .as_ref()
+        .or_else(|| config.and_then(|config| config.client.token_file.as_ref()))
+    else {
         return Ok(None);
     };
     let text = std::fs::read_to_string(path)
@@ -2968,7 +2991,17 @@ pub fn live_github(
         Arc::new(SystemClock),
         Box::new(move |call| log.record_github_call(call)),
     )
-    .with_cache(tokens.clone()))
+    .with_cache(tokens.clone())
+    .with_failed_test_patterns(
+        config
+            .repos
+            .iter()
+            .filter_map(|(name, repo)| {
+                let patterns = repo.failed_test_pattern.as_ref()?;
+                Some((name.clone(), patterns.compile().ok()?))
+            })
+            .collect(),
+    ))
 }
 
 /// The list of each model job kind at each ticket tier.
@@ -3294,6 +3327,9 @@ pub fn execute_store_on(
         )),
         Command::Pipeline { command } => pipeline_command(command),
         Command::Waits { days } => waits(store, *days),
+        Command::Flake {
+            command: FlakeCommand::List,
+        } => flake_list(store),
         Command::Check {
             command: CheckCommand::Forget { ticket },
         } => {
@@ -5891,6 +5927,50 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     Output::new(value, text)
 }
 
+/// The days `yard flake list` counts recent sightings over.
+const FLAKE_DAYS: i64 = 7;
+
+/// `yard flake list`: each test seen flaky, with its open flake ticket,
+/// its sightings in the last [`FLAKE_DAYS`] days by host, and its total.
+fn flake_list(store: &Store) -> Result<Output, CliError> {
+    let days = FLAKE_DAYS;
+    let since = Timestamp(store.now().0 - days * 24 * 60 * 60 * 1000);
+    let lines = store.flake_list(since)?;
+    let mut text = format!("flaky tests, last {days} days");
+    if lines.is_empty() {
+        text += "\nno flakes seen";
+    }
+    for line in &lines {
+        let ticket = line
+            .ticket
+            .map_or_else(|| "-".to_string(), |ticket| ticket.to_string());
+        let hosts: Vec<String> = line
+            .hosts
+            .iter()
+            .map(|(host, seen)| format!("{host} {seen}"))
+            .collect();
+        let hosts = match hosts.is_empty() {
+            true => "none recent".to_string(),
+            false => hosts.join(", "),
+        };
+        text += &format!("\n{} {ticket}: {hosts}; {} in all", line.test, line.total);
+    }
+    let value: Vec<Value> = lines
+        .iter()
+        .map(|line| {
+            json!({
+                "test": line.test,
+                "ticket": line.ticket,
+                "hosts": line.hosts.iter().map(|(host, seen)| (host.clone(), json!(seen)))
+                    .collect::<serde_json::Map<String, Value>>(),
+                "recent": line.recent(),
+                "total": line.total,
+            })
+        })
+        .collect();
+    Output::new(json!({ "days": days, "flakes": value }), text)
+}
+
 /// `yard waits`: `held[]` over the last `days` days, as `GET /api/rounds`
 /// gives it, with `unseen_secs` and `held_from`. A window longer than the
 /// record says since when it counts.
@@ -6248,6 +6328,67 @@ mod tests {
         for days in ["0", "91"] {
             assert!(world.yard(&["waits", "--days", days]).is_err(), "{days}");
         }
+    }
+
+    /// Building clap's command tree takes little stack. Debug builds keep every
+    /// temporary of the derive's code in the frame, so the frame grows with each
+    /// argument of a variant written in place: the tests that parse a command
+    /// on a test thread (2 MiB) overflowed it on Linux when `flake` was added.
+    /// A variant with many arguments keeps them in an `Args` struct of its own.
+    /// The budget is the size the tree built in before that, less 0.2 MiB.
+    #[test]
+    fn the_command_tree_builds_in_a_small_stack() {
+        use clap::CommandFactory;
+        std::thread::Builder::new()
+            .stack_size(1_800_000)
+            .spawn(|| Cli::command().debug_assert())
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// `yard flake list` gives each test seen flaky with its open ticket or
+    /// `-`, its sightings in the window by host, and its total, most first.
+    #[test]
+    fn yard_flake_list_gives_each_flaky_test_by_host_most_first() {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        let world = World::new("flake-list");
+        let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+        let seen = |test: &str, host: &str| {
+            let payload = json!({"test": test, "commit": "c1", "host": host, "source": "local"});
+            world
+                .store
+                .append_event(id, "flake.seen", &payload)
+                .unwrap();
+        };
+        assert!(
+            world
+                .yard(&["flake", "list"])
+                .unwrap()
+                .text
+                .ends_with("\nno flakes seen")
+        );
+        seen("widgets::old", "box");
+        world.clock.advance(DAY * 10);
+        seen("widgets::a", "box");
+        seen("widgets::b", "box");
+        seen("widgets::b", "ci");
+        let flake = crate::store::testing::ticket(&world.store, "Flaky test: widgets::b", &[]).id;
+
+        let shown = world.yard(&["flake", "list"]).unwrap().text;
+
+        assert_eq!(
+            shown,
+            format!(
+                "flaky tests, last 7 days\n\
+                 widgets::b {flake}: box 1, ci 1; 2 in all\n\
+                 widgets::a -: box 1; 1 in all\n\
+                 widgets::old -: none recent; 1 in all"
+            )
+        );
+        let value = world.value(&["flake", "list", "--json"]);
+        assert_eq!(value["flakes"][0]["hosts"]["ci"], 1);
+        assert_eq!(value["flakes"][0]["total"], 2);
     }
 
     /// A temp directory with a config file and its database, the fakes, and
@@ -10598,7 +10739,12 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(check.check_timeout_ms, 5_400_000);
         assert_eq!(check.base_timeout_ms, Some(5_400_000));
         assert_eq!(check.check_env, ["CI"]);
-        assert_eq!(check.failed_test_pattern.as_deref(), Some("^FAIL (\\S+)$"));
+        assert_eq!(
+            check.failed_test_pattern,
+            Some(crate::ports::github::TestPatterns::One(
+                "^FAIL (\\S+)$".to_string()
+            ))
+        );
         assert_eq!(check.running_test_pattern.as_deref(), Some("^SLOW (\\S+)$"));
 
         let global =

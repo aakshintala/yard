@@ -1766,6 +1766,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Credential { .. }
         | Command::Pipeline { .. }
         | Command::Waits { .. }
+        | Command::Flake { .. }
         | Command::Check { .. } => None,
     }
 }

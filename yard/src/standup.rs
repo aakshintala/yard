@@ -7,7 +7,8 @@
 
 use crate::brief::{Brief, Part, whole};
 use crate::cli::{
-    ActivationCommand, Command, JournalCommand, LedgerCommand, LessonCommand, TicketCommand,
+    ActivationCommand, Command, JournalCommand, LedgerCommand, LessonCommand, PostArgs,
+    TicketCommand,
 };
 use crate::store::{OWNER, PostKind, Store, standup_name};
 
@@ -67,7 +68,7 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
     let reads = matches!(
         command,
         Command::Events { .. }
-            | Command::Read(crate::cli::ReadArgs { .. })
+            | Command::Read(_)
             | Command::Status { .. }
             | Command::Wait { .. }
             | Command::Search(crate::cli::SearchArgs { .. })
@@ -96,13 +97,13 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
         return None;
     }
     let allowed = match command {
-        Command::Post(crate::cli::PostArgs {
+        Command::Post(PostArgs {
             kind: PostKind::Reply,
             reply_to: Some(id),
             reach: None,
             ..
         }) => in_topic(*id),
-        Command::Post(crate::cli::PostArgs {
+        Command::Post(PostArgs {
             kind: PostKind::Report,
             to,
             reply_to: None,

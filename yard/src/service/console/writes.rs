@@ -46,6 +46,9 @@ pub enum Target {
     /// record; `id` is the decision's name. Signed, as an answer to a
     /// keep-list question is.
     Confirm(String),
+    /// `POST /api/decisions/{id}/end`: the owner ends a record that holds;
+    /// `id` is the decision's name. A session write.
+    End(String),
     /// `POST` or `DELETE /api/picture`: the owner's picture. Its body is
     /// bytes, so `Console::picture_write` answers it, not [`run`].
     Picture,
@@ -89,6 +92,7 @@ impl Target {
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
+            ("decisions", "end") => Some(Target::End(id)),
             _ => None,
         }
     }
@@ -308,6 +312,17 @@ struct Close {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Nothing {}
+
+/// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct End {
+    #[serde(default)]
+    why: Option<String>,
+}
+
+/// The reason recorded on `decision.ended` when the owner gives none.
+const ENDED_ON_THE_CONSOLE: &str = "the owner ended it on the console";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -544,6 +559,49 @@ pub fn run(
             });
             Ok((reply, None))
         }
+        Target::End(name) => {
+            let End { why } = parse(body)?;
+            let why = why
+                .map(|why| why.trim().to_string())
+                .filter(|why| !why.is_empty())
+                .unwrap_or_else(|| ENDED_ON_THE_CONSOLE.to_string());
+            // `yard decision end` also takes a replaced record; the owner's
+            // "End" is only for one that holds.
+            let decision = store.decision_named(name).map_err(decision_refusal)?;
+            if decision.kind == crate::store::DecisionKind::OwnerSession {
+                let state = store.answer_state(&decision)?;
+                if state != crate::store::LifeState::Holds {
+                    return Err(Refusal::new(
+                        409,
+                        format!(
+                            "{name} is {}: only a record that holds is ended",
+                            state.word()
+                        ),
+                    ));
+                }
+            }
+            let ended = store
+                .end_decision(name, OWNER, &why)
+                .map_err(decision_refusal)?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} ended"),
+                "state": ended.state,
+            });
+            Ok((reply, None))
+        }
+    }
+}
+
+/// A refusal for a decision write: 404 for no such decision, 409 for one
+/// the write does not take.
+fn decision_refusal(error: StoreError) -> Refusal {
+    match error {
+        StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+            Refusal::new(404, reason)
+        }
+        StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+        error => error.into(),
     }
 }
 
