@@ -1125,7 +1125,8 @@ impl LiveJobRunner {
     /// A `lock` a stop took (see [`supervise`]) names no supervisor and
     /// nothing was started: only `exit` is written, as `stopped`.
     fn end(&self, key: &str, lock: &str, ended: &str, note: &str) -> Result<(), PortError> {
-        self.end_job(key, lock, ended, note).map_err(PortError::from)
+        self.end_job(key, lock, ended, note)
+            .map_err(PortError::from)
     }
 
     /// [`Self::end`], saying whether it stopped at a token file it could not
