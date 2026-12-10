@@ -2179,7 +2179,12 @@ pub(crate) fn process_start(pid: u32) -> Option<String> {
         .then(|| start.to_string())
 }
 
-/// Kill the process group `pid` leads, then reap its leader when it is ours.
+/// Kill the process group `pid` leads, reap its leader when it is ours, and
+/// wait up to [`STOP_WAIT`] for the group to empty: SIGKILL arrives
+/// asynchronously, so members can outlive the leader for a while. When this
+/// process leads its own session, as the supervisor does, every other member
+/// of that session is killed too, which reaches a descendant that moved to a
+/// process group of its own.
 pub(super) fn kill_group(pid: u32, child: Option<&mut std::process::Child>) {
     let group = format!("-{pid}");
     let killed = Command::new("kill")
@@ -2193,6 +2198,26 @@ pub(super) fn kill_group(pid: u32, child: Option<&mut std::process::Child>) {
         }
         let _ = child.wait();
     }
+    let me = std::process::id() as i32;
+    // SAFETY: getsid takes a plain integer and touches no memory.
+    if unsafe { getsid(0) } == me {
+        let _ = end_session(me, SIGKILL, true, STOP_WAIT);
+    }
+    let deadline = Instant::now() + STOP_WAIT;
+    while group_alive(pid as i32) && Instant::now() < deadline {
+        // SAFETY: kill takes plain integers and touches no memory.
+        unsafe { kill(-(pid as i32), SIGKILL) };
+        thread::sleep(POLL / 4);
+    }
+}
+
+/// Whether the process group `pgid` has any member, a dying one included:
+/// macOS answers EPERM for a member that is still being torn down.
+fn group_alive(pgid: i32) -> bool {
+    // SAFETY: kill takes plain integers and touches no memory; signal 0 only
+    // asks whether the group exists.
+    let answer = unsafe { kill(-pgid, 0) };
+    answer == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 unsafe extern "C" {

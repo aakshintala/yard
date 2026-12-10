@@ -5271,3 +5271,23 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
         assert!(!end.contains("--form <file>"), "{name}");
     }
 }
+
+/// A timed-out check's group is gone when `kill_group` returns, not only its
+/// leader: two hundred members still dying would otherwise overlap the next
+/// build in the slot.
+#[test]
+fn kill_group_returns_once_the_whole_group_is_gone() {
+    use std::os::unix::process::CommandExt;
+    let mut child = Command::new("sh")
+        .args([
+            "-c",
+            "for i in $(seq 200); do (sleep 100 &); done; sleep 100",
+        ])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    thread::sleep(std::time::Duration::from_millis(1500));
+    let pid = child.id();
+    kill_group(pid, Some(&mut child));
+    assert!(!group_alive(pid as i32), "group still alive after leader reaped");
+}
