@@ -36,7 +36,7 @@ pub fn one(store: &Store, roles: &[&str], name: &str) -> Result<Option<Value>, S
         return Ok(None);
     }
     let status = store.role_status(name)?;
-    let today = start_of_day(store.now());
+    let today = start_of_day(store);
     let posts = store
         .posts_from(name, today, &SHEET_KINDS)?
         .iter()

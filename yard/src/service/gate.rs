@@ -1056,7 +1056,14 @@ impl Gated<'_> {
     /// Fail as a lost claim when the ticket's record shows a park or a spend
     /// stop with no release after it, as the owner's Stop leaves it: the pass
     /// finds the ticket stopped, with no park of its own and no error count.
+    /// A ticket marked `run` starts no job either (parks.md, "Tickets no
+    /// lane works").
     fn not_stopped(&self, ticket: TicketId) -> Result<(), PortError> {
+        match self.store.ticket(ticket) {
+            Ok(row) if row.run_mark => return Err(self.lost(ticket)),
+            Ok(_) => {}
+            Err(error) => return Err(failed(format!("reading the ticket: {error}"))),
+        }
         match self.store.events(ticket) {
             Ok(events) if stopped(&events).is_none() => Ok(()),
             Ok(_) => Err(self.lost(ticket)),
@@ -1067,13 +1074,31 @@ impl Gated<'_> {
     /// A new lane token for the job `key` of `ticket`, stored under the
     /// holder's live claim on it and naming the job. The store keeps only its
     /// hash; the job gets the token.
-    fn lane_token(&self, ticket: TicketId, key: &str) -> Result<LaneToken, PortError> {
-        let token = actor::generate(actor::Kind::Lane)
+    ///
+    /// A review, behaviour review or verify job gets a reviewer job's token
+    /// instead (`docs/design/pipeline.md`, section 2): good for `yard job
+    /// end` on that job and nothing else.
+    fn lane_token(
+        &self,
+        ticket: TicketId,
+        key: &str,
+        kind: JobKind,
+    ) -> Result<LaneToken, PortError> {
+        let reviewer = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
+        let token_kind = match reviewer {
+            true => actor::Kind::Reviewer,
+            false => actor::Kind::Lane,
+        };
+        let token = actor::generate(token_kind)
             .map_err(|_| failed("no random bytes for a lane token".to_string()))?;
-        match self
-            .store
-            .issue_job_token(ticket, self.holder, &actor::hash(&token), key)
-        {
+        let hash = actor::hash(&token);
+        let issued = match reviewer {
+            true => self
+                .store
+                .issue_reviewer_token(ticket, self.holder, &hash, key),
+            false => self.store.issue_job_token(ticket, self.holder, &hash, key),
+        };
+        match issued {
             Ok(_) => Ok(LaneToken(token)),
             Err(StoreError::ClaimLost { .. }) => Err(self.lost(ticket)),
             Err(error) => Err(failed(format!("minting a lane token: {error}"))),
@@ -1425,7 +1450,7 @@ impl Gated<'_> {
             ready.and_then(|()| {
                 // Minted only now, past the brake, the slot and the fence: a
                 // start refused or queued above leaves no token or audit row.
-                let token = self.lane_token(spec.ticket, key)?;
+                let token = self.lane_token(spec.ticket, key, spec.kind)?;
                 go(
                     &JobSpec {
                         token: Some(token),
@@ -1626,6 +1651,7 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -1910,6 +1936,41 @@ mod tests {
         assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
         assert_eq!(slots.in_use(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// parks.md, "Tickets no lane works": once a ticket is marked `run`, the
+    /// gate starts no job of it, of any kind, though the pass began before
+    /// the mark.
+    #[test]
+    fn a_ticket_marked_run_starts_no_job_of_any_kind() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(4);
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        store.set_run_mark(id, false, "surveyor").unwrap();
+        // The pass's claim is live: only the mark can stop each start. (A
+        // close claim is the one the mark leaves alone.)
+        store.claim_for_close(id, HOLDER, LEASE).unwrap();
+        assert!(store.holds_claim(id, HOLDER).unwrap());
+        let gate = gate(&jobs, &slots, &store, FOREVER);
+        for kind in [
+            JobKind::Diagnose,
+            JobKind::Questions,
+            JobKind::Build,
+            JobKind::Check,
+            JobKind::Review,
+            JobKind::Behaviour,
+            JobKind::Fix,
+            JobKind::Verify,
+        ] {
+            let lost = gate.start("k", &spec(kind)).unwrap_err();
+            assert!(
+                matches!(lost, PortError::ClaimLost { .. }),
+                "{kind}: {lost:?}"
+            );
+        }
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
+        assert_eq!(slots.in_use(), 0);
     }
 
     /// The gate passes the runner's model through, so a job started behind

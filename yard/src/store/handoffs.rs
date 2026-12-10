@@ -245,10 +245,20 @@ pub fn form(node: &str) -> Option<Form> {
             outcomes: REVIEWER,
             fields: vec![findings],
         },
+        // Each finding sent, open or closed, and what the `yard-verify`
+        // block carried beside it (`reviewer_forms`).
         "verify" => Form {
             name: "verify",
             outcomes: REVIEWER,
-            fields: vec![findings],
+            fields: vec![
+                findings,
+                json_field("new", Need::No, &[Reviewer, Role]),
+                json_field("surveyor", Need::No, &[Role]),
+                json_field("preexisting", Need::No, &[Role]),
+                json_field("causes", Need::No, &[Role]),
+                json_field("elsewhere", Need::No, &[Role]),
+                json_field("quotes", Need::No, &[Role]),
+            ],
         },
         _ => return None,
     })
@@ -482,8 +492,27 @@ fn reproduce_faults(value: &Value) -> Vec<String> {
                 .to_string(),
         );
     }
+    // A test the diagnosis wrote (review-rounds.md, section 2e): named in
+    // `test`, and the only reproduction.
+    match map.get("written") {
+        None => {}
+        Some(Value::Bool(true)) => {
+            if !given("test") {
+                faults.push(
+                    "`reproduce.test`: required with `written`: the test you wrote".to_string(),
+                );
+            }
+            if !map.get("command").is_none_or(Value::is_null) {
+                faults.push(
+                    "`reproduce.command`: must be null with `written`: the test you wrote is the reproduction"
+                        .to_string(),
+                );
+            }
+        }
+        Some(_) => faults.push("`reproduce.written`: true, or absent".to_string()),
+    }
     for key in map.keys() {
-        if !["test", "command", "local", "ci_job"].contains(&key.as_str()) {
+        if !["test", "command", "local", "ci_job", "written"].contains(&key.as_str()) {
             faults.push(format!("`reproduce.{key}`: not a field of `reproduce`"));
         }
     }
@@ -591,6 +620,56 @@ impl Handoff {
             .and_then(Value::as_str)
             .unwrap_or_default()
     }
+}
+
+/// The fields of the newest author handoff a reviewer is sent.
+pub const REVIEWER_CLAIMS: [&str; 4] = ["changed", "check", "left_out", "weakened"];
+/// The fields of a bug's newest diagnosis a reviewer is sent.
+pub const DIAGNOSIS_CLAIMS: [&str; 3] = ["symptoms", "cause", "verdict"];
+
+/// The author's claims, as a review's or a verify's brief carries them
+/// (`docs/design/pipeline.md`, section 3): `changed`, `check`, `left_out`
+/// and `weakened` of `author`, the newest author handoff, and for a bug
+/// `symptoms`, `cause` and `verdict` of `diagnosis`. Only these fields are
+/// read, and each only where its form gives the reviewer as a reader: what
+/// the author says of its own reasoning (`approach`, `rejected`, `traps`,
+/// `state`) is never sent.
+pub fn reviewer_claims(author: Option<&Handoff>, diagnosis: Option<&Handoff>) -> String {
+    let mut section = String::from(
+        "## The author's claims\n\nWhat the author says of the branch, from its handoff. \
+         These are claims to run and check, not facts. A `check` that does not give the \
+         result it names, a `changed` the diff does not make, a `left_out` that hides a part \
+         of the ticket, or a `weakened` that says `none` on a diff that removes, skips or \
+         ignores a test or loosens an assertion, is a finding.\n",
+    );
+    let fields = |handoff: &Handoff, names: &[&str], section: &mut String| {
+        let form = form(&handoff.node);
+        for name in names {
+            let for_reviewer = form.as_ref().is_some_and(|form| {
+                form.fields
+                    .iter()
+                    .any(|field| field.name == *name && field.readers.contains(&Reader::Reviewer))
+            });
+            if !for_reviewer {
+                continue;
+            }
+            let text = handoff.text(name).trim();
+            let text = match text.is_empty() {
+                true => "(empty)",
+                false => text,
+            };
+            section.push_str(&format!("\n### `{name}`\n\n{text}\n"));
+        }
+    };
+    match author {
+        Some(author) => fields(author, &REVIEWER_CLAIMS, &mut section),
+        None => section.push_str("\nThe author recorded no handoff: judge the diff alone.\n"),
+    }
+    if let Some(diagnosis) = diagnosis {
+        section.push_str("\n### The diagnosis\n");
+        fields(diagnosis, &DIAGNOSIS_CLAIMS, &mut section);
+    }
+    section
 }
 
 /// The nodes whose handoffs describe the branch: the PR's description reads
@@ -701,6 +780,20 @@ impl Store {
         };
         let form =
             validate(node, outcome, form_text).map_err(|faults| refuse(faults.join("\n")))?;
+        // A reviewer's findings, and its outcome against them. A verify was
+        // sent every open finding of the ticket.
+        let sent: Vec<_> = match node {
+            "verify" => self
+                .open_findings(ticket)?
+                .into_iter()
+                .map(|finding| finding.id)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let faults = super::reviewer_forms::faults(node, outcome, &form, &sent);
+        if !faults.is_empty() {
+            return Err(refuse(faults.join("\n")));
+        }
         let handoff = self.insert_handoff(JobId(job), ticket, node, outcome, &form)?;
         self.append_event(
             ticket,
@@ -709,6 +802,18 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(handoff)
+    }
+
+    /// Whether the job started under `key` exists and has not ended: what
+    /// keeps a reviewer job's token alive.
+    pub fn job_running(&self, key: &str) -> Result<bool, StoreError> {
+        let state: Option<Option<String>> = self
+            .conn
+            .query_row("SELECT state FROM jobs WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(matches!(state, Some(None)))
     }
 
     /// Store a handoff with no check of its form, every string in it
@@ -801,6 +906,26 @@ impl Store {
                      ORDER BY id DESC LIMIT 1"
                 ),
                 [ticket.0],
+                handoff_from,
+            )
+            .optional()?)
+    }
+
+    /// The ticket's newest handoff from a `node` node that ended `done`.
+    pub fn newest_handoff_of(
+        &self,
+        ticket: TicketId,
+        node: &str,
+    ) -> Result<Option<Handoff>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {HANDOFF_COLUMNS} FROM handoffs
+                     WHERE ticket = ?1 AND outcome = 'done' AND node = ?2
+                     ORDER BY id DESC LIMIT 1"
+                ),
+                params![ticket.0, node],
                 handoff_from,
             )
             .optional()?)
@@ -1096,6 +1221,56 @@ mod tests {
         assert!(stored.contains("[redacted]"), "{stored}");
     }
 
+    /// P4: a reviewer is sent the four PR fields and a bug's diagnosis, and
+    /// not a byte of the author's reasoning.
+    #[test]
+    fn reviewer_claims_hold_the_pr_fields_and_never_the_reasoning() {
+        let handoff = |node: &str, form: Value| Handoff {
+            id: 1,
+            job: JobId(1),
+            ticket: TicketId(1),
+            node: node.to_string(),
+            outcome: "done".to_string(),
+            form,
+            at: Timestamp(0),
+        };
+        let reasoning = json!({
+            "approach": "APPROACH-x", "rejected": "REJECTED-x",
+            "traps": "TRAPS-x", "state": "STATE-x",
+        });
+        let mut build = json!({
+            "changed": "CHANGED-x", "check": "CHECK-x", "left_out": "", "weakened": "none",
+        });
+        let mut diagnose = json!({
+            "symptoms": "SYMPTOMS-x", "cause": "CAUSE-x", "verdict": "VERDICT-x",
+            "reproduce": "REPRODUCE-x",
+        });
+        for (field, value) in reasoning.as_object().unwrap() {
+            build[field] = value.clone();
+            diagnose[field] = value.clone();
+        }
+        let text = reviewer_claims(
+            Some(&handoff("build", build)),
+            Some(&handoff("diagnose", diagnose)),
+        );
+        for claim in [
+            "CHANGED-x",
+            "CHECK-x",
+            "### `left_out`\n\n(empty)",
+            "### `weakened`\n\nnone",
+        ] {
+            assert!(text.contains(claim), "{claim}: {text}");
+        }
+        for claim in ["SYMPTOMS-x", "CAUSE-x", "VERDICT-x"] {
+            assert!(text.contains(claim), "{claim}: {text}");
+        }
+        for word in ["APPROACH", "REJECTED", "TRAPS", "STATE", "REPRODUCE"] {
+            assert!(!text.contains(word), "{word}: {text}");
+        }
+        let none = reviewer_claims(None, None);
+        assert!(none.contains("recorded no handoff"), "{none}");
+    }
+
     /// A running job of `kind` of a fresh ticket: its ticket and key.
     fn running_of(store: &Store, kind: JobKind) -> (TicketId, String) {
         let id = ticket(store, "work", &[]).id;
@@ -1168,6 +1343,9 @@ mod tests {
         let not_found =
             json!({"verdict": "not_found", "symptoms": "x", "ruled_out": ["the parser"]});
         assert!(validate("diagnose", "done", &not_found.to_string()).is_ok());
+        let mut written = confirmed.clone();
+        written["reproduce"]["written"] = json!(true);
+        assert!(validate("diagnose", "done", &written.to_string()).is_ok());
         let without = |key: &str| {
             let mut form = confirmed.clone();
             form.as_object_mut().unwrap().remove(key);
@@ -1195,6 +1373,23 @@ mod tests {
                 json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "  ",
                        "line": 1, "reproduce": {"test": "t", "local": true}}),
                 "`file`: empty",
+            ),
+            (
+                json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "a.rs",
+                       "line": 1, "reproduce": {"test": "t", "command": "cargo test t",
+                                                "local": true, "written": true}}),
+                "`reproduce.command`: must be null with `written`: the test you wrote is the reproduction",
+            ),
+            (
+                json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "a.rs",
+                       "line": 1, "reproduce": {"test": null, "command": "cargo test",
+                                                "local": true, "written": true}}),
+                "`reproduce.test`: required with `written`: the test you wrote",
+            ),
+            (
+                json!({"verdict": "confirmed", "symptoms": "x", "cause": "y", "file": "a.rs",
+                       "line": 1, "reproduce": {"test": "t", "local": true, "written": false}}),
+                "`reproduce.written`: true, or absent",
             ),
             (
                 json!({"verdict": "not_found", "symptoms": "x", "ruled_out": []}),

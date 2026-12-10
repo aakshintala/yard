@@ -288,6 +288,7 @@ fn start(
         )
         .map_err(|error| error.to_string())?;
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -438,6 +439,7 @@ pub fn run_helper(
             .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
     };
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,

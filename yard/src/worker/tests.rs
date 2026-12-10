@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 use super::protocol::{CallError, GitCall, Message};
 use super::*;
 use crate::config::{Config, testing};
+use crate::ports::PortError;
 use crate::ports::clock::SystemClock;
 use crate::ports::job_runner::live::{CheckOrder, LiveJobRunner, Order};
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers, no_lane_token};
 use crate::ports::job_runner::supervise::{STOPPED, lease_past};
-use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, JobSpec};
+use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
 use crate::service::Shared;
 use crate::service::workers::Listener;
 use crate::store::{NewTicket, Store, TicketKind};
@@ -855,6 +856,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     // The job: started through the real runner, with the token the store
     // issued for this claim.
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -989,6 +991,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let error = worktree.unwrap_err().to_string();
     assert!(error.contains("no token for t-1"), "{error}");
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -1495,16 +1498,17 @@ impl Drop for Serving {
 
 /// A stand-in `claude` harness. It answers by the prompt, the first line
 /// on its standard input: a verify prompt is copied to `verify-prompt.md`
-/// beside the worktree it runs in and gets a verify block, a review a
-/// finding, a question pass no questions, a fix its replies, and anything
+/// beside the worktree it runs in and gets a `FORM` line that
+/// [`EndsItself`] records as the job's `yard job end`, a review a finding
+/// the same way, a question pass no questions, a fix its replies, and anything
 /// else is a build, which writes `widget.txt` into the worktree, then runs
 /// [`BUILD_GATE`], and is done.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 prompt=$(head -n 1)
 case "$prompt" in
-*yard-verify*) printf '%s' "$prompt" > ../verify-prompt.md
-  text='```yard-verify\n{\"open\": [], \"new\": [], \"surveyor\": [], \"preexisting\": []}\n```\nSTATUS: DONE' ;;
-*yard-review*) text='```yard-review\n{\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\n```\nSTATUS: DONE' ;;
+*'# Verify fixes'*) printf '%s' "$prompt" > ../verify-prompt.md
+  text='FORM approved close-all\nSTATUS: DONE' ;;
+*'# Review'*) text='FORM findings {\"findings\": [{\"text\": \"P2 widget.txt: the widget is plain\", \"cause\": \"implementation\"}]}\nSTATUS: DONE' ;;
 *'# Questions on'*) text='No questions.' ;;
 *'Fix review findings'*) text='the fix report says plain is the spec' ;;
 *) echo built > widget.txt
@@ -1709,10 +1713,15 @@ impl Lane {
 
     fn pass(&self) {
         use crate::service::{Ports, run_pass};
+        let jobs = EndsItself {
+            jobs: &self.jobs,
+            store: &self.store,
+            ticket: self.ticket,
+        };
         let ports = Ports {
             store: &self.store,
             github: &self.github,
-            jobs: &self.jobs,
+            jobs: &jobs,
             git: &self.git,
         };
         let _ = run_pass(ports, &self.config, &self.shared, "lane-host", self.ticket);
@@ -1730,6 +1739,102 @@ impl Lane {
     fn payload(&self, name: &str) -> serde_json::Value {
         let event = self.events().into_iter().find(|event| event.name == name);
         event.unwrap_or_else(|| panic!("no {name}")).payload
+    }
+}
+
+/// The lane's runner, with each review and verify recording the form its
+/// text gives on a `FORM <outcome> <json>` line as the job's own `yard job
+/// end` would, before the conductor reads its result: the fake `delegate`
+/// has no `yardd` to call. `close-all` in place of the JSON names every open
+/// finding closed.
+struct EndsItself<'a> {
+    jobs: &'a RemoteJobRunner,
+    store: &'a Store,
+    ticket: TicketId,
+}
+
+impl EndsItself<'_> {
+    fn end(&self, key: &str, log: &str) {
+        let reviewer = ["-review-", "-behaviour-", "-verify-"]
+            .iter()
+            .any(|kind| key.contains(kind));
+        let text = fs::read_to_string(log).unwrap_or_default();
+        let Some(line) = text.lines().find_map(|line| line.strip_prefix("FORM ")) else {
+            return;
+        };
+        if !reviewer {
+            return;
+        }
+        let (outcome, form) = line.split_once(' ').unwrap();
+        let form = match form {
+            "close-all" => {
+                let open: serde_json::Map<String, serde_json::Value> = self
+                    .store
+                    .open_findings(self.ticket)
+                    .unwrap()
+                    .into_iter()
+                    .map(|finding| (finding.id.to_string(), "closed".into()))
+                    .collect();
+                serde_json::json!({ "findings": open }).to_string()
+            }
+            form => form.to_string(),
+        };
+        let _ = self
+            .store
+            .end_job_with_form(self.ticket, Some(key), key, outcome, &form);
+    }
+}
+
+impl JobRunner for EndsItself<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<crate::ports::job_runner::Pick> {
+        self.jobs.pick(spec)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.jobs.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.jobs.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.jobs.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.jobs.wait(job)
+    }
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.jobs.wait_for(job, timeout)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        let result = self.jobs.result(job)?;
+        self.end(&job.0, &result.log);
+        Ok(result)
+    }
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.jobs.reported_tokens(job)
+    }
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.jobs.tools(job)
+    }
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.jobs.check_command()
+    }
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.jobs.ends_through_tool(kind)
+    }
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.jobs.can_resume(job)
+    }
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.jobs.recorded_by(kind)
+    }
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.jobs.resume(key, from, spec, prompt)
     }
 }
 
@@ -2244,6 +2349,7 @@ fn runner_with_files(
                             failed: Vec::new(),
                             failed_on_base: Vec::new(),
                             exit: String::new(),
+                            flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
                         },
@@ -3032,6 +3138,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             failed: vec!["x".to_string()],
                             failed_on_base: Vec::new(),
                             exit: String::new(),
+                            flaky: Vec::new(),
                             running: Vec::new(),
                             base_timed_out: false,
                         },
@@ -3109,6 +3216,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
@@ -3474,6 +3582,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             retry: Duration::from_secs(60),
         };
         let spec = crate::ports::job_runner::JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -4701,7 +4810,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
 /// up. So a claim lives exactly as long as the slices renew it, however
 /// slow the host is.
 struct Slices<'a> {
-    jobs: &'a RemoteJobRunner,
+    jobs: &'a dyn JobRunner,
     clock: &'a crate::ports::clock::fake::FakeClock,
     empty: &'a std::sync::atomic::AtomicU64,
 }
@@ -4783,8 +4892,13 @@ fn a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim() {
         in_thread(move || {
             use crate::service::{Ports, run_pass};
             let store = Store::open(&lane.config.database, clock.clone()).unwrap();
-            let jobs = Slices {
+            let ends = EndsItself {
                 jobs: &lane.jobs,
+                store: &store,
+                ticket: lane.ticket,
+            };
+            let jobs = Slices {
+                jobs: &ends,
                 clock: &clock,
                 empty: &empty,
             };
@@ -6122,6 +6236,73 @@ fn retool_moves_a_running_job_to_the_current_version() {
     yardd.drop_connection();
 }
 
+/// A `retool` queued on the ticket's lock when its connection drops never
+/// moves the link: `yardd` may read the link on its next connection, find it
+/// unmoved and settle the written move as not made, and a move after that
+/// would leave the job's record naming a version it does not run. The read
+/// of the link waits on the same lock, so it never sees the link before a
+/// move that is under way.
+#[test]
+fn a_retool_held_on_the_ticket_lock_across_a_reconnect_never_moves_the_link() {
+    let dir = temp_dir("tools-retool-held");
+    let shas = tools_repo(&dir, &[("one", "skill one"), ("two", "skill two")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, listener, mut yardd, thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let key = "t-1-check-1000-1";
+    launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
+    wait_until("the job to start", || lane.join("a.ready").exists());
+    let v2 = version_of(&deploy(&mut yardd, &shas[1], 2));
+    let link = worker.config.state.join(key).join("tools");
+    let runner = runner_for(&worker.config);
+    let served = runner.served.load(Ordering::SeqCst);
+
+    let lock = ticket_lock(&worker.config.state, "t-1").unwrap();
+    lock.lock().unwrap();
+    let queued = runner.queued.load(Ordering::SeqCst);
+    yardd.send(&Message::Retool {
+        id: 2,
+        key: key.to_string(),
+        to: Some(v2.clone()),
+    });
+    wait_until("the retool to queue on the ticket lock", || {
+        runner.queued.load(Ordering::SeqCst) == queued + 1
+    });
+    yardd.drop_connection();
+    thread.join().unwrap();
+    let serving = worker.clone();
+    let _again = std::thread::spawn(move || serving.connect_once().unwrap());
+    let mut yardd = FakeYardd::accept(&listener);
+    wait_until("the new connection", || {
+        worker.live.load(Ordering::SeqCst) == 2
+    });
+    // yardd's recovery reads the link on the new connection.
+    yardd.send(&Message::ToolsOf {
+        id: 3,
+        key: key.to_string(),
+    });
+    wait_until("the read to queue on the ticket lock", || {
+        runner.queued.load(Ordering::SeqCst) == queued + 2
+    });
+    lock.unlock().unwrap();
+    let read = yardd.until("the read's reply", |line| match line {
+        Message::Reply { id: 3, ok } => Some(ok),
+        _ => None,
+    });
+    wait_until("the queued retool to be handled", || {
+        runner.served.load(Ordering::SeqCst) == served + 2
+    });
+    assert_eq!(read["version"], serde_json::json!(v1));
+    assert_eq!(
+        runner::link_version(link.parent().unwrap()).as_deref(),
+        Some(v1.as_str()),
+        "a retool from a dropped connection moved the link after yardd read it"
+    );
+    fs::write(lane.join("a.go"), "").unwrap();
+    yardd.drop_connection();
+}
+
 /// A resume whose version GC or a person removed gets it installed again;
 /// one whose version cannot be made again fails, naming it.
 #[test]
@@ -6706,15 +6887,266 @@ fn a_model_job_with_its_exit_written_has_ended_and_fail_leaves_it() {
     assert!(!at.join("stderr").exists());
 }
 
+/// A running model job the worker fails, because its tools version is gone,
+/// has the reason in the log its result is read from as soon as its end can
+/// be seen: the stop lets the job's own watcher read the end and send
+/// `ended`, and the worker keeps that first result.
+#[test]
+fn a_failed_model_job_names_its_reason_before_its_stop_lets_its_end_be_read() {
+    use crate::ports::job_runner::live::process_start;
+    use std::io::{BufRead, Write};
+    let dir = temp_dir("tools-fail-model-order");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    // The job's `ctl` socket must fit a socket address, which a check's
+    // deep temp dir does not, so its state is a short dir under /tmp.
+    struct Short(PathBuf);
+    impl Drop for Short {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let short = Short(PathBuf::from(format!("/tmp/yfo-{}", std::process::id())));
+    let _ = fs::remove_dir_all(&short.0);
+    config.state = short.0.join("s");
+    let runner = Arc::new(runner::Runner::new(config));
+    let key = "t-1-build-1000-1";
+    let at = runner.config.state.join(key);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("kind"), "build").unwrap();
+    fs::write(at.join("findings"), "[]").unwrap();
+    let me = std::process::id();
+    fs::write(
+        at.join("lock"),
+        format!("{me} {}", process_start(me).unwrap()),
+    )
+    .unwrap();
+    // The job's supervisor: asked to stop, it stops its harness and writes
+    // `exit`, and the watcher reads the end before the stop returns.
+    let ctl =
+        std::os::unix::net::UnixListener::bind(at.join(crate::ports::job_runner::builtin::CTL))
+            .unwrap();
+    let supervisor = std::thread::spawn({
+        let (runner, at) = (runner.clone(), at.clone());
+        move || {
+            let (stream, _) = ctl.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "stop");
+            fs::write(at.join("exit"), "0").unwrap();
+            let ended = runner.ended(key).unwrap().expect("the job has ended");
+            let log = fs::read_to_string(at.join(&ended.log)).unwrap_or_default();
+            writeln!(&stream, "stopping").unwrap();
+            log
+        }
+    });
+    let note = "tools version v1 is gone and could not be installed again";
+    runner.fail(key, note).unwrap();
+    let log = supervisor.join().unwrap();
+    assert!(
+        log.contains(note),
+        "the end was read without the reason: {log:?}"
+    );
+}
+
+/// A model job dir with its `exit` written and a token file that cannot be
+/// removed: `token` is a dir holding a file. `release` puts a plain token
+/// file in its place, which can be.
+fn ended_with_held_token(state: &Path, key: &str) -> (PathBuf, impl Fn()) {
+    let at = state.join(key);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("kind"), "build").unwrap();
+    fs::write(at.join("exit"), "0").unwrap();
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    fs::create_dir_all(token.join("held")).unwrap();
+    let release = move || {
+        fs::remove_dir_all(&token).unwrap();
+        fs::write(&token, "yard_lane_left").unwrap();
+    };
+    (at, release)
+}
+
+/// Worker discovery does not list a job ended while its token file is left:
+/// each look tries the removal again, and the job is `ended` once it works.
+#[test]
+fn a_job_with_its_token_file_left_is_not_listed_ended_until_it_is_removed() {
+    let dir = temp_dir("token-held-discovery");
+    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let key = "t-1-build-1000-1";
+    let (at, release) = ended_with_held_token(&runner.config.state, key);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    let listed = || {
+        runner
+            .jobs()
+            .into_iter()
+            .find(|j| j.key == key)
+            .unwrap()
+            .state
+    };
+    for _ in 0..2 {
+        assert_eq!(runner::dir_state(&at), JobDirState::Running);
+        assert_eq!(listed(), JobDirState::Running);
+    }
+    release();
+    assert_eq!(listed(), JobDirState::Ended);
+    assert!(!token.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The worker's `fail` on an ended job whose token file cannot be removed
+/// is an error naming the file, and leaves the job as it ended; a later
+/// `fail` removes it.
+#[test]
+fn fail_on_an_ended_job_retries_its_token_file_removal() {
+    let dir = temp_dir("token-held-fail");
+    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let key = "t-1-build-1000-1";
+    let (at, release) = ended_with_held_token(&runner.config.state, key);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    let note = "the worker gave up on it";
+    for _ in 0..2 {
+        let Err(error) = runner.fail(key, note) else {
+            panic!("fail removed a token file it could not")
+        };
+        let error = error.to_string();
+        assert!(error.contains(&token.display().to_string()), "{error}");
+    }
+    release();
+    runner.fail(key, note).unwrap();
+    assert!(!token.exists());
+    assert_eq!(fs::read_to_string(at.join("exit")).unwrap(), "0");
+    assert!(!at.join("timeout").exists());
+    assert!(!at.join("stderr").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A runner that starts with an ended job whose token file was left waits
+/// on it, and keeps trying the removal until it works.
+#[test]
+fn a_runner_started_after_a_job_left_its_token_file_removes_it() {
+    let dir = temp_dir("token-held-restart");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-build-1000-1";
+    let (at, release) = ended_with_held_token(&config.state, key);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    let _runner = runner_for(&config);
+    // The runner's own listing is the first failed removal; the wait on the
+    // job is the second, and its retry the third.
+    wait_until("the runner's retry of the removal", || {
+        crate::ports::job_runner::builtin::failed_removals(&at) >= 3
+    });
+    assert!(token.join("held").exists());
+    release();
+    wait_until("the token file's removal", || !token.exists());
+    assert_eq!(fs::read_to_string(at.join("exit")).unwrap(), "0");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// While a job's token file cannot be removed the runner answers a `result`
+/// with no end, not an error, so the conductor's wait goes on; and when
+/// another consumer removes the file first, the runner's wait still sends
+/// `finished` at once, not at the conductor's next poll.
+#[test]
+fn a_job_holding_its_token_file_has_no_result_yet_and_finishes_when_another_consumer_removes_it() {
+    let dir = temp_dir("token-held-result");
+    let key = "t-1-build-1000-1";
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        let _ = ended_with_held_token(&worker.config.state, key);
+    });
+    let at = worker.config.state.join(key);
+    let runner = runner_for(&worker.config);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    wait_until("the runner's retry of the removal", || {
+        crate::ports::job_runner::builtin::failed_removals(&at) >= 3
+    });
+    assert!(runner.ended(key).unwrap().is_none());
+    fs::remove_dir_all(&token).unwrap();
+    fs::write(&token, "yard_lane_left").unwrap();
+    // The listing a worker makes is the other consumer.
+    assert_eq!(runner::dir_state(&at), JobDirState::Ended);
+    yardd.until("the job's end", |line| match line {
+        Message::Finished { key: got, .. } if got == key => Some(()),
+        _ => None,
+    });
+    assert!(!token.exists());
+    assert!(runner.ended(key).unwrap().is_some());
+    yardd.drop_connection();
+}
+
+/// A runner that starts with a job whose supervisor was killed before it
+/// wrote `exit`, and whose token file cannot be removed, does not give the
+/// job up: its wait tries again, and once the file goes it records the job
+/// `lost` and sends `finished`.
+#[test]
+fn a_runner_retries_the_token_file_of_a_lost_job_with_no_exit() {
+    let dir = temp_dir("token-held-lost");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-build-1000-1";
+    let at = config.state.join(key);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("kind"), "build").unwrap();
+    fs::write(at.join("lock"), format!("{} {NO_START}", dead_pid())).unwrap();
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    fs::create_dir_all(token.join("held")).unwrap();
+    assert_eq!(runner::dir_state(&at), JobDirState::Lost);
+    let _runner = runner_for(&config);
+    // Only the runner's wait removes a lost job's token file: two failures
+    // are its first try and its retry.
+    wait_until("the runner's retry of the removal", || {
+        crate::ports::job_runner::builtin::failed_removals(&at) >= 2
+    });
+    assert!(!at.join("exit").exists());
+    fs::remove_dir_all(&token).unwrap();
+    fs::write(&token, "yard_lane_left").unwrap();
+    wait_until("the lost job's exit", || at.join("exit").exists());
+    assert_eq!(fs::read_to_string(at.join("exit")).unwrap().trim(), "lost");
+    assert!(!token.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A job that holds its token file past its `exit` is listed running, so
+/// the tools GC at a deploy counts it, and fails it when its version is
+/// gone for good: that `fail` cannot remove the file and is an error the
+/// worker logs, not a stop of the GC. The next deploy's GC finds the removal
+/// works and the job ended, its `exit` as written.
+#[test]
+fn a_deploys_gc_retries_the_token_file_of_a_job_it_could_not_fail() {
+    let dir = temp_dir("tools-gone-token-held");
+    let shas = tools_repo(&dir, &[("one", "s1"), ("two", "s2"), ("three", "s3")]);
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let key = "t-1-build-1000-1";
+    let (at, release) = ended_with_held_token(&worker.config.state, key);
+    let token = at.join(crate::ports::job_runner::builtin::TOKEN_FILE);
+    let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
+    std::os::unix::fs::symlink(tools.dir(&v1), at.join("tools")).unwrap();
+    fs::remove_dir_all(tools.dir(&v1)).unwrap();
+    delegate_named(&at.join("tools"), &v1);
+
+    // Its listing and then the `fail` the GC sends each fail to remove it.
+    deploy(&mut yardd, &shas[1], 2);
+    assert!(crate::ports::job_runner::builtin::failed_removals(&at) >= 2);
+    assert!(token.join("held").exists());
+    assert_eq!(fs::read_to_string(at.join("exit")).unwrap(), "0");
+
+    release();
+    deploy(&mut yardd, &shas[2], 3);
+    assert!(!token.exists());
+    assert_eq!(fs::read_to_string(at.join("exit")).unwrap(), "0");
+    assert!(!at.join("stderr").exists());
+    yardd.drop_connection();
+}
+
 /// A check whose shell has ended is still being waited on: that wait starts
 /// its base run, which runs through the check's link. Between the shell's
 /// `exit` and the base run's dir, no entry names the version, so the GC would
-/// take it.
+/// take it. The check's `base-wait` file holds it on disk, so a runner that
+/// restarts in that window, with no thread waiting yet, still counts it, and
+/// its `watch_unfinished` waits on the check again.
 #[test]
 fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run() {
     let dir = temp_dir("tools-check-base-window");
-    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
-    let state = &runner.config.state;
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let state = &config.state;
     let key = "t-1-check-1000-1";
     let check = state.join(key);
     fs::create_dir_all(&check).unwrap();
@@ -6722,6 +7154,7 @@ fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run()
     std::os::unix::fs::symlink(dir.join("tools/v1"), check.join("tools")).unwrap();
     fs::write(check.join("exit"), "1").unwrap();
     fs::write(check.join("lock"), "1").unwrap();
+    fs::write(check.join(crate::ports::job_runner::live::BASE_WAIT), "").unwrap();
     let entry = |runner: &runner::Runner| {
         runner
             .jobs()
@@ -6729,15 +7162,69 @@ fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run()
             .find(|job| job.key == key)
             .unwrap()
     };
-    // Waited on, no base run yet: it still counts.
-    runner.lock_watching().insert(key.to_string());
-    let waiting = entry(&runner);
+    // A runner started after the check's shell ended: nothing waits on the
+    // check in memory, and it still counts, on its version.
+    let restarted = runner::Runner::new(config.clone());
+    assert!(restarted.lock_watching().is_empty());
+    let waiting = entry(&restarted);
     assert_eq!(waiting.state, JobDirState::Running);
     assert_eq!(waiting.tools.as_deref(), Some("v1"));
     // The wait is over (the base run started and ended, or none was due):
     // the check has ended, and so does its claim on the version.
-    runner.lock_watching().remove(key);
-    assert_eq!(entry(&runner).state, JobDirState::Ended);
+    fs::remove_file(check.join(crate::ports::job_runner::live::BASE_WAIT)).unwrap();
+    assert_eq!(entry(&restarted).state, JobDirState::Ended);
+    // A check from before the file, waited on in memory, still counts.
+    restarted.lock_watching().insert(key.to_string());
+    assert_eq!(entry(&restarted).state, JobDirState::Running);
+}
+
+/// A check launched before the `base-wait` file existed, whose shell ended
+/// shortly before the runner started and whose base run has no dir yet, is
+/// given the file at start, so it is waited on and keeps its version; one
+/// whose exit is old, one that passed and one with a base run are not.
+#[test]
+fn a_runner_started_in_an_old_checks_base_window_keeps_its_version() {
+    use crate::ports::job_runner::live::BASE_WAIT;
+    let dir = temp_dir("tools-check-unmarked");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let state = &config.state;
+    let make = |key: &str, exit: &str| {
+        let check = state.join(key);
+        fs::create_dir_all(&check).unwrap();
+        fs::write(check.join("kind"), "check").unwrap();
+        std::os::unix::fs::symlink(dir.join("tools/v1"), check.join("tools")).unwrap();
+        fs::write(check.join("exit"), exit).unwrap();
+        fs::write(check.join("lock"), "1").unwrap();
+        check
+    };
+    let fresh = make("t-1-check-1000-1", "1");
+    let passed = make("t-1-check-1000-2", "0");
+    let based = make("t-1-check-1000-3", "1");
+    fs::create_dir_all(state.join("t-1-check-1000-3-base")).unwrap();
+    let old = make("t-1-check-1000-4", "1");
+    let long_ago = SystemTime::now() - Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(old.join("exit"))
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let runner = runner::Runner::new(config.clone());
+    let state_of = |key: &str| {
+        runner
+            .jobs()
+            .into_iter()
+            .find(|job| job.key == key)
+            .unwrap()
+            .state
+    };
+    assert_eq!(state_of("t-1-check-1000-1"), JobDirState::Ended);
+    runner.adopt_unmarked_checks();
+    assert!(fresh.join(BASE_WAIT).exists());
+    assert_eq!(state_of("t-1-check-1000-1"), JobDirState::Running);
+    for other in [&passed, &based, &old] {
+        assert!(!other.join(BASE_WAIT).exists(), "{}", other.display());
+    }
 }
 
 /// A host set to pin that has no `current` (removed after the worker
@@ -6797,6 +7284,7 @@ fn a_harness_left_out_of_the_skills_table_is_recorded_unpinned() {
         idle_secs: 1,
         tool_idle_secs: 1,
         session_log: Default::default(),
+        carries_env: true,
     });
     fs::write(
         job.join("order.json"),
@@ -6963,6 +7451,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         send_mid_run: true,
     };
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         head: None,
         builds: None,
@@ -7262,6 +7751,107 @@ fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
     assert!(refused.contains("no review order"), "{refused}");
 }
 
+/// `docs/design/pipeline.md`, P4: a review job the review worker's runner
+/// launches has in its environment the reviewer job's token `yardd` minted
+/// for it, and never the review worker's own token.
+#[test]
+fn a_review_job_holds_its_reviewer_token_and_never_the_review_workers() {
+    use crate::ports::job_runner::LaneToken;
+    use crate::ports::job_runner::live::ReviewOrder;
+    use crate::types::CommitSha;
+    const WORKER: &str = "yard_worker_review_secret";
+    const REVIEWER: &str = "yard_reviewer_for_this_job";
+    let dir = temp_dir("review-env");
+    let dir = &dir.0;
+    let origin = dir.join("remote/o/r");
+    fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "--quiet", "-b", "main"]);
+    git(
+        &origin,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    git(
+        &origin,
+        &[
+            "-c",
+            "user.name=yard test",
+            "-c",
+            "user.email=yard-test@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "one",
+        ],
+    );
+    let sha = head_of(&origin);
+    let env = dir.join("job-env.txt");
+    let claude = dir.join("bin/claude");
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\nenv > {env:?}\nprintf '%s\\n' '{{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-1\",\"result\":\"done\"}}'\n"
+        ),
+    )
+    .unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&claude, mode).unwrap();
+    let mut config = worker_config(dir, "127.0.0.1:1", WORKER);
+    config.review = true;
+    config.remote = Some(dir.join("remote").display().to_string());
+    config.url = Some("http://127.0.0.1:1".to_string());
+    grant_lease(&config, 3_600);
+    let runner = Arc::new(runner::Runner::new(config.clone()));
+    let order = Order {
+        kind: JobKind::Review,
+        check: None,
+        model: Some("m".to_string()),
+        prompt: Some("Review it.".to_string()),
+        harness: Some(crate::ports::job_runner::live::HarnessOrder {
+            name: "claude".to_string(),
+            program: claude.display().to_string(),
+            model: "m".to_string(),
+            effort: None,
+            idle_secs: 60,
+            tool_idle_secs: 60,
+            session_log: Default::default(),
+            carries_env: true,
+        }),
+        review: Some(ReviewOrder {
+            repo: "o/r".to_string(),
+            commit: CommitSha(sha),
+            base_branch: "main".to_string(),
+            fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
+        }),
+        ..check_order(Path::new(""))
+    };
+    let key = "t-1-review-1000-1";
+    runner
+        .launch_if(
+            key,
+            &order,
+            Some(REVIEWER.to_string()),
+            Instant::now(),
+            || true,
+        )
+        .unwrap();
+    // Another test's variable may hold bytes that are not UTF-8.
+    let read_env = || String::from_utf8_lossy(&fs::read(&env).unwrap_or_default()).into_owned();
+    wait_until("the review job to run", || read_env().contains("YARD_JOB="));
+    let text = read_env();
+    assert!(
+        text.lines()
+            .any(|line| line == format!("YARD_TOKEN={REVIEWER}")),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|line| line == format!("YARD_JOB={key}")),
+        "{text}"
+    );
+    assert!(!text.contains(WORKER), "{text}");
+}
+
 /// Identities 6, section 1: a review worker with no network API asks yardd's
 /// socket for its fetch token, with its own token; with neither it says so.
 #[test]
@@ -7405,6 +7995,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         store: &store,
     };
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
         builds: None,
@@ -7524,6 +8115,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         store: &store,
     };
     let spec = |kind: JobKind| JobSpec {
+        command: None,
         quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
         builds: None,
@@ -7734,6 +8326,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         send_mid_run: true,
     };
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,

@@ -136,6 +136,7 @@ impl World {
             jobs,
             git: &self.git,
             config: Config {
+                merge_check: None,
                 quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
@@ -151,6 +152,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 0,
                 check_timeout: std::time::Duration::from_secs(1800),
+                title_max: 80,
             },
         };
         conductor.run(ticket).unwrap().outcome
@@ -207,6 +209,7 @@ fn a_stopped_check_parks_and_starts_no_repair() {
         failed: vec!["widget::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
     };

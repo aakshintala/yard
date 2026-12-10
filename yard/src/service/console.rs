@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use super::{Lanes, Shared};
 use crate::config::Config;
-use crate::dispatcher::{held_and_running, lanes_in_use};
+use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
 use crate::store::Store;
 use crate::types::{TicketId, Timestamp};
@@ -57,9 +57,8 @@ const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
 const APP_CSS: &str = include_str!("../../console/app.css");
 /// How far back `recorded_answers` on `GET /api/system` reaches, by when
-/// each answer was recorded, and how many it lists at most.
+/// each answer was recorded.
 const RECORDED_ANSWERS_DAYS: i64 = 30;
-const RECORDED_ANSWERS_MAX: i64 = 200;
 
 /// A running job that started longer ago than this counts as `stuck` on
 /// `GET /api/system`.
@@ -956,8 +955,7 @@ impl Console {
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
-            let (held, running_here) = held_and_running(&store, &self.config, &self.shared, name)?;
-            let lanes = lanes_in_use(&store, &held, &running_here, None)?;
+            let lanes = host_lanes(&store, &self.config, &self.shared, name)?;
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
                 running.push(tickets::running(&store, *ticket, name)?);
@@ -1003,24 +1001,30 @@ impl Console {
             .collect();
         let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
         let recorded_answers: Vec<Value> = store
-            .recorded_answers(since, RECORDED_ANSWERS_MAX)?
+            .recorded_answers(since)?
             .into_iter()
-            .map(|(decision, recorded_at)| {
-                // A retracted answer counts for nothing, so it holds nowhere.
-                let holds =
-                    decision.retracted_at.is_none() && store.owner_answer_holds(&decision)?;
-                Ok(json!({
+            .map(|answer| {
+                let (decision, record) = (&answer.decision, &answer.record);
+                json!({
                     "decision": decision.name(),
                     "text": decision.text,
                     "role": decision.recorded_by,
                     "said_at": decision.said_at.map(|at| at.0),
-                    "recorded_at": recorded_at.0,
+                    "recorded_at": decision.at.0,
                     "topic": decision.topic,
                     "retracted": decision.retracted_at.is_some(),
-                    "holds": holds,
-                }))
+                    "holds": answer.state == crate::store::LifeState::Holds,
+                    "asked": record.asked,
+                    "covers": record.covers,
+                    "life": record.life.word(),
+                    "until": record.until.map(|at| at.0),
+                    "ends_when": record.ends_when,
+                    "keep_list": record.keep_list.map(|item| item.word()),
+                    "state": answer.state.word(),
+                    "for": record.for_roles,
+                })
             })
-            .collect::<Result<_, crate::store::StoreError>>()?;
+            .collect();
         let conditions: Vec<Value> = store
             .open_conditions()?
             .into_iter()

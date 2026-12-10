@@ -25,13 +25,13 @@ use super::{Lanes, Shared, holder};
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
     HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
-    RestartCommand, ReviewCommand, SessionCommand, TicketCommand, ToolsCommand, TopicCommand,
-    WorkCommand, adopted, execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs,
-    stop_why, wait_output,
+    PostArgs, RestartCommand, ReviewCommand, SessionCommand, TicketCommand, ToolsCommand,
+    TopicCommand, UnparkArgs, WorkCommand, adopted, execute_store_on, named, outcome,
+    record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{self, admit, held_and_running, lanes_in_use, parked, pass};
+use crate::dispatcher::{self, admit, host_lanes, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
 use crate::ports::github::redact::{Redacting, Redactor};
@@ -292,6 +292,7 @@ impl Server {
                         if !matches!(request.command, Command::Token { .. })
                             && !token.starts_with("yard_role_")
                             && !token.starts_with("yard_lane_")
+                            && !token.starts_with("yard_reviewer_")
                             && self.config.identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -346,6 +347,14 @@ impl Server {
             {
                 return Err(CliError::Service(refusal));
             }
+        }
+        // A reviewer job's token ends its own job and does nothing else,
+        // under every `enforce` value (`docs/design/pipeline.md`, section 2).
+        if name.starts_with("reviewer:") && !authz::ends_a_job(command) {
+            return Err(CliError::Service(format!(
+                "{name} may not run anything but `yard job end`: a reviewer job's token \
+                 ends its own job only"
+            )));
         }
         // A lane sets no priority, whatever `--by` it types, under every
         // `enforce` value.
@@ -659,7 +668,12 @@ impl Server {
                 command: JobCommand::End { outcome, job, .. },
             } => {
                 let name = caller.actor.name();
-                let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
+                // A lane, or a reviewer job by the token minted for it.
+                let Some(lane) = name
+                    .strip_prefix("lane:")
+                    .or_else(|| name.strip_prefix("reviewer:"))
+                    .and_then(|t| t.parse().ok())
+                else {
                     return Err(CliError::Service(format!(
                         "{name} may not end a job: only the lane running it does"
                     )));
@@ -903,6 +917,7 @@ impl Server {
                             .map_err(|error| CliError::Usage(error.to_string()))?;
                         match mark.strip_prefix("not-harness:") {
                             Some(harness) => self.mark_not_harness(id, harness, *clear, by),
+                            None if mark == "run" => self.mark_run(id, *clear, by),
                             None => self.mark(id, mark, *clear, *from_branch, by),
                         }
                     }
@@ -994,7 +1009,7 @@ impl Server {
                     // A push a role records as run is checked against the
                     // commits it pushes, read on the ticket's host before
                     // the write's transaction.
-                    Command::Unpark {
+                    Command::Unpark(UnparkArgs {
                         ticket,
                         by,
                         overrides: true,
@@ -1002,7 +1017,7 @@ impl Server {
                         ran: true,
                         ran_as,
                         ..
-                    } => {
+                    }) => {
                         crate::cli::check_unpark_flags(command)?;
                         // The park's recorded command names the commits a
                         // push would send; for any other command there
@@ -1166,6 +1181,27 @@ impl Server {
         let text = match clear {
             false => format!("{id} marked not-harness:{harness} by {by}"),
             true => format!("{id} mark not-harness:{harness} cleared by {by}"),
+        };
+        Ok(Output {
+            value: serde_json::to_value(row).map_err(StoreError::from)?,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
+    /// `yard ticket mark <id> run`, or with `clear` its removal (parks.md,
+    /// "Tickets no lane works"). Held under the ticket's start fence, as the
+    /// console's Stop is, so no job start already past its read of the
+    /// record races the mark.
+    fn mark_run(&self, id: TicketId, clear: bool, by: &str) -> Result<Output, CliError> {
+        let _fence = self.shared.starts.stop(id);
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let row = store.set_run_mark(id, clear, by)?;
+        let text = match clear {
+            false => format!("{id} marked run by {by}: roles work it by hand, no lane"),
+            true => format!("{id} mark run cleared by {by}"),
         };
         Ok(Output {
             value: serde_json::to_value(row).map_err(StoreError::from)?,
@@ -1373,8 +1409,10 @@ fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> Option<u32> 
 }
 
 /// The `yard status` payload and its text: launching, red mains, running
-/// tickets, `parked` (the ids this host holds that are stopped), `parks`
-/// (every parked ticket with its reason, taker and since when), builds and
+/// tickets, `parked` (the ids this host holds that are stopped; the text
+/// line `holding a lane while parked: <ids>`, left out when there are
+/// none), `parks` (every parked ticket with its reason, taker and since
+/// when; the text line `parked: <n>` counts them), builds and
 /// `conditions` (every open wait condition: name, role, since when, the
 /// tickets waiting, whether it alerted, and what its alert names).
 /// `GET /api/status` returns the same payload.
@@ -1391,8 +1429,7 @@ pub fn status(
     let parked = parked(&store, &held)?;
     let parks = store.parks()?;
     let conditions = store.open_conditions()?;
-    let (here, running) = held_and_running(&store, config, shared, &config.service.host)?;
-    let lanes = lanes_in_use(&store, &here, &running, None)?;
+    let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
     let slots = shared.slots(&config.service.host);
@@ -1418,8 +1455,7 @@ pub fn status(
     for name in config.host_order() {
         let caps = dispatcher::caps(&store, config, shared, name)?;
         let host_slots = shared.slots(name);
-        let (held_here, running_here) = held_and_running(&store, config, shared, name)?;
-        let taking = lanes_in_use(&store, &held_here, &running_here, None)?.taking;
+        let taking = host_lanes(&store, config, shared, name)?.taking;
         let in_use = taking.len();
         let waiting_here = waiting(&taking, &host_slots);
         let job_cap_here = dispatcher::job_caps(&store, config, shared, name, caps.lanes)?.cap;
@@ -1540,8 +1576,14 @@ pub fn status(
     );
     let running = state.running.iter().map(ToString::to_string).collect();
     text += &format!("\nrunning: {}", list(running));
-    let parked = parked.iter().map(ToString::to_string).collect();
-    text += &format!("\nparked: {}", list(parked));
+    text += &match parks.len() {
+        0 => "\nparked: none".to_string(),
+        count => format!("\nparked: {count}"),
+    };
+    if !parked.is_empty() {
+        let held: Vec<String> = parked.iter().map(ToString::to_string).collect();
+        text += &format!("\nholding a lane while parked: {}", held.join(", "));
+    }
     text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
     text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
     text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
@@ -1601,7 +1643,7 @@ fn age(minutes: i64) -> String {
 fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(
         command,
-        Command::Post { .. } | Command::Close { .. } | Command::Work { .. } | Command::Topic { .. }
+        Command::Post(_) | Command::Close { .. } | Command::Work { .. } | Command::Topic { .. }
     );
     // A park's topic is closed by the store when the park ends, never by a
     // caller who names yardd: that would leave the ticket stopped and
@@ -1672,18 +1714,18 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Unblock { .. } => None,
         },
         // A post's files go up in chunks first and travel as ids.
-        Command::Post { files, .. } if !files.is_empty() => Some("file"),
+        Command::Post(PostArgs { files, .. }) if !files.is_empty() => Some("file"),
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
         Command::File { .. } => None,
-        Command::Answer { text_file, .. } | Command::Post { text_file, .. } => text_file
+        Command::Answer { text_file, .. } | Command::Post(PostArgs { text_file, .. }) => text_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
-        Command::Unpark {
+        Command::Unpark(UnparkArgs {
             ruling_file, body, ..
-        } => [(ruling_file, "ruling_file"), (body, "body")]
+        }) => [(ruling_file, "ruling_file"), (body, "body")]
             .into_iter()
             .find(|(path, _)| path.as_ref().is_some_and(|path| path.as_os_str() != "-"))
             .map(|(_, field)| field),
@@ -1723,7 +1765,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Resume { .. }
         | Command::Caps { .. }
         | Command::Status { .. }
-        | Command::Read { .. }
+        | Command::Read(_)
         | Command::Close { .. }
         | Command::Wait { .. }
         | Command::Work { .. }
@@ -1755,6 +1797,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Credential { .. }
         | Command::Pipeline { .. }
         | Command::Waits { .. }
+        | Command::Flake { .. }
         | Command::Check { .. } => None,
     }
 }
@@ -1840,7 +1883,7 @@ fn adds_for_a_role(command: &Command) -> bool {
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
-        | Command::Unpark { by, .. }
+        | Command::Unpark(UnparkArgs { by, .. })
         | Command::Adopt { by, .. }
         | Command::Import {
             command: ImportCommand::Github { by, .. },
@@ -1925,7 +1968,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Ticket {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
-        Command::Close { by: name, .. } | Command::Post { from: name, .. } => Some(name),
+        Command::Close { by: name, .. } | Command::Post(PostArgs { from: name, .. }) => Some(name),
         Command::Status { role, .. } => role.as_deref(),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },

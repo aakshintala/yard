@@ -10,8 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use yard::conductor::{Conductor, Config, Outcome, ParkReason, Report};
-use yard::conductor::{Event, Step, Wait};
+use yard::conductor::{Conductor, Config, Event, Outcome, ParkReason, Report, Step, Wait};
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
@@ -21,7 +20,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
     Diagnosis, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
 };
-use yard::store::{Cause, NewTicket, Store, StoreError, TicketKind};
+use yard::store::{NewTicket, Store, StoreError, TicketKind};
 use yard::types::{PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
@@ -129,6 +128,7 @@ impl World {
             jobs,
             git: &self.git,
             config: Config {
+                merge_check: None,
                 quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
@@ -144,6 +144,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 0,
                 check_timeout: std::time::Duration::from_secs(1800),
+                title_max: 80,
             },
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
@@ -165,6 +166,31 @@ impl World {
         });
     }
 
+    /// The code and behaviour reviews approve, each through `yard job end`.
+    fn reviews_approve(&self, ticket: TicketId) {
+        let none = json!({"findings": []}).to_string();
+        self.ends_with(JobKind::Review, ticket, "approved", none.clone());
+        self.ends_with(JobKind::Behaviour, ticket, "approved", none);
+    }
+
+    /// The next verify closes every finding it was sent, through its form.
+    fn verify_closes(&self, ticket: TicketId) {
+        let open = self.opener();
+        self.jobs.on_start(JobKind::Verify, move |key| {
+            let store = open();
+            let closed: serde_json::Map<String, serde_json::Value> = store
+                .open_findings(ticket)
+                .unwrap()
+                .into_iter()
+                .map(|finding| (finding.id.to_string(), json!("closed")))
+                .collect();
+            let form = json!({ "findings": closed }).to_string();
+            store
+                .end_job_with_form(ticket, Some(key), key, "approved", &form)
+                .unwrap();
+        });
+    }
+
     fn started(&self, kind: JobKind) -> usize {
         self.jobs
             .started()
@@ -178,6 +204,7 @@ impl World {
 fn a_build_that_records_done_passes_to_the_check_with_no_status_line() {
     let world = World::new("done");
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     // No `STATUS:` line in the text, as the brief no longer asks for one.
     let text = "I made the widget refuse a fourth item.\n";
     world
@@ -246,6 +273,7 @@ fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {
 fn a_build_that_ends_with_no_result_then_records_done_goes_on() {
     let world = World::new("secondturn");
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     for _ in 0..2 {
         let (ended, none) = (JobState::Succeeded, JobOutput::None);
         world
@@ -298,6 +326,7 @@ fn a_build_that_asks_a_question_parks_with_it() {
 fn the_description_holds_the_check_repairs_four_fields() {
     let world = World::new("repair");
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     world.jobs.script_text(
         JobKind::Build,
         JobState::Succeeded,
@@ -315,6 +344,7 @@ fn the_description_holds_the_check_repairs_four_fields() {
         failed: vec!["widgets::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
     };
@@ -390,6 +420,7 @@ fn a_build_that_ends_with_status_done_and_no_result_gets_one_more_turn() {
 fn killed_after_done_goes_on(name: &str, last: &str) {
     let world = World::new(name);
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     let text = format!("Writing my closing text.\n{last}");
     world
         .jobs
@@ -442,16 +473,217 @@ fn a_build_whose_harness_failed_follows_the_failure_rules_not_the_extra_turn() {
     assert_eq!(world.started(JobKind::Build), 1);
 }
 
-/// A review that finds three findings, ids 1 to 3.
-fn three_findings(world: &World) {
-    let review = JobOutput::Review {
-        findings: ["a.rs:1: one", "b.rs:2: two", "c.rs:3: three"]
-            .map(|text| (text.to_string(), Cause::Implementation))
-            .to_vec(),
-    };
-    world
+/// The author's account of its own reasoning, each a value no other part of
+/// a brief holds: a reviewer's brief must hold none of them.
+const REASONING: [(&str, &str); 4] = [
+    (
+        "approach",
+        "APPROACH-a1f3: the widget counts before it adds",
+    ),
+    (
+        "rejected",
+        "REJECTED-b2e4: a bounded queue, dropped as too slow",
+    ),
+    ("traps", "TRAPS-c3d5: the old test asserted the wrong order"),
+    ("state", "STATE-d4c6: nothing left half done"),
+];
+
+/// `docs/design/pipeline.md`, P4: a review and a verify end through `yard
+/// job end` with their findings in the form, and each is sent the author's
+/// four PR fields as claims to check, never its reasoning.
+#[test]
+fn reviewers_end_through_the_tool_and_are_sent_the_claims_and_never_the_reasoning() {
+    let world = World::new("reviewers");
+    let ticket = world.ticket();
+    let mut form = json!({
+        "changed": "- CHANGED-9e1: a full widget refuses a fourth item.",
+        "check": "- CHECK-9e2: `cargo test widget_full` passes 1 test",
+        "left_out": "LEFT-9e3: the five-item case",
+        "weakened": "WEAKENED-9e4: none",
+    });
+    for (field, value) in REASONING {
+        form[field] = json!(value);
+    }
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Built.\n",
+    );
+    world.ends_with(JobKind::Build, ticket, "done", form.to_string());
+    // The code review finds one defect; the behaviour review approves; the
+    // verify after the fix closes it.
+    let finding = json!({"findings": [
+        {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", finding.to_string());
+    world.verify_closes(ticket);
+    // The newest author handoff is the fix's: its four fields reach the
+    // verify, and its reasoning, like the build's, never.
+    let fix = json!({
+        "changed": "- CHANGED-9e1: a full widget refuses a fourth item.",
+        "check": "- CHECK-9e2: `cargo test widget_full` passes 1 test",
+        "left_out": "LEFT-9e3: the five-item case",
+        "weakened": "WEAKENED-9e4: none",
+        "approach": REASONING[0].1,
+    });
+    world.ends_with(JobKind::Fix, ticket, "done", fix.to_string());
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+
+    for _ in 0..12 {
+        // CI passes on each head the fix pushes.
+        if let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = world.run(ticket).outcome
+        {
+            let snapshot = FakeGitHub::snapshot(&pushed, CheckState::Passed);
+            world.github.set_pr(PR, snapshot).unwrap();
+        }
+        if world.started(JobKind::Verify) > 0 {
+            break;
+        }
+    }
+
+    // The finding came from the review's form, and the verify's form closed it.
+    let findings = world.store.findings(ticket).unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        findings[0]
+            .body
+            .contains("the fourth item is still dropped")
+    );
+    assert!(world.store.open_findings(ticket).unwrap().is_empty());
+    let reviewers: Vec<_> = world
         .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
+        .started()
+        .into_iter()
+        .filter(|spec| {
+            matches!(
+                spec.kind,
+                JobKind::Review | JobKind::Behaviour | JobKind::Verify
+            )
+        })
+        .collect();
+    let kinds: Vec<JobKind> = reviewers.iter().map(|spec| spec.kind).collect();
+    assert_eq!(
+        kinds,
+        [JobKind::Review, JobKind::Behaviour, JobKind::Verify],
+        "{kinds:?}"
+    );
+    for spec in &reviewers {
+        let brief = &spec.brief;
+        assert!(brief.contains("## The author's claims"), "{}", spec.kind);
+        assert!(brief.contains("claims to run and check"), "{}", spec.kind);
+        for claim in ["CHANGED-9e1", "CHECK-9e2", "LEFT-9e3", "WEAKENED-9e4"] {
+            assert!(brief.contains(claim), "{}: {claim}", spec.kind);
+        }
+        for (field, value) in REASONING {
+            // Not a byte of it: neither the whole value nor its marker.
+            let marker = value.split(':').next().unwrap();
+            assert!(!brief.contains(marker), "{}: {field}", spec.kind);
+        }
+    }
+}
+
+/// A review that ends its turn with no `yard job end` gets one more turn,
+/// told how to end, and then parks `job_failed`.
+#[test]
+fn a_review_that_records_no_result_gets_one_more_turn_then_fails() {
+    let world = World::new("review-noresult");
+    let ticket = world.ticket();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Built.\n",
+    );
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
+    for _ in 0..2 {
+        world.jobs.script_text(
+            JobKind::Review,
+            JobState::Succeeded,
+            JobOutput::None,
+            "Looks fine.\n",
+        );
+    }
+
+    let mut parked = None;
+    for _ in 0..12 {
+        if let Outcome::Park(park) = world.run(ticket).outcome {
+            parked = Some(park);
+            break;
+        }
+    }
+
+    let park = parked.expect("a park");
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert!(park.seen.contains("no result recorded"), "{}", park.seen);
+    let reviews: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Review)
+        .collect();
+    assert_eq!(reviews.len(), 2);
+    assert!(
+        reviews[1].brief.contains("yard job end approved"),
+        "{}",
+        reviews[1].brief
+    );
+    assert!(world.store.findings(ticket).unwrap().is_empty());
+}
+
+/// A review that recorded `approved` and was then killed by the idle
+/// watchdog while it wrote its closing text ended its work: its form decides,
+/// as an author's `done` does, and the review is neither failed nor retried.
+#[test]
+fn a_review_that_records_its_form_and_is_then_killed_is_not_failed() {
+    let world = World::new("review-killed");
+    let ticket = world.ticket();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Built.\n",
+    );
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
+    world.reviews_approve(ticket);
+    world.jobs.script_text(
+        JobKind::Review,
+        JobState::Failed,
+        JobOutput::None,
+        "Writing my closing text.\nyard: the harness gave no output for 300 s and was stopped\n",
+    );
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.started(JobKind::Review), 1);
+}
+
+/// A review that finds three findings, ids 1 to 3, through its form; the
+/// behaviour review approves and the verify after the fix closes what it
+/// was sent.
+fn three_findings(world: &World, ticket: TicketId) {
+    let findings = json!({"findings": [
+        {"text": "a.rs:1: one", "cause": "implementation"},
+        {"text": "b.rs:2: two", "cause": "implementation"},
+        {"text": "c.rs:3: three", "cause": "implementation"},
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", findings.to_string());
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+    world.verify_closes(ticket);
 }
 
 /// P3: a fix ends through the tool. Its `claims` replace the finding lines:
@@ -464,7 +696,7 @@ fn a_fix_ends_through_the_tool_with_its_claims_and_evidence() {
     let world = World::new("fix");
     let ticket = world.ticket();
     world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
-    three_findings(&world);
+    three_findings(&world, ticket);
     let form = json!({
         "changed": "- A full widget refuses a fourth item.",
         "check": "- `cargo test widget_full`: 1 test passes",
@@ -565,7 +797,7 @@ fn a_fix_whose_text_has_finding_lines_and_no_form_claims_nothing() {
     let world = World::new("fixtext");
     let ticket = world.ticket();
     world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
-    three_findings(&world);
+    three_findings(&world, ticket);
     let text = "F-1: FIXED a.rs:1 t\nF-2: FIXED b.rs:2 t\nF-3: FIXED c.rs:3 t\n\
                 EVIDENCE F-2:\nmeasured\n\nSTATUS: DONE\n";
     for _ in 0..2 {
@@ -592,6 +824,7 @@ fn a_diagnosis_ends_through_the_tool_and_the_build_reads_its_handoff() {
     let world = World::new("diagnose");
     let ticket = world.ticket_of(TicketKind::Bug);
     world.no_questions(ticket);
+    world.reviews_approve(ticket);
     let form = json!({
         "verdict": "confirmed",
         "symptoms": "A full widget drops its fourth item.",
@@ -631,6 +864,8 @@ fn a_diagnosis_ends_through_the_tool_and_the_build_reads_its_handoff() {
             command: None,
             local: true,
             ci_job: None,
+            written: false,
+            test_patch: None,
         })
     );
     let started = world.jobs.started();
@@ -644,6 +879,292 @@ fn a_diagnosis_ends_through_the_tool_and_the_build_reads_its_handoff() {
         assert!(build.brief.contains(part), "{part}: {}", build.brief);
     }
     assert!(!build.brief.contains("Found it."), "{}", build.brief);
+}
+
+/// A confirmed diagnosis form that names `widget::drops_fourth_item`;
+/// `written` says the job wrote that test.
+fn confirmed_form(written: bool) -> String {
+    let mut form = json!({
+        "verdict": "confirmed",
+        "symptoms": "A full widget drops its fourth item.",
+        "cause": "push ignores the capacity check.",
+        "file": "src/widget.rs",
+        "line": 42,
+        "reproduce": {"test": "widget::drops_fourth_item", "command": null, "local": true, "ci_job": null},
+    });
+    if written {
+        form["reproduce"]["written"] = json!(true);
+    }
+    form.to_string()
+}
+
+/// A diff that adds one test to `src/widget.rs`.
+const ONE_TEST: &str = "diff --git a/src/widget.rs b/src/widget.rs
+--- a/src/widget.rs
++++ b/src/widget.rs
+@@ -50,0 +51,5 @@
++#[test]
++fn drops_fourth_item() {
++    let widget = Widget::full();
++    assert_eq!(widget.push(4), Err(Full));
++}
+";
+
+/// A bug ticket whose diagnosis ends with `form` and whose worktree then
+/// holds `diff`; the build and the reviews end well after it.
+fn diagnosed(name: &str, form: String, diff: &str) -> (World, TicketId, Report) {
+    let world = World::new(name);
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    world.git.set_worktree_diff(diff);
+    world.ends_with(JobKind::Diagnose, ticket, "done", form);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let report = world.run(ticket);
+    (world, ticket, report)
+}
+
+/// review-rounds.md section 2e: a diagnosis that wrote its test records the
+/// worktree's diff as `test_patch`, its job's wip save follows it, and the
+/// build brief quotes the patch with the line that says to keep it. A new
+/// file shows in the diff the same way (`worktree_diff` in the live git).
+#[test]
+fn a_diagnosis_that_wrote_its_test_records_the_patch_and_saves_the_wip() {
+    let (world, ticket, report) = diagnosed("written", confirmed_form(true), ONE_TEST);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let done = world.named(ticket, "diagnose.done");
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0]["written"], true);
+    assert_eq!(done[0]["test_patch"], ONE_TEST);
+    let job = done[0]["job"].as_i64().unwrap();
+    let saved = world.named(ticket, "wip.saved");
+    assert!(
+        saved.iter().any(|wip| wip["after_job"] == job),
+        "no wip.saved after the diagnose job {job}: {saved:?}"
+    );
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    for part in [
+        "The diagnosis wrote this test and saw it fail. Keep it and make it pass; do not weaken it.",
+        "+fn drops_fourth_item() {",
+    ] {
+        assert!(build.brief.contains(part), "{part}: {}", build.brief);
+    }
+}
+
+/// Section 2e: a diagnosis that says it wrote a test and left an empty
+/// diff, or one over 200 lines, fails: it parks `job_failed` with no
+/// `diagnose.done` and no build.
+#[test]
+fn a_written_test_with_an_empty_or_long_diff_fails_the_diagnosis() {
+    let long: String = (0..201).map(|n| format!("+line {n}\n")).collect();
+    for (name, diff, said) in [
+        (
+            "written-empty",
+            String::new(),
+            "the worktree's diff is empty",
+        ),
+        (
+            "written-long",
+            long,
+            "the worktree's diff is 201 lines, more than 200",
+        ),
+    ] {
+        let (world, ticket, report) = diagnosed(name, confirmed_form(true), &diff);
+
+        let Outcome::Park(park) = report.outcome else {
+            panic!("{name}: expected a park: {report:?}");
+        };
+        assert_eq!(park.reason, ParkReason::JobFailed, "{name}");
+        assert_eq!(park.step, Step::Diagnose, "{name}");
+        assert!(park.seen.contains(said), "{name}: {}", park.seen);
+        assert!(world.named(ticket, "diagnose.done").is_empty(), "{name}");
+        let started = world.jobs.started();
+        assert!(!started.iter().any(|s| s.kind == JobKind::Build), "{name}");
+    }
+}
+
+/// Section 2e: the diagnose job's wip save must reach the wip ref. When the
+/// save fails, the diagnosis fails with no `diagnose.done` and no build,
+/// since a build on another host would start without the test.
+#[test]
+fn a_written_test_whose_wip_save_fails_fails_the_diagnosis() {
+    let world = World::new("written-wip-fails");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    world.git.set_worktree_diff(ONE_TEST);
+    world.git.fail_next_wip_saves(100);
+    world.ends_with(JobKind::Diagnose, ticket, "done", confirmed_form(true));
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(park.step, Step::Diagnose);
+    assert!(
+        park.seen.contains("saving the worktree failed"),
+        "{}",
+        park.seen
+    );
+    assert!(world.named(ticket, "diagnose.done").is_empty());
+    assert!(!world.named(ticket, "wip.failed").is_empty());
+    let started = world.jobs.started();
+    assert!(!started.iter().any(|s| s.kind == JobKind::Build));
+}
+
+/// Run `git` in `dir`, panicking when it fails.
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Section 2e, the case the section calls common: the test is a new
+/// untracked file. A real worktree holds it when the diagnose job ends; the
+/// conductor records its diff as `test_patch`, and the wip ref on the remote
+/// holds the file, so a worktree made on another host starts with it.
+#[test]
+fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
+    use yard::ports::git::Worktree;
+    use yard::ports::git::live::LiveGit;
+
+    let world = World::new("written-untracked");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    let root = world.dir.join("real");
+    let remote = root.join("remote.git");
+    std::fs::create_dir_all(&root).unwrap();
+    git_in(
+        &root,
+        &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+    );
+    let checkout = root.join("worktrees/example/widgets/t-1");
+    std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+    let remote_url = remote.to_str().unwrap();
+    git_in(
+        &root,
+        &["clone", "--quiet", remote_url, checkout.to_str().unwrap()],
+    );
+    for (key, value) in [
+        ("user.name", "yard test"),
+        ("user.email", "yard-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git_in(&checkout, &["config", key, value]);
+    }
+    std::fs::write(checkout.join("lib.rs"), "fn widget() {}\n").unwrap();
+    git_in(&checkout, &["add", "lib.rs"]);
+    git_in(&checkout, &["commit", "--quiet", "-m", "first"]);
+    git_in(&checkout, &["push", "--quiet", "origin", "main"]);
+    let worktree = Worktree {
+        path: checkout.clone(),
+        branch: "yard/t-1".to_string(),
+    };
+    let git = LiveGit::new(root.join("clones"), root.join("worktrees"));
+    world.git.use_real_worktree(git, worktree);
+    let file = checkout.clone();
+    world.jobs.on_start(JobKind::Diagnose, move |_| {
+        std::fs::create_dir_all(file.join("tests")).unwrap();
+        let test = "#[test]\nfn drops_fourth_item() {\n    assert!(false);\n}\n";
+        std::fs::write(file.join("tests/drops.rs"), test).unwrap();
+    });
+    world.ends_with(JobKind::Diagnose, ticket, "done", confirmed_form(true));
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let done = world.named(ticket, "diagnose.done");
+    let patch = done[0]["test_patch"].as_str().expect("a test_patch");
+    assert!(patch.contains("new file mode"), "{patch}");
+    assert!(patch.contains("+++ b/tests/drops.rs"), "{patch}");
+    assert!(patch.contains("+fn drops_fourth_item() {"), "{patch}");
+    let job = done[0]["job"].as_i64().unwrap();
+    let saved = world.named(ticket, "wip.saved");
+    let after = saved
+        .iter()
+        .find(|wip| wip["after_job"] == job)
+        .unwrap_or_else(|| panic!("no wip.saved after the diagnose job: {saved:?}"));
+    let wip = after["commit"].as_str().unwrap();
+    // Later jobs move the ref on; the commit the diagnose job saved is in
+    // the remote because the save pushed it.
+    let content = git_in(&remote, &["show", &format!("{wip}:tests/drops.rs")]);
+    assert!(content.contains("fn drops_fourth_item()"), "{content}");
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(
+        build.brief.contains("+fn drops_fourth_item() {"),
+        "{}",
+        build.brief
+    );
+}
+
+/// Section 2e: a diff of exactly 200 lines is one test's.
+#[test]
+fn a_written_test_of_200_lines_is_recorded() {
+    let diff: String = (0..200).map(|n| format!("+line {n}\n")).collect();
+    let (world, ticket, report) = diagnosed("written-200", confirmed_form(true), &diff);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.named(ticket, "diagnose.done")[0]["test_patch"], diff);
+}
+
+/// Section 2e: a verdict without `written` reads no diff and records no
+/// patch, whatever the worktree holds, and the build brief is as before.
+#[test]
+fn a_verdict_without_written_records_no_patch() {
+    let (world, ticket, report) = diagnosed("not-written", confirmed_form(false), ONE_TEST);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let done = world.named(ticket, "diagnose.done");
+    assert!(done[0].get("written").is_none(), "{:?}", done[0]);
+    assert!(done[0].get("test_patch").is_none(), "{:?}", done[0]);
+    let started = world.jobs.started();
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(
+        !build.brief.contains("The diagnosis wrote this test"),
+        "{}",
+        build.brief
+    );
+}
+
+/// Section 2e: `yard job end` refuses a `written` test with a non-null
+/// `command`, naming the field, and records no diagnosis.
+#[test]
+fn a_written_test_with_a_command_is_refused() {
+    let world = World::new("written-command");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    let mut form: serde_json::Value = serde_json::from_str(&confirmed_form(true)).unwrap();
+    form["reproduce"]["command"] = json!("cargo test widget");
+    let form = form.to_string();
+    let refused = Arc::new(std::sync::Mutex::new(None));
+    let (open, seen) = (world.opener(), refused.clone());
+    world.jobs.on_start(JobKind::Diagnose, move |key| {
+        let error = open()
+            .end_job_with_form(ticket, Some(key), key, "done", &form)
+            .unwrap_err();
+        *seen.lock().unwrap() = Some(error.to_string());
+    });
+
+    world.run(ticket);
+
+    let refused = refused.lock().unwrap().clone().expect("the job ended");
+    assert!(
+        refused.contains("`reproduce.command`: must be null with `written`"),
+        "{refused}"
+    );
+    assert!(world.named(ticket, "diagnose.done").is_empty());
 }
 
 /// P3: a diagnosis that found no cause ends `done` with what it ruled out,
@@ -730,6 +1251,7 @@ fn a_question_parks_for_the_role_its_kind_names() {
 fn an_answered_question_build_is_not_adopted_as_done() {
     let world = World::new("answer-not-adopted");
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     world.jobs.script_text(
         JobKind::Build,
         JobState::Succeeded,
@@ -765,6 +1287,7 @@ fn an_answered_question_build_is_not_adopted_as_done() {
 fn an_answered_question_check_repair_is_not_adopted_as_done() {
     let world = World::new("answer-repair");
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     world.jobs.script_text(
         JobKind::Build,
         JobState::Succeeded,
@@ -777,6 +1300,7 @@ fn an_answered_question_check_repair_is_not_adopted_as_done() {
         exit: "exit 101".to_string(),
         running: Vec::new(),
         base_timed_out: false,
+        flaky: Vec::new(),
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The build ends done, its repair asks, the repair again ends done.
@@ -812,6 +1336,7 @@ fn an_answer_runs_the_node_again_or_the_one_then_names() {
     for then in [None, Some("questions")] {
         let world = World::new(&format!("answer-{}", then.unwrap_or("same")));
         let ticket = world.ticket();
+        world.reviews_approve(ticket);
         let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
         world.ends_with(JobKind::Build, ticket, "question", form.to_string());
         let Outcome::Park(park) = world.run(ticket).outcome else {
@@ -892,6 +1417,7 @@ fn a_blocked_job_raises_todays_parks() {
 fn a_check_repair_ends_with_the_repair_form() {
     let world = World::new("repairform");
     let ticket = world.ticket();
+    world.reviews_approve(ticket);
     world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
     let failed = JobOutput::Check {
         failed: vec!["widgets::holds_three".to_string()],
@@ -899,6 +1425,7 @@ fn a_check_repair_ends_with_the_repair_form() {
         exit: "exit 101".to_string(),
         running: Vec::new(),
         base_timed_out: false,
+        flaky: Vec::new(),
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     let open = world.opener();

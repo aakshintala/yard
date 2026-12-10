@@ -22,7 +22,11 @@
 //! is its log, and `worktree` the lane it ran in. A failed check that names
 //! failing tests runs them again in `<key>-base` when the repo sets
 //! `check_tests`: a detached worktree at the base branch's tip, removed once
-//! that run ends. Its `stdout` is its log.
+//! that run ends. Its `stdout` is its log. Before that, a check that failed
+//! as a run is run again once in `<key>-rerun`, in the lane worktree on the
+//! same head: its failed tests with `check_tests`, or the whole check when it
+//! names none or the repo has no `check_tests` (D-424-1). Only the tests that
+//! fail again go on to the base run.
 //!
 //! A supervisor that died with no `exit` written leaves a job that may still
 //! run. Before it is recorded as `lost`, and so before the ticket can start
@@ -52,14 +56,14 @@ use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, Pick, QuotaView, Quote, Usage,
+    JobState, LaneToken, Pick, QuotaView, Usage,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
-use crate::ports::github::{FailedTestPattern, RUNNING_TEST_PATTERN, failed_tests};
-use crate::store::{Cause, Finding, TicketKind};
-use crate::types::{FindingId, TicketId, Tier};
+use crate::ports::github::{FailedTestPattern, RUNNING_TEST_PATTERN, TestPatterns, failed_tests};
+use crate::store::{Finding, TicketKind};
+use crate::types::{TicketId, Tier};
 
 const STATUS: &str = "/status";
 const TEXT: &str = "/result/text";
@@ -198,14 +202,6 @@ pub const RECORD_FIELDS: [&str; 8] = [
     COST_ESTIMATED,
 ];
 
-/// The fenced block a review job ends with:
-/// `{"findings": [{"text": "...", "cause": "implementation"}, ...]}`.
-pub const REVIEW_BLOCK: &str = "yard-review";
-/// The fenced block a verify job ends with: `{"open": [<finding id>, ...]}`,
-/// and optionally `"new": ["..."]`, `"surveyor": [<finding id>, ...]`,
-/// `"preexisting": [<finding id>, ...]`, `"causes": {"<finding id>": "<cause>"}`
-/// and `"elsewhere": ["..."]`.
-pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The model a kind of job runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
@@ -271,9 +267,9 @@ pub struct LiveConfig {
     pub check_timeout: Duration,
     /// How long a failed check's base run may run before it is killed.
     pub base_timeout: Duration,
-    /// The repo's `failed_test_pattern`: a regex whose first group names a
+    /// The repo's `failed_test_pattern`: regexes whose first group names a
     /// failed test in the check's log. `None`: the libtest line.
-    pub failed_test_pattern: Option<String>,
+    pub failed_test_pattern: Option<TestPatterns>,
     /// The repo's `running_test_pattern`: a regex whose first group names a
     /// test still running when a check was killed at its timeout. `None`:
     /// libtest's `has been running for over 60 seconds` line.
@@ -379,6 +375,7 @@ impl Harnesses {
             idle_secs: self.idle_secs,
             tool_idle_secs: self.tool_idle_secs,
             session_log: self.session_log.clone(),
+            carries_env: harness.carries_env,
         })
     }
 }
@@ -400,6 +397,17 @@ pub struct HarnessOrder {
     /// the events it writes. The defaults in older orders.
     #[serde(default)]
     pub session_log: crate::session_log::LogRules,
+    /// Whether the harness gives its session the job's environment
+    /// (`[harness.<name>] carries_env`). When it does not, the supervisor
+    /// puts the lane's token in a file in the job dir and tells the session
+    /// in its prompt how to end the job (`docs/design/harness.md`,
+    /// section 1). Older orders: yes.
+    #[serde(default = "carries")]
+    pub carries_env: bool,
+}
+
+fn carries() -> bool {
+    true
 }
 
 /// A `--model` argument as the model and the `:<effort>` an entry may add.
@@ -493,6 +501,9 @@ pub const TOOLS_LINK: &str = "tools";
 /// What a check's base run's key adds to the check's.
 pub const BASE_SUFFIX: &str = "-base";
 
+/// The suffix of a failed check's rerun's job dir: `<check key>-rerun`.
+pub const RERUN_SUFFIX: &str = "-rerun";
+
 /// The commit a review runner fetches, and from where.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewOrder {
@@ -525,7 +536,7 @@ pub struct CheckOrder {
     pub base_timeout_ms: Option<u64>,
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
-    pub failed_test_pattern: Option<String>,
+    pub failed_test_pattern: Option<TestPatterns>,
     /// The repo's `running_test_pattern`. Absent: libtest's line.
     #[serde(default)]
     pub running_test_pattern: Option<String>,
@@ -559,6 +570,14 @@ pub const ORDER: &str = "order.json";
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
 
+/// An empty file in a check's job dir from its launch until the wait on it
+/// ends. That wait is what starts the check's base run, which runs through
+/// the check's tools link, so from the check's `exit` to the base run's dir
+/// only this file says the check's version is still wanted. It is on disk,
+/// so a runner that restarts in that window still keeps the version and
+/// waits on the check again.
+pub const BASE_WAIT: &str = "base-wait";
+
 pub struct LiveJobRunner {
     config: LiveConfig,
     /// Adds and removes the base run's worktrees under the clone's lock.
@@ -584,6 +603,30 @@ fn failed(message: String) -> PortError {
     PortError::Failed {
         port: "job_runner",
         message,
+    }
+}
+
+/// The note a job recorded `lost` carries.
+const LOST_NOTE: &str = "the job's supervisor ended with no exit recorded";
+
+/// Why [`LiveJobRunner::end_job`] stopped.
+enum EndError {
+    /// The job's token file could not be removed.
+    TokenKept(PortError),
+    Other(PortError),
+}
+
+impl From<PortError> for EndError {
+    fn from(error: PortError) -> Self {
+        EndError::Other(error)
+    }
+}
+
+impl From<EndError> for PortError {
+    fn from(error: EndError) -> Self {
+        match error {
+            EndError::TokenKept(error) | EndError::Other(error) => error,
+        }
     }
 }
 
@@ -1052,44 +1095,59 @@ impl LiveJobRunner {
 
     /// How the supervisor recorded the job ended, waiting at most `timeout`:
     /// `None` while it still runs. A supervisor gone with no `exit` written
-    /// is recorded as `lost`.
+    /// is recorded as `lost`. A job is not taken as ended while its token
+    /// file is left, whether the supervisor wrote `exit` or died without it:
+    /// the removal is tried again every [`POLL`] until it works or `timeout`
+    /// is spent, and the job reads as still running meanwhile, not as a
+    /// failure.
     fn supervised(&self, key: &str, timeout: Duration) -> Result<Option<String>, PortError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
+        let token = dir.join(builtin::TOKEN_FILE);
         let until = Instant::now() + timeout;
         loop {
-            if let Some(ended) = read(&exit)? {
-                return Ok(Some(ended));
-            }
-            let lock = dir.join("lock");
-            let lock = read(&lock)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
-            if lock.trim() == STOPPED {
-                // A stop took the lock and its `exit` may not be written yet.
-                self.end(key, &lock, "stopped", "the job was stopped")?;
-                return Ok(Some("stopped".to_string()));
-            }
-            if !alive(&lock) {
+            let kept = if let Some(ended) = read(&exit)? {
+                match builtin::remove_token(&dir) {
+                    Ok(()) => return Ok(Some(ended)),
+                    Err(error) => io_failed(&token)(error),
+                }
+            } else {
+                let lock = dir.join("lock");
+                let lock = read(&lock)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
+                if lock.trim() == STOPPED {
+                    // A stop took the lock and its `exit` may not be written yet.
+                    self.end(key, &lock, "stopped", "the job was stopped")?;
+                    return Ok(Some("stopped".to_string()));
+                }
+                if alive(&lock) {
+                    let now = Instant::now();
+                    if now >= until {
+                        return Ok(None);
+                    }
+                    thread::sleep(POLL.min(until - now));
+                    continue;
+                }
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
-                    return Ok(Some(ended));
+                    match builtin::remove_token(&dir) {
+                        Ok(()) => return Ok(Some(ended)),
+                        Err(error) => io_failed(&token)(error),
+                    }
+                } else {
+                    match self.end_job(key, &lock, "lost", LOST_NOTE) {
+                        Ok(()) => return Ok(Some("lost".to_string())),
+                        Err(EndError::TokenKept(error)) => error,
+                        Err(EndError::Other(error)) => return Err(error),
+                    }
                 }
-                self.record_lost(key, &lock)?;
-                return Ok(Some("lost".to_string()));
-            }
+            };
             let now = Instant::now();
             if now >= until {
+                eprintln!("yard: {key} has not ended: {kept}; trying again");
                 return Ok(None);
             }
             thread::sleep(POLL.min(until - now));
         }
-    }
-
-    /// Stop what a dead supervisor started, then record the job `lost`. Any
-    /// step that fails is an error and nothing is recorded, so the job is not
-    /// yet ended and no other can start in its place.
-    fn record_lost(&self, key: &str, lock: &str) -> Result<(), PortError> {
-        let note = "the job's supervisor ended with no exit recorded";
-        self.end(key, lock, "lost", note)
     }
 
     /// Stop the supervisor's session and what it started: kill the session
@@ -1100,13 +1158,20 @@ impl LiveJobRunner {
     /// A `lock` a stop took (see [`supervise`]) names no supervisor and
     /// nothing was started: only `exit` is written, as `stopped`.
     fn end(&self, key: &str, lock: &str, ended: &str, note: &str) -> Result<(), PortError> {
+        self.end_job(key, lock, ended, note)
+            .map_err(PortError::from)
+    }
+
+    /// [`Self::end`], saying whether it stopped at a token file it could not
+    /// remove: the job is then still to end, and the removal is tried again.
+    fn end_job(&self, key: &str, lock: &str, ended: &str, note: &str) -> Result<(), EndError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
         if lock.trim() == STOPPED {
             if read(&exit)?.is_some() {
                 return Ok(());
             }
-            return supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit));
+            return Ok(supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit))?);
         }
         let model = self.kind(key)? != JobKind::Check;
         if model && read(&exit)?.is_none() && builtin::stop(&dir) {
@@ -1122,7 +1187,12 @@ impl LiveJobRunner {
             stop_session(lock)?;
         }
         // A model job's harness ran in the supervisor's session: nothing
-        // else to stop.
+        // else to stop. A token file it left, killed before it removed it,
+        // goes with it.
+        if model {
+            builtin::remove_token(&dir)
+                .map_err(|e| EndError::TokenKept(io_failed(&dir.join(builtin::TOKEN_FILE))(e)))?;
+        }
         if !model {
             let tmp = self.config.check_tmp.join(key);
             supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
@@ -1132,7 +1202,7 @@ impl LiveJobRunner {
             return Ok(());
         }
         let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {note}\n"));
-        supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))
+        Ok(supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))?)
     }
 
     /// The harness session id a job resuming the ended model job `key`
@@ -1144,15 +1214,6 @@ impl LiveJobRunner {
             _ => builtin::session(&self.dir(key)),
         };
         id.ok_or_else(|| failed(format!("job {key} has no harness session to resume")))
-    }
-
-    /// The ids of the findings the job `key` was sent.
-    fn sent(&self, key: &str) -> Result<Vec<FindingId>, PortError> {
-        let path = self.dir(key).join("findings");
-        let text = fs::read_to_string(&path).map_err(io_failed(&path))?;
-        let ids: Vec<i64> = serde_json::from_str(&text)
-            .map_err(|error| failed(format!("{}: {error}", path.display())))?;
-        Ok(ids.into_iter().map(FindingId).collect())
     }
 
     /// The model job's record once it has ended, waiting at most `timeout`:
@@ -1172,14 +1233,6 @@ impl LiveJobRunner {
         Ok(Some(Ok(builtin::read_record(&self.dir(key)))))
     }
 
-    /// The findings a verify job was sent; nothing is needed for other kinds.
-    fn sent_for(&self, kind: JobKind, key: &str) -> Result<Vec<FindingId>, PortError> {
-        match kind {
-            JobKind::Verify => self.sent(key),
-            _ => Ok(Vec::new()),
-        }
-    }
-
     /// The lane worktree a check ran in, as its inputs recorded it.
     fn lane(&self, key: &str) -> Result<PathBuf, PortError> {
         let path = self.dir(key).join("worktree");
@@ -1188,15 +1241,18 @@ impl LiveJobRunner {
         Ok(PathBuf::from(lane))
     }
 
+    /// The tests a check's log names as failed. Empty when it has no log.
+    pub(crate) fn check_failed(&self, key: &str) -> Result<Vec<String>, PortError> {
+        Ok(self.check_named(key)?.0)
+    }
+
     /// The tests a check's log names as failed, and, when it was killed at
     /// its timeout, the tests it names as still running then. Each empty
     /// when it has no log.
     fn check_named(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
         let named = match &self.config.failed_test_pattern {
-            Some(pattern) => FailedTestPattern::new(pattern)
-                .map_err(failed)?
-                .failed_tests(&log),
+            Some(patterns) => patterns.compile().map_err(failed)?.failed_tests(&log),
             None => failed_tests(&log),
         };
         if !self.timed_out_check(key)? {
@@ -1229,7 +1285,132 @@ impl LiveJobRunner {
         Ok(CheckEnd::of(&exit) == CheckEnd::TimedOut)
     }
 
-    /// The inputs of a check's base run, written once.
+    /// What a failed check leaves for the rest of the failed-check path
+    /// after its rerun: the tests that failed again, and those that passed
+    /// on the rerun (flaky). A check with no rerun keeps every test its log
+    /// names. A rerun that passed leaves none failed: each test it ran by
+    /// name is flaky, and one that ran the whole check names none (the
+    /// conductor records that as the check's own flake). A rerun that failed
+    /// as a run leaves flaky each test of the check that its log shows passing
+    /// (its own `test <name> ... ok` line): a test it never reached, because
+    /// an earlier command failed first, is not shown to pass, and stays
+    /// failed. A rerun
+    /// that ended some other way (lost, timed out, stopped) leaves them all
+    /// failed. A test the rerun names failed that the first run did not goes
+    /// on beside the first run's unresolved ones. When every test is flaky
+    /// yet the rerun failed, what the rerun itself names failed goes on.
+    pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let first = self.check_failed(key)?;
+        let rerun = rerun_key(key);
+        let Some(again) = read(&self.dir(&rerun).join("exit"))? else {
+            return Ok((first, Vec::new()));
+        };
+        if again.trim() == "0" {
+            return Ok(match self.rerun_names(key)? {
+                Some(_) => (Vec::new(), first),
+                None => (Vec::new(), Vec::new()),
+            });
+        }
+        if CheckEnd::of(&again) != CheckEnd::Failed {
+            return Ok((first, Vec::new()));
+        }
+        let named = self.check_failed(&rerun)?;
+        let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
+        let (flaky, still): (Vec<String>, Vec<String>) = first
+            .into_iter()
+            .partition(|test| !named.contains(test) && passes_in(&log, test));
+        if still.is_empty() {
+            return Ok((named, flaky));
+        }
+        // A test the rerun names that the first run did not is a failure
+        // too: it goes on beside the first run's unresolved ones.
+        let fresh: Vec<String> = named
+            .into_iter()
+            .filter(|test| !still.contains(test))
+            .collect();
+        Ok((still.into_iter().chain(fresh).collect(), flaky))
+    }
+
+    /// The tests a failed check's rerun runs by name, or `None` when it runs
+    /// the whole check: when the check's recorded order has no `check_tests`
+    /// or its log names no failed test.
+    fn rerun_names(&self, key: &str) -> Result<Option<Vec<String>>, PortError> {
+        let names = self.check_failed(key)?;
+        let tests = self.recorded_check_order(key)?.check_tests;
+        Ok((tests.is_some() && !names.is_empty()).then_some(names))
+    }
+
+    /// The check settings the order of `key` recorded; this runner's own when
+    /// it recorded none.
+    fn recorded_check_order(&self, key: &str) -> Result<CheckOrder, PortError> {
+        let recorded = read(&self.dir(key).join(ORDER))?;
+        let recorded = recorded.and_then(|text| serde_json::from_str::<Order>(&text).ok());
+        Ok(recorded
+            .and_then(|order| order.check)
+            .unwrap_or_else(|| self.check_order()))
+    }
+
+    /// Start a failed check's rerun, once, in its lane worktree on the head
+    /// it checked: its failed tests with the check's `check_tests`, or the
+    /// whole check ([`LiveJobRunner::rerun_names`]). It runs under the
+    /// check's own limit: what is left of `check_timeout` after the check's
+    /// run. With nothing left it is stopped before it starts, and the
+    /// failure stands.
+    fn start_rerun(&self, key: &str, rerun: &str) -> Result<(), PortError> {
+        self.write_base_inputs(rerun)?;
+        let dir = self.dir(rerun);
+        if dir.join("lock").exists() {
+            return Ok(());
+        }
+        // The check ran with a token this runner lost in a restart (tokens
+        // are never on disk): a rerun with none would fail to authenticate.
+        // It is stopped before it starts and the failure stands, so the
+        // check's own failed-check path goes on as it would with no rerun.
+        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
+            return self.stop_run(rerun);
+        }
+        // The check's settings are the ones its order recorded, as for the
+        // run it reruns.
+        let mut order = self.recorded_check_order(key)?;
+        let names = self.rerun_names(key)?.unwrap_or_default();
+        let limit = Duration::from_millis(order.check_timeout_ms);
+        let left = limit.saturating_sub(self.ran_for(key));
+        if left < Duration::from_secs(1) {
+            return self.stop_run(rerun);
+        }
+        let shell = match (&order.check_tests, names.is_empty()) {
+            (Some(tests), false) => {
+                let mut shell = vec![
+                    "-c".to_string(),
+                    format!("{tests} \"$@\""),
+                    "sh".to_string(),
+                ];
+                shell.extend(names.iter().cloned());
+                shell
+            }
+            _ => vec!["-c".to_string(), order.check.clone()],
+        };
+        order.check_timeout_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        let lane = self.lane(key)?;
+        let mut command = self.check_command_for(rerun, &dir, &lane, &shell, &order)?;
+        // The rerun uses its check's tools.
+        self.tools_env(&mut command, &self.dir(key), &[]);
+        let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
+        self.spawn_supervisor(&dir, command)
+    }
+
+    /// How long the job under `key` ran: from its supervisor taking the lock
+    /// to its `exit`. Zero when either time cannot be read.
+    fn ran_for(&self, key: &str) -> Duration {
+        let dir = self.dir(key);
+        let modified = |name: &str| fs::metadata(dir.join(name)).and_then(|meta| meta.modified());
+        match (modified("lock"), modified("exit")) {
+            (Ok(start), Ok(end)) => end.duration_since(start).unwrap_or_default(),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// The inputs of a check's base run or rerun, written once.
     fn write_base_inputs(&self, base: &str) -> Result<(), PortError> {
         if self.dir(base).join("kind").is_file() {
             return Ok(());
@@ -1412,10 +1593,18 @@ impl LiveJobRunner {
             harness: None,
         };
         if spec.kind == JobKind::Check {
-            order.check = Some(CheckOrder {
+            let mut check = CheckOrder {
                 builds: spec.builds,
                 ..self.check_order()
-            });
+            };
+            // The merge step's check runs the repo's `merge_check` under the
+            // check's timeout and environment; it names no test, so it has
+            // no base run.
+            if let Some(command) = &spec.command {
+                check.check = command.clone();
+                check.check_tests = None;
+            }
+            order.check = Some(check);
             return Ok(order);
         }
         // An activation's model is its role's, and its prompt the brief
@@ -1612,6 +1801,10 @@ impl LiveJobRunner {
             self.write_base_inputs(&base)?;
             self.stop_run(&base)?;
             self.drop_base(key, &base)?;
+            // So does its rerun, claimed the same way.
+            let rerun = rerun_key(key);
+            self.write_base_inputs(&rerun)?;
+            self.stop_run(&rerun)?;
         }
         Ok(())
     }
@@ -1669,16 +1862,19 @@ impl LiveJobRunner {
         Ok(JobState::Failed)
     }
 
-    /// Wait for a check. A check that fails and names failing tests runs them
-    /// again on the base when the repo sets `check_tests` and the branch holds
-    /// the base's head (a branch behind it gets no base run: it is stale, and
-    /// the conductor merges the base in first), unless it ended
-    /// some other way than a failed run or a timeout (see [`CheckEnd`]): its
-    /// result says which fail there too. A check killed at its timeout runs
-    /// its failed tests and the ones still running at the kill. A check that
-    /// names no test, a build error for one, or that has no `check_tests`
-    /// fails at once with no base run. Such a check also stops any base run
-    /// left from before, so none keeps running or holds a checkout.
+    /// Wait for a check. A check that failed as a run (see [`CheckEnd`]) is
+    /// run again once on the same head first (D-424-1): a rerun that passes
+    /// makes the check succeed, its failed tests flaky. Of a rerun that
+    /// fails, only the tests that failed again go on. Those run again on the
+    /// base when the repo sets `check_tests` and the branch holds the base's
+    /// head (a branch behind it gets no base run: it is stale, and the
+    /// conductor merges the base in first): its result says which fail there
+    /// too. A check killed at its timeout gets no rerun: it runs its failed
+    /// tests and the ones still running at the kill on the base. A check that
+    /// ended some other way gets neither. One that names no test, a build
+    /// error for one, or that has no `check_tests` fails with no base run.
+    /// Such a check also stops any base run left from before, so none keeps
+    /// running or holds a checkout.
     fn wait_check(&self, key: &str, timeout: Duration) -> Result<Option<JobState>, PortError> {
         let begun = Instant::now();
         let Some(ended) = self.supervised(key, timeout)? else {
@@ -1687,10 +1883,27 @@ impl LiveJobRunner {
         if check_state(&ended) == JobState::Succeeded {
             return Ok(Some(JobState::Succeeded));
         }
-        let (mut failed, running) = self.check_named(key)?;
-        failed.extend(running);
+        let end = CheckEnd::of(&ended);
+        let failed = if end == CheckEnd::Failed {
+            let rerun = rerun_key(key);
+            if !self.dir(&rerun).join("lock").exists() {
+                self.start_rerun(key, &rerun)?;
+            }
+            let left = timeout.saturating_sub(begun.elapsed());
+            let Some(again) = self.supervised(&rerun, left)? else {
+                return Ok(None);
+            };
+            if check_state(&again) == JobState::Succeeded {
+                self.stop_base(key)?;
+                return Ok(Some(JobState::Succeeded));
+            }
+            self.after_rerun(key)?.0
+        } else {
+            let (failed, running) = self.check_named(key)?;
+            failed.into_iter().chain(running).collect()
+        };
         let no_base = self.config.check_tests.is_none();
-        let ran = matches!(CheckEnd::of(&ended), CheckEnd::Failed | CheckEnd::TimedOut);
+        let ran = matches!(end, CheckEnd::Failed | CheckEnd::TimedOut);
         if failed.is_empty() || no_base || !ran {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
@@ -1752,6 +1965,8 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
         std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
     }
     if order.kind == JobKind::Check {
+        let wait = temp.join(BASE_WAIT);
+        fs::write(&wait, "").map_err(io_failed(&wait))?;
         let lane = order
             .worktree
             .to_str()
@@ -1801,6 +2016,29 @@ fn harness_of(order: &Order) -> Result<&HarnessOrder, PortError> {
 /// The key of a failed check's base run.
 fn base_key(key: &str) -> String {
     format!("{key}{BASE_SUFFIX}")
+}
+
+/// Whether `log` shows `test` passing: its own libtest line
+/// `test <test> ... ok`, with or without the timestamp prefix. A name in a
+/// failure message, a longer name or a runner that prints no pass line shows
+/// nothing.
+fn passes_in(log: &str, test: &str) -> bool {
+    let line = format!("test {test} ... ok");
+    log.lines().any(|text| {
+        text.trim_end()
+            .strip_suffix(line.as_str())
+            .is_some_and(|head| {
+                !head
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+    })
+}
+
+/// The key of a failed check's rerun.
+fn rerun_key(key: &str) -> String {
+    format!("{key}{RERUN_SUFFIX}")
 }
 
 /// Whether the process a `lock` file names, `<pid> <start time>`, still runs:
@@ -2243,214 +2481,6 @@ fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
     filled
 }
 
-/// The JSON in the fenced block tagged `tag`, when the text holds exactly one
-/// such block and nothing follows it but blank lines and at most one
-/// `STATUS: <WORD>` line, which the harness layer tells every model to end with.
-/// The status line may sit on the closing fence's own line, after spaces, as
-/// some models write it. An example block before a different conclusion, two
-/// blocks, or anything else after the block, is no output.
-fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let text = text.trim_end();
-    let text = match text.rsplit_once('\n') {
-        Some((before, last)) if status_line(last) => before.trim_end(),
-        Some((before, last)) => {
-            // The fence and the status line on one line: keep the fence,
-            // indented or not, as a fence alone on its line is kept.
-            let indent = last.len() - last.trim_start().len();
-            match last[indent..].strip_prefix("```") {
-                Some(rest) if rest.starts_with([' ', '\t']) && status_line(rest.trim_start()) => {
-                    &text[..before.len() + 1 + indent + "```".len()]
-                }
-                _ => text,
-            }
-        }
-        None => text,
-    };
-    let open = format!("```{tag}\n");
-    if text.matches(&open).count() != 1 {
-        return None;
-    }
-    let start = text.find(&open)? + open.len();
-    let body = text[start..].strip_suffix("```")?;
-    (!body.contains("```")).then_some(body)
-}
-
-/// Whether `line` is a `STATUS: <WORD>` line: one word of capitals and
-/// underscores, such as `DONE` or `DONE_WITH_CONCERNS`.
-fn status_line(line: &str) -> bool {
-    let word = line.strip_prefix("STATUS: ").unwrap_or("");
-    !word.is_empty() && word.chars().all(|c| c.is_ascii_uppercase() || c == '_')
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewBlock {
-    findings: Vec<ReviewItem>,
-}
-
-/// One finding of a review: a bare string, a missing cause or a cause a
-/// review may not give fails the parse.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewItem {
-    text: String,
-    cause: Cause,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VerifyBlock {
-    open: Vec<i64>,
-    #[serde(default)]
-    new: Vec<String>,
-    #[serde(default)]
-    surveyor: Vec<i64>,
-    #[serde(default)]
-    preexisting: Vec<i64>,
-    #[serde(default)]
-    causes: std::collections::BTreeMap<i64, Cause>,
-    #[serde(default)]
-    elsewhere: Vec<String>,
-    #[serde(default)]
-    quotes: std::collections::BTreeMap<i64, Quote>,
-}
-
-/// Why a job's text gave no output.
-#[derive(Debug, PartialEq, Eq)]
-enum Unparsed {
-    /// No block, or a block that does not parse: what was wrong.
-    NoBlock(String),
-    /// A block that parses but cannot be used: a finding the job was not
-    /// sent, or one named twice.
-    Invalid,
-}
-
-/// The output a kind of job ends with, or `None` when its text does not hold
-/// one that parses. A verify job may only name findings it was `sent`.
-fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutput> {
-    parse(kind, text, sent).ok()
-}
-
-/// The JSON of the block tagged `tag` in `text`, decoded, or why not.
-fn decode<T: serde::de::DeserializeOwned>(text: &str, tag: &str) -> Result<T, Unparsed> {
-    let body = block(text, tag).ok_or_else(|| {
-        Unparsed::NoBlock(format!(
-            "the last message does not end with one `{tag}` block"
-        ))
-    })?;
-    serde_json::from_str(body)
-        .map_err(|error| Unparsed::NoBlock(format!("the `{tag}` block does not parse: {error}")))
-}
-
-/// Whether `ids` names no finding twice.
-fn distinct(ids: &[FindingId]) -> bool {
-    let set: std::collections::HashSet<_> = ids.iter().collect();
-    set.len() == ids.len()
-}
-
-/// [`parse_output`], saying why there is no output.
-fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unparsed> {
-    match kind {
-        JobKind::Review | JobKind::Behaviour => {
-            let parsed: ReviewBlock = decode(text, REVIEW_BLOCK)?;
-            let findings: Vec<(String, Cause)> = parsed
-                .findings
-                .into_iter()
-                .map(|item| (item.text, item.cause))
-                .collect();
-            let given = findings
-                .iter()
-                .find(|(_, cause)| !Cause::REVIEW.contains(cause));
-            match given {
-                None => Ok(JobOutput::Review { findings }),
-                Some((_, cause)) => Err(Unparsed::NoBlock(format!(
-                    "the `{REVIEW_BLOCK}` block gives a cause a review may not give: {cause}"
-                ))),
-            }
-        }
-        JobKind::Verify => {
-            let parsed: VerifyBlock = decode(text, VERIFY_BLOCK)?;
-            let open: Vec<FindingId> = parsed.open.into_iter().map(FindingId).collect();
-            let surveyor: Vec<FindingId> = parsed.surveyor.into_iter().map(FindingId).collect();
-            let preexisting: Vec<FindingId> =
-                parsed.preexisting.into_iter().map(FindingId).collect();
-            let causes: Vec<(FindingId, Cause)> = parsed
-                .causes
-                .into_iter()
-                .map(|(id, cause)| (FindingId(id), cause))
-                .collect();
-            if let Some((_, cause)) = causes
-                .iter()
-                .find(|(_, cause)| !Cause::VERIFY.contains(cause))
-            {
-                return Err(Unparsed::NoBlock(format!(
-                    "the `{VERIFY_BLOCK}` block gives a cause a verify may not give: {cause}"
-                )));
-            }
-            let quotes: Vec<(FindingId, Quote)> = parsed
-                .quotes
-                .into_iter()
-                .map(|(id, quote)| (FindingId(id), quote))
-                .collect();
-            let known = open
-                .iter()
-                .chain(&preexisting)
-                .chain(causes.iter().map(|(id, _)| id))
-                .chain(quotes.iter().map(|(id, _)| id))
-                .all(|id| sent.contains(id));
-            let once = distinct(&open) && distinct(&surveyor) && distinct(&preexisting);
-            // A finding held for surveyor stays open until surveyor settles it.
-            let held = surveyor.iter().all(|id| open.contains(id));
-            // A pre-existing finding closes here, so it cannot stay open too,
-            // and its cause is `older`, so it takes no other.
-            let apart = !preexisting
-                .iter()
-                .any(|id| open.contains(id) || causes.iter().any(|(named, _)| named == id));
-            match known && once && held && apart {
-                true => Ok(JobOutput::Verify {
-                    reading: None,
-                    open,
-                    new: parsed.new,
-                    surveyor,
-                    preexisting,
-                    causes,
-                    elsewhere: parsed.elsewhere,
-                    quotes,
-                }),
-                false => Err(Unparsed::Invalid),
-            }
-        }
-        // An author's job gives its result through `yard job end`, which
-        // the conductor reads: nothing is parsed from its text.
-        _ => Ok(JobOutput::None),
-    }
-}
-
-/// Whether a job of `kind` answers with a block: a review or a verify. An
-/// author's job ends through `yard job end`.
-fn answers_with_block(kind: JobKind) -> bool {
-    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
-}
-
-/// Why a job of `kind` that ended with `record` failed only in delivering
-/// its block: it says `DONE` (not `DONE_WITH_CONCERNS`, which parks at once)
-/// and its token count is well formed, but its final text is missing, holds no block, or holds one
-/// that does not parse. `None` for anything else.
-fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option<String> {
-    let record = record?;
-    let done_clean = record.pointer(STATUS).and_then(Value::as_str) == Some("DONE");
-    if !answers_with_block(kind) || !done_clean || tokens(record).is_err() {
-        return None;
-    }
-    match text(record) {
-        None => Some("the job has no last message".to_string()),
-        Some(text) => match parse(kind, text, sent) {
-            Err(Unparsed::NoBlock(error)) => Some(error),
-            _ => None,
-        },
-    }
-}
-
 /// Whether the record says `DONE` or `DONE_WITH_CONCERNS`.
 fn done(record: &Value) -> bool {
     matches!(
@@ -2525,14 +2555,13 @@ fn usage(record: &Value) -> Usage {
 /// says only whether its turn ended well, and what it recorded decides the
 /// rest. A questions job or a diagnosis that ends `NEEDS_CONTEXT` ended its
 /// turn well, as one that asked a question through the tool does.
-fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> JobState {
+fn record_state(kind: JobKind, record: Option<&Value>) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
-    let output = text(record).and_then(|text| parse_output(kind, text, sent));
     let asked = matches!(kind, JobKind::Questions | JobKind::Diagnose)
         && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT");
-    match (done(record) || asked) && output.is_some() && tokens(record).is_ok() {
+    match (done(record) || asked) && text(record).is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,
     }
@@ -2822,6 +2851,14 @@ impl JobRunner for LiveJobRunner {
             let state = self.wait_check(key, timeout)?;
             if state.is_some() {
                 self.forget_token(key);
+                // The wait is over: its base run has ended, or none is due.
+                let wait = self.dir(key).join(BASE_WAIT);
+                match fs::remove_file(&wait) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(io_failed(&wait)(error));
+                    }
+                    _ => {}
+                }
             }
             return Ok(state);
         }
@@ -2848,8 +2885,7 @@ impl JobRunner for LiveJobRunner {
         if self.dir(key).join(TIMED_OUT).exists() {
             return self.time_out(key).map(Some);
         }
-        let sent = self.sent_for(kind, key)?;
-        Ok(Some(record_state(kind, record.as_ref(), &sent)))
+        Ok(Some(record_state(kind, record.as_ref())))
     }
 
     /// A model job's supervisor is reached on its `ctl`; a check takes no
@@ -2892,7 +2928,8 @@ impl JobRunner for LiveJobRunner {
             errors: None,
         };
         if kind == JobKind::Check {
-            let (failed, running) = self.check_named(key)?;
+            let (failed, flaky) = self.after_rerun(key)?;
+            let running = self.check_named(key)?.1;
             // With no `check_tests` there is no base run, so none fails there.
             // A base run killed at its timeout fails the tests it names as
             // still running too.
@@ -2928,6 +2965,7 @@ impl JobRunner for LiveJobRunner {
                         .unwrap_or_default()
                         .trim()
                         .to_string(),
+                    flaky,
                     running,
                     base_timed_out,
                 },
@@ -2962,26 +3000,15 @@ impl JobRunner for LiveJobRunner {
         fs::write(&temp, &kept).map_err(io_failed(&temp))?;
         let log = dir.join("text");
         fs::rename(&temp, &log).map_err(io_failed(&log))?;
-        let sent = self.sent_for(kind, key)?;
-        let output = match record_state(kind, record, &sent) {
-            JobState::Succeeded if timed_out.is_none() => record
-                .and_then(text)
-                .and_then(|t| parse_output(kind, t, &sent))
-                .map(|mut output| {
-                    // Read here, on the host that ran the verify, as for a
-                    // blocked job: the `environment` park it leads to shows it.
-                    // A finding the verify leaves open may keep a cause an
-                    // earlier verify gave it (the verify omits it from
-                    // `causes`), so any open finding takes the reading.
-                    if let JobOutput::Verify { open, reading, .. } = &mut output
-                        && !open.is_empty()
-                    {
-                        *reading = Some(host_reading(&self.config.worktrees));
-                    }
-                    output
-                }),
-            JobState::Failed if timed_out.is_none() => {
-                no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
+        let output = match record_state(kind, record) {
+            // Read here, on the host that ran the verify, as for a blocked
+            // job: the `environment` park it leads to shows it. Its findings
+            // are in its form, which yardd holds, so any verify that ended
+            // well takes the reading.
+            JobState::Succeeded if timed_out.is_none() && kind == JobKind::Verify => {
+                Some(JobOutput::Reading {
+                    reading: host_reading(&self.config.worktrees),
+                })
             }
             _ => None,
         };

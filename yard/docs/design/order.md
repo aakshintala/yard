@@ -89,6 +89,8 @@ A ticket started while main is red is cut from main's head, as on any day. Cutti
 
 The fix does not wait for a lane behind the cap. A `fixes_main` ticket may start on a host whose lanes are full by the cap a role set, one such ticket per repo at a time, as long as the host stays at or under the worker's `capacity` (worker.md section 6). On a host already at `capacity` it takes the next lane that frees. Placement counts this: of the hosts that serve the repo, one with a free lane comes first, then one the fix may start on over its cap, then the rest.
 
+A ticket released from a `workflow_edit` park does not wait for a lane behind the cap either. When the unpark finds the held head on the remote and records `push.done` before `unparked`, and no pass has run since, the ticket may start over the cap a role set on a host under its worker's `capacity`, on the same terms as the fix: its next pass opens the PR, and a role that pushed the head by hand has nothing left to do (t-293 waited 70 minutes for a lane to open its PR). Placement ranks such a host as it does one for the fix. An unpark with no `push.done` before it waits for a lane as any unparked ticket does.
+
 Two kinds of ticket should not start on a red main, and yard cannot tell either: one whose files overlap the fix's, and a release. A role puts a hold on such a ticket (move.md section 3) while main is red. The report a red main sends names the fix ticket when one is marked, so a role has what it needs to compare.
 
 When main turns green the waiting merges go as they would have, in the order the conductor reaches them; nothing new orders them (section 3).
@@ -188,7 +190,99 @@ Blocked by O3.
 - [ ] While main is red, a pushed head whose failed checks are all, by name, among the failed checks of main's newest red commit that are in the repo's `main_checks`, gets no fix round and no `ci_failed` park: the ticket waits with `main_red`. A head that fails only a check outside `main_checks` gets a fix round, though that check also fails on main. When main is green the conductor merges main into the branch and waits for the checks again. A head with a failed check that passed on main goes to a fix round as today.
 - [ ] While main is red a fix job's brief names main's red commit and failing checks; `STATUS: BLOCKED main_red: <text>` from it makes the ticket wait with `main_red`, counts no round, and the local check runs again after main is green and merged in.
 - [ ] While its repo's main is red, one `fixes_main` ticket per repo may start on a host whose lanes are at the cap a role set, when the host is under its worker's `capacity`; at `capacity` it waits for a lane.
+- [ ] A ticket unparked from a `workflow_edit` park with `push.done` recorded before the `unparked` may start on a host at the cap a role set, under its worker's `capacity`. Test: with the host's lanes taken, it starts on the next tick and an unpark with no push recorded does not.
 - [ ] O3's test that an unmarked urgent ticket does not start on a red main is changed to assert that it starts and its merge waits.
 - [ ] `yard status` and the console say that main is red and merges are held, not that work is held; `yardd`'s headline for a main turning red reads "Main is red, so merges are held".
 - [ ] contracts.md's Service line on a red main is rewritten to this, and spec.md's where it says launches stop.
 - [ ] Tests on the fake `GitHub` and clock: with main red, an unmarked ticket starts, builds and waits at its merge, and merges after main is green; a head failing only the check that fails on main waits and is checked again after green with no fix job started; a second check failing on main later joins the set; a head failing another check gets a fix round; a fix job ending `BLOCKED main_red` counts no round; the marked ticket starts over a full cap, not over `capacity`, and merges while red.
+
+## Amendment 2026-12-09: a red release run holds merges
+
+Section 4's hold reads the checks on main's newest commit. That does not carry a rule some repos have: while the newest nightly release run is red, nothing merges but the fix, until a nightly passes. Three things are missing:
+
+- A scheduled run is a set of checks on the commit it ran on. Once main has moved past that commit, the failure is on no commit yard reads.
+- The fix's merge makes a new newest commit with no release run on it. Main then reads green, and every held merge goes before any nightly has passed.
+- A repo's `main_checks` (repos.md section 4) are its pull request checks, so a release job's failure does not make main red.
+
+Held by hand on one repo, the pause was missed six times in a week.
+
+### The setting
+
+A repo may name one workflow whose runs hold its merges.
+
+| Key, under `[repos."<owner>/<name>".release_hold]` | Meaning |
+|---|---|
+| `workflow` | The workflow's file name, such as `release.yml`. Required |
+| `events` | The run events that may count. Default `["schedule", "workflow_dispatch"]`. A run of any other event, such as a `push` that makes a stable release, never counts |
+| `jobs` | Job names. A run counts only when, for each name, it has a job whose name is that name or begins with it and whose conclusion is not `skipped`. Default empty: every run of a listed event counts |
+
+`jobs` is how a repo leaves out a run that did none of the work the hold is about. A rehearsal that skips the preflight job does not count. A scheduled run that found main unchanged and skipped every later job does not count either, though it ended green: a run that did not do the work again cannot end the pause.
+
+Only a run whose branch is the repo's default branch counts. Config load fails on a `release_hold` with no `workflow`, an empty `events`, or an empty name in `jobs`.
+
+### The rule
+
+| Item | Rule |
+|---|---|
+| The run that decides | Of the workflow's completed runs that count, the one that started last: runs are ordered by when they were created, never by when they completed. A run still in progress is ignored until it completes, so the newest completed run before it decides meanwhile. A dispatched run can finish before an earlier scheduled one; ordered by completion, the older run's result would then replace the newer one's |
+| Red | Its conclusion is `failure`, `timed_out` or `startup_failure`. The repo's merges are held |
+| Green | Its conclusion is `success`. Nothing is held |
+| Neither | A run that ended `cancelled`, `skipped`, `neutral` or `action_required` does not count, and the run before it decides |
+| A rerun | A run is read at its newest attempt. A failed run whose rerun passes is green |
+| No run counts yet | Nothing is held |
+
+The hold is section 4's hold, for a second cause:
+
+- It holds merges and nothing else. Tickets start, build, are reviewed and run their checks.
+- A ticket marked `fixes_main` merges through it. Section 4's rules for a marked ticket apply as written: its own checks must pass, it is `urgent` while the hold is on, it may start over a lane cap, and marked tickets merge in the order they were marked. More than one fix may merge during one hold; each is marked.
+- A fix's merge does not end the hold. Only a later run that counts and passes does.
+- Pause still holds everything.
+
+It differs from a red main in one way. A red release run says nothing about a pull request's checks, so a head that fails its checks during the hold gets its fix round as on any day, and no ticket waits `main_red` because of it.
+
+When both causes are on, both must clear before an unmarked ticket merges.
+
+### How yardd reads it
+
+- For each repo with the setting, `yardd` lists the workflow's runs on the default branch every 5 minutes, and reads a run's jobs once, when the run completes or gains an attempt. It reads no logs.
+- The state is rebuilt from GitHub and kept in memory. After `yardd` starts, a repo with the setting merges nothing but a marked ticket until the first read succeeds.
+- A read that fails changes nothing: the last state read stands, and the failure is the `github` condition's, as for any read.
+- Among the runs listed, `yardd` goes back from the newest until one counts, and at most 20 runs. When none of the 20 counts, nothing is held.
+
+### What a role and the owner see
+
+- A ticket held at its merge waits with reason `merge` and cause `release_red`, and holds the condition `release:<repo>`.
+- The condition alerts flywheel as `main:<repo>` does (parks.md): at once when the hold starts, with the run, linked, and the names of its failed jobs. Its headline is "The nightly release is red on <repo>, so merges are held". It closes itself with "A release run passed on <repo>. Merges go on."
+- `yard status` prints, under the repo, `release: red since <time>, run <id>, <n> merges held`. `GET /api/system` `mains[].note` reads "The release run is red, so merges are held", or names both causes when main is red too.
+- A merge made under the mark during this hold appends `main.hold_passed` with `cause: "release"` and sends section 4's report with "while the release run is red".
+
+### Rejected
+
+- Adding the release jobs to `main_checks`. The failure would still vanish with the next commit, and a failing release job would make every ticket's failed check look like main's.
+- Ending the hold when the fix merges. It is what yard does for a red main, where the next commit's checks prove the fix. Nothing proves a release fix but the next run.
+- Having `yardd` start a release run after a fix merges, to end the hold sooner. A release run publishes; when one runs is the repo's decision.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| contracts.md Configuration | `[repos."<owner>/<name>".release_hold]` `workflow`, `events`, `jobs` |
+| contracts.md Service | A red release run holds a repo's merges until a later counting run passes; a `fixes_main` ticket merges through it; the read and its limits |
+| contracts.md Store | Waiting cause `release_red` on reason `merge`; condition `release:<repo>` |
+| contracts.md Events | `main.hold_passed` gains `cause` (`main` or `release`) |
+| console-api.md | `mains[].note` names the release hold |
+| The `GitHub` port | Two reads: a workflow's runs on a branch, and a run's jobs with their conclusions |
+
+### O7. A red release run holds merges
+
+Blocked by O6.
+
+- [ ] Config: `release_hold` loads with its defaults, and each bad form fails the load with a message naming the key (tests).
+- [ ] The two `GitHub` reads, on the live port and the fake.
+- [ ] With the newest counting run red, an unmarked ticket builds, passes its checks and waits at its merge with `merge` and `release_red`; a marked ticket merges; a second marked ticket merges after it; the hold stays on after both (tests on the fake `GitHub` and clock).
+- [ ] A later run that counts and passes ends the hold and the held ticket merges; a later green run whose `jobs` were skipped does not end it; an older run that completes after a newer one does not change what the newer one decided; a later run of another event, or on another branch, changes nothing; a cancelled run changes nothing; a rerun that passes ends it (a test for each).
+- [ ] A head that fails its own checks during the hold gets a fix round.
+- [ ] With main red and the release run red, an unmarked ticket merges only when both have cleared.
+- [ ] After a start, a repo with the setting merges no unmarked ticket before the first successful read; a failed read keeps the last state.
+- [ ] The alert to flywheel, its closing line, `yard status`, `mains[].note` and the `main.hold_passed` cause read as above.
+- [ ] contracts.md carries the table's rows. A repo with no `release_hold` makes neither read and behaves as before (test).

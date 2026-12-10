@@ -20,6 +20,7 @@ use super::*;
 use crate::ports::job_runner::MergeConflict;
 use crate::store::{Cause, Finding, FindingState, TicketKind};
 use crate::testing::wait::{self, wait_until};
+use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 /// A stand-in `claude`. Run `<n>` counts itself in `claude.count` and
@@ -285,6 +286,7 @@ impl Setup {
             cause: Cause::TestGap,
         };
         JobSpec {
+            command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
@@ -606,7 +608,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
 }
 
 #[test]
-fn a_review_job_runs_in_its_harness_and_its_findings_block_is_parsed() {
+fn a_review_job_runs_in_its_harness_and_its_text_gives_no_findings() {
     let setup = Setup::new("review");
     let runner = setup.runner();
     let text = "Looked at it.\n\n```yard-review\n{\"findings\": [\
@@ -622,12 +624,9 @@ fn a_review_job_runs_in_its_harness_and_its_findings_block_is_parsed() {
         runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
+    // Its findings are in its `yard job end` form, never in its text.
     let result = runner.result(&job).unwrap();
-    let findings = vec![
-        ("a.rs:1: wrong".to_string(), Cause::Implementation),
-        ("a.rs:2: untested".to_string(), Cause::TestGap),
-    ];
-    assert_eq!(result.output, JobOutput::Review { findings });
+    assert_eq!(result.output, JobOutput::None);
     assert_eq!(result.tokens, Some(1200));
     assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
 
@@ -649,40 +648,24 @@ fn a_review_job_runs_in_its_harness_and_its_findings_block_is_parsed() {
     assert!(!prompt.contains("{{"));
 }
 
-/// A verify that leaves a finding open carries the host's reading, which
-/// differs by host: the output with it cleared, after checking it was taken.
-fn without_reading(mut output: JobOutput) -> JobOutput {
-    if let JobOutput::Verify { open, reading, .. } = &mut output
-        && !open.is_empty()
-    {
-        assert!(reading.take().is_some(), "an open finding takes a reading");
-    }
-    output
-}
-
+/// `docs/design/pipeline.md`, P4: a verify's open ids are in its form, not
+/// its text; the runner gives the reading of the host that ran it.
 #[test]
-fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
+fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_its_host_reading() {
     let setup = Setup::new("verify");
     let runner = setup.runner();
-    setup.record("DONE", "```yard-verify\n{\"open\": [7]}\n```");
+    setup.record("DONE", "Checked it.");
 
     let job = runner
         .start("t-3-verify-1-1", &setup.spec(JobKind::Verify))
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let open = vec![FindingId(7)];
-    assert_eq!(
-        without_reading(runner.result(&job).unwrap().output),
-        JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open,
-            new: vec![],
-            surveyor: vec![],
-            preexisting: vec![],
-            causes: Vec::new(),
-            elsewhere: Vec::new(),
-        }
+    assert!(
+        matches!(
+            runner.result(&job).unwrap().output,
+            JobOutput::Reading { ref reading } if !reading.is_empty()
+        ),
+        "a verify that ended well carries the host's reading"
     );
     let prompt = fs::read_to_string(setup.root.join("state/t-3-verify-1-1/prompt.md")).unwrap();
     assert!(prompt.contains("- [7] (test_gap) The widget drops its fourth item.\n"));
@@ -722,39 +705,6 @@ fn a_job_delegate_does_not_call_done_fails_and_keeps_its_text() {
     assert_eq!(result.output, JobOutput::None);
     let kept = fs::read_to_string(&result.log).unwrap();
     assert_eq!(kept, text);
-}
-
-#[test]
-fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
-    for text in [
-        "No findings, looks good.",
-        "```yard-review\n{\"findings\": \"none\"}\n```",
-        "```yard-review\n{\"findings\": [], \"approve\": true}\n```",
-        // A bare string, a missing cause, or a cause a review may not give.
-        "```yard-review\n{\"findings\": [\"a.rs:1: wrong\"]}\n```",
-        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\"}]}\n```",
-        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1\", \"cause\": \"older\"}]}\n```",
-        "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1\", \"cause\": \"environment\"}]}\n```",
-    ] {
-        let setup = Setup::new("unparseable");
-        let runner = setup.runner();
-        let text = setup.record("DONE", text);
-        let job = runner
-            .start("t-3-review-1-1", &setup.spec(JobKind::Review))
-            .unwrap();
-        assert_eq!(
-            runner.wait_for(&job, wait::bound()).unwrap(),
-            Some(JobState::Failed)
-        );
-        // Done with no block that parses: the conductor's `no_block` retry.
-        let result = runner.result(&job).unwrap();
-        assert!(
-            matches!(result.output, JobOutput::NoBlock { .. }),
-            "{:?}",
-            result.output
-        );
-        assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
-    }
 }
 
 #[test]
@@ -1158,11 +1108,18 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
         let brief = fs::read_to_string(briefs.join(format!("{kind}.md"))).unwrap();
         assert!(brief.contains("{{brief}}"), "{kind}");
         assert!(brief.contains("Do not delegate further."), "{kind}");
-        let sent = [FindingId(12), FindingId(14)];
-        if crate::store::node_of(kind).is_some_and(|node| !matches!(node, "review" | "verify")) {
-            continue;
+        // A reviewer's example is its `yard job end` form, which the form's
+        // own checks take.
+        if crate::store::node_of(kind).is_some_and(|node| matches!(node, "review" | "verify")) {
+            let example = brief.split("```json\n").nth(1).unwrap();
+            let example = example.split("\n```").next().unwrap();
+            let form: serde_json::Value = serde_json::from_str(example).unwrap();
+            let sent = [FindingId(12), FindingId(14)];
+            let node = crate::store::node_of(kind).unwrap();
+            let faults = crate::store::reviewer_forms::faults(node, "findings", &form, &sent);
+            assert!(faults.is_empty(), "{kind}: {faults:?}");
+            assert!(!brief.contains("STATUS:"), "{kind}");
         }
-        assert!(parse_output(kind, &brief, &sent).is_some(), "{kind}");
     }
 }
 
@@ -1180,10 +1137,13 @@ fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
         ("merge", "merge"),
     ] {
         let brief = fs::read_to_string(briefs.join(format!("{name}.md"))).unwrap();
-        assert!(
-            brief.contains("`yard job end <outcome> --form <file>`"),
-            "{name}"
-        );
+        // The questions pass only answers: its form goes on stdin, so it
+        // writes no file.
+        let end = match name {
+            "questions" => "`yard job end <outcome> --form - <<'EOF'`",
+            _ => "`yard job end <outcome> --form <file>`",
+        };
+        assert!(brief.contains(end), "{name}");
         for outcome in ["`done`", "`question`", "`blocked`", "`checked`"] {
             assert!(brief.contains(outcome), "{name}: {outcome}");
         }
@@ -1274,7 +1234,9 @@ fn a_review_for_a_repo_on_develop_names_origin_develop() {
 fn a_check_reads_its_failed_tests_with_the_repos_pattern() {
     let setup = Setup::new("failed-pattern");
     let runner = LiveJobRunner::new(LiveConfig {
-        failed_test_pattern: Some(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string()),
+        failed_test_pattern: Some(TestPatterns::One(
+            r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string(),
+        )),
         ..setup.config()
     });
     let dir = setup.root.join("state").join("t-3-check-1-1");
@@ -1400,99 +1362,6 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
     assert!(words < 120, "{words} words");
 }
 
-/// The first real run: `delegate` gave a review's text as the block, a
-/// newline and `STATUS: DONE`, with no newline after it. Every kind that ends
-/// in a block reads that shape.
-#[test]
-fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
-    let sent = [FindingId(7)];
-    for (kind, block, output) in [
-        (
-            JobKind::Review,
-            "```yard-review\n{\"findings\": []}\n```",
-            JobOutput::Review { findings: vec![] },
-        ),
-        (
-            JobKind::Behaviour,
-            "```yard-review\n{\"findings\": []}\n```",
-            JobOutput::Review { findings: vec![] },
-        ),
-        (
-            JobKind::Verify,
-            "```yard-verify\n{\"open\": [7]}\n```",
-            JobOutput::Verify {
-                quotes: Vec::new(),
-                reading: None,
-                open: vec![FindingId(7)],
-                new: vec![],
-                surveyor: vec![],
-                preexisting: vec![],
-                causes: Vec::new(),
-                elsewhere: Vec::new(),
-            },
-        ),
-    ] {
-        let text = format!("Read it.\n\n{block}\nSTATUS: DONE");
-        assert_eq!(parse_output(kind, &text, &sent), Some(output), "{kind}");
-    }
-}
-
-/// t-382's review (job 3734) put its `STATUS:` line on the closing fence's
-/// own line. Every kind that ends in a block reads a status line there or on
-/// the next line as if the block ended the message, whether or not the fence
-/// is indented; any other text after the block is still no output.
-#[test]
-fn every_block_kind_reads_a_status_line_on_or_after_the_closing_fence() {
-    let sent = [FindingId(7)];
-    let review = "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\", \"cause\": \"test_gap\"}]}\n";
-    let found = JobOutput::Review {
-        findings: vec![("a.rs:1: wrong".to_string(), Cause::TestGap)],
-    };
-    for (kind, open, output) in [
-        (JobKind::Review, review, found.clone()),
-        (JobKind::Behaviour, review, found),
-        (
-            JobKind::Verify,
-            "```yard-verify\n{\"open\": [7]}\n",
-            JobOutput::Verify {
-                quotes: Vec::new(),
-                reading: None,
-                open: vec![FindingId(7)],
-                new: vec![],
-                surveyor: vec![],
-                preexisting: vec![],
-                causes: Vec::new(),
-                elsewhere: Vec::new(),
-            },
-        ),
-    ] {
-        for end in [
-            "```  STATUS: DONE_WITH_CONCERNS",
-            "``` STATUS: DONE\n",
-            "```\nSTATUS: DONE_WITH_CONCERNS\n",
-            "  ```  STATUS: DONE",
-            "  ```\nSTATUS: DONE_WITH_CONCERNS\n",
-        ] {
-            let text = format!("Read it.\n\n{open}{end}");
-            assert_eq!(
-                parse_output(kind, &text, &sent),
-                Some(output.clone()),
-                "{kind}: {end:?}"
-            );
-        }
-        for end in [
-            "```  STATUS: DONE and more",
-            "```  done. STATUS: DONE",
-            "```STATUS: DONE",
-            "```\nAll done.\nSTATUS: DONE",
-            "```  STATUS: DONE\nSTATUS: DONE",
-        ] {
-            let text = format!("Read it.\n\n{open}{end}");
-            assert_eq!(parse_output(kind, &text, &sent), None, "{kind}: {end:?}");
-        }
-    }
-}
-
 /// Both question briefs carry the description check of
 /// `docs/design/descriptions.md` section 3 word for word, and the brief
 /// asks for it in the form's `description`.
@@ -1515,41 +1384,6 @@ fn the_question_briefs_carry_the_description_check_word_for_word() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains("`description`: `ok`, `problem`, `after` or `problem,after`"));
-}
-
-/// A verify job may only report the findings it was sent. An id it was not
-/// sent fails the job, and the raw text stays in its log.
-#[test]
-fn a_verify_naming_a_finding_it_was_not_sent_fails_and_keeps_the_text() {
-    for (text, expected) in [
-        ("```yard-verify\n{\"open\": [999]}\n```", JobState::Failed),
-        (
-            "```yard-verify\n{\"open\": [7, 999]}\n```",
-            JobState::Failed,
-        ),
-        ("```yard-verify\n{\"open\": []}\n```", JobState::Succeeded),
-    ] {
-        let setup = Setup::new("verify-unknown");
-        let text = setup.record("DONE", text);
-        let key = "t-3-verify-1-1";
-        let job = setup
-            .runner()
-            .start(key, &setup.spec(JobKind::Verify))
-            .unwrap();
-        // A new runner reads the findings sent from the job dir.
-        let runner = setup.runner();
-        assert_eq!(runner.find(key).unwrap(), Some(job.clone()));
-
-        assert_eq!(
-            runner.wait_for(&job, wait::bound()).unwrap(),
-            Some(expected)
-        );
-        let result = runner.result(&job).unwrap();
-        assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
-        if expected == JobState::Failed {
-            assert_eq!(result.output, JobOutput::None);
-        }
-    }
 }
 
 /// The check gets an explicit environment: the built-in names, the names in
@@ -1796,6 +1630,79 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
     assert_eq!(setup.runs(), 1);
 }
 
+/// A model job's supervisor killed before it removed the token file: while
+/// the file cannot be removed the job is not recorded ended and is not an
+/// error either, only still running; a wait already blocked on it retries
+/// the removal by itself, and once it works the job is `lost` and the file
+/// is gone.
+#[test]
+fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
+    let setup = Setup::new("lost-token-held");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, key);
+    let dir = setup.root.join(format!("state/{key}"));
+    let token = dir.join(super::builtin::TOKEN_FILE);
+    fs::create_dir_all(token.join("held")).unwrap();
+
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_millis(300)).unwrap(),
+        None
+    );
+    assert!(!dir.join("exit").exists());
+
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| runner.wait(&job));
+        let failed = super::builtin::failed_removals(&dir);
+        wait_until("a retried removal", || {
+            super::builtin::failed_removals(&dir) > failed
+        });
+        fs::remove_dir_all(&token).unwrap();
+        fs::write(&token, "yard_lane_left").unwrap();
+        assert_eq!(waiting.join().unwrap().unwrap(), JobState::Failed);
+    });
+    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
+    assert!(!token.exists());
+}
+
+/// A token file the supervisor could not remove when its run ended holds
+/// the job: each wait tries the removal again and reads the job as still
+/// running, not as an error, and the job is taken as ended, with the end the
+/// supervisor recorded, only once the file is gone.
+#[test]
+fn a_token_file_left_at_the_end_is_removed_on_a_later_wait_before_the_job_ends() {
+    let setup = Setup::new("token-retry");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    let dir = setup.root.join(format!("state/{key}"));
+    let token = dir.join(super::builtin::TOKEN_FILE);
+    fs::create_dir_all(token.join("held")).unwrap();
+    fs::write(setup.bin("release"), "").unwrap();
+    wait_for_file(&dir.join("exit"));
+
+    for _ in 0..2 {
+        let failed = super::builtin::failed_removals(&dir);
+        assert_eq!(runner.wait_for(&job, Duration::ZERO).unwrap(), None);
+        assert!(super::builtin::failed_removals(&dir) > failed);
+    }
+
+    fs::remove_dir_all(&token).unwrap();
+    fs::write(&token, "yard_lane_left").unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(!token.exists());
+}
+
 /// Finding 2: the supervisor of a check is killed mid-check. Recovery kills
 /// the check's whole process group, a background child too, before it
 /// reports the job failed, and removes the temp dir.
@@ -1873,7 +1780,7 @@ fn a_supervisor_killed_right_after_the_spawn_leaves_nothing_running() {
 #[test]
 fn an_existing_job_dirs_inputs_are_never_rewritten() {
     let setup = Setup::new("inputs-kept");
-    setup.record("DONE", "```yard-verify\n{\"open\": [7]}\n```");
+    setup.record("DONE", "Checked it.");
     let key = "t-3-verify-1-1";
     let runner = setup.runner();
     runner
@@ -1889,22 +1796,8 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     assert_eq!(fs::read_to_string(dir.join("findings")).unwrap(), "[7]");
     assert_eq!(fs::read_to_string(dir.join("prompt.md")).unwrap(), prompt);
     assert_eq!(fs::read_to_string(dir.join("kind")).unwrap(), "verify");
-    // The job runs with the inputs first written: 7 may be reported open.
+    // The job runs with the inputs first written.
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let open = vec![FindingId(7)];
-    assert_eq!(
-        without_reading(runner.result(&job).unwrap().output),
-        JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open,
-            new: vec![],
-            surveyor: vec![],
-            preexisting: vec![],
-            causes: Vec::new(),
-            elsewhere: Vec::new(),
-        }
-    );
     // No temp dir is left beside the job dirs.
     let left: Vec<_> = fs::read_dir(setup.root.join("state")).unwrap().collect();
     assert_eq!(left.len(), 1);
@@ -2078,73 +1971,11 @@ fn an_unknown_token_count_is_none_and_a_malformed_one_fails_the_job() {
     for (record, state, tokens) in cases {
         let record: Value = serde_json::from_str(record).unwrap();
         assert_eq!(
-            record_state(JobKind::Build, Some(&record), &[]),
+            record_state(JobKind::Build, Some(&record)),
             state,
             "{record}"
         );
         assert_eq!(super::tokens(&record).ok().flatten(), tokens, "{record}");
-    }
-}
-
-/// Finding 5: only one block, and only as the last thing in the output,
-/// counts. An example block followed by another conclusion, two blocks, or
-/// text after the block is no output, so the job fails.
-#[test]
-fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
-    let sent = [FindingId(7)];
-    let review = |text: &str| parse_output(JobKind::Review, text, &sent);
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    let approve = Some(JobOutput::Review { findings: vec![] });
-    let closed = Some(JobOutput::Verify {
-        quotes: Vec::new(),
-        reading: None,
-        open: vec![],
-        new: vec![],
-        surveyor: vec![],
-        preexisting: vec![],
-        causes: Vec::new(),
-        elsewhere: Vec::new(),
-    });
-
-    assert_eq!(
-        review("Fine.\n```yard-review\n{\"findings\": []}\n```\n \n"),
-        approve
-    );
-    assert_eq!(verify("```yard-verify\n{\"open\": []}\n```"), closed);
-    // The block, blank lines, then the one status line `delegate` asks for.
-    assert_eq!(
-        review("Fine.\n```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE\n"),
-        approve
-    );
-    assert_eq!(
-        verify("```yard-verify\n{\"open\": []}\n```\nSTATUS: DONE_WITH_CONCERNS"),
-        closed
-    );
-    for text in [
-        // An empty example, then a different conclusion.
-        "The form is:\n```yard-review\n{\"findings\": []}\n```\nBut a.rs:1 is wrong.",
-        // An example, then the real block.
-        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": []}\n```",
-        "```yard-review\n{\"findings\": []}\n```\n```text\nmore\n```",
-        // Two blocks, then the status line.
-        "```yard-review\n{\"findings\": []}\n```\n```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE",
-        // Text after the status line.
-        "```yard-review\n{\"findings\": []}\n```\n\nSTATUS: DONE\nBut a.rs:1 is wrong.",
-        // Two status lines, text before the status line, or a status line
-        // that is not one word.
-        "```yard-review\n{\"findings\": []}\n```\nSTATUS: DONE\nSTATUS: DONE",
-        "```yard-review\n{\"findings\": []}\n```\nAlso a.rs:1.\nSTATUS: DONE",
-        "```yard-review\n{\"findings\": []}\n```\nSTATUS: done, mostly",
-    ] {
-        assert_eq!(review(text), None, "{text}");
-    }
-    for text in [
-        "```yard-verify\n{\"open\": []}\n```\nActually 7 is still open.",
-        "```yard-verify\n{\"open\": []}\n```\n```yard-verify\n{\"open\": [7]}\n```",
-        "```yard-verify\n{\"open\": []}\n```\n```yard-verify\n{\"open\": [7]}\n```\nSTATUS: DONE",
-        "```yard-verify\n{\"open\": []}\n```\nSTATUS: DONE\n7 is still open.",
-    ] {
-        assert_eq!(verify(text), None, "{text}");
     }
 }
 
@@ -2165,12 +1996,12 @@ fn a_record_with_no_text_or_none_at_all_fails() {
     ] {
         let record: Value = serde_json::from_str(record).unwrap();
         assert_eq!(
-            record_state(JobKind::Build, Some(&record), &[]),
+            record_state(JobKind::Build, Some(&record)),
             JobState::Failed
         );
         assert_eq!(super::tokens(&record).ok().flatten(), tokens, "{record}");
     }
-    assert_eq!(record_state(JobKind::Build, None, &[]), JobState::Failed);
+    assert_eq!(record_state(JobKind::Build, None), JobState::Failed);
 
     // A harness that ends with no result line leaves a failed job whose
     // log holds no text.
@@ -2195,44 +2026,6 @@ fn a_failed_job_keeps_its_token_count() {
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     assert_eq!(runner.result(&job).unwrap().tokens, Some(1200));
-}
-
-/// A verify may add findings and hold open ones for surveyor; a held finding
-/// must be one it leaves open. A question pass lists its questions.
-#[test]
-fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
-    let sent = [FindingId(7), FindingId(8)];
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    let block =
-        "```yard-verify\n{\"open\": [7], \"new\": [\"a.rs:3: leaks\"], \"surveyor\": [7]}\n```";
-    assert_eq!(
-        verify(block),
-        Some(JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open: vec![FindingId(7)],
-            new: vec!["a.rs:3: leaks".to_string()],
-            surveyor: vec![FindingId(7)],
-            preexisting: vec![],
-            causes: Vec::new(),
-            elsewhere: Vec::new(),
-        })
-    );
-    assert_eq!(
-        verify("```yard-verify\n{\"open\": [7], \"surveyor\": [8]}\n```"),
-        None
-    );
-    // A question pass ends through `yard job end`: its text gives nothing.
-    let questions = "```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```";
-    assert_eq!(
-        parse_output(JobKind::Questions, questions, &[]),
-        Some(JobOutput::None)
-    );
-    let behaviour = "```yard-review\n{\"findings\": []}\n```";
-    assert_eq!(
-        parse_output(JobKind::Behaviour, behaviour, &[]),
-        Some(JobOutput::Review { findings: vec![] })
-    );
 }
 
 /// The family rules read the families recorded on the ticket's build and
@@ -2567,117 +2360,6 @@ fn a_retry_that_never_reached_a_model_stays_on_its_entry() {
     assert_eq!(pick.chosen.unwrap().model, "a-0");
 }
 
-/// A verify may close a finding as older than the change; it must be one it
-/// was sent, and not also left open.
-#[test]
-fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
-    let sent = [FindingId(7), FindingId(8)];
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    assert_eq!(
-        verify("```yard-verify\n{\"open\": [8], \"preexisting\": [7]}\n```"),
-        Some(JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open: vec![FindingId(8)],
-            new: vec![],
-            surveyor: vec![],
-            preexisting: vec![FindingId(7)],
-            causes: Vec::new(),
-            elsewhere: Vec::new(),
-        })
-    );
-    assert_eq!(
-        verify("```yard-verify\n{\"open\": [], \"preexisting\": [9]}\n```"),
-        None
-    );
-    assert_eq!(
-        verify("```yard-verify\n{\"open\": [7], \"preexisting\": [7]}\n```"),
-        None
-    );
-}
-
-/// A verify may change the cause of a finding it was sent and name defects
-/// seen elsewhere; both fields may be left out. A cause for a finding it was
-/// not sent, a cause a verify may not give, or a cause on a pre-existing
-/// finding fails the parse.
-#[test]
-fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere() {
-    let sent = [FindingId(7), FindingId(8)];
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    assert_eq!(
-        verify(
-            "```yard-verify\n{\"open\": [7, 8], \"causes\": {\"8\": \"test_gap\", \"7\": \
-             \"environment\"}, \"elsewhere\": [\"src/a.rs:3: leaks\"]}\n```"
-        ),
-        Some(JobOutput::Verify {
-            quotes: Vec::new(),
-            reading: None,
-            open: vec![FindingId(7), FindingId(8)],
-            new: vec![],
-            surveyor: vec![],
-            preexisting: vec![],
-            causes: vec![
-                (FindingId(7), Cause::Environment),
-                (FindingId(8), Cause::TestGap)
-            ],
-            elsewhere: vec!["src/a.rs:3: leaks".to_string()],
-        })
-    );
-    let refused = [
-        "{\"open\": [], \"causes\": {\"9\": \"test_gap\"}}",
-        "{\"open\": [], \"causes\": {\"7\": \"regression\"}}",
-        "{\"open\": [], \"causes\": {\"7\": \"older\"}}",
-        "{\"open\": [], \"causes\": {\"7\": \"disputed\"}}",
-        "{\"open\": [], \"causes\": {\"7\": \"mixed\"}}",
-        "{\"open\": [8], \"preexisting\": [7], \"causes\": {\"7\": \"test_gap\"}}",
-    ];
-    for block in refused {
-        assert_eq!(
-            verify(&format!("```yard-verify\n{block}\n```")),
-            None,
-            "{block}"
-        );
-    }
-}
-
-/// A verify quotes, per finding it keeps open, the line that still shows it
-/// and why the fix's test does not cover it (D-203-1). A quote for a finding
-/// it was not sent, or one with no line, fails the parse.
-#[test]
-fn a_verify_quotes_the_line_that_still_shows_a_finding_it_keeps_open() {
-    let sent = [FindingId(7)];
-    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
-    let JobOutput::Verify { quotes, .. } = verify(
-        "```yard-verify\n{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"src/a.rs\", \
-         \"line\": \"  let n = s.split(',');\", \"why\": \"split_test passes one field\"}}}\n```",
-    )
-    .unwrap() else {
-        panic!("not a verify");
-    };
-    assert_eq!(
-        quotes,
-        [(
-            FindingId(7),
-            Quote {
-                file: "src/a.rs".to_string(),
-                line: "  let n = s.split(',');".to_string(),
-                why: "split_test passes one field".to_string(),
-            }
-        )]
-    );
-    let refused = [
-        "{\"open\": [], \"quotes\": {\"9\": {\"file\": \"a\", \"line\": \"b\"}}}",
-        "{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"a\"}}}",
-    ];
-    for block in refused {
-        assert_eq!(
-            verify(&format!("```yard-verify\n{block}\n```")),
-            None,
-            "{block}"
-        );
-    }
-}
-
 /// A review or verify job never runs on the family that writes the change.
 #[test]
 fn a_review_on_the_builder_family_does_not_start() {
@@ -2752,8 +2434,7 @@ fn stopping_a_job_no_supervisor_has_locked_keeps_a_late_one_from_running_it() {
 fn a_review_that_ends_with_concerns_succeeded() {
     let setup = Setup::new("review-concerns");
     let runner = setup.runner();
-    let text = "```yard-review\n{\"findings\": [{\"text\": \"a.rs:1: wrong\", \
-        \"cause\": \"implementation\"}]}\n```\n";
+    let text = "Found a.rs:1: wrong.\n";
     setup.record("DONE_WITH_CONCERNS", text);
 
     let job = runner
@@ -2768,7 +2449,7 @@ fn a_review_that_ends_with_concerns_succeeded() {
     for status in ["BLOCKED", "NEEDS_CONTEXT", "ERROR"] {
         let record = serde_json::json!({ "status": status, "result": { "text": text } });
         assert_eq!(
-            record_state(JobKind::Review, Some(&record), &[]),
+            record_state(JobKind::Review, Some(&record)),
             JobState::Failed,
             "{status}"
         );
@@ -2805,16 +2486,22 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
         ..setup.spec(JobKind::Check)
     };
     let job = runner.start(key, &spec).unwrap();
+    // From its launch until the wait that starts its base run ends, the
+    // check says on disk that its tools are still wanted.
+    let wait_file = setup.root.join(format!("state/{key}")).join(BASE_WAIT);
+    assert!(wait_file.exists());
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
         Some(JobState::Failed)
     );
+    assert!(!wait_file.exists(), "the wait ended and its file is left");
     assert_eq!(
         runner.result(&job).unwrap().output,
         JobOutput::Check {
             failed: vec!["widgets::a".to_string(), "widgets::b".to_string()],
             failed_on_base: vec!["widgets::b".to_string()],
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
         }
@@ -2833,6 +2520,324 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let clone = setup.root.join("clones/example/widgets");
     let worktrees = run_git(&clone, &["worktree", "list"]);
     assert!(!worktrees.contains("checkout"), "{worktrees}");
+}
+
+/// A check script that fails `first` the first time it runs in this
+/// worktree and `again` every time after, printing its arguments.
+fn flaky_check(setup: &Setup, first: &[&str], again: &[&str]) -> String {
+    let fails = |tests: &[&str]| {
+        let lines: Vec<String> = tests
+            .iter()
+            .map(|test| format!("echo 'test {test} ... FAILED'\n"))
+            .collect();
+        let exit = if tests.is_empty() {
+            "exit 0"
+        } else {
+            "exit 101"
+        };
+        format!("{}{exit}\n", lines.concat())
+    };
+    setup.script(
+        "check.sh",
+        &format!(
+            "echo \"args: $*\"\n\
+             if [ ! -e .ran ]; then touch .ran\n{}fi\n{}",
+            fails(first),
+            // A rerun prints a pass line for each first-run test it passes.
+            first
+                .iter()
+                .filter(|test| !again.contains(test))
+                .map(|test| format!("echo 'test {test} ... ok'\n"))
+                .collect::<String>()
+                + &fails(again)
+        ),
+    )
+}
+
+/// The rerun of a check: its stdout.
+fn rerun_log(setup: &Setup, key: &str) -> String {
+    fs::read_to_string(setup.root.join(format!("state/{key}-rerun/stdout"))).unwrap()
+}
+
+#[test]
+fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
+    let setup = Setup::new("check-rerun-pass");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = flaky_check(&setup, &["widgets::a", "widgets::b"], &[]);
+    config.check_tests = Some(format!("{} -- --exact", config.check));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: Vec::new(),
+            failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
+            flaky: vec!["widgets::a".to_string(), "widgets::b".to_string()],
+            running: Vec::new(),
+            base_timed_out: false,
+        }
+    );
+    let log = rerun_log(&setup, key);
+    assert!(
+        log.contains("args: -- --exact widgets::a widgets::b"),
+        "{log}"
+    );
+    assert!(!setup.root.join(format!("state/{key}-base")).exists());
+}
+
+#[test]
+fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
+    let setup = Setup::new("check-rerun-again");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = flaky_check(&setup, &["widgets::a", "widgets::b"], &["widgets::b"]);
+    config.check_tests = Some(format!("{} -- --exact", config.check));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check {
+        failed,
+        flaky,
+        exit,
+        ..
+    } = runner.result(&job).unwrap().output
+    else {
+        panic!("expected a check");
+    };
+    assert_eq!(failed, ["widgets::b"]);
+    assert_eq!(flaky, ["widgets::a"]);
+    assert_eq!(exit, "exit 101");
+    let base = setup.root.join(format!("state/{key}-base/stdout"));
+    let log = fs::read_to_string(base).unwrap();
+    assert!(log.contains("args: -- --exact widgets::b\n"), "{log}");
+}
+
+#[test]
+fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
+    // One check names its failed test; the other names none. Neither reran
+    // the test by name, so neither has one to call flaky: the conductor
+    // records the check itself (D-424-2).
+    for script in ["echo 'test widgets::a ... FAILED'; exit 101", "exit 101"] {
+        let setup = Setup::new("check-rerun-whole");
+        let lane = setup.repo();
+        let mut config = setup.config();
+        config.check = setup.script(
+            "check.sh",
+            &format!("echo \"args: $*\"\nif [ ! -e .ran ]; then touch .ran; {script}; fi\n"),
+        );
+        let runner = LiveJobRunner::new(config);
+        let key = "t-3-check-1-1";
+        let spec = JobSpec {
+            head: None,
+            token: None,
+            worktree: lane,
+            ..setup.spec(JobKind::Check)
+        };
+        let job = runner.start(key, &spec).unwrap();
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(JobState::Succeeded),
+            "{script}"
+        );
+        let JobOutput::Check {
+            failed,
+            flaky,
+            exit,
+            ..
+        } = runner.result(&job).unwrap().output
+        else {
+            panic!("expected a check");
+        };
+        assert!(failed.is_empty() && flaky.is_empty(), "{script}");
+        assert_eq!(exit, "exit 101");
+        assert!(rerun_log(&setup, key).contains("args: \n"), "{script}");
+    }
+}
+
+/// A whole rerun that fails names flaky only the first run's failed tests
+/// its log shows passing: one it never reached, because an earlier command
+/// failed first, may still fail.
+#[test]
+fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
+    let setup = Setup::new("check-rerun-early");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101; fi\n\
+         echo 'test widgets::a ... ok'\n\
+         echo 'test widgets::c ... FAILED'; exit 101\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert_eq!(flaky, ["widgets::a"]);
+    assert_eq!(failed, ["widgets::b", "widgets::c"]);
+}
+
+/// A rerun that fails a test the first run did not name leaves it failed
+/// beside the first run's own: the base run and the repair deal with both.
+#[test]
+fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_both() {
+    let setup = Setup::new("check-rerun-new");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test widgets::a ... FAILED'; exit 101; fi\n\
+         echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert!(flaky.is_empty(), "{flaky:?}");
+    assert_eq!(failed, ["widgets::a", "widgets::b"]);
+}
+
+/// A rerun that stops at an earlier failing command, whose log only names
+/// the first run's failed tests in its error text, shows none of them
+/// passing: none is a flake, and all stay in the failed list.
+#[test]
+fn a_rerun_that_names_a_test_without_a_pass_line_shows_no_flake() {
+    let setup = Setup::new("check-rerun-named");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101; fi\n\
+         echo 'lint: skipped widgets::a and widgets::b'; exit 1\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert!(flaky.is_empty(), "{flaky:?}");
+    assert_eq!(failed, ["widgets::a", "widgets::b"]);
+}
+
+/// A test whose name only begins or ends another test's name in the rerun's
+/// log is not shown to have passed.
+#[test]
+fn a_rerun_log_naming_a_longer_test_does_not_show_a_shorter_one_ran() {
+    let setup = Setup::new("check-rerun-prefix");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test widgets::b ... FAILED'; echo 'test widgets::bc ... FAILED'; exit 101; fi\n\
+         echo 'test widgets::bc ... FAILED'; exit 101\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert!(flaky.is_empty(), "{flaky:?}");
+    assert_eq!(failed, ["widgets::b", "widgets::bc"]);
+}
+
+/// A check whose first run and rerun both fail with no test named fails as
+/// it did, with its whole rerun on disk.
+#[test]
+fn a_check_that_fails_its_whole_rerun_too_fails() {
+    let setup = Setup::new("check-rerun-whole-fails");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "echo ran; exit 101".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(rerun_log(&setup, key).contains("ran"));
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert!(failed.is_empty() && flaky.is_empty());
 }
 
 /// A branch behind main's head is stale (D-241-1): the conductor merges main
@@ -2870,6 +2875,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
         }
@@ -2905,6 +2911,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
             failed: Vec::new(),
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
         }
@@ -2946,6 +2953,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: true,
         }
@@ -2985,6 +2993,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
         }
@@ -3052,6 +3061,7 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: true,
         }
@@ -3163,6 +3173,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
         }
@@ -3200,6 +3211,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
         }
@@ -3292,12 +3304,14 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
         fs::read_to_string(&names).unwrap().trim(),
         "widgets::a widgets::b"
     );
+    assert!(!setup.root.join(format!("state/{key}-rerun")).exists());
     assert_eq!(
         runner.result(&job).unwrap().output,
         JobOutput::Check {
             failed: vec!["widgets::a".to_string()],
             failed_on_base: Vec::new(),
             exit: "timeout".to_string(),
+            flaky: Vec::new(),
             running: vec!["widgets::b".to_string()],
             base_timed_out: false,
         }
@@ -3349,6 +3363,7 @@ fn a_base_run_killed_at_its_timeout_fails_the_tests_still_running_there() {
             exit: "timeout".to_string(),
             running: Vec::new(),
             base_timed_out: true,
+            flaky: Vec::new(),
         }
     );
 }
@@ -3381,6 +3396,7 @@ fn a_base_run_killed_at_its_timeout_keeps_the_tests_it_names_the_branch_did_not(
             exit: "timeout".to_string(),
             running: vec!["widgets::b".to_string()],
             base_timed_out: true,
+            flaky: Vec::new(),
         }
     );
 }
@@ -3472,6 +3488,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
             failed: vec!["widgets::a".to_string()],
             failed_on_base: vec!["widgets::a".to_string()],
             exit: "exit 101".to_string(),
+            flaky: Vec::new(),
             running: Vec::new(),
             base_timed_out: false,
         }
@@ -3757,33 +3774,25 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
     assert!(prompt.contains("this is how a conflict with the base branch was resolved"));
     // The section as given: a placeholder quoted in its diff is left alone.
     assert!(prompt.contains(section), "{prompt}");
-    assert!(prompt.contains("```yard-review"));
+    assert!(prompt.contains("yard job end"));
 }
 
-/// The format the merge review brief shows must be one the parser takes: a
-/// reviewer who copies it records its finding instead of failing the job.
+/// The form the merge review brief shows must be one `yard job end` takes:
+/// a reviewer who copies it records its finding instead of being refused.
 #[test]
-fn the_merge_review_brief_example_parses_and_names_the_spec_gap_cause() {
-    let setup = Setup::new("review-merge-format");
+fn the_merge_review_brief_example_is_a_form_job_end_takes() {
     let brief = fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review-merge.md"),
     )
     .unwrap();
     assert!(brief.contains("`spec_gap`") && brief.contains("`UNDECIDED:`"));
     let example = brief
-        .split("```yard-review\n")
+        .split("```json\n")
         .nth(1)
         .and_then(|rest| rest.split("\n```").next())
         .unwrap();
-    let runner = setup.runner();
-    setup.record("DONE", &format!("```yard-review\n{example}\n```"));
-    let job = runner
-        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
-        .unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let JobOutput::Review { findings } = runner.result(&job).unwrap().output else {
-        panic!("not a review");
-    };
+    let form: serde_json::Value = serde_json::from_str(example).unwrap();
+    let findings = crate::store::reviewer_forms::review_findings(&form).unwrap();
     assert_eq!(findings.len(), 1);
 }
 
@@ -3976,8 +3985,7 @@ fn a_resume_continues_the_first_jobs_harness_session() {
     wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
     assert!(runner.can_resume(&first));
 
-    let block = "```yard-review\n{\"findings\": []}\n```\n";
-    setup.record("DONE", block);
+    setup.record("DONE", "Recorded it.\n");
     let second = runner
         .resume("t-3-review-1-2", &first, &spec, "Reply with the block.")
         .unwrap();
@@ -3994,12 +4002,7 @@ fn a_resume_continues_the_first_jobs_harness_session() {
         runner.wait_for(&second, wait::bound()).unwrap(),
         Some(JobState::Succeeded)
     );
-    assert_eq!(
-        runner.result(&second).unwrap().output,
-        JobOutput::Review {
-            findings: Vec::new()
-        }
-    );
+    assert_eq!(runner.result(&second).unwrap().output, JobOutput::None);
 
     // A job that never started has no session: the resume fails and leaves no
     // job dir, so a start under the same key is a fresh session.
@@ -4016,53 +4019,6 @@ fn a_resume_continues_the_first_jobs_harness_session() {
     let argv = fs::read_to_string(setup.bin("claude-3.argv")).unwrap();
     assert!(!argv.contains("--resume"), "{argv}");
     assert!(argv.contains("--session-id\n"), "{argv}");
-}
-
-/// H2: a job that ended done with no block, or one that does not parse,
-/// failed only in delivering it, and its result says so. A block that parses
-/// but names a finding not sent, or one twice, or a status other than done,
-/// is an ordinary failure.
-#[test]
-fn a_done_job_with_no_block_fails_with_the_parse_error() {
-    let setup = Setup::new("no-block");
-    let runner = setup.runner();
-    setup.record("DONE", "I read the diff and found nothing.\n");
-
-    let job = runner
-        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
-        .unwrap();
-    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
-    assert_eq!(
-        runner.wait_for(&job, wait::bound()).unwrap(),
-        Some(JobState::Failed)
-    );
-    let JobOutput::NoBlock { error } = runner.result(&job).unwrap().output else {
-        panic!("expected no block");
-    };
-    assert!(error.contains("yard-review"), "{error}");
-
-    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": text } });
-    let sent = [FindingId(7)];
-    let malformed = record("DONE", "```yard-review\n{\"findings\": \"one\"}\n```\n");
-    let error = no_block(JobKind::Review, Some(&malformed), &sent).unwrap();
-    assert!(error.contains("does not parse"), "{error}");
-    let lost = serde_json::json!({ "status": "DONE" });
-    assert!(no_block(JobKind::Verify, Some(&lost), &sent).is_some());
-
-    let blocked = record("BLOCKED", "no block");
-    assert_eq!(no_block(JobKind::Review, Some(&blocked), &sent), None);
-    let concerns = record("DONE_WITH_CONCERNS", "no block");
-    assert_eq!(no_block(JobKind::Review, Some(&concerns), &sent), None);
-    let unsent = record("DONE", "```yard-verify\n{\"open\": [9]}\n```\n");
-    assert_eq!(no_block(JobKind::Verify, Some(&unsent), &sent), None);
-    let twice = record("DONE", "```yard-verify\n{\"open\": [7, 7]}\n```\n");
-    assert_eq!(no_block(JobKind::Verify, Some(&twice), &sent), None);
-    assert_eq!(
-        record_state(JobKind::Verify, Some(&twice), &sent),
-        JobState::Failed
-    );
-    let build = record("DONE", "no block");
-    assert_eq!(no_block(JobKind::Build, Some(&build), &sent), None);
 }
 
 /// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with
@@ -4132,38 +4088,6 @@ fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
     }
 }
 
-/// A verify that leaves a finding open carries the reading of the host that
-/// ran it, whether or not it names a cause: after an `environment` unpark the
-/// replacement verify omits the cause the finding keeps. One that leaves
-/// none open carries none.
-#[test]
-fn a_verify_that_leaves_a_finding_open_carries_the_host_reading() {
-    for (block, reading) in [
-        (
-            "{\"open\": [7], \"causes\": {\"7\": \"environment\"}}",
-            true,
-        ),
-        ("{\"open\": [7], \"causes\": {}}", true),
-        ("{\"open\": [], \"causes\": {}}", false),
-    ] {
-        let setup = Setup::new("verify-reading");
-        let runner = setup.runner();
-        let block = format!("```yard-verify\n{block}\n```");
-        setup.record("DONE", &block);
-        let job = runner
-            .start("t-3-verify-1-1", &setup.spec(JobKind::Verify))
-            .unwrap();
-        assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-        let JobOutput::Verify { reading: read, .. } = runner.result(&job).unwrap().output else {
-            panic!("expected a verify output");
-        };
-        match reading {
-            true => assert!(read.unwrap().contains("free disk")),
-            false => assert_eq!(read, None),
-        }
-    }
-}
-
 /// Every file under `dir`, read as bytes, holds no `needle`.
 fn nowhere_under(dir: &Path, needle: &str) -> bool {
     fs::read_dir(dir).unwrap().all(|entry| {
@@ -4184,10 +4108,7 @@ fn nowhere_under(dir: &Path, needle: &str) -> bool {
 fn a_model_job_gets_its_lane_token_in_its_environment_only() {
     let setup = Setup::new("lane-token-model");
     let runner = setup.runner();
-    setup.record(
-        "DONE",
-        "Looked.\n\n```yard-review\n{\"findings\": []}\n```\n",
-    );
+    setup.record("DONE", "Looked.\n");
     let mut spec = setup.spec(JobKind::Review);
     spec.token = Some(LaneToken("yard_lane_secret".to_string()));
     let job = runner.start("t-3-review-1-1", &spec).unwrap();
@@ -4420,6 +4341,14 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
                 let error = waited.unwrap_err().to_string();
                 assert!(error.contains("lost in a restart"), "{error}");
                 assert!(!base.join("lock").exists());
+                // The rerun is stopped before it starts, not an error that
+                // hides the check's own failure.
+                let rerun = setup.root.join("state").join(rerun_key(key));
+                assert!(!rerun.join("stdout").exists());
+                assert_eq!(
+                    fs::read_to_string(rerun.join("exit")).unwrap().trim(),
+                    "stopped"
+                );
             }
             false => {
                 assert_eq!(waited.unwrap(), Some(JobState::Failed));
@@ -5326,4 +5255,75 @@ fn a_local_runner_with_send_mid_run_off_answers_ended() {
     runner.stop(key).unwrap();
     runner.wait_for(&job, wait::bound()).unwrap();
     assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
+}
+
+#[test]
+fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
+    let setup = Setup::new("merge-check-order");
+    let mut config = setup.config();
+    config.check = "cargo test".to_string();
+    config.check_tests = Some("cargo test --".to_string());
+    config.check_env = vec!["CARGO_TARGET_DIR".to_string()];
+    let runner = LiveJobRunner::new(config);
+    let plain = runner.prepare(&setup.spec(JobKind::Check)).unwrap();
+    let spec = JobSpec {
+        command: Some("scripts/merge-check.sh".to_string()),
+        ..setup.spec(JobKind::Check)
+    };
+
+    let order = runner.prepare(&spec).unwrap();
+
+    let check = order.check.unwrap();
+    let plain = plain.check.unwrap();
+    assert_eq!(check.check, "scripts/merge-check.sh");
+    assert_eq!(check.check_tests, None);
+    assert_eq!(check.check_timeout_ms, plain.check_timeout_ms);
+    assert_eq!(check.check_env, plain.check_env);
+    assert_eq!(plain.check, "cargo test");
+}
+
+/// t-424: Fiber's command reviewer read a review brief's "do not edit any
+/// file" literally and refused the `yard job end` it asks for. Each brief
+/// of a job that only answers (the reviews, the questions pass and the
+/// verify), as rendered, states the one exception beside the rule, and ends
+/// with the form on stdin so no file is written.
+#[test]
+fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
+    let setup = Setup::new("review-exception");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    for kind in [JobKind::Behaviour, JobKind::Questions] {
+        config.models.insert((kind, Tier::Normal), reviewer.clone());
+    }
+    let runner = LiveJobRunner::new(config);
+    let review = setup.spec(JobKind::Review);
+    let merge = JobSpec {
+        merge_review: Some("This branch (t-3): Widget".to_string()),
+        ..review.clone()
+    };
+    for (name, spec) in [
+        ("review", review),
+        ("behaviour", setup.spec(JobKind::Behaviour)),
+        ("merge review", merge),
+        ("questions", setup.spec(JobKind::Questions)),
+        ("verify", setup.spec(JobKind::Verify)),
+    ] {
+        let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+        let rule = prompt
+            .lines()
+            .find(|line| line.contains("do not edit any file"))
+            .unwrap_or_else(|| panic!("{name}: no rule:\n{prompt}"));
+        assert!(
+            rule.contains("The one exception is ending the job")
+                && rule.contains("`yard job end`")
+                && rule.contains("`--form -`"),
+            "{name}: {rule}"
+        );
+        let end = prompt.split("## How to end").nth(1).unwrap();
+        assert!(
+            end.contains("yard job end <outcome> --form - <<'EOF'"),
+            "{name}"
+        );
+        assert!(!end.contains("--form <file>"), "{name}");
+    }
 }

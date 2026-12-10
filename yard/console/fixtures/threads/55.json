@@ -21,6 +21,8 @@
   "members": [
     "flywheel"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": 1,
   "last_id": 55,
   "last_from": "flywheel",
@@ -38,6 +40,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "quote": null,
       "question": null,
       "answered": null,
       "to": null,

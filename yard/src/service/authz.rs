@@ -4,7 +4,7 @@
 use super::actor::{Actor, role_of};
 use crate::cli::{
     ActivationCommand, Command, CommitmentCommand, FileCommand, JobCommand, JournalCommand,
-    LessonCommand, RoleCommand, TicketCommand, TokenCommand, WorkCommand,
+    LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -94,6 +94,9 @@ enum Who<'a> {
     /// A lane-host worker, and its host.
     Worker(&'a str),
     ReviewWorker,
+    /// A reviewer job's token: `job end` on its own job and nothing else
+    /// (`docs/design/pipeline.md`, section 2).
+    Reviewer,
 }
 
 fn who(actor: &Actor) -> Option<Who<'_>> {
@@ -111,7 +114,10 @@ fn who(actor: &Actor) -> Option<Who<'_>> {
         _ => match (name.strip_prefix("lane:"), name.strip_prefix("worker:")) {
             (Some(ticket), _) => ticket.parse().ok().map(Who::Lane),
             (_, Some(host)) => Some(Who::Worker(host)),
-            _ => None,
+            _ => name
+                .strip_prefix("reviewer:")
+                .and_then(|ticket| ticket.parse::<TicketId>().ok())
+                .map(|_| Who::Reviewer),
         },
     }
 }
@@ -135,6 +141,11 @@ pub fn authorize(
         && config.grants(role).is_none()
     {
         return refuse("ask yardd for anything: no role of that name is configured");
+    }
+    if matches!(who, Who::Reviewer) && !ends_a_job(command) {
+        return refuse(
+            "run anything but `yard job end`: a reviewer job's token ends its own job only",
+        );
     }
     let check = |fact: Result<bool, StoreError>, why: &str| match fact {
         Ok(true) => Ok(()),
@@ -250,7 +261,8 @@ pub fn authorize(
         Command::Events { .. }
         | Command::Status { .. }
         | Command::Pipeline { .. }
-        | Command::Waits { .. } => Ok(()),
+        | Command::Waits { .. }
+        | Command::Flake { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
@@ -280,9 +292,9 @@ pub fn authorize(
         },
         // An override acts under a team decision two roles made: only a
         // role records one, never a lane, a worker or the owner's console.
-        Command::Unpark {
+        Command::Unpark(UnparkArgs {
             overrides: true, ..
-        } => match who {
+        }) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("override a refusal: only a role may"),
@@ -290,13 +302,13 @@ pub fn authorize(
         // A ruling is a role decision, which every later brief carries: only
         // what may `answer` may record one, so a lane's unpark takes none.
         // So is the CI job that proves a fix, or a waiver of that proof.
-        Command::Unpark {
+        Command::Unpark(UnparkArgs {
             ruling,
             ruling_file,
             ci_job,
             waive_proof,
             ..
-        } if ruling.is_some() || ruling_file.is_some() || ci_job.is_some() || *waive_proof => {
+        }) if ruling.is_some() || ruling_file.is_some() || ci_job.is_some() || *waive_proof => {
             match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
@@ -305,12 +317,12 @@ pub fn authorize(
         }
         // A recheck says the host, not the change, failed the check: a
         // role's claim, never a lane's about its own work.
-        Command::Unpark { recheck: true, .. } => match who {
+        Command::Unpark(UnparkArgs { recheck: true, .. }) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("rerun a failed check with --recheck: only a role may"),
         },
-        Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
+        Command::Unpark(UnparkArgs { ticket, .. }) | Command::Adopt { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(own) if own == *ticket => check(
@@ -385,12 +397,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
         },
-        // Only a lane ends a job, and yardd refuses it any job but its own
-        // ticket's running one (`docs/design/pipeline.md`, section 2).
+        // Only a lane or a reviewer job ends a job, and yardd refuses it any
+        // job but the one its token names (`docs/design/pipeline.md`,
+        // section 2).
         Command::Job {
             command: JobCommand::End { .. },
         } => match who {
-            Lane(_) => Ok(()),
+            Lane(_) | Who::Reviewer => Ok(()),
             _ => refuse("end a job: only the lane running it does"),
         },
         // A helper job is an activation's (harness.md, section 1): only a
@@ -503,10 +516,10 @@ pub fn authorize(
         // A decision post reaches every later brief, a lane's Amendments
         // included, and may replace another: only what may `answer` may
         // post one, as for a note on an unpark.
-        Command::Post {
+        Command::Post(PostArgs {
             kind: PostKind::Decision,
             ..
-        } => match who {
+        }) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("post a decision: only a role, the owner or admin may"),
@@ -528,12 +541,12 @@ pub fn authorize(
         },
         // A lane reads and waits but posts nothing, and closes no thread:
         // it asks through its job's result, which parks (parks.md section 3).
-        Command::Read { .. } | Command::Wait { .. } => match who {
+        Command::Read(_) | Command::Wait { .. } => match who {
             Owner | Admin | Lane(_) => Ok(()),
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post { .. } | Command::Close { .. } => match who {
+        Command::Post(_) | Command::Close { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(_) => {
@@ -745,6 +758,17 @@ pub fn claim_holder(actor: &Actor) -> Option<String> {
     }
 }
 
+/// Whether `command` is `yard job end`: the one command a reviewer job's
+/// token permits, under every `enforce` value.
+pub fn ends_a_job(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Job {
+            command: JobCommand::End { .. }
+        }
+    )
+}
+
 /// Whether `command` sets a ticket's priority: `ticket priority`, or
 /// `ticket new --priority`. A lane is refused it under every `enforce`
 /// value (`docs/design/order.md`, section 2).
@@ -781,7 +805,7 @@ pub fn always_applied(command: &Command) -> bool {
     // A note to the lane reaches a running job as a message from yard
     // (`docs/design/harness.md` section 2): never a lane's, whatever
     // `enforce`.
-    if let Command::Post { to: Some(to), .. } = command
+    if let Command::Post(PostArgs { to: Some(to), .. }) = command
         && to == crate::store::LANE
     {
         return true;

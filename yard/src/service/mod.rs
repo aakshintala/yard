@@ -292,6 +292,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The state if no one holds it now, for a test that checks the lock is
+    /// held across a read.
+    #[cfg(test)]
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+        self.state.try_lock().ok()
+    }
+
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
@@ -657,10 +664,15 @@ pub fn run_pass(
             docs,
             merge,
             receipt_days: config.repos.get(&repo).map_or(0, |repo| repo.receipt_days),
+            merge_check: config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.merge_check.clone()),
             check_timeout: config.repos.get(&repo).map_or_else(
                 || config.check_timeout(),
                 |repo| config.repo_check_timeout(repo),
             ),
+            title_max: config.tickets.title_max,
         },
     };
     conductor.run(ticket)
@@ -1087,6 +1099,7 @@ impl Lanes for LiveLanes {
         };
         let jobs = &routed as &dyn JobRunner;
         let spec = crate::ports::job_runner::JobSpec {
+            command: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
             kind,
