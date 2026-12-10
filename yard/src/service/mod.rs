@@ -387,8 +387,9 @@ pub trait Lanes: Send + Sync {
 
     /// Whether `host` can run no harness entry of `ticket`'s `kind` job at
     /// `tier` under the ticket's `not-harness` marks now (D-164-1), read the
-    /// way a pick reads it. `None` where it cannot be read: lanes with no job
-    /// runner, or one that fails.
+    /// way a pick reads it. Lanes with no job runner refuse no harness, so
+    /// there is no gap; `None` is a read that failed, which no caller takes
+    /// for a fit.
     fn harness_gap(
         &self,
         _ticket: TicketId,
@@ -396,7 +397,7 @@ pub trait Lanes: Send + Sync {
         _kind: crate::ports::job_runner::JobKind,
         _tier: crate::types::Tier,
     ) -> Option<bool> {
-        None
+        Some(false)
     }
 
     /// The pick `host` makes for `ticket`'s `kind` job at `tier` with the

@@ -202,12 +202,14 @@ pub enum Unplaced {
     NoHost {
         repo: String,
     },
-    /// Every host that would take the ticket can run no entry of `step`
-    /// (models.md M6): the hosts, each with why.
+    /// Every host that would take the ticket can run no entry of some step
+    /// of it (models.md M6): each host with the first step it cannot run.
     NoFit {
-        step: JobKind,
-        hosts: Vec<String>,
+        hosts: Vec<(String, JobKind)>,
     },
+    /// Whether the host can run every step of the ticket could not be read
+    /// (the job runner failed), so the host is not offered the ticket.
+    FitUnread(String),
 }
 
 impl fmt::Display for Unplaced {
@@ -234,10 +236,20 @@ impl fmt::Display for Unplaced {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
             Unplaced::NoHost { repo } => write!(f, "no connected host lists {repo}"),
-            Unplaced::NoFit { step, hosts } => write!(
+            Unplaced::NoFit { hosts } => {
+                let hosts: Vec<String> = hosts
+                    .iter()
+                    .map(|(host, step)| format!("{host} ({step})"))
+                    .collect();
+                write!(
+                    f,
+                    "no host can run an entry of every step of its pipeline: {}",
+                    hosts.join(", ")
+                )
+            }
+            Unplaced::FitUnread(host) => write!(
                 f,
-                "no host can run an entry of its {step} step: {}",
-                hosts.join(", ")
+                "whether {host} can run an entry of every step of its pipeline could not be read"
             ),
         }
     }
@@ -257,14 +269,17 @@ impl Unplaced {
             Unplaced::OnlyMarked { .. }
             | Unplaced::Unread(_)
             | Unplaced::NoHost { .. }
-            | Unplaced::NoFit { .. } => Reason::Host,
+            | Unplaced::NoFit { .. }
+            | Unplaced::FitUnread(_) => Reason::Host,
         }
     }
 
     /// The host in question, when one is.
     pub fn host(&self) -> Option<&str> {
         match self {
-            Unplaced::Guard { host, .. } | Unplaced::Unread(host) => Some(host),
+            Unplaced::Guard { host, .. } | Unplaced::Unread(host) | Unplaced::FitUnread(host) => {
+                Some(host)
+            }
             Unplaced::HeldFor { marked, .. } => Some(marked),
             Unplaced::OnlyMarked { .. } | Unplaced::NoHost { .. } | Unplaced::NoFit { .. } => None,
         }

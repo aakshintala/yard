@@ -663,17 +663,33 @@ impl Dispatcher {
             if stopped(&events) != Some("parked") || !host_fit {
                 continue;
             }
+            let parked_at = park.map(|park| park.seq);
             let host =
                 pinned(&events, &self.config).unwrap_or_else(|| self.config.service.host.clone());
             let known = self.config.hosts.contains_key(&host)
                 && connected(&self.config, &self.shared, &host)
                 && !self.shared.lock().awaiting.contains(&host);
             let tier = self.tier(&ticket)?;
-            if !known || self.unfit_step(&mut fits, &ticket, tier, &host).is_some() {
+            if !known || self.fit_of(&mut fits, &ticket, tier, &host) != Fit::Fits {
                 continue;
             }
-            if let Err(error) = self.store.unpark(ticket.id, crate::store::YARDD, || Ok(())) {
-                eprintln!("yardd: ending {}'s host_fit park: {error}", ticket.id);
+            // The park read above may have been released and replaced since:
+            // the same one must still stand inside the unpark's transaction.
+            const GONE: &str = "the host_fit park it read is gone";
+            let still = || {
+                let events = self.store.events(ticket.id).map_err(|e| e.to_string())?;
+                let last = events.iter().rev().find(|event| event.name == "parked");
+                match stopped(&events) == Some("parked") && last.map(|park| park.seq) == parked_at {
+                    true => Ok(()),
+                    false => Err(GONE.to_string()),
+                }
+            };
+            match self.store.unpark(ticket.id, crate::store::YARDD, still) {
+                Ok(_) => {}
+                Err(StoreError::Refused { reason, .. }) if reason == GONE => {}
+                Err(error) => {
+                    eprintln!("yardd: ending {}'s host_fit park: {error}", ticket.id);
+                }
             }
         }
         Ok(())
@@ -797,55 +813,66 @@ impl Dispatcher {
         Ok(Facts::fold(&events).tier(ticket.tier))
     }
 
-    /// The first step of `ticket`'s pipeline `host` can run no entry of, by
-    /// the step's list, the host's harness refusals and the ticket's marks;
-    /// quota is not read (models.md M6). Each answer is kept in `fits` for
-    /// the tick.
-    fn unfit_step(
+    /// Whether `host` can run an entry of every step of `ticket`'s pipeline,
+    /// by each step's list, the host's harness refusals and the ticket's
+    /// marks, and the first step it cannot when it cannot; quota is not read
+    /// (models.md M6). A read that fails is [`Fit::Unread`], never a fit.
+    /// Each answer is kept in `fits` for the tick.
+    fn fit_of(
         &self,
-        fits: &mut HashMap<String, bool>,
+        fits: &mut HashMap<String, Fit>,
         ticket: &Ticket,
         tier: crate::types::Tier,
         host: &str,
-    ) -> Option<JobKind> {
+    ) -> Fit {
         let diagnoses = Shape::from(ticket).diagnoses();
-        PIPELINE
+        for kind in PIPELINE
             .into_iter()
             .filter(|kind| *kind != JobKind::Diagnose || diagnoses)
-            .find(|kind| {
-                let key = format!(
-                    "{host}\n{}\n{kind}\n{tier:?}\n{:?}",
-                    ticket.repo, ticket.not_harness
-                );
-                *fits.entry(key).or_insert_with(|| {
-                    self.lanes.harness_gap(ticket.id, host, *kind, tier) == Some(true)
-                })
-            })
+        {
+            let key = format!(
+                "{host}\n{}\n{kind}\n{tier:?}\n{:?}",
+                ticket.repo, ticket.not_harness
+            );
+            let fit = *fits.entry(key).or_insert_with(|| {
+                match self.lanes.harness_gap(ticket.id, host, kind, tier) {
+                    Some(true) => Fit::Gap(kind),
+                    Some(false) => Fit::Fits,
+                    None => Fit::Unread,
+                }
+            });
+            if fit != Fit::Fits {
+                return fit;
+            }
+        }
+        Fit::Fits
     }
 
-    /// Why each of `hosts` can run no entry of `ticket`'s `step`: the host
-    /// and each entry it passes over, with why.
+    /// Why each of `hosts` can run no entry of the step it cannot: the host,
+    /// that step and each entry it passes over, with why.
     fn unfit_why(
         &self,
         ticket: &Ticket,
         tier: crate::types::Tier,
-        step: JobKind,
-        hosts: &[String],
+        hosts: &[(String, JobKind)],
         quota: &crate::ports::job_runner::QuotaView,
     ) -> Vec<String> {
         hosts
             .iter()
-            .map(|host| {
+            .map(|(host, step)| {
                 let skipped = self
                     .lanes
-                    .pick(ticket.id, host, step, tier, quota)
+                    .pick(ticket.id, host, *step, tier, quota)
                     .map(|pick| pick.skipped)
                     .unwrap_or_default();
                 let entries: Vec<String> = skipped
                     .iter()
                     .map(|(entry, why)| format!("{entry} ({why})"))
                     .collect();
-                format!("{host}: {}", entries.join(", "))
+                match entries.is_empty() {
+                    true => format!("{host}: {step}: no entry it can run"),
+                    false => format!("{host}: {step}: {}", entries.join(", ")),
+                }
             })
             .collect()
     }
@@ -999,7 +1026,6 @@ impl Dispatcher {
             for id in self.store.held_by(&holder(host))? {
                 match standing(&self.store, id)? == Standing::Taking
                     && !state.harness_resumed.contains(&id)
-                    && !state.no_model.contains_key(&id)
                 {
                     true => {
                         taking.insert(id);
@@ -1050,7 +1076,7 @@ impl Dispatcher {
         // each with why each host cannot (models.md M6); and the fit of each
         // host to a step, read once this tick.
         let mut unfit_tickets: BTreeMap<String, Vec<(TicketId, Vec<String>)>> = BTreeMap::new();
-        let mut fits: HashMap<String, bool> = HashMap::new();
+        let mut fits: HashMap<String, Fit> = HashMap::new();
         let in_flight: BTreeSet<TicketId> = candidates
             .iter()
             .filter(|(_, host)| host.is_some())
@@ -1126,8 +1152,14 @@ impl Dispatcher {
                     // same.
                     _ if is_ready => {
                         let tier = self.tier(&ticket)?;
-                        let mut unfit =
-                            |host: &str| self.unfit_step(&mut fits, &ticket, tier, host);
+                        // Fit offers a ticket to a host (models.md M6). A ticket
+                        // already placed runs where it is, to park `host_fit` at
+                        // the step its host refuses; a close needs no model.
+                        let judged = pinned.is_none() && !closing.contains(&id);
+                        let mut unfit = |host: &str| match judged {
+                            true => self.fit_of(&mut fits, &ticket, tier, host),
+                            false => Fit::Fits,
+                        };
                         let placed = placement(
                             &self.store,
                             &self.config,
@@ -1135,8 +1167,13 @@ impl Dispatcher {
                             &ticket,
                             &mut unfit,
                         )?;
-                        if let Err(Unplaced::NoFit { step, hosts }) = &placed {
-                            let why = self.unfit_why(&ticket, tier, *step, hosts, &quota);
+                        if let Err(Unplaced::NoFit { hosts }) = &placed
+                            && let Some(step) = hosts
+                                .iter()
+                                .map(|(_, step)| *step)
+                                .min_by_key(|step| pipeline_rank(*step))
+                        {
+                            let why = self.unfit_why(&ticket, tier, hosts, &quota);
                             unfit_tickets
                                 .entry(step.to_string())
                                 .or_default()
@@ -1773,7 +1810,6 @@ pub fn in_flight(
         let started = shared.lock().running.contains(&other);
         if !started
             && (shared.lock().harness_resumed.contains(&other)
-                || shared.lock().no_model.contains_key(&other)
                 || standing(store, other)? != Standing::Taking)
         {
             continue;
@@ -1795,19 +1831,23 @@ pub fn place_ready(
     shared: &Shared,
     ticket: &Ticket,
 ) -> Result<Result<String, String>, StoreError> {
-    Ok(placement(store, config, shared, ticket, &mut |_| None)?.map_err(|why| why.to_string()))
+    Ok(
+        placement(store, config, shared, ticket, &mut |_| Fit::Fits)?
+            .map_err(|why| why.to_string()),
+    )
 }
 
 /// [`place_ready`], with why no host takes the ticket typed.
 ///
-/// `unfit` names, for a host, the first step of the ticket's pipeline it
-/// can run no entry of (models.md M6): such a host is offered nothing.
+/// `unfit` says whether a host can run an entry of every step of the
+/// ticket's pipeline (models.md M6): a host that cannot, or whose fit cannot
+/// be read, is offered nothing.
 pub fn placement(
     store: &Store,
     config: &Config,
     shared: &Shared,
     ticket: &Ticket,
-    unfit: &mut dyn FnMut(&str) -> Option<JobKind>,
+    unfit: &mut dyn FnMut(&str) -> Fit,
 ) -> Result<Result<String, Unplaced>, StoreError> {
     let repo = ticket.repo.as_str();
     let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
@@ -1821,8 +1861,11 @@ pub fn placement(
     let mut guarded: Option<(i64, String, Limit, String)> = None;
     // A connected worker that has sent no reading of its host yet.
     let mut unread: Option<&String> = None;
-    // The hosts that would take the ticket but cannot run a step of it.
+    // The hosts that would take the ticket but cannot run a step of it, each
+    // with the first step it cannot.
     let mut unfits: Vec<(String, JobKind)> = Vec::new();
+    // A connected host whose fit could not be read.
+    let mut fit_unread: Option<&String> = None;
     for host in config.host_order() {
         if !connected(config, shared, host)
             || awaiting.contains(host)
@@ -1834,9 +1877,16 @@ pub fn placement(
             barred = true;
             continue;
         }
-        if let Some(step) = unfit(host) {
-            unfits.push((host.clone(), step));
-            continue;
+        match unfit(host) {
+            Fit::Fits => {}
+            Fit::Gap(step) => {
+                unfits.push((host.clone(), step));
+                continue;
+            }
+            Fit::Unread => {
+                fit_unread.get_or_insert(host);
+                continue;
+            }
         }
         if shared.slots(host).unread() {
             unread.get_or_insert(host);
@@ -1872,6 +1922,7 @@ pub fn placement(
             best = Some((score, host.clone()));
         }
     }
+    let guarded_any = guarded.is_some();
     // A host past a guard that would have taken the ticket, where no other
     // host can, holds it: the guard's wait condition opens. A ticket not yet
     // placed there is not one of the condition's tickets.
@@ -1887,16 +1938,16 @@ pub fn placement(
             return Ok(Err(Unplaced::Guard { host, limit, why }));
         }
     }
-    // No host fits: the ticket stays ready, waiting on the first step no
-    // host can run.
+    // No host fits: the ticket stays ready. Not while a host that fits is
+    // only kept from it by an unread gauge or fit, or a guard: that is the
+    // wait to name.
     if best.is_none()
-        && let Some(step) = unfits
-            .iter()
-            .map(|(_, step)| *step)
-            .min_by_key(|step| pipeline_rank(*step))
+        && !unfits.is_empty()
+        && unread.is_none()
+        && fit_unread.is_none()
+        && !guarded_any
     {
-        let hosts = unfits.into_iter().map(|(host, _)| host).collect();
-        return Ok(Err(Unplaced::NoFit { step, hosts }));
+        return Ok(Err(Unplaced::NoFit { hosts: unfits }));
     }
     Ok(best
         .map(|(_, host)| host)
@@ -1905,9 +1956,10 @@ pub fn placement(
             None if barred => Unplaced::OnlyMarked {
                 repo: repo.to_string(),
             },
-            None => match unread {
-                Some(host) => Unplaced::Unread(host.clone()),
-                None => Unplaced::NoHost {
+            None => match (unread, fit_unread) {
+                (Some(host), _) => Unplaced::Unread(host.clone()),
+                (None, Some(host)) => Unplaced::FitUnread(host.clone()),
+                (None, None) => Unplaced::NoHost {
                     repo: repo.to_string(),
                 },
             },
@@ -1930,6 +1982,17 @@ fn pipeline_rank(kind: JobKind) -> usize {
         .iter()
         .position(|step| *step == kind)
         .unwrap_or(PIPELINE.len())
+}
+
+/// Whether a host can run an entry of every step of a ticket's pipeline
+/// (models.md M6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Fits,
+    /// It can run no entry of this step, the first it cannot.
+    Gap(JobKind),
+    /// The job runner could not say.
+    Unread,
 }
 
 /// How many of `in_flight` on `host` are of `repo`.
@@ -2066,8 +2129,7 @@ pub fn admission(
     // lane and its repo's share with a sweep when its pass starts.
     let starting = !held.contains(&id)
         || standing(store, id)? == Standing::Waiting
-        || shared.lock().harness_resumed.contains(&id)
-        || shared.lock().no_model.contains_key(&id);
+        || shared.lock().harness_resumed.contains(&id);
     if starting {
         let lanes = caps(store, config, shared, &host)?.lanes;
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
@@ -2255,8 +2317,9 @@ enum Standing {
     /// An unpark followed its last park or spend stop and no run has
     /// started since, whatever else was recorded after the unpark, or it
     /// holds a `quota:<step>` condition its last pass left it waiting on, or
-    /// waits on a `host:<name>:harness` condition: it needs a lane, and takes
-    /// none until its pass starts.
+    /// its open wait is `no_model` (models.md section 4), or it waits on a
+    /// `host:<name>:harness` condition: it needs a lane, and takes none until
+    /// its pass starts.
     Waiting,
 }
 
@@ -2279,8 +2342,14 @@ fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
         .conditions_held(id)?
         .iter()
         .any(|name| crate::store::harness_host(name).is_some());
+    // A pass that ended in a `no_model` wait gave its lane up (models.md
+    // section 4). The stored row says so, so a restart of yardd, a status
+    // and the console count it as admission does.
+    let no_model = store
+        .open_wait(id)?
+        .is_some_and(|open| open.reason == Reason::NoModel.name());
     match unpark {
-        _ if harness => Ok(Standing::Waiting),
+        _ if harness || no_model => Ok(Standing::Waiting),
         Some(unpark) if !store.ran_after(id, unpark.seq)? => Ok(Standing::Waiting),
         // A pass that waited on `quota:<step>` gave its lane up with it: the
         // ticket takes one again through admission when its pass starts
@@ -3873,15 +3942,23 @@ mod tests {
         store
             .claim(waiting, &me, Duration::from_secs(3600))
             .unwrap();
+        // A fresh `Shared`, as after a restart of yardd: the wait is the
+        // stored row alone.
         let shared = Arc::new(Shared::new(1));
         let later = clock.monotonic() + Duration::from_secs(600);
         shared.lock().not_before.insert(waiting, later);
-        shared
-            .lock()
-            .no_model
-            .insert(waiting, "p-build (refused)".into());
         let mut dispatcher =
             Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+        store.yardd_ticked().unwrap();
+        let row = Waiting::new(Reason::NoModel)
+            .on(&config.service.host)
+            .detail("p-build (refused)")
+            .holding(false);
+        assert!(store.wait_set(waiting, &row).unwrap());
+        // The status and the console count lanes the same way admission does.
+        let used = lanes_in_use(&store, &[waiting], &BTreeSet::new(), None).unwrap();
+        assert!(used.taking.is_empty(), "{used:?}");
+        assert_eq!(used.held_parked, [waiting]);
 
         let launched = dispatcher.tick().unwrap();
         dispatcher.settle();
@@ -5013,11 +5090,11 @@ mod tests {
         let id = store.new_ticket(&new).unwrap().id;
         let host = config.hosts.keys().next().unwrap().clone();
         store.set_host_mark(id, Some(&host), "surveyor").unwrap();
-        let main = Arc::new(Main {
-            ci: Mutex::new(BaseCi::Green),
-            down: Mutex::new(false),
-        });
-        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        // Lanes that cannot read a gap leave the wait as it is.
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let shared = Arc::new(Shared::new(1));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock.clone(), lanes, shared.clone()).unwrap();
         shared.lock().paused = true;
         let name = crate::store::harness_condition(&host);
         store
@@ -5212,6 +5289,308 @@ mod tests {
         dispatcher.settle();
         assert_eq!(*lanes.ran_on.lock().unwrap(), ["fit-host"]);
         assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// Lanes on which each `(host, step)` in `refusing` has no entry it can
+    /// run, whatever the ticket; a pass notes its host and fails. A pick of a
+    /// refused step names the host in the entry's refusal.
+    struct RefusesSteps {
+        refusing: Vec<(String, JobKind)>,
+        ran_on: Mutex<Vec<String>>,
+    }
+
+    impl Lanes for RefusesSteps {
+        fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+            let on = shared.lock().on_host.get(&id).cloned();
+            self.ran_on.lock().unwrap().extend(on);
+            Failing.pass(id, shared)
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn harness_gap(
+            &self,
+            _: TicketId,
+            host: &str,
+            kind: JobKind,
+            _: crate::types::Tier,
+        ) -> Option<bool> {
+            Some(self.refusing.contains(&(host.to_string(), kind)))
+        }
+
+        fn pick(
+            &self,
+            _: TicketId,
+            host: &str,
+            kind: JobKind,
+            _: crate::types::Tier,
+            _: &crate::ports::job_runner::QuotaView,
+        ) -> Option<crate::ports::job_runner::Pick> {
+            let refused = self.refusing.contains(&(host.to_string(), kind));
+            Some(crate::ports::job_runner::Pick {
+                chosen: None,
+                skipped: match refused {
+                    true => vec![(
+                        format!("{kind}-entry"),
+                        format!("this host refuses harness h-{host}-{kind}"),
+                    )],
+                    false => Vec::new(),
+                },
+                list: Vec::new(),
+                marked: Vec::new(),
+                harness_gap: refused,
+            })
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// models.md M6, D-502-1: a close request needs no model, so a ready
+    /// ticket no host fits is still closed: it is placed and its pass runs.
+    #[test]
+    fn a_close_request_runs_on_a_ready_ticket_no_host_fits() {
+        let (config, _dir) = config("fit-close");
+        let host = config.hosts.keys().next().unwrap().clone();
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "abandoned", &[]).id;
+        let lanes = Arc::new(RefusesSteps {
+            refusing: vec![(host.clone(), JobKind::Review)],
+            ran_on: Mutex::new(Vec::new()),
+        });
+        let mut dispatcher =
+            Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(4))).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        assert_eq!(store.open_conditions().unwrap().len(), 1);
+        store
+            .request_close(id, "close.requested", &json!({"reason": "abandon"}))
+            .unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
+        assert_eq!(*lanes.ran_on.lock().unwrap(), [host]);
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// models.md M6, D-502-1: a ready ticket already placed on a host runs
+    /// there, to park `host_fit` at the step the host refuses: placement
+    /// does not hold it back behind `fit:<step>`.
+    #[test]
+    fn a_ready_ticket_already_placed_on_an_unfit_host_runs_there() {
+        let (config, _dir) = config("fit-placed");
+        let host = config.hosts.keys().next().unwrap().clone();
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "placed", &[]).id;
+        store
+            .append_event(id, PLACED, &json!({"host": host}))
+            .unwrap();
+        let lanes = Arc::new(RefusesSteps {
+            refusing: vec![(host.clone(), JobKind::Review)],
+            ran_on: Mutex::new(Vec::new()),
+        });
+        let mut dispatcher =
+            Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(4))).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
+        assert_eq!(*lanes.ran_on.lock().unwrap(), [host]);
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// models.md M6: with host A unable to run the build and host B unable
+    /// to run the review, the condition names each host's own step and the
+    /// entry it refuses there, not the earliest step on both.
+    #[test]
+    fn fit_names_each_hosts_own_failing_step_and_refusal() {
+        let (config, _dir, first) = two_hosts("fit-own-steps");
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let lanes = Arc::new(RefusesSteps {
+            refusing: vec![
+                (first.clone(), JobKind::Build),
+                ("fit-host".to_string(), JobKind::Review),
+            ],
+            ran_on: Mutex::new(Vec::new()),
+        });
+        let mut dispatcher =
+            Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(4))).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].name, "fit:build");
+        assert_eq!(open[0].tickets, [id]);
+        let detail = open[0].detail.as_deref().unwrap();
+        assert!(
+            detail.contains(&format!(
+                "{first}: build: build-entry (this host refuses harness h-{first}-build)"
+            )),
+            "{detail}"
+        );
+        assert!(
+            detail.contains(
+                "fit-host: review: review-entry (this host refuses harness h-fit-host-review)"
+            ),
+            "{detail}"
+        );
+    }
+
+    /// models.md M6: when a host that fits is kept from the ticket only by
+    /// its gauge reading, an unfit host does not make the ticket's wait
+    /// `fit:<step>`.
+    #[test]
+    fn an_unfit_host_does_not_open_fit_while_a_fitting_host_has_no_reading() {
+        let (config, _dir, refusing) = two_hosts("fit-unread-gauge");
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        ticket(&store, "a", &[]);
+        let lanes = Arc::new(RefusesSteps {
+            refusing: vec![(refusing, JobKind::Review)],
+            ran_on: Mutex::new(Vec::new()),
+        });
+        let shared = Arc::new(Shared::new(4));
+        shared.slots("fit-host").await_gauges();
+        let mut dispatcher = Dispatcher::new(config, clock, lanes, shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// models.md M6: a fit that cannot be read is no fit: the ticket is
+    /// offered to no host, and no `fit:<step>` opens for a read that failed.
+    #[test]
+    fn a_fit_that_cannot_be_read_offers_the_ticket_to_no_host() {
+        let (config, _dir) = config("fit-unreadable");
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let mut dispatcher =
+            Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(4))).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        assert!(placed(&store.events(id).unwrap()).is_none());
+        assert!(!store.is_claimed(id).unwrap());
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// models.md M6: a `host_fit` park stays while the fit cannot be read.
+    #[test]
+    fn a_host_fit_park_stays_while_the_fit_cannot_be_read() {
+        let (config, _dir) = config("fit-park-unreadable");
+        let host = config.hosts.keys().next().unwrap().clone();
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = parked_unfit(&store, &host);
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let shared = Arc::new(Shared::new(4));
+        shared.lock().paused = true;
+        let mut dispatcher = Dispatcher::new(config, clock, lanes.clone(), shared).unwrap();
+
+        dispatcher.tick().unwrap();
+        assert_eq!(stopped(&store.events(id).unwrap()), Some("parked"));
+
+        *lanes.0.lock().unwrap() = Some(false);
+        dispatcher.tick().unwrap();
+        assert_eq!(stopped(&store.events(id).unwrap()), None);
+    }
+
+    /// Lanes that fit, and replace the ticket's `host_fit` park with a
+    /// `job_failed` one the first time the dispatcher reads a fit: a role
+    /// released the first park, and a pass parked the ticket again.
+    struct ReplacesPark {
+        store: Mutex<Store>,
+        id: TicketId,
+        done: Mutex<bool>,
+    }
+
+    impl Lanes for ReplacesPark {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!("no ticket to launch")
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn harness_gap(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: JobKind,
+            _: crate::types::Tier,
+        ) -> Option<bool> {
+            if !std::mem::replace(&mut *self.done.lock().unwrap(), true) {
+                let store = self.store.lock().unwrap();
+                store
+                    .append_event(self.id, UNPARKED, &json!({"by": "switchyard"}))
+                    .unwrap();
+                let park = ParkReport {
+                    step: Step::Review,
+                    reason: ParkReason::JobFailed,
+                    seen: "the job failed".to_string(),
+                    logs: Vec::new(),
+                };
+                store
+                    .append_event(self.id, "parked", &serde_json::to_value(&park).unwrap())
+                    .unwrap();
+            }
+            Some(false)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// models.md M6: the dispatcher ends only the `host_fit` park it read:
+    /// one a role released and a pass replaced with another cause since is
+    /// left for its taker.
+    #[test]
+    fn ending_a_host_fit_park_leaves_a_park_that_replaced_it() {
+        let (config, _dir) = config("fit-park-replaced");
+        let host = config.hosts.keys().next().unwrap().clone();
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = parked_unfit(&store, &host);
+        let lanes = Arc::new(ReplacesPark {
+            store: Mutex::new(Store::open(&config.database, clock.clone()).unwrap()),
+            id,
+            done: Mutex::new(false),
+        });
+        let shared = Arc::new(Shared::new(4));
+        shared.lock().paused = true;
+        let mut dispatcher = Dispatcher::new(config, clock, lanes, shared).unwrap();
+
+        dispatcher.tick().unwrap();
+
+        let events = store.events(id).unwrap();
+        assert_eq!(stopped(&events), Some("parked"));
+        assert_eq!(events.last().unwrap().payload["reason"], "job_failed");
     }
 
     /// A ticket placed on `host` and parked `host_fit` at its review.

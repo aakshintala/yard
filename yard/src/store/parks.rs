@@ -183,13 +183,15 @@ impl Default for ParkRouting {
 
 impl ParkRouting {
     /// The taker of a park with `reason` on a ticket `filed_by` filed: the
-    /// role whose `parks` list holds the reason, else section 2's table.
+    /// role whose `parks` list holds the reason, else section 2's table. A
+    /// `host_fit` park is `[alerts] host`'s whatever a `parks` list holds
+    /// (models.md M6), as its alert is.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
         // A stop by hand is flywheel's whatever a config routes: the report
         // that comes with it goes there too (identities.md ticket 17). A
         // `spec_gap` park goes to the filer whatever a `parks` list holds
         // (review-rounds.md, section 1d): the filer is the role that can rule.
-        if !matches!(reason, "stopped" | "spec_gap")
+        if !matches!(reason, "stopped" | "spec_gap" | "host_fit")
             && let Some(role) = self.parks.get(reason)
         {
             return role.clone();
@@ -1328,6 +1330,19 @@ mod tests {
             "touches .github/workflows/ci.yml",
         );
         assert_eq!(taker(&none, id, &row), "owner");
+    }
+
+    /// models.md M6: a `host_fit` park goes to `[alerts] host` whatever a
+    /// role's `parks` list holds.
+    #[test]
+    fn a_host_fit_park_goes_to_the_alerts_host_whatever_a_parks_list_holds() {
+        let routing = ParkRouting {
+            parks: [("host_fit".to_string(), "surveyor".to_string())].into(),
+            ..Default::default()
+        };
+        assert_eq!(routing.alerts.host, "switchyard");
+        assert_eq!(routing.taker("host_fit", None), "switchyard");
+        assert_eq!(routing.taker("job_failed", None), "flywheel");
     }
 
     /// Review-rounds section 1d: the filer is asked whatever a `parks` list

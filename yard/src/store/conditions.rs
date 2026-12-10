@@ -16,7 +16,7 @@
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | flywheel |
-//! | `fit:<step>` | a ready ticket no host can run the step of: each host refuses or the ticket's marks pass over every entry (models.md M6) | `[alerts] host` |
+//! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] host` |
 //!
 //! Each alert to a role is the root of a topic, which `yardd` closes with
 //! the clearing line when the condition ends (console-api.md Amendment 15).
@@ -155,8 +155,9 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
              {tickets} tickets wait."
         ),
         "fit" => format!(
-            "No host can run the {what} step: each refuses the harness of, or the \
-             ticket's marks pass over, every entry of its list; {tickets} tickets stay \
+            "No host can run every step of the pipeline of {tickets} tickets, the first \
+             blocked being {what}: each host refuses the harness of, or the ticket's marks \
+             pass over, every entry of the step it is named for below; the tickets stay \
              ready. The cure is an entry on a harness a host runs, added to the list, or \
              that harness on a host."
         ),
