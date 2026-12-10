@@ -1014,7 +1014,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     // owner too (identities.md section 4a).
     let pending_answers = store.pending_answers()?.len();
     let needs_you = open.iter().filter(|thread| thread.owed()).count() + pending_answers;
-    let today = super::tickets::start_of_day(store.now());
+    let today = super::tickets::start_of_day(store);
     let merged_today = store
         .events_since(today)?
         .iter()
