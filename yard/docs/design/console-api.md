@@ -2998,3 +2998,35 @@ Done when:
 - [ ] A draft holding a pick of another role, restored into a Direct box, sends no `tags` or `cc` for it and keeps its text (test).
 - [ ] In a channel thread and in a new thread's box the panel lists every role, as before (test).
 - [ ] "Direct" has no "+" at any width (rendered test).
+
+## Amendment 2026-12-09 (25): the store keeps `milestone`, and its order is set by hand
+
+Amendment 22 renamed a ticket's `milestone` to `goal` in the store, the CLI and the API, and Amendment 23 then had the page call it "Milestone". One word is enough, and it is the one already in use. This amendment takes the rename back and says how the order is changed.
+
+| Item | Rule |
+|---|---|
+| The name | `milestone`, everywhere the code names it. Where Amendments 22 and 23 and tickets 67, 68 and 73 say `goal` as a field, a table, a flag, a command or a menu, read `milestone`: the ticket's `milestone`, the table `milestones` (`name`, `rank`), `--milestone`, `yard ticket milestone`, the API's `milestone`, the "Milestone" menu and "By milestone" |
+| No rename | No migration renames the column, and `--milestone` and `yard ticket milestone` stay as they are. The migration only creates `milestones` from the names in use, ranked in the order each was first used. That order is a starting point and nothing more |
+| A new milestone | Created the first time a ticket names it, ranked last |
+| Changing the order | `yard milestone rank <name> <n> --why <text>` moves the milestone to place `n`, counted from 1, and the ones between move by one place, so ranks stay 1 to the count with no gap and no tie. An `n` past the end is the end. Any role or admin; a lane is refused |
+| Reading the order | `yard milestone list` prints each milestone in order with its rank and its open and done ticket counts |
+| When it takes effect | At the dispatcher's next tick. A ticket already running is not stopped for one that now ranks ahead of it, as with priority (order.md section 3) |
+| The record | `milestone.ranked` {`name`, `from`, `to`, `by`, `why`} |
+| What the order does | As Amendment 22 gives for goal rank: work runs by milestone rank, no milestone last, then by priority within a milestone |
+| The page | Shows the order and does not change it. Changing it from the console would be one more signed write, for an act done a few times a year |
+
+Replaced: in Amendment 22, "`milestone` becomes `goal` in a migration", "`--milestone` refused naming `--goal`", "`yard ticket goal`" and "`yard goal rank`", and the same lines of ticket 67. In Amendment 23, "beside the store's `goal`".
+
+Rejected: `goal` in the store and "Milestone" on the page. Two words for one thing, and a migration to get there. Rejected: order fixed at creation. The first milestone made is rarely the first that matters. Rejected: a free rank number per milestone, as Amendment 22 had it. Two milestones can then share a rank, and moving one ahead of another means renumbering by hand.
+
+### 77. Milestones keep their name and take an order
+
+Changes ticket 67; build it with ticket 67 or after it.
+
+Done when:
+- [ ] The store, the CLI and the API name the field `milestone`; no `goal` column, flag, command or API field exists (a grep test over `src/` and `console/`).
+- [ ] The migration creates `milestones` from the names tickets hold, ranked in the order each was first used; a milestone first named later ranks last (tests).
+- [ ] `yard milestone rank` moves a milestone to its place and shifts those between, leaving ranks 1 to the count; an `n` past the end is the end; a lane, an unknown name and a missing `--why` are each refused (tests, one moving up and one moving down).
+- [ ] `yard milestone list` prints the order with open and done counts (test).
+- [ ] The dispatcher's order follows a new rank at its next tick, and a running ticket is not stopped (test).
+- [ ] `milestone.ranked` is appended with its fields, and contracts.md names the table, the two commands and the event.
