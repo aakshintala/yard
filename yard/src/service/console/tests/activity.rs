@@ -338,3 +338,60 @@ fn activity_merges_todays_events_and_posts_newest_first() {
     assert_eq!(all["items"].as_array().unwrap().len(), 14);
     rebuilt("activity-all.json", &all);
 }
+
+/// The lines of `/api/activity`'s items, newest first.
+fn lines(world: &World) -> Vec<(i64, String)> {
+    json_of(world, "/api/activity")["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let line = item["post"]["lines"][0].as_str().unwrap().to_string();
+            (item["at"].as_i64().unwrap(), line)
+        })
+        .collect()
+}
+
+#[test]
+fn activity_starts_today_at_midnight_in_the_clocks_zone() {
+    let world = world("activity-zone", Duration::from_secs(5));
+    // US Pacific in winter: 8 hours behind UTC, so the local day began at
+    // 08:00 UTC (1_796_198_400_000), not 00:00 UTC (1_796_169_600_000).
+    world.clock.set_utc_offset(-8 * 60 * 60 * 1000);
+    // 07:40 UTC is 23:40 yesterday on the clock.
+    at(&world, 1_796_197_200_000);
+    post(
+        &world,
+        "switchyard",
+        "all",
+        PostKind::Report,
+        None,
+        "Nightly backup pushed 03:00\nStore 41 MB",
+    );
+    // 09:00 UTC is 01:00 today on the clock.
+    at(&world, 1_796_202_000_000);
+    post(
+        &world,
+        "flywheel",
+        "all",
+        PostKind::Report,
+        None,
+        "Next free slots: t-55",
+    );
+    at(&world, 1_796_221_000_000);
+
+    assert_eq!(
+        lines(&world),
+        [(1_796_202_000_000, "Next free slots: t-55".to_string())]
+    );
+
+    // The same rows in UTC: both are today's.
+    world.clock.set_utc_offset(0);
+    assert_eq!(
+        lines(&world),
+        [
+            (1_796_202_000_000, "Next free slots: t-55".to_string()),
+            (1_796_197_200_000, "Nightly backup pushed 03:00".to_string()),
+        ]
+    );
+}

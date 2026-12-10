@@ -128,6 +128,7 @@ impl World {
             jobs,
             git: &self.git,
             config: Config {
+                merge_check: None,
                 quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
@@ -342,6 +343,7 @@ fn the_description_holds_the_check_repairs_four_fields() {
         failed: vec!["widgets::holds_three".to_string()],
         failed_on_base: Vec::new(),
         exit: "exit 101".to_string(),
+        flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
     };
@@ -1009,6 +1011,7 @@ fn an_answered_question_check_repair_is_not_adopted_as_done() {
         exit: "exit 101".to_string(),
         running: Vec::new(),
         base_timed_out: false,
+        flaky: Vec::new(),
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The build ends done, its repair asks, the repair again ends done.
@@ -1133,6 +1136,7 @@ fn a_check_repair_ends_with_the_repair_form() {
         exit: "exit 101".to_string(),
         running: Vec::new(),
         base_timed_out: false,
+        flaky: Vec::new(),
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     let open = world.opener();

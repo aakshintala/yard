@@ -20,12 +20,14 @@ base_branch = "main"
 # The local check, run with /bin/sh -c in the worktree.
 check = "cargo test"
 # Optional: a shell command that runs the tests named in its arguments. A
-# failed check's failing tests run again on the base branch as
+# failed check's failing tests run again once in the worktree, and those
+# that fail again run on the base branch, each as
 # `sh -c '<check_tests> "$@"' sh <name>...`, so the command must take the
-# names last. Their failures are the `test <name> ... FAILED` lines of that
-# run's output. Unset, a failed check gets no base run and parks.
-# Yard's own repo, whose crate is under yard/:
-#   check_tests = "cd yard && cargo test -- --exact"
+# names last. Their failures are read from that run's output as the check's
+# are. Unset, a failed check reruns whole once and gets no base run.
+# Yard's own repo, whose check also runs yard/console/check.sh, sends
+# libtest names to cargo and console names back to that script:
+#   check_tests = "bash yard/scripts/check-tests.sh"
 check_tests = "cargo test -- --exact"
 # Optional: this repo's own check settings, each falling back to the global value in the jobs table below.
 # check_timeout_secs = 5400
@@ -34,12 +36,28 @@ check_tests = "cargo test -- --exact"
 # Environment names this repo's check inherits; unset, the global check_env.
 # check_env = ["CI"]
 # A regex with one group, the failed test's name, matched against each line
-# of a failed check's log; unset, the libtest line `test <name> ... FAILED`.
-# A pattern that does not compile or has no group fails config load.
+# of a failed check's log, or a list of them for a check that runs more than
+# one test runner: each line is read with the first that matches. Unset, the
+# libtest line `test <name> ... FAILED`. A pattern that does not compile or
+# has no group, or an empty list, fails config load.
 # failed_test_pattern = '^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$'
+# Yard's own repo: libtest, then console/check.sh's app.test.js and
+# browser.test.js lines.
+#   failed_test_pattern = [
+#     '^test (\S+) \.\.\. FAILED$',
+#     '^app\.test\.js: FAIL (.+)$',
+#     '^FAIL (headless Chrome):',
+#   ]
 # The same for a test still running when the check is killed at its timeout;
 # unset, libtest's `test <name> has been running for over 60 seconds`.
 # running_test_pattern = '^\s*SLOW \[[^\]]*\] (?:\S+ )?(\S+)$'
+# Optional: a command run at the merge step, before the merge call, on the
+# pushed head merged with the base branch as fetched then. It runs as the
+# check does (a build slot, check_env, check_timeout_secs) and is meant to
+# take seconds. A failure sends the lane's last build or fix job back once
+# with its output, then parks job_failed. Unset, none runs. Yard's own repo:
+#   merge_check = "sh yard/scripts/merge-check.sh"
+# merge_check = "scripts/merge-check.sh"
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
 # it ends the ticket's `sighting` hold. Default none.
 # sighting_logins = ["tester"]

@@ -461,6 +461,7 @@ fn start(
         .map_err(|error| format!("{}: {error}", worktree.display()))?;
     hook_settings(&worktree, role.compaction_hooks)?;
     let spec = JobSpec {
+        command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
