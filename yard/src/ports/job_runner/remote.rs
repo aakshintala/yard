@@ -19,8 +19,8 @@ use base64::engine::general_purpose::STANDARD;
 use super::live::{LiveJobRunner, Order, ReviewOrder, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
-use crate::store::{REVIEW_WORKER, Store, StoreError};
-use crate::types::TicketId;
+use crate::store::{REVIEW_WORKER, ReceiptAnswer, Store};
+use crate::types::{CommitSha, TicketId};
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, JobTools, Message, ToolsAt};
 
@@ -56,6 +56,10 @@ pub struct Connection {
     tools: Mutex<HostTools>,
     /// `tools_ok` and `tools_failed` not yet read by the deployer.
     answers: Mutex<Vec<Message>>,
+    /// The `launch`, `find` and `result` calls waiting on their reply, by id,
+    /// with the key each names: on the review worker's connection their
+    /// answers are what a job's receipt is written from.
+    asked: Mutex<HashMap<u64, (ReceiptAnswer, String)>>,
 }
 
 /// A worker's tools (`docs/design/worker.md`, section 9): whether it keeps
@@ -100,7 +104,19 @@ impl Connection {
             capacity: Mutex::new(None),
             tools: Mutex::new(HostTools::default()),
             answers: Mutex::new(Vec::new()),
+            asked: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn lock_asked(&self) -> MutexGuard<'_, HashMap<u64, (ReceiptAnswer, String)>> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the call `id`, still waiting on its reply, asked: a `launch`, a
+    /// `find` or a `result`, and the key it named. `None` for any other call
+    /// or none.
+    pub fn asked(&self, id: u64) -> Option<(ReceiptAnswer, String)> {
+        self.lock_asked().get(&id).cloned()
     }
 
     /// The address the worker connected from, without its port.
@@ -193,17 +209,33 @@ impl Connection {
     ) -> Result<Message, PortError> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (sent, received) = mpsc::channel();
+        let call = make(id);
+        let asked = match &call {
+            Message::Launch { key, .. } => Some((ReceiptAnswer::Started, key.clone())),
+            Message::Find { key, .. } => Some((ReceiptAnswer::Find, key.clone())),
+            Message::Result { key, .. } => Some((ReceiptAnswer::Result, key.clone())),
+            _ => None,
+        };
+        if let Some(asked) = asked {
+            self.lock_asked().insert(id, asked);
+        }
         self.lock_pending().insert(id, sent);
-        if !self.alive() {
+        let forget = || {
             self.lock_pending().remove(&id);
+            self.lock_asked().remove(&id);
+        };
+        if !self.alive() {
+            forget();
             return Err(self.gone());
         }
         // A write that fails means the connection is broken.
-        if self.send(&make(id)).is_err() {
-            self.lock_pending().remove(&id);
+        if self.send(&call).is_err() {
+            forget();
             return Err(self.gone());
         }
-        match received.recv() {
+        let reply = received.recv();
+        self.lock_asked().remove(&id);
+        match reply {
             Ok(Message::Error { error, .. }) => Err(error.into_port(port)),
             Ok(reply) => Ok(reply),
             Err(_) => Err(self.gone()),
@@ -279,6 +311,7 @@ impl Connection {
     pub fn close(&self) {
         self.alive.store(false, Ordering::SeqCst);
         self.lock_pending().clear();
+        self.lock_asked().clear();
         self.changed.notify_all();
         let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = writer.shutdown(std::net::Shutdown::Both);
@@ -305,9 +338,14 @@ impl Connection {
     }
 
     /// How the job ended, or `None` while it runs. The worker answers a job
-    /// that has not ended with null; any other failure is an error.
+    /// that has not ended with null; any other failure is an error. The
+    /// review worker is always asked: its `result` answer carries the nonce
+    /// and head a job's receipt is written from, and a job that ended while
+    /// `yardd` was down gets its receipt there.
     fn ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
-        if let Some(ended) = self.lock_finished().get(key) {
+        if self.host != REVIEW_WORKER
+            && let Some(ended) = self.lock_finished().get(key)
+        {
             return Ok(Some(ended.clone()));
         }
         let key = key.to_string();
@@ -519,6 +557,23 @@ impl Workers {
 /// issued, which stops the launch or git call it was for.
 pub type LaneToken = Arc<dyn Fn(TicketId) -> Result<Option<String>, PortError> + Send + Sync>;
 
+/// Makes the nonce of a launch to the review worker and keeps it on the job
+/// row under the key with the head the order names, returning it
+/// ([`Store::order_review`]).
+pub type OrderReview = Arc<dyn Fn(&str, &CommitSha) -> Result<String, PortError> + Send + Sync>;
+
+/// An [`OrderReview`] on the store the config names, opened for each call.
+pub fn order_review_in(config: &crate::config::Config) -> OrderReview {
+    let config = config.clone();
+    Arc::new(move |key, head| {
+        let store = Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock))
+            .map_err(|error| failed(format!("ordering {key} from the review worker: {error}")))?;
+        store
+            .order_review(key, head)
+            .map_err(|error| failed(format!("ordering {key} from the review worker: {error}")))
+    })
+}
+
 /// A [`LaneToken`] that issues none.
 pub fn no_lane_token() -> LaneToken {
     Arc::new(|_| Ok(None))
@@ -536,6 +591,11 @@ pub struct RemoteJobRunner {
     /// pushed head each order names, for its runner to fetch into a
     /// checkout of its own. `None` for a lane host's worker.
     pub review: Option<String>,
+    /// For the review worker: makes each launch's nonce and keeps it on the
+    /// job's row, after a `find` found no job and before the launch goes out
+    /// (identities.md, the amendment of 2026-12-06). `None` sends no nonce,
+    /// and no answer then matches a row.
+    pub order_review: Option<OrderReview>,
     /// `[hosts.<name>] send_mid_run`: false answers every `send` `ended`
     /// without asking the worker, so a decision or a note reaches the next
     /// brief (`docs/design/harness.md` section 2, "The path").
@@ -580,12 +640,12 @@ impl ReviewRouter<'_> {
         }
     }
 
-    /// Send the launch of a `kind` job under `key` through `send`. A job for
-    /// the review worker is marked as sent before the call, as the worker may
-    /// ask for its fetch token before the call returns, and the mark is
-    /// cleared again when the launch does not go out (the worker down, or a
-    /// send error), unless an earlier launch had set it. Read once, so the
-    /// marking and the route agree whatever `trust-on` does meanwhile.
+    /// Send the launch of a `kind` job under `key` through `send`, to the
+    /// review worker when trust is on and the job is one it runs. Nothing is
+    /// written here: the review worker's runner writes the launch's nonce
+    /// once a `find` found no job, and the job's receipt is written only from
+    /// the review worker's answer (identities.md, the amendment of
+    /// 2026-12-06).
     ///
     /// `expect` is the route the caller counted the job's slot on (`Some(true)`
     /// the review worker). Trust is read here once; when it reads the other
@@ -593,7 +653,6 @@ impl ReviewRouter<'_> {
     /// the caller's slot is never on a host the job does not run on.
     fn launch(
         &self,
-        key: &str,
         kind: JobKind,
         expect: Option<bool>,
         send: impl FnOnce(&dyn JobRunner) -> Result<JobHandle, PortError>,
@@ -607,28 +666,18 @@ impl ReviewRouter<'_> {
                 held_by: crate::ports::HeldBy::Port,
             });
         }
-        if !review {
-            return send(self.lanes);
+        match review {
+            true => send(&self.review),
+            false => send(self.lanes),
         }
-        let marking = |error: StoreError| {
-            failed(format!(
-                "marking the launch of {key} to the review worker: {error}"
-            ))
-        };
-        let before = self.store.review_sent(key).map_err(marking)?;
-        self.store.mark_review_sent(key).map_err(marking)?;
-        let sent = send(&self.review);
-        if sent.is_err() && !before {
-            self.store.clear_review_sent(key).map_err(marking)?;
-        }
-        sent
     }
 
-    /// Where the job under `key` runs: the review worker when yardd marked
-    /// its launch as sent there, else where it started.
+    /// Where the job under `key` runs: the review worker when its row
+    /// carries a launch's nonce, else where it started. Where a call goes,
+    /// never a grant.
     fn by_key(&self, key: &str) -> &dyn JobRunner {
         match key_kind(key) {
-            Some(kind) if reviews(kind) && self.store.review_sent(key).unwrap_or(true) => {
+            Some(kind) if reviews(kind) && self.store.to_review_worker(key).unwrap_or(true) => {
                 &self.review
             }
             _ => self.lanes,
@@ -655,7 +704,7 @@ impl JobRunner for ReviewRouter<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, None, |runner| runner.start(key, spec))
+        self.launch(spec.kind, None, |runner| runner.start(key, spec))
     }
 
     fn start_routed(
@@ -664,7 +713,7 @@ impl JobRunner for ReviewRouter<'_> {
         spec: &JobSpec,
         review: Option<bool>,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, review, |runner| runner.start(key, spec))
+        self.launch(spec.kind, review, |runner| runner.start(key, spec))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -710,7 +759,7 @@ impl JobRunner for ReviewRouter<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, None, |runner| {
+        self.launch(spec.kind, None, |runner| {
             runner.resume(key, from, spec, prompt)
         })
     }
@@ -723,7 +772,7 @@ impl JobRunner for ReviewRouter<'_> {
         prompt: &str,
         review: Option<bool>,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec.kind, review, |runner| {
+        self.launch(spec.kind, review, |runner| {
             runner.resume(key, from, spec, prompt)
         })
     }
@@ -738,9 +787,12 @@ impl RemoteJobRunner {
             })
     }
 
-    /// `order` as the review worker takes it: the head it fetches, and no
-    /// lane token or lane worktree. Unchanged for a lane host's worker.
-    fn for_review(&self, order: &mut Order, spec: &JobSpec) -> Result<(), PortError> {
+    /// `order` as the review worker takes it: the head it fetches, the
+    /// launch's nonce, and no lane token or lane worktree. Unchanged for a
+    /// lane host's worker. Called after a `find` found no job under `key`,
+    /// so an earlier launch's nonce is replaced only by a launch that goes
+    /// out.
+    fn for_review(&self, order: &mut Order, spec: &JobSpec, key: &str) -> Result<(), PortError> {
         let Some(repo) = &self.review else {
             return Ok(());
         };
@@ -750,6 +802,10 @@ impl RemoteJobRunner {
                 spec.kind, spec.ticket
             ))
         })?;
+        let nonce = match &self.order_review {
+            Some(order_review) => Some(order_review(key, &commit)?),
+            None => None,
+        };
         order.token = None;
         order.worktree = std::path::PathBuf::new();
         order.review = Some(ReviewOrder {
@@ -757,6 +813,7 @@ impl RemoteJobRunner {
             commit,
             base_branch: self.policy.check_order().base_branch,
             fetch_token: None,
+            nonce,
         });
         Ok(())
     }
@@ -858,7 +915,7 @@ impl JobRunner for RemoteJobRunner {
         }
         let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         order.pin_tools = self.workers.pinning();
-        self.for_review(&mut order, spec)?;
+        self.for_review(&mut order, spec, key)?;
         let key = key.to_string();
         let token = self.launch_token(spec)?;
         self.started(connection.call(|id| Message::Launch {
@@ -918,7 +975,7 @@ impl JobRunner for RemoteJobRunner {
         order.pin_tools = self.workers.pinning();
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
-        self.for_review(&mut order, spec)?;
+        self.for_review(&mut order, spec, key)?;
         let key = key.to_string();
         let token = self.launch_token(spec)?;
         self.started(connection.call(|id| Message::Launch {
@@ -929,10 +986,15 @@ impl JobRunner for RemoteJobRunner {
         })?)
     }
 
+    /// The review worker answers a job it has with `{handle, nonce, head}`,
+    /// a lane host's worker with the handle alone.
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         let key = key.to_string();
         match self.connection()?.call(|id| Message::Find { id, key })? {
-            Message::Reply { ok, .. } => Ok(ok.as_str().map(|h| JobHandle(h.to_string()))),
+            Message::Reply { ok, .. } => Ok(ok
+                .as_str()
+                .or_else(|| ok.get("handle").and_then(serde_json::Value::as_str))
+                .map(|h| JobHandle(h.to_string()))),
             other => Err(failed(format!("unexpected reply to find: {other:?}"))),
         }
     }

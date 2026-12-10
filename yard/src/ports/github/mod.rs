@@ -583,6 +583,17 @@ pub trait GitHub {
         Ok(None)
     }
 
+    /// Whether the repo allows GitHub's auto-merge, which would merge on a
+    /// passing `yard/review` that `yardd` did not act on (identities.md, the
+    /// amendment of 2026-12-06). An adapter that cannot say answers an
+    /// error, so nothing is taken as off that was not read.
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        Err(PortError::Failed {
+            port: "github",
+            message: format!("this GitHub adapter cannot read whether {repo} allows auto-merge"),
+        })
+    }
+
     /// The checks on `reference` still to finish, each Actions check with
     /// its run and platform, for the alert a CI wait sends. It costs one call
     /// for each, so it is asked for only when an alert is due. An adapter that
@@ -784,6 +795,10 @@ impl GitHub for ForTicket<'_> {
 
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
         self.scoped(|github| github.base_head(repo))
+    }
+
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.allows_auto_merge(repo))
     }
 
     fn merged_pr(

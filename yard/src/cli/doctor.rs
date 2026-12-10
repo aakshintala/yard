@@ -184,6 +184,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     if config.database.exists() {
         checks.push(files_check(&config.database));
     }
+    checks.extend(auto_merge_live(config));
     for (name, repo) in &config.repos {
         let clone = git.check_clone(name).map_err(|error| error.to_string());
         checks.push(Check::new(format!("clone {name}"), clone));
@@ -201,6 +202,63 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         }
     }
     checks
+}
+
+/// The auto-merge check of each configured repo, read with the agents App's
+/// key when this process can read it; with the key only in `yardd`'s
+/// credentials, or no store yet, each repo's line says it cannot check.
+fn auto_merge_live(config: &Config) -> Vec<Check> {
+    let readable = config.github.agents.key_path.is_some() && config.database.exists();
+    let tokens = crate::ports::github::live::TokenCache::default();
+    let mut adapters = Vec::new();
+    for (name, repo) in &config.repos {
+        let github = match readable {
+            true => crate::cli::live_github(config, &repo.base_branch, &tokens)
+                .map_err(|error| error.to_string()),
+            false => Err("the agents App's key is yardd's to read".to_string()),
+        };
+        adapters.push((name.clone(), github));
+    }
+    let mut checks = Vec::new();
+    for (name, github) in &adapters {
+        match github {
+            Ok(github) => checks.extend(auto_merge_checks(&[(name.clone(), github)])),
+            Err(why) => checks.push(Check {
+                note: Some(format!("cannot check: {why}")),
+                ..Check::new(auto_merge_name(name), Ok(()))
+            }),
+        }
+    }
+    checks
+}
+
+fn auto_merge_name(repo: &str) -> String {
+    format!("{repo} auto-merge off")
+}
+
+/// One line per repo: a repo that allows GitHub's auto-merge fails, since
+/// GitHub could merge on a `yard/review` status `yardd` did not act on, and
+/// `yard review trust-on` is refused while one does (identities.md, the
+/// amendment of 2026-12-06). A repo whose setting cannot be read says so.
+pub fn auto_merge_checks(repos: &[(String, &dyn crate::ports::github::GitHub)]) -> Vec<Check> {
+    repos
+        .iter()
+        .map(|(repo, github)| match github.allows_auto_merge(repo) {
+            Ok(false) => Check::new(auto_merge_name(repo), Ok(())),
+            Ok(true) => Check::new(
+                auto_merge_name(repo),
+                Err(format!(
+                    "{repo} allows auto-merge: GitHub could merge on a yard/review status \
+                     yardd did not act on, and `yard review trust-on` is refused; turn it \
+                     off in the repo's settings"
+                )),
+            ),
+            Err(error) => Check {
+                note: Some(format!("cannot check: {error}")),
+                ..Check::new(auto_merge_name(repo), Ok(()))
+            },
+        })
+        .collect()
 }
 
 /// A harness's program on the jobs' `PATH` and the version it reports. It

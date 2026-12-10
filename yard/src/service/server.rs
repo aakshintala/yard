@@ -417,6 +417,7 @@ impl Server {
                 repo,
                 workflows,
                 read_only,
+                ..
             } => gh_token(
                 &self.config,
                 &caller.actor,
@@ -751,7 +752,16 @@ impl Server {
                     return Err(CliError::Service(format!("review trust-on: {why}")));
                 }
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
-                let trust = store.trust_reviews("admin")?;
+                let repos: Vec<String> = self.config.repos.keys().cloned().collect();
+                let lanes = &self.lanes;
+                let trust = crate::conductor::review_gate::trust_on(
+                    &store,
+                    &repos,
+                    &|repo| lanes.allows_auto_merge(repo).map_err(|e| e.to_string()),
+                    crate::ports::github::live::GITHUB_TIMEOUT,
+                    "admin",
+                )
+                .map_err(|why| CliError::Service(format!("review trust-on: {why}")))?;
                 Ok(Output {
                     value: json!({"at": trust.at.0, "by": trust.by}),
                     text: "review trust is on: only worker:review's review and verify \
@@ -1908,8 +1918,12 @@ impl Facts for StoreFacts<'_> {
         Facts::repo(&self.store()?, ticket)
     }
 
-    fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
-        self.store()?.review_launched(repo)
+    fn review_grant(
+        &self,
+        repo: &str,
+        job: Option<&str>,
+    ) -> Result<Result<(), String>, StoreError> {
+        self.store()?.review_grant(repo, job)
     }
 
     fn commitment_role(&self, id: i64) -> Result<String, StoreError> {

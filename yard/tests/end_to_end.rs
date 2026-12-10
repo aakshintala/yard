@@ -14240,6 +14240,9 @@ struct RecordedBy<'a> {
     reviews: usize,
     started: Cell<usize>,
     trust_at_behaviour: Option<&'a Store>,
+    /// Records carry `by` only once trust is on, as a lane's had no actor
+    /// before it.
+    once_trusted: bool,
 }
 
 impl JobRunner for RecordedBy<'_> {
@@ -14254,12 +14257,12 @@ impl JobRunner for RecordedBy<'_> {
         {
             store.trust_reviews("admin").unwrap();
         }
-        // As the review router does: the launch is marked as sent as it goes
-        // out, and unmarked when it does not.
+        // As the review worker's runner and yardd's handler of its answer do:
+        // the launch's nonce goes on the row as it goes out, and the job's
+        // receipt is written from the worker's `started`, which carries it.
         let marks = self.recorded_by(spec.kind).is_some();
-        if marks {
-            self.store.mark_review_sent(key).unwrap();
-        }
+        let head = spec.head.clone().unwrap_or(CommitSha(String::new()));
+        let nonce = marks.then(|| self.store.order_review(key, &head).unwrap());
         let started = (|| {
             if spec.kind == JobKind::Review {
                 if self.started.get() == self.reviews {
@@ -14269,8 +14272,17 @@ impl JobRunner for RecordedBy<'_> {
             }
             self.inner.start(key, spec)
         })();
-        if marks && started.is_err() {
-            self.store.clear_review_sent(key).unwrap();
+        if let (Some(nonce), Ok(_)) = (nonce, &started) {
+            let answer = yard::store::ReviewAnswer {
+                key: key.to_string(),
+                nonce,
+                head: head.0,
+            };
+            let how = yard::store::ReceiptAnswer::Started;
+            self.store
+                .record_receipt(&answer, how, "worker:review@test", 0)
+                .unwrap()
+                .unwrap();
         }
         started
     }
@@ -14295,6 +14307,7 @@ impl JobRunner for RecordedBy<'_> {
         let reviews = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
         let trusted = self
             .trust_at_behaviour
+            .or(self.once_trusted.then_some(self.store))
             .is_none_or(|store| store.review_trusted().unwrap());
         self.by.filter(|_| reviews && trusted).map(str::to_string)
     }
@@ -14326,6 +14339,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
         reviews: usize::MAX,
         started: Cell::new(0),
         trust_at_behaviour: None,
+        once_trusted: false,
     };
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
@@ -14347,6 +14361,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
             reviews: 1,
             started: Cell::new(0),
             trust_at_behaviour: None,
+            once_trusted: false,
         };
         let _ = world.conductor_over("lane-a", &jobs).run(ticket);
         assert_eq!(world.github.statuses(), [], "{written:?}");
@@ -14372,6 +14387,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
             reviews: 1,
             started: Cell::new(0),
             trust_at_behaviour: None,
+            once_trusted: false,
         };
         let _ = world.conductor_over("lane-a", &jobs).run(ticket);
         assert_eq!(world.github.statuses(), [], "{refused}");
@@ -14395,6 +14411,7 @@ fn a_ticket_reviewed_before_trust_on_is_reviewed_again_on_the_same_head() {
         reviews: usize::MAX,
         started: Cell::new(0),
         trust_at_behaviour: Some(&world.store),
+        once_trusted: false,
     };
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
@@ -14455,6 +14472,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         reviews: usize::MAX,
         started: Cell::new(0),
         trust_at_behaviour: None,
+        once_trusted: false,
     };
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
@@ -14463,10 +14481,16 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
     let all = world.store.jobs(ticket).unwrap();
     let ended = all.iter().find(|job| job.id == stale.id).unwrap();
     assert_eq!(ended.state, Some(JobState::Failed));
-    assert!(!world.store.job_review_sent(stale.id).unwrap());
+    assert!(!world.store.job_to_review_worker(stale.id).unwrap());
+    // It never had a receipt, so it got no token and its end counts nothing.
+    assert_eq!(world.store.review_receipt(stale.id).unwrap(), None);
+    let grant = world
+        .store
+        .review_grant("example/widgets", Some(&stale.key));
+    assert!(grant.unwrap().is_err());
     let sent: Vec<_> = all
         .iter()
-        .filter(|job| world.store.job_review_sent(job.id).unwrap())
+        .filter(|job| world.store.job_to_review_worker(job.id).unwrap())
         .map(|job| job.kind)
         .collect();
     assert!(sent == [JobKind::Review, JobKind::Behaviour], "{sent:?}");
@@ -14477,6 +14501,219 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
             .iter()
             .all(|actor| *actor == by)
     );
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("c1"), ReviewStatus::Approved)]
+    );
+}
+
+/// A world whose store is a file, so a hold can open the same store on its
+/// own thread, as `yard review trust-on` reaches `yardd`'s.
+fn world_on_file() -> (World, std::path::PathBuf) {
+    let mut world = World::new();
+    let path = world.passes.join("yard.db");
+    std::fs::create_dir_all(&world.passes).unwrap();
+    world.store = Store::open(&path, world.clock.clone()).unwrap();
+    (world, path)
+}
+
+/// `yard review trust-on` from another opener of the store at `path`.
+fn trust_on_at(path: &std::path::Path, limit: Duration) -> Result<yard::store::Trust, String> {
+    let store = Store::open(path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
+    yard::conductor::review_gate::trust_on(&store, &[], &|_| Ok(false), limit, "admin")
+}
+
+/// The review worker's runner over `world`, as `trust-on` leaves it.
+fn review_worker_runs(world: &World) -> RecordedBy<'_> {
+    RecordedBy {
+        inner: &world.jobs,
+        store: &world.store,
+        by: Some("worker:review"),
+        reviews: usize::MAX,
+        started: Cell::new(0),
+        trust_at_behaviour: None,
+        once_trusted: true,
+    }
+}
+
+fn named(world: &World, ticket: TicketId, name: &str) -> Vec<serde_json::Value> {
+    let events = world.store.events(ticket).unwrap();
+    let named = events.into_iter().filter(|event| event.name == name);
+    named.map(|event| event.payload).collect()
+}
+
+/// The amendment of 2026-12-06: a pass that read its events before
+/// `trust-on` and reaches the post of `yard/review` after it does not post,
+/// and writes `review.pass_fenced`. The pass is held between its read and
+/// the post while `trust-on` runs.
+#[test]
+fn a_pass_that_read_before_trust_on_does_not_post_after_it() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let trusted = Arc::new(AtomicBool::new(false));
+    let seen = trusted.clone();
+    gate.hold_before_check(Some(Box::new(move |act| {
+        if act == Act::Post && !seen.swap(true, Ordering::SeqCst) {
+            trust_on_at(&path, Duration::from_secs(5)).unwrap();
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_before_check(None);
+    assert!(
+        trusted.load(Ordering::SeqCst),
+        "the pass never reached the post"
+    );
+    assert_eq!(world.github.statuses(), []);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    let fenced = named(&world, ticket, "review.pass_fenced");
+    assert_eq!(fenced.len(), 1, "{fenced:?}");
+    assert_eq!(fenced[0]["about"], "post yard/review");
+    assert_eq!(fenced[0]["read"], 0);
+    assert_eq!(fenced[0]["now"], 1);
+}
+
+/// The amendment of 2026-12-06: a pass that read its events before
+/// `trust-on` and reaches the merge after it does not merge, and writes
+/// `review.pass_fenced`. Its head's `yard/review` was posted under the lower
+/// counter, so the next pass does not merge it either: review and verify are
+/// asked for again, and the head is posted again under the new counter
+/// before it is merged.
+#[test]
+fn a_pass_that_read_before_trust_on_does_not_merge_after_it_and_the_head_is_reviewed_again() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let trusted = Arc::new(AtomicBool::new(false));
+    let seen = trusted.clone();
+    gate.hold_before_check(Some(Box::new(move |act| {
+        if act == Act::Merge && !seen.swap(true, Ordering::SeqCst) {
+            trust_on_at(&path, Duration::from_secs(5)).unwrap();
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    assert!(
+        trusted.load(Ordering::SeqCst),
+        "the pass never reached the merge"
+    );
+    // Posted under the counter it read; not merged after trust-on.
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("c1"), ReviewStatus::Approved)]
+    );
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    let fenced = named(&world, ticket, "review.pass_fenced");
+    assert_eq!(fenced.len(), 1, "{fenced:?}");
+    assert_eq!(fenced[0]["about"], "merge");
+    let reviews_before = world.job_kinds().len();
+
+    let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+    gate.hold_before_check(None);
+    assert_eq!(report, done());
+    let asked = named(&world, ticket, "review.asked_again");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["commit"], "c1");
+    assert_eq!(asked[0]["epoch"], 1);
+    // The records from before trust-on have no actor and do not count, so
+    // the head is reviewed by the review worker; its `yard/review` is still
+    // the one posted under the lower counter, so before the merge review
+    // and the behaviour review are asked for again, and the head is posted
+    // again under the new counter.
+    let again = &world.job_kinds()[reviews_before..];
+    let twice = [JobKind::Review, JobKind::Behaviour].repeat(2);
+    assert_eq!(again, twice);
+    let rows = world.store.events(ticket).unwrap();
+    let at = |name: &str| rows.iter().rposition(|row| row.name == name).unwrap();
+    assert!(at("review.asked_again") < at("review.done"));
+    assert!(at("review.done") < at("merge.done"));
+    assert_eq!(
+        world.github.statuses(),
+        [
+            (sha("c1"), ReviewStatus::Approved),
+            (sha("c1"), ReviewStatus::Approved)
+        ]
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// The amendment of 2026-12-06: a pass held after its second read of the
+/// counter, under the gate, has decided on the counter it read, and
+/// `trust-on` returns only once that pass's call has returned: no post goes
+/// out after `trust-on` on a decision made before it.
+#[test]
+fn trust_on_returns_only_after_a_post_under_way_has_returned() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let thread = Arc::new(Mutex::new(None));
+    let spawned = thread.clone();
+    let watched = gate.clone();
+    gate.hold_after_check(Some(Box::new(move |act| {
+        if act != Act::Post || spawned.lock().unwrap().is_some() {
+            return;
+        }
+        let path = path.clone();
+        let done_tx = done_tx.clone();
+        *spawned.lock().unwrap() = Some(std::thread::spawn(move || {
+            let trust = trust_on_at(&path, Duration::from_secs(30));
+            done_tx.send(trust.is_ok()).unwrap();
+        }));
+        // trust-on waits for this post, which is under way.
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_millis(200) {
+            assert_eq!(watched.under_way(), 1);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_after_check(None);
+    // Posted on the decision made under the gate before trust-on.
+    assert_eq!(
+        world.github.statuses()[0],
+        (sha("c1"), ReviewStatus::Approved)
+    );
+    assert!(done_rx.recv_timeout(Duration::from_secs(10)).unwrap());
+    thread.lock().unwrap().take().unwrap().join().unwrap();
+    assert!(world.store.review_trusted().unwrap());
+}
+
+/// The amendment of 2026-12-06: `trust-on` waits for a call under way no
+/// longer than a call to GitHub may take, and then is refused, raising
+/// nothing; the pass's post, decided before it, goes out.
+#[test]
+fn trust_on_waits_for_a_post_under_way_no_longer_than_its_limit() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let refused = Arc::new(Mutex::new(None));
+    let seen = refused.clone();
+    gate.hold_after_check(Some(Box::new(move |act| {
+        if act == Act::Post && seen.lock().unwrap().is_none() {
+            let path = path.clone();
+            let trust = std::thread::spawn(move || trust_on_at(&path, Duration::from_millis(100)));
+            *seen.lock().unwrap() = Some(trust.join().unwrap());
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_after_check(None);
+    let refused = refused
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the post was never held");
+    let error = refused.unwrap_err();
+    assert!(error.contains("still under way"), "{error}");
+    assert!(!world.store.review_trusted().unwrap());
+    assert_eq!(world.store.review_epoch().unwrap(), 0);
     assert_eq!(
         world.github.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]

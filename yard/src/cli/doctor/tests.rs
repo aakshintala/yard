@@ -596,3 +596,31 @@ fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
     assert!(skipped.note.unwrap().starts_with("not applicable"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The amendment of 2026-12-06: `yard doctor` reports a configured repo
+/// that allows auto-merge, as GitHub answers, as a problem, since
+/// `yard review trust-on` is refused while one does.
+#[test]
+fn doctor_reports_a_repo_that_allows_auto_merge() {
+    use crate::ports::github::fake::FakeGitHub;
+    let github = FakeGitHub::new();
+    github.set_allows_auto_merge("example/open", true);
+    let repos = [
+        (
+            "example/open".to_string(),
+            &github as &dyn crate::ports::github::GitHub,
+        ),
+        ("example/closed".to_string(), &github),
+    ];
+    let checks = auto_merge_checks(&repos);
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].name, "example/open auto-merge off");
+    let problem = checks[0].problem.as_deref().unwrap();
+    assert!(
+        problem.contains("example/open allows auto-merge"),
+        "{problem}"
+    );
+    assert_eq!(checks[1].name, "example/closed auto-merge off");
+    assert_eq!(checks[1].problem, None);
+    assert_eq!(checks[1].note, None);
+}

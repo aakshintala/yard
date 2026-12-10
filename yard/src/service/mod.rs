@@ -339,6 +339,16 @@ pub trait Lanes: Send + Sync {
     /// CI on the head of the repo's base branch.
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
 
+    /// Whether the repo allows GitHub's auto-merge, as `yard review
+    /// trust-on` reads it (identities.md, the amendment of 2026-12-06). An
+    /// implementation that cannot read it answers an error, never "off".
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "github",
+            message: format!("cannot read whether {repo} allows auto-merge here"),
+        }))
+    }
+
     /// The failed checks on the head of the repo's base branch, named in
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
@@ -736,7 +746,7 @@ pub fn reserve_unfinished(
         // A job sent to the review worker is its, not this host's: the pass
         // that waits on it finds it there. One started here before trust is
         // recovered here, and the pass discards it.
-        if job.review_sent {
+        if job.to_review_worker {
             continue;
         }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
@@ -930,6 +940,7 @@ impl Lanes for LiveLanes {
                     lane_token: self.lane_token(),
                     policy: live.jobs,
                     review: None,
+                    order_review: None,
                     send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
                 };
                 (&remote_jobs, &remote_git)
@@ -987,6 +998,11 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
+    }
+
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.allows_auto_merge(repo)?)
     }
 
     fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
@@ -1317,6 +1333,9 @@ impl LiveLanes {
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
             policy: live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?.jobs,
             review: Some(repo.to_string()),
+            order_review: Some(crate::ports::job_runner::remote::order_review_in(
+                &self.config,
+            )),
             send_mid_run: true,
         })
     }
@@ -1348,6 +1367,7 @@ impl LiveLanes {
                 lane_token: self.lane_token(),
                 policy: live,
                 review: None,
+                order_review: None,
                 send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
             }),
             false => Box::new(

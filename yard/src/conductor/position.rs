@@ -16,6 +16,11 @@ use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
+    /// The review trust counter, read with the events (identities.md, the
+    /// amendment of 2026-12-06): an act that posts `yard/review` or merges
+    /// reads it again under the review gate and does neither if it moved.
+    /// Set by the pass, not by the fold.
+    pub review_epoch: i64,
     pub worktree: Option<Worktree>,
     /// The question pass ran.
     pub questions_asked: bool,
@@ -489,8 +494,12 @@ impl Facts {
                 // A wip save follows every job, so it would break any run too,
                 // and so would the end a job records through `yard job end`.
                 // A clear of the build output is yardd's, not the ticket's.
+                // The review worker's receipts and the fence's notes are
+                // yardd's too.
                 Event::Other { name, .. }
-                    if crate::store::is_wip(name) || name == crate::store::BUILD_CLEARED => {}
+                    if crate::store::is_wip(name)
+                        || name == crate::store::BUILD_CLEARED
+                        || crate::store::is_review_note(name) => {}
                 Event::JobEnded { .. } => {}
                 Event::Parked(_) | Event::JobModelPicked { .. } | Event::JobStarted { .. } => {
                     if matches!(event, Event::Parked(_)) {

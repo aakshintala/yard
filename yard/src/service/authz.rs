@@ -26,9 +26,12 @@ pub trait Facts {
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError>;
     /// The ticket's repo, `owner/name`.
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError>;
-    /// Whether, with review trust on, yardd has a review or verify job
-    /// running on a ticket of `repo`: what it sent the review worker.
-    fn review_launched(&self, repo: &str) -> Result<bool, StoreError>;
+    /// Whether the review worker may have a token for `repo` for the job
+    /// under `job`: with review trust on, the job has a receipt, has not
+    /// ended, and the receipt's repo is `repo` ([`Store::review_grant`]).
+    /// `Err(why)` when not.
+    fn review_grant(&self, repo: &str, job: Option<&str>)
+    -> Result<Result<(), String>, StoreError>;
     /// The role that owns a commitment.
     fn commitment_role(&self, id: i64) -> Result<String, StoreError>;
     /// The role that owns a lesson, live or retired.
@@ -58,8 +61,12 @@ impl Facts for Store {
         Ok(self.ticket(ticket)?.repo)
     }
 
-    fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
-        Store::review_launched(self, repo)
+    fn review_grant(
+        &self,
+        repo: &str,
+        job: Option<&str>,
+    ) -> Result<Result<(), String>, StoreError> {
+        Store::review_grant(self, repo, job)
     }
 
     fn commitment_role(&self, id: i64) -> Result<String, StoreError> {
@@ -662,16 +669,22 @@ pub fn authorize(
             Who::Role(role) if holds_workflows(config, role) => Ok(()),
             _ => refuse("get a GitHub token with `workflows`: it needs the `workflows` grant"),
         },
-        Command::GhToken { repo, .. } => match who {
+        Command::GhToken { repo, job, .. } => match who {
             Admin | Worker(_) => Ok(()),
             Lane(own) => check(
                 facts.repo(own).map(|own| own == *repo),
                 "get a GitHub token for a repo other than its ticket's",
             ),
-            ReviewWorker => check(
-                facts.review_launched(repo),
-                "get a GitHub token for a repo it was sent no review or verify job of",
-            ),
+            // Only from the job's receipt, never from what yardd wrote at
+            // its send (identities.md, the amendment of 2026-12-06).
+            ReviewWorker => match facts.review_grant(repo, job.as_deref()) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(why)) => refuse(&format!(
+                    "get a GitHub token for {repo}: {why}; the review worker gets one only \
+                     for a job of that repo with a receipt that has not ended"
+                )),
+                Err(error) => Err(Refusal(format!("{name} could not be checked: {error}"))),
+            },
             _ => refuse("get a GitHub token"),
         },
         Command::Credential { .. } => Err(Refusal(
@@ -900,8 +913,17 @@ mod tests {
         fn repo(&self, _: TicketId) -> Result<String, StoreError> {
             self.get("o/r".to_string())
         }
-        fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
-            self.get(self.review && repo == "o/r")
+        fn review_grant(
+            &self,
+            repo: &str,
+            job: Option<&str>,
+        ) -> Result<Result<(), String>, StoreError> {
+            let granted = self.review && repo == "o/r" && job == Some("t-1-review-1-1");
+            self.get(
+                granted
+                    .then_some(())
+                    .ok_or_else(|| "no receipt".to_string()),
+            )
         }
 
         // Every commitment and lesson is surveyor's.
@@ -1606,17 +1628,33 @@ mod tests {
         );
     }
 
-    /// D-63-1, item 5: the review worker gets a token only for a repo
-    /// yardd sent it a review or verify job of.
+    /// The amendment of 2026-12-06: the review worker gets a token only
+    /// for a job it names that has a receipt for that repo.
     #[test]
-    fn a_review_worker_gets_a_github_token_only_for_what_it_was_sent() {
+    fn a_review_worker_gets_a_github_token_only_from_a_receipt() {
         let facts = Fixed {
             review: true,
             ..holding()
         };
-        //                                                      oasfslwru
-        row(&["gh-token", "--repo", "o/r"], &facts, "-y---yyy-");
-        row(&["gh-token", "--repo", "o/other"], &facts, "-y----y--");
+        let job = "t-1-review-1-1";
+        //                                                                 oasfslwru
+        row(
+            &["gh-token", "--repo", "o/r", "--job", job],
+            &facts,
+            "-y---yyy-",
+        );
+        row(
+            &["gh-token", "--repo", "o/other", "--job", job],
+            &facts,
+            "-y----y--",
+        );
+        row(&["gh-token", "--repo", "o/r"], &facts, "-y---yy--");
+        let other = "t-1-review-1-2";
+        row(
+            &["gh-token", "--repo", "o/r", "--job", other],
+            &facts,
+            "-y---yy--",
+        );
     }
 
     /// D-161-1: `gh-token --workflows` gives the conductor's set plus

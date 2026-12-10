@@ -302,12 +302,17 @@ impl Runner {
             }
         };
         let reply = match answer {
-            Ok(Answer::Started(key)) => Message::Started {
-                id,
-                tools: self.job_tools(&key),
-                handle: key.clone(),
-                key,
-            },
+            Ok(Answer::Started(key)) => {
+                let (nonce, head) = self.review_answer(&key).unzip();
+                Message::Started {
+                    id,
+                    tools: self.job_tools(&key),
+                    handle: key.clone(),
+                    key,
+                    nonce,
+                    head,
+                }
+            }
             Ok(Answer::Value(ok)) => Message::Reply { id, ok },
             Err(error) => Message::Error {
                 id,
@@ -560,6 +565,28 @@ impl Runner {
             if self.closed(&ticket).exists() {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
+            // The review worker's launch comes in two (identities.md, the
+            // amendment of 2026-12-06): first with no fetch token, which only
+            // keeps the order, so the worker can answer `started` with its
+            // nonce and head and `yardd` write the receipt; then with the
+            // token that receipt grants, which fetches and starts the job.
+            let held = match &order.review {
+                Some(_) if self.live(key).find(key)?.is_some() => {
+                    return Ok(Some(JobHandle(key.to_string())));
+                }
+                Some(review) if review.fetch_token.is_none() => {
+                    self.hold(key, order)?;
+                    return Ok(None);
+                }
+                Some(review) => self.held(key)?.map(|mut held| {
+                    if let Some(kept) = held.review.as_mut() {
+                        kept.fetch_token = review.fetch_token.clone();
+                    }
+                    held
+                }),
+                None => None,
+            };
+            let order = held.as_ref().unwrap_or(order);
             let order = match &order.review {
                 Some(review) => self.review_checkout(order, review)?,
                 None => order.clone(),
@@ -578,12 +605,81 @@ impl Runner {
             };
             let mut order = order.clone();
             order.tools = self.pick_tools(key, &order)?;
-            LiveJobRunner::new(config)
+            let started = LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
-                .launch(key, &order)
+                .launch(key, &order)?;
+            if held.is_some() {
+                self.unhold(key)?;
+            }
+            Ok::<_, PortError>(Some(started))
         })??;
-        self.watch_in_thread(&started.0);
+        // A held order has no job yet: nothing to wait on.
+        let Some(started) = started else {
+            return Ok(Answer::Started(key.to_string()));
+        };
+        if self.live(key).find(key)?.is_some() {
+            self.watch_in_thread(&started.0);
+        }
         Ok(Answer::Started(started.0))
+    }
+
+    /// Where the review runner keeps the order of a launch whose fetch token
+    /// has not come yet: outside the job dirs, so no job is listed for it.
+    fn held_path(&self, key: &str) -> PathBuf {
+        self.config.state.join("held").join(key)
+    }
+
+    /// Keep `order` for `key` until its second launch: the newest order
+    /// under a key replaces an older one that never started.
+    fn hold(&self, key: &str, order: &Order) -> Result<(), PortError> {
+        check_key(key)?;
+        let path = self.held_path(key);
+        let io = |error: std::io::Error| failed(format!("{}: {error}", path.display()));
+        if let Some(parent) = path.parent() {
+            private_dir(parent).map_err(io)?;
+        }
+        let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
+        supervise::write_atomic(&path, &text).map_err(|e| failed(format!("{key}: {e}")))
+    }
+
+    /// The order held for `key`, if any.
+    fn held(&self, key: &str) -> Result<Option<Order>, PortError> {
+        let path = self.held_path(key);
+        match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|e| failed(format!("{}: {e}", path.display()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(failed(format!("{}: {error}", path.display()))),
+        }
+    }
+
+    fn unhold(&self, key: &str) -> Result<(), PortError> {
+        let path = self.held_path(key);
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(failed(format!("{}: {error}", path.display())))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The nonce and head of the order the review runner keeps for `key`:
+    /// the started job's own, else the held one's. `None` on a lane host's
+    /// runner, or for a key with neither.
+    pub(crate) fn review_answer(&self, key: &str) -> Option<(String, String)> {
+        if !self.config.review || check_key(key).is_err() {
+            return None;
+        }
+        let recorded = fs::read_to_string(self.config.state.join(key).join(ORDER))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Order>(&text).ok());
+        let order = match recorded {
+            Some(order) => order,
+            None => self.held(key).ok()??,
+        };
+        let review = order.review?;
+        Some((review.nonce?, review.commit.0))
     }
 
     /// The tools a job under `key` runs with, whose version must be on the
@@ -921,11 +1017,22 @@ impl Runner {
             .map_err(|e| failed(e.to_string()))
     }
 
+    /// The review runner answers a job it has with `{handle, nonce, head}`,
+    /// so `yardd` can write the job's receipt from a `find` that returns its
+    /// start early; a lane host's runner with the handle alone.
     fn find(&self, key: &str) -> Result<Answer, PortError> {
         let found = self.live(key).find(key)?;
-        Ok(Answer::Value(
-            found.map_or(serde_json::Value::Null, |h| h.0.into()),
-        ))
+        let Some(handle) = found else {
+            return Ok(Answer::Value(serde_json::Value::Null));
+        };
+        Ok(Answer::Value(match self.review_answer(key) {
+            Some((nonce, head)) => serde_json::json!({
+                "handle": handle.0,
+                "nonce": nonce,
+                "head": head,
+            }),
+            None => handle.0.into(),
+        }))
     }
 
     /// What the job under `key` has reported so far, or null.
@@ -938,20 +1045,32 @@ impl Runner {
         ))
     }
 
+    /// A job that ended, with the nonce and head of its order beside the
+    /// fields of [`Ended`] when the review runner holds it: `yardd` writes a
+    /// receipt from it for a job that ended while it was down.
     fn result(&self, key: &str) -> Result<Answer, PortError> {
         let Some(ended) = self.ended(key)? else {
             return Ok(Answer::Value(serde_json::Value::Null));
         };
-        serde_json::to_value(ended)
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
+        let mut value = serde_json::to_value(ended).map_err(|e| failed(e.to_string()))?;
+        if let (Some((nonce, head)), Some(fields)) =
+            (self.review_answer(key), value.as_object_mut())
+        {
+            fields.insert("nonce".to_string(), nonce.into());
+            fields.insert("head".to_string(), head.into());
+        }
+        Ok(Answer::Value(value))
     }
 
     /// Under the ticket's lock: stop the job, or tombstone a key that has
     /// none (and a check's base key), so a later `launch` starts nothing.
     fn cancel(&self, key: &str, kind: JobKind) -> Result<Answer, PortError> {
         let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
-        self.locked(ticket, || self.live(key).tombstone(key, kind))??;
+        self.locked(ticket, || {
+            // A held review order never starts once its key is stopped.
+            self.unhold(key)?;
+            self.live(key).tombstone(key, kind)
+        })??;
         Ok(Answer::Value(serde_json::Value::Null))
     }
 

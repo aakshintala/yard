@@ -37,6 +37,11 @@ use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 /// on `main` requires it, pinned to the reviewer App.
 pub const REVIEW_CONTEXT: &str = "yard/review";
 
+/// The longest one call to GitHub takes before the adapter gives up on it:
+/// what `yard review trust-on` waits for, at most, for a post or merge under
+/// the review gate.
+pub const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Retries after a rate-limit answer, on top of the first try.
 const RETRIES: u32 = 3;
 /// The longest the adapter sleeps for a rate limit. A longer wait is returned
@@ -285,7 +290,7 @@ impl LiveGitHub {
     pub fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
         let http = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
+            .timeout_global(Some(GITHUB_TIMEOUT))
             .user_agent("yard")
             .build()
             .into();
@@ -2182,6 +2187,31 @@ impl GitHub for LiveGitHub {
             .expect_ok(&what)?
             .json(&what)?;
         Ok(Some(text(pull)))
+    }
+
+    /// `allow_auto_merge` from the repo's settings; a read that does not
+    /// carry it is an error, never taken as off.
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        #[derive(Deserialize)]
+        struct Settings {
+            allow_auto_merge: Option<bool>,
+        }
+        let what = format!("read whether {repo} allows auto-merge");
+        let settings: Settings = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}",
+                &format!("/repos/{repo}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        settings.allow_auto_merge.ok_or_else(|| PortError::Failed {
+            port: "github",
+            message: format!("{what}: GitHub's answer does not say"),
+        })
     }
 
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {

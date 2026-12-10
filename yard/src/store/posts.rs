@@ -3544,6 +3544,7 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let store = Store {
             conn,
+            instance: crate::store::next_instance(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
@@ -3598,6 +3599,7 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let store = Store {
             conn,
+            instance: crate::store::next_instance(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
@@ -4415,6 +4417,7 @@ mod thread_tests {
     fn the_migration_fills_members_for_every_existing_topic() {
         let store = Store {
             conn: rusqlite::Connection::open_in_memory().unwrap(),
+            instance: crate::store::next_instance(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
@@ -4463,6 +4466,7 @@ mod thread_tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let store = Store {
             conn,
+            instance: crate::store::next_instance(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),

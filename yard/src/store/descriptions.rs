@@ -142,6 +142,7 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let store = Store {
             conn,
+            instance: crate::store::next_instance(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),

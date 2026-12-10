@@ -60,6 +60,9 @@ pub struct FakeGitHub {
     issue_writes: RefCell<Vec<(IssueNumber, IssueWrite)>>,
     /// What [`GitHub::held_tokens`] answers.
     held: RefCell<Vec<String>>,
+    /// The repos that allow auto-merge, as [`GitHub::allows_auto_merge`]
+    /// answers.
+    auto_merge: RefCell<Vec<String>>,
     /// The issues [`GitHub::reopen_issue`] opened, in order.
     reopened: RefCell<Vec<IssueNumber>>,
     /// What [`GitHub::base_runs_since`] answers; `None` fails.
@@ -112,6 +115,7 @@ impl FakeGitHub {
             changes: Cell::new(0),
             issue_writes: RefCell::new(Vec::new()),
             held: RefCell::new(Vec::new()),
+            auto_merge: RefCell::new(Vec::new()),
             reopened: RefCell::new(Vec::new()),
             base_runs: Cell::new(Some(0)),
             base_runs_asked: RefCell::new(Vec::new()),
@@ -492,6 +496,17 @@ impl FakeGitHub {
     }
 }
 
+impl FakeGitHub {
+    /// Make `repo` allow auto-merge, or not.
+    pub fn set_allows_auto_merge(&self, repo: &str, allows: bool) {
+        let mut repos = self.auto_merge.borrow_mut();
+        repos.retain(|allowed| allowed != repo);
+        if allows {
+            repos.push(repo.to_string());
+        }
+    }
+}
+
 impl Default for FakeGitHub {
     fn default() -> FakeGitHub {
         FakeGitHub::new()
@@ -768,6 +783,14 @@ impl GitHub for FakeGitHub {
     /// The failed checks [`FakeGitHub::set_main_red`] gave.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
         Ok(self.base_failed.borrow().1.clone())
+    }
+
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        Ok(self
+            .auto_merge
+            .borrow()
+            .iter()
+            .any(|allowed| allowed == repo))
     }
 
     /// The head [`FakeGitHub::set_main_red`] gave.

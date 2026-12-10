@@ -372,6 +372,7 @@ fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_re
         commit: yard::types::CommitSha(head),
         base_branch: "main".to_string(),
         fetch_token: None,
+        nonce: None,
     };
     let made = runner.review_checkout(&order, &review).unwrap();
     let worktrees = dir.join("review").join("worktrees");

@@ -94,6 +94,10 @@ pub enum Wait {
     /// check passed on it, yet GitHub still reports the PR as conflicting:
     /// its read is stale, so the PR is read again, not parked on.
     StaleConflict,
+    /// `yard review trust-on` ran after this pass read its events and before
+    /// it posted `yard/review` or merged: it did neither, and the next pass
+    /// reads afresh (identities.md, the amendment of 2026-12-06).
+    Fenced,
 }
 
 /// Why the conductor left the common path.

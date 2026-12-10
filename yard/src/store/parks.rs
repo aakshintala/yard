@@ -97,6 +97,10 @@ pub fn is_annotation(name: &str) -> bool {
         WIP_SAVED,
         WIP_FAILED,
         BUILD_CLEARED,
+        super::REVIEW_RECEIPT,
+        super::REVIEW_RECEIPT_REFUSED,
+        super::REVIEW_PASS_FENCED,
+        super::REVIEW_ASKED_AGAIN,
     ]
     .contains(&name)
 }
@@ -1711,6 +1715,7 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let store = Store {
             conn,
+            instance: crate::store::next_instance(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
@@ -1817,6 +1822,7 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let store = Store {
             conn,
+            instance: crate::store::next_instance(),
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),

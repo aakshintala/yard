@@ -382,7 +382,7 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
         },
         Wait::HostDown(down) => Waiting::new(Reason::Host).on(down.clone()),
         Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),
-        Wait::PassRunning => Waiting::new(Reason::Pass),
+        Wait::PassRunning | Wait::Fenced => Waiting::new(Reason::Pass),
         Wait::NoModel(why) => Waiting::new(Reason::NoModel).detail(why.clone()),
         Wait::Quota(kind, out) => Waiting::new(Reason::NoModel)
             .cause(kind.to_string())

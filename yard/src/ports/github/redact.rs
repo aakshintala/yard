@@ -577,6 +577,10 @@ impl GitHub for Redacting<'_> {
         self.github.base_head(repo)
     }
 
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        self.github.allows_auto_merge(repo)
+    }
+
     fn merged_pr(
         &self,
         repo: &str,

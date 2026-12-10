@@ -13,6 +13,7 @@ mod measure;
 mod path_filter;
 pub mod pipeline;
 mod position;
+pub mod review_gate;
 mod rounds;
 mod step;
 mod workflow_edit;

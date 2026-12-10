@@ -506,6 +506,13 @@ pub enum Command {
         #[arg(long, conflicts_with = "workflows")]
         #[serde(default)]
         read_only: bool,
+        /// The review worker's job the token is for, by its key: the review
+        /// worker gets a token only for a job with a receipt that has not
+        /// ended, and only for the receipt's repo (identities.md, the
+        /// amendment of 2026-12-06). Read by no other caller's check.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<String>,
     },
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
@@ -2595,6 +2602,7 @@ fn credential_helper(
                 repo: repo.to_string(),
                 workflows: false,
                 read_only: false,
+                job: None,
             },
             stdin: String::new(),
             token: token(config, env_token)?,
@@ -5702,6 +5710,9 @@ fn waiting_on(wait: &Wait) -> String {
             "GitHub still reports a conflict with main that is already merged".to_string()
         }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
+        Wait::Fenced => "review trust was turned on during the pass: the next pass reads \
+                         the record again"
+            .to_string(),
     }
 }
 
@@ -6679,6 +6690,7 @@ mod tests {
             repo: "example/widgets".to_string(),
             workflows: false,
             read_only: false,
+            job: None,
         };
         let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
             api_url(config, command, env)

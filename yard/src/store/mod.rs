@@ -163,7 +163,9 @@ pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{
-    REVIEW_WORKER, Trust, counting, is_review_record, may_write_review_record, record_actor,
+    REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, REVIEW_WORKER,
+    Receipt, ReceiptAnswer, ReviewAnswer, Trust, is_review_note, is_review_record,
+    may_write_review_record, record_actor,
 };
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
@@ -428,6 +430,9 @@ fn list(tickets: &[TicketId]) -> String {
 /// The one handle on the database. Every method is one transaction.
 pub struct Store {
     conn: Connection,
+    /// Which store this is in the process: what tells two stores in memory
+    /// apart, which have no file ([`Store::gate_key`]).
+    instance: u64,
     clock: Arc<dyn Clock>,
     /// A job end, and events, waiting for the next write fenced by its
     /// ticket's claim.
@@ -473,6 +478,12 @@ pub struct Store {
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
+}
+
+/// A number no other store of this process has.
+pub(crate) fn next_instance() -> u64 {
+    static INSTANCES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Store {
@@ -574,6 +585,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         let store = Store {
             conn,
+            instance: next_instance(),
             clock,
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
@@ -696,6 +708,15 @@ impl Store {
         tx.pragma_update(None, "user_version", BY_NAME)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// What the stores sharing one review gate share: the file, or, for a
+    /// store in memory, which has no other opener, the store itself.
+    pub fn gate_key(&self) -> String {
+        match self.conn.path() {
+            Some(path) if !path.is_empty() => path.to_string(),
+            _ => format!("memory:{}", self.instance),
+        }
     }
 
     /// A transaction that takes the write lock at once, so a check followed by
@@ -1167,6 +1188,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store {
             conn,
+            instance: next_instance(),
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
@@ -1496,6 +1518,7 @@ mod tests {
         conn.pragma_update(None, "user_version", 2).unwrap();
         let store = Store {
             conn,
+            instance: next_instance(),
             clock: Arc::new(SystemClock),
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),

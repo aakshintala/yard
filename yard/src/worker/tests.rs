@@ -1694,6 +1694,7 @@ impl Lane {
             host: "lane-host".to_string(),
             policy: live.jobs,
             review: None,
+            order_review: None,
             send_mid_run: true,
         };
         Lane {
@@ -2178,6 +2179,7 @@ fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        order_review: None,
         send_mid_run: true,
     }
 }
@@ -2221,6 +2223,7 @@ fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        order_review: None,
         send_mid_run: true,
     };
     let job = |key: &str| JobHandle(key.to_string());
@@ -2248,6 +2251,7 @@ fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() 
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        order_review: None,
         send_mid_run: true,
     };
     let started = Instant::now();
@@ -2397,6 +2401,7 @@ fn runner_with_files(
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config.live()),
         review: None,
+        order_review: None,
         send_mid_run: true,
     };
     (runner, dir)
@@ -3159,6 +3164,8 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                         key,
                         handle,
                         tools: None,
+                        nonce: None,
+                        head: None,
                     }
                 }
                 other => panic!("{other:?}"),
@@ -3207,6 +3214,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
         review: None,
+        order_review: None,
         send_mid_run: true,
     };
 
@@ -3320,6 +3328,7 @@ impl crate::service::Lanes for DroppingLanes {
             host: "lane-host".to_string(),
             policy: live.jobs,
             review: None,
+            order_review: None,
             send_mid_run: true,
         };
         let git = crate::ports::git::remote::RemoteGit {
@@ -3432,6 +3441,8 @@ impl ScriptedWorker {
                             handle: key.clone(),
                             key,
                             tools: None,
+                            nonce: None,
+                            head: None,
                         }
                     }
                     _ => continue,
@@ -3544,6 +3555,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             host: "lane-host".to_string(),
             policy: LiveJobRunner::new(worker_config(&dir, &addr, RIGHT).live()),
             review: None,
+            order_review: None,
             send_mid_run: true,
         };
         let jobs = ConnectAtStart {
@@ -3656,6 +3668,7 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        order_review: None,
         send_mid_run: true,
     };
     let down = PortError::HostDown {
@@ -4776,6 +4789,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
         host: "lane-host".to_string(),
         policy: live.jobs,
         review: None,
+        order_review: None,
         send_mid_run: true,
     };
     let git = crate::ports::git::remote::RemoteGit {
@@ -7243,6 +7257,8 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
                         handle: key.clone(),
                         key,
                         tools: None,
+                        nonce: None,
+                        head: None,
                     }
                 }
                 Message::ToolsOf { id, .. } => Message::Reply {
@@ -7263,6 +7279,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        order_review: None,
         send_mid_run: true,
     };
     let spec = JobSpec {
@@ -7394,6 +7411,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
                     .with_check(&check),
             ),
             review: None,
+            order_review: None,
             send_mid_run: true,
         }
         .check_command()
@@ -7513,6 +7531,7 @@ fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
             commit: CommitSha(sha.to_string()),
             base_branch: "main".to_string(),
             fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
+            nonce: None,
         }),
         ..check_order(Path::new(""))
     };
@@ -7638,6 +7657,7 @@ fn a_review_job_holds_its_reviewer_token_and_never_the_review_workers() {
             commit: CommitSha(sha),
             base_branch: "main".to_string(),
             fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
+            nonce: None,
         }),
         ..check_order(Path::new(""))
     };
@@ -7675,7 +7695,8 @@ fn a_review_worker_with_no_url_asks_the_socket_for_its_fetch_token() {
     let dir = temp_dir("fetch-socket");
     let mut config = worker_config(&dir.0, "127.0.0.1:1", RIGHT);
     config.review = true;
-    let none = super::fetch_token_from(&config, "the-review-token", "o/r").unwrap_err();
+    let job = "t-1-review-1-1";
+    let none = super::fetch_token_from(&config, "the-review-token", "o/r", job).unwrap_err();
     assert!(none.to_string().contains("neither"), "{none}");
 
     let socket = PathBuf::from(format!("/tmp/yr-fetch-{}.sock", std::process::id()));
@@ -7699,14 +7720,15 @@ fn a_review_worker_with_no_url_asks_the_socket_for_its_fetch_token() {
         writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
         request
     });
-    let issued = super::fetch_token_from(&config, "the-review-token", "o/r").unwrap();
+    let issued = super::fetch_token_from(&config, "the-review-token", "o/r", job).unwrap();
     assert_eq!(issued, "ghs_fetch");
     let request = asked.join().unwrap();
     let _ = fs::remove_file(config.socket.as_ref().unwrap());
     assert_eq!(request.token.as_deref(), Some("the-review-token"));
     assert!(matches!(
         request.command,
-        crate::cli::Command::GhToken { repo, workflows: false, read_only: false } if repo == "o/r"
+        crate::cli::Command::GhToken { repo, workflows: false, read_only: false, job: Some(named) }
+            if repo == "o/r" && named == job
     ));
 }
 
@@ -7734,6 +7756,7 @@ fn the_review_router_reads_the_check_command_from_its_lane_runner() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            order_review: None,
             send_mid_run: true,
         },
         store: &store,
@@ -7767,6 +7790,7 @@ fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            order_review: None,
             send_mid_run: true,
         },
         store: &store,
@@ -7779,7 +7803,7 @@ fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
 /// Identities 6, D-63-1: `trust-on` during a pass takes effect at its next
 /// launch, on the pass's own runner. A review launched before it is found,
 /// waited on and stopped where it runs; one launched after goes to the
-/// review worker, and so does the job whose launch yardd marked as sent.
+/// review worker, and so does the job whose row carries a launch's nonce.
 #[test]
 fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
     use crate::ports::job_runner::fake::FakeJobRunner;
@@ -7805,6 +7829,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            order_review: None,
             send_mid_run: true,
         },
         store: &store,
@@ -7849,7 +7874,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         "{refused}"
     );
     assert_eq!(lanes.started().len(), 1);
-    assert!(!store.review_sent(&counted.key).unwrap());
+    assert!(!store.to_review_worker(&counted.key).unwrap());
     router
         .start_routed(&counted.key, &spec, Some(false))
         .unwrap();
@@ -7866,7 +7891,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         matches!(refused, PortError::RateLimited { .. }),
         "{refused}"
     );
-    assert!(!store.review_sent(&again.key).unwrap());
+    assert!(!store.to_review_worker(&again.key).unwrap());
     assert_eq!(lanes.started().len(), 2);
     assert_eq!(
         router.recorded_by(JobKind::Review).as_deref(),
@@ -7883,9 +7908,10 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         "{down}"
     );
     assert_eq!(lanes.started().len(), 2);
-    // Marked as sent, its key is the review worker's: found there, not on
-    // the lane runner.
-    store.mark_review_sent(&after.key).unwrap();
+    // Its row carrying a launch's nonce, its key is the review worker's:
+    // found there, not on the lane runner.
+    let head = crate::types::CommitSha("0123456789abcdef".to_string());
+    store.order_review(&after.key, &head).unwrap();
     let down = router.find(&after.key).unwrap_err();
     assert!(
         matches!(&down, PortError::HostDown { host } if host == REVIEW_WORKER),
@@ -7925,6 +7951,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
             lane_token: Arc::new(|_| Ok(Some("a-lane-token".to_string()))),
             policy,
             review: Some("example/widgets".to_string()),
+            order_review: Some(Arc::new(|_, _| Ok("n0".to_string()))),
             send_mid_run: true,
         },
         store: &store,
@@ -7973,13 +8000,13 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
     );
     assert_eq!(lanes.started().len(), 1);
     // The launch of a real job row, with no review worker connected, never
-    // went out: the job stays unauthorized for `gh-token`.
+    // went out: no nonce, and no token for it.
     let mut real = spec(JobKind::Review);
     real.ticket = ticket;
     let down = router.start(&job.key, &real).unwrap_err();
     assert!(matches!(&down, PortError::HostDown { .. }), "{down}");
-    assert!(!store.job_review_sent(job.id).unwrap());
-    assert!(!store.review_launched(&repo).unwrap());
+    assert!(!store.job_to_review_worker(job.id).unwrap());
+    assert!(store.review_grant(&repo, Some(&job.key)).unwrap().is_err());
 
     // The review worker connects: its launch is the order it runs.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -8015,6 +8042,8 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
                         handle: key.clone(),
                         key,
                         tools: None,
+                        nonce: None,
+                        head: None,
                     }
                 }
                 _ => continue,
@@ -8044,13 +8073,15 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
     assert_eq!(review.repo, "example/widgets");
     assert_eq!(review.commit.0, "0123456789abcdef");
     assert_eq!(review.fetch_token, None);
+    assert_eq!(review.nonce.as_deref(), Some("n0"));
     assert_eq!(lanes.started().len(), 1);
-    // Sent now, the same job is authorized, for its own repo only.
+    // Sent now, the job is still not authorized: its send wrote nothing that
+    // grants, and only the review worker's answer, read by yardd's handler
+    // of its connection, writes a receipt.
     router.start(&job.key, &real).unwrap();
     launched.recv().unwrap();
-    assert!(store.job_review_sent(job.id).unwrap());
-    assert!(store.review_launched(&repo).unwrap());
-    assert!(!store.review_launched("example/other").unwrap());
+    assert!(store.review_grant(&repo, Some(&job.key)).unwrap().is_err());
+    assert_eq!(store.review_receipt(job.id).unwrap(), None);
 }
 
 /// A host whose `capacity` refuses a harness is offered no job on it:
@@ -8092,6 +8123,8 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
                         handle: key.clone(),
                         key,
                         tools: None,
+                        nonce: None,
+                        head: None,
                     }
                 }
                 other => panic!("{other:?}"),
@@ -8138,6 +8171,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
         review: None,
+        order_review: None,
         send_mid_run: true,
     };
     let spec = JobSpec {

@@ -15,6 +15,7 @@ use super::position::{
     REVIEWS, Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen,
     stuck_seen,
 };
+use super::review_gate::{self, Act, ReviewGate};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
@@ -36,6 +37,7 @@ use crate::store::{
     command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -355,7 +357,11 @@ impl Conductor<'_> {
         // Whether this pass has found the worktree where the record has it.
         let mut located = false;
         loop {
-            let facts = Facts::fold(&self.events(ticket.id)?);
+            // The counter is read before the events, so a `trust-on` between
+            // the two leaves this pass with the older value, and fenced.
+            let epoch = self.store.review_epoch()?;
+            let mut facts = Facts::fold(&self.events(ticket.id)?);
+            facts.review_epoch = epoch;
             // The worktree is read before the PR: a failed or limited read
             // of the old head must not hold back the new one. A requested
             // close reads no PR and holds its own claim below.
@@ -1160,12 +1166,85 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Start `act` under the review gate (identities.md, the amendment of
+    /// 2026-12-06): read the review trust counter again, and when it is not
+    /// the one this pass read with its events, record
+    /// [`crate::store::REVIEW_PASS_FENCED`] and give `None`, so the pass does
+    /// neither the post nor the merge and ends. The gate is held until the
+    /// returned guard drops, at the end of the act's call to GitHub.
+    fn gated<'g>(
+        &self,
+        gate: &'g ReviewGate,
+        act: Act,
+        ticket: TicketId,
+        facts: &Facts,
+    ) -> Result<Option<review_gate::Shared<'g>>, ConductorError> {
+        gate.before_check(act);
+        let held = gate.shared();
+        let now = self.store.review_epoch()?;
+        if now != facts.review_epoch {
+            drop(held);
+            let payload = json!({
+                "ticket": ticket.to_string(),
+                "about": act.word(),
+                "read": facts.review_epoch,
+                "now": now,
+            });
+            self.store
+                .append_event(ticket, crate::store::REVIEW_PASS_FENCED, &payload)?;
+            return Ok(None);
+        }
+        gate.after_check(act);
+        Ok(Some(held))
+    }
+
+    /// With review trust on, whether `head`'s newest `yard/review` was
+    /// posted under a lower counter than this pass read, or the record shows
+    /// a merge tried on it with no post recorded (one posted before posts
+    /// were recorded): then the reviews and verifies on it are asked for
+    /// again ([`crate::store::REVIEW_ASKED_AGAIN`]), once per counter, and
+    /// the head is not merged on that status.
+    fn asked_again(
+        &self,
+        ticket: TicketId,
+        head: &CommitSha,
+        facts: &Facts,
+    ) -> Result<bool, ConductorError> {
+        if facts.review_epoch == 0 {
+            return Ok(false);
+        }
+        let rows = self.store.events(ticket)?;
+        let already = rows.iter().any(|row| {
+            row.name == crate::store::REVIEW_ASKED_AGAIN
+                && row.payload["commit"] == head.0
+                && row.payload["epoch"] == facts.review_epoch
+        });
+        if already {
+            return Ok(false);
+        }
+        let stale = match self.store.review_post_epoch(ticket, head)? {
+            Some(posted) => posted < facts.review_epoch,
+            None => rows.iter().any(|row| {
+                matches!(
+                    Event::from_row(row),
+                    Ok(Event::MergeRefused { commit, .. }) if commit == *head
+                )
+            }),
+        };
+        if stale {
+            let payload = json!({"commit": head.0, "epoch": facts.review_epoch});
+            self.store
+                .append_event(ticket, crate::store::REVIEW_ASKED_AGAIN, &payload)?;
+        }
+        Ok(stale)
+    }
+
     /// The actor a `kind` job's record carries: the review worker's, for a
     /// job that was sent to it. A job that ran where it ran before trust,
     /// and so is not the review worker's, carries none and does not count.
     fn recorded_by(&self, job: JobId, kind: JobKind) -> Result<Option<String>, StoreError> {
         match self.jobs.recorded_by(kind) {
-            Some(by) if self.store.job_review_sent(job)? => Ok(Some(by)),
+            Some(by) if self.store.job_to_review_worker(job)? => Ok(Some(by)),
             _ => Ok(None),
         }
     }
@@ -1219,7 +1298,7 @@ impl Conductor<'_> {
     }
 
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
-        let rows = crate::store::counting(self.store.events(ticket)?, self.store.review_trusted()?);
+        let rows = self.store.counting(self.store.events(ticket)?)?;
         let read = |row| {
             Event::from_row(&row).map_err(|source| ConductorError::BadEvent {
                 seq: row.seq,
@@ -2659,7 +2738,22 @@ impl Conductor<'_> {
                     }
                     checked_base = Some(before);
                 }
-                github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                let gate = ReviewGate::of(self.store);
+                {
+                    let Some(_act) = self.gated(&gate, Act::Post, ticket.id, facts)? else {
+                        return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                    };
+                    if self.asked_again(ticket.id, head, facts)? {
+                        return Ok(());
+                    }
+                    self.store.record_review_post(
+                        ticket.id,
+                        &ticket.repo,
+                        head,
+                        facts.review_epoch,
+                    )?;
+                    github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                }
                 // A 405 clears on its own often enough (a check still due, main
                 // merged at the same moment, a branch behind under a strict
                 // ruleset) that it is a wait, not a pass error (#172).
@@ -2677,6 +2771,15 @@ impl Conductor<'_> {
                         self.append(ticket.id, &event)?;
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
+                }
+                let Some(_act) = self.gated(&gate, Act::Merge, ticket.id, facts)? else {
+                    return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                };
+                // The status on the head must be the one posted under this
+                // counter; one posted under a lower one, or with none recorded,
+                // is not merged on.
+                if self.asked_again(ticket.id, head, facts)? {
+                    return Ok(());
                 }
                 let commit = match github.merge(&ticket.repo, pr, head) {
                     Err(PortError::NotMergeable { message, .. }) => {
@@ -4744,7 +4847,7 @@ impl Conductor<'_> {
                 // it runs and another is sent to the review worker.
                 if left_behind
                     && self.jobs.recorded_by(kind).is_some()
-                    && !self.store.job_review_sent(job.id)?
+                    && !self.store.job_to_review_worker(job.id)?
                 {
                     self.jobs.stop(&job.key)?;
                     let log =
@@ -7087,6 +7190,7 @@ mod tests {
             lane_token: no_lane_token(),
             policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
             review: None,
+            order_review: None,
             send_mid_run,
         };
         let job = JobHandle(format!("t-{}-build-1000-1", id.0));

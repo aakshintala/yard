@@ -493,6 +493,13 @@ pub struct ReviewOrder {
     /// environment, and never written to disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetch_token: Option<LaneToken>,
+    /// The nonce `yardd` made for this launch and keeps on the job's row:
+    /// the review worker answers `started`, `find` and `result` with it and
+    /// the head, and `yardd` writes the job's receipt only when both are the
+    /// row's (identities.md, the amendment of 2026-12-06). It grants
+    /// nothing by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
 }
 
 /// How long an order `yardd` sends stays valid.

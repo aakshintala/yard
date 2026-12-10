@@ -1328,10 +1328,13 @@ impl Worker {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
                 }
-                if let Err(error) = self.fetch_token(&mut order) {
+                if let Err(error) = self.review_order(&order) {
                     let error = CallError::from_port(&error);
                     self.answer(number, Message::Error { id, error });
                     return;
+                }
+                if self.config.review {
+                    return self.launch_review(number, link, id, key, order, token);
                 }
                 self.launch(link, id, key, order, token)
             }
@@ -1702,30 +1705,77 @@ impl Worker {
         }
     }
 
-    /// For the review worker, the order with the fetch token its runner
-    /// fetches the head with: a 1-hour `contents` read token for the repo,
-    /// asked of `yardd` with this worker's own token, which `yardd` gives
-    /// only for a repo it sent a review or verify job of (identities.md
-    /// ticket 6). The review worker takes only review orders, and a lane
-    /// host's worker none.
-    fn fetch_token(&self, order: &mut job_runner::live::Order) -> Result<(), PortError> {
-        let review = match (self.config.review, order.review.as_mut()) {
-            (false, None) => return Ok(()),
-            (true, Some(review)) => review,
-            (true, None) => {
-                return Err(failed(
-                    "the review worker takes only an order with a head to fetch".to_string(),
-                ));
-            }
-            (false, Some(_)) => {
-                return Err(failed(
-                    "a lane host's worker takes no review order".to_string(),
-                ));
-            }
+    /// Whether `order` is one this worker takes: the review worker takes
+    /// only an order with a head to fetch, and a lane host's worker none.
+    fn review_order(&self, order: &job_runner::live::Order) -> Result<(), PortError> {
+        match (self.config.review, order.review.is_some()) {
+            (false, false) | (true, true) => Ok(()),
+            (true, false) => Err(failed(
+                "the review worker takes only an order with a head to fetch".to_string(),
+            )),
+            (false, true) => Err(failed(
+                "a lane host's worker takes no review order".to_string(),
+            )),
+        }
+    }
+
+    /// The review worker's launch (identities.md, the amendment of
+    /// 2026-12-06). The runner first keeps the order, with no fetch token,
+    /// and the worker answers `started` with the order's nonce and head, from
+    /// which `yardd` writes the job's receipt. Only then does the worker ask
+    /// `yardd` for the fetch token, naming the job, and send the launch again
+    /// with it, which fetches the head and starts the job. A token refused,
+    /// or a launch that fails after `started` went out, ends the job: it is
+    /// stopped under its key, so it ends failed and the pass takes the
+    /// normal retry.
+    fn launch_review(
+        &self,
+        number: u64,
+        link: &Link,
+        id: u64,
+        key: String,
+        order: job_runner::live::Order,
+        token: Option<String>,
+    ) {
+        let mut kept = order.clone();
+        if let Some(review) = kept.review.as_mut() {
+            review.fetch_token = None;
+        }
+        let reply = self.launch(link, id, key.clone(), kept, token.clone());
+        let started = matches!(reply, Message::Started { .. });
+        self.answer(number, reply);
+        if !started {
+            return;
+        }
+        // A job that runs already (a launch sent again) needs no second one.
+        let found = link.value(Message::Find {
+            id: 0,
+            key: key.clone(),
+        });
+        if found.is_ok_and(|found| !found.is_null()) {
+            return;
+        }
+        let Some(repo) = order.review.as_ref().map(|review| review.repo.clone()) else {
+            return;
         };
-        let issued = fetch_token_from(&self.config, &self.token, &review.repo)?;
-        review.fetch_token = Some(job_runner::LaneToken(issued));
-        Ok(())
+        let issued = fetch_token_from(&self.config, &self.token, &repo, &key);
+        let launched = issued.and_then(|issued| {
+            let mut order = order;
+            if let Some(review) = order.review.as_mut() {
+                review.fetch_token = Some(job_runner::LaneToken(issued));
+            }
+            match self.launch(link, id, key.clone(), order, token) {
+                Message::Started { .. } => Ok(()),
+                Message::Error { error, .. } => Err(failed(error.message)),
+                other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
+            }
+        });
+        if let Err(error) = launched {
+            eprintln!("yard worker: launching {key} after its start was answered: {error}");
+            if let Err(error) = stop_named(link, &key) {
+                eprintln!("yard worker: stopping {key}, which could not launch: {error}");
+            }
+        }
     }
 
     /// Where the branch yardd imported `ticket` on is kept: the worker's own
@@ -1898,32 +1948,61 @@ impl Worker {
     }
 }
 
-/// A 1-hour `contents` read token for `repo`, asked of `yardd` with the
-/// review worker's own `token`: by the network API at `config.url` when it is
-/// set, else on the socket `config.socket` names, which a review worker with
-/// no network API uses (identities.md section 1).
-fn fetch_token_from(config: &WorkerConfig, token: &str, repo: &str) -> Result<String, PortError> {
+/// How long the review worker keeps asking for a fetch token its job's
+/// receipt grants: `yardd` writes the receipt as it reads the worker's
+/// `started`, which may come a moment after the request.
+const FETCH_TOKEN_TRIES: [Duration; 6] = [
+    Duration::ZERO,
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1600),
+];
+
+/// A 1-hour `contents` read token for `repo`, for the job under `job`,
+/// asked of `yardd` with the review worker's own `token`: by the network API
+/// at `config.url` when it is set, else on the socket `config.socket` names,
+/// which a review worker with no network API uses (identities.md section 1).
+/// `yardd` gives it only from the job's receipt.
+fn fetch_token_from(
+    config: &WorkerConfig,
+    token: &str,
+    repo: &str,
+    job: &str,
+) -> Result<String, PortError> {
     let request = crate::service::server::Request {
         command: crate::cli::Command::GhToken {
             repo: repo.to_string(),
             workflows: false,
             read_only: false,
+            job: Some(job.to_string()),
         },
         stdin: String::new(),
         token: Some(token.to_string()),
     };
-    let issued = match (&config.url, &config.socket) {
-        (Some(url), _) => crate::service::server::ask_url(url, &request),
-        (None, Some(socket)) => crate::service::server::ask(socket, &request),
-        (None, None) => {
-            return Err(failed(
-                "the review worker has neither `socket` nor `url` to ask for its fetch token"
-                    .to_string(),
-            ));
+    let mut last = None;
+    for pause in FETCH_TOKEN_TRIES {
+        std::thread::sleep(pause);
+        let issued = match (&config.url, &config.socket) {
+            (Some(url), _) => crate::service::server::ask_url(url, &request),
+            (None, Some(socket)) => crate::service::server::ask(socket, &request),
+            (None, None) => {
+                return Err(failed(
+                    "the review worker has neither `socket` nor `url` to ask for its fetch token"
+                        .to_string(),
+                ));
+            }
+        };
+        match issued {
+            Ok(issued) => return Ok(issued.text.trim().to_string()),
+            Err(error) => last = Some(error),
         }
     }
-    .map_err(|error| failed(format!("the fetch token for {repo}: {error}")))?;
-    Ok(issued.text.trim().to_string())
+    let error = last.map_or_else(String::new, |error| error.to_string());
+    Err(failed(format!(
+        "the fetch token for {repo}, job {job}: {error}"
+    )))
 }
 
 /// Stop the job `key` that `registered.stop` names. A check's base run
