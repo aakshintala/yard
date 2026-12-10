@@ -257,9 +257,17 @@ mod tests {
         let store =
             Store::open(&config.database, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
         let path = crate::push::key_path(&config);
-        let old = crate::push::PushKey::open(&path).unwrap().fingerprint();
+        let key = crate::push::PushKey::open(&path).unwrap();
+        let old = key.fingerprint();
         store
-            .add_push_device("https://web.push.apple.com/a", "k", "a", "phone", "owner")
+            .add_push_device(
+                "https://web.push.apple.com/a",
+                "k",
+                "a",
+                "phone",
+                &crate::push::binding(&config, &key),
+                "owner",
+            )
             .unwrap();
         let rotate = crate::cli::PushCommand::Rotate;
         let error = push_command(

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Answer, Console, Request, passkey, writes};
-use crate::push::{LABEL_MAX_BYTES, PushKey, check_endpoint, device_keys, key_path};
+use crate::push::{LABEL_MAX_BYTES, PushKey, binding, check_endpoint, device_keys, key_path};
 use crate::store::{OWNER, PushSwitches, Store};
 
 /// `GET`: the public key, the switches and the devices.
@@ -87,10 +87,13 @@ impl Console {
             _ if device_of(path).is_some() => not_allowed("DELETE"),
             (_, Some(by), "POST") => match path {
                 SUBSCRIPTIONS => self.subscribe(by, request),
-                TEST => self.push_write(by, |_| {
-                    self.shared.push.ask_test();
-                    Ok(json!({ "ok": true, "text": "A test is on its way to every device" }))
-                }),
+                TEST => match require_json(request) {
+                    Ok(()) => self.push_write(by, |_| {
+                        self.shared.push.ask_test();
+                        Ok(json!({ "ok": true, "text": "A test is on its way to every device" }))
+                    }),
+                    Err(refusal) => refusal.answer(),
+                },
                 _ => match json_body::<PushSwitches>(request) {
                     Ok(switches) => self.push_write(by, |store| {
                         store.set_push_switches(switches)?;
@@ -176,12 +179,21 @@ impl Console {
             )
             .answer();
         }
+        let key = match PushKey::open(&key_path(&self.config)) {
+            Ok(key) => key,
+            Err(error) => {
+                eprintln!("yardd: console {SUBSCRIPTIONS}: the push key: {error}");
+                return Answer::error(500, true);
+            }
+        };
+        let bound_to = binding(&self.config, &key);
         self.push_write(by, |store| {
             let id = store.add_push_device(
                 &subscription.endpoint,
                 &subscription.keys.p256dh,
                 &subscription.keys.auth,
                 label,
+                &bound_to,
                 OWNER,
             )?;
             Ok(json!({ "ok": true, "id": id, "text": "Notifications are on for this device" }))
@@ -203,19 +215,26 @@ impl Console {
     }
 }
 
-/// The request's JSON body as `T`: 415 when it is not sent as JSON, 400
-/// when it does not parse.
-fn json_body<T: serde::de::DeserializeOwned>(request: &Request<'_>) -> Result<T, writes::Refusal> {
+/// 415 unless the request is sent as `application/json`: every write is
+/// (console-api.md, Write endpoints).
+fn require_json(request: &Request<'_>) -> Result<(), writes::Refusal> {
     let json = request
         .content_type
         .and_then(|value| value.split(';').next())
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
-    if !json {
-        return Err(writes::Refusal::new(
+    match json {
+        true => Ok(()),
+        false => Err(writes::Refusal::new(
             415,
             "send the body as Content-Type: application/json",
-        ));
+        )),
     }
+}
+
+/// The request's JSON body as `T`: 415 when it is not sent as JSON, 400
+/// when it does not parse.
+fn json_body<T: serde::de::DeserializeOwned>(request: &Request<'_>) -> Result<T, writes::Refusal> {
+    require_json(request)?;
     serde_json::from_slice(request.body)
         .map_err(|error| writes::Refusal::new(400, error.to_string()))
 }

@@ -376,9 +376,11 @@ impl Topic {
         })
     }
 
-    /// Whether `name` owed the next post in this topic just after post
-    /// `id`, as the topic stood then; false when `id` is not in it.
-    pub fn owed_at(&self, id: i64, name: &str) -> bool {
+    /// Whether post `id` made `name` owe the next post: `name` owed it just
+    /// after `id`, as the topic stood then, and did not just before. False
+    /// when `id` is not in the topic, or when `name` already owed an earlier
+    /// post, which `id` leaves owed.
+    pub fn entered_owing_at(&self, id: i64, name: &str) -> bool {
         let upto = match id == self.root.id {
             true => 0,
             false => match self.replies.iter().position(|post| post.id == id) {
@@ -386,12 +388,15 @@ impl Topic {
                 None => return false,
             },
         };
-        Topic::new(
-            self.root.clone(),
-            self.replies[..upto].to_vec(),
-            self.members.clone(),
-        )
-        .owed_by(name)
+        let owed_upto = |upto: usize| {
+            Topic::new(
+                self.root.clone(),
+                self.replies[..upto].to_vec(),
+                self.members.clone(),
+            )
+            .owed_by(name)
+        };
+        owed_upto(upto) && (upto == 0 || !owed_upto(upto - 1))
     }
 
     /// The roles that owed the next post once the post `id` was written: who

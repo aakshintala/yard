@@ -249,6 +249,21 @@ fn a_test_and_the_in_view_header_reach_the_sender() {
         &world.store,
     )
     .unwrap();
+    // A test is a write: it must be sent as JSON, and a refused one queues
+    // nothing.
+    let (code, _) = call(
+        &world,
+        &phone.session,
+        "POST",
+        "/api/push/test",
+        "Content-Type: text/plain\r\n",
+        "{}",
+    );
+    assert_eq!(code, "415");
+    let (code, _) = call(&world, &phone.session, "POST", "/api/push/test", "", "");
+    assert_eq!(code, "415");
+    pusher.tick(&world.store).unwrap();
+    assert!(kept.0.lock().unwrap().is_empty());
     assert_eq!(
         write(&world, &phone.session, "/api/push/test", &json!({})).0,
         "200"
@@ -329,12 +344,17 @@ fn the_private_key_is_in_no_read() {
     }
 }
 
-/// A transport that never answers until the test ends.
-struct Silent(Mutex<mpsc::Receiver<()>>);
+/// A transport that tells the test it was entered, then never answers until
+/// the test ends.
+struct Silent {
+    entered: Mutex<mpsc::Sender<()>>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
 
 impl Transport for Silent {
     fn send(&self, _: ureq::http::Request<Vec<u8>>) -> Result<Sent, String> {
-        let _ = self.0.lock().unwrap().recv();
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.release.lock().unwrap().recv();
         Err("no answer".to_string())
     }
 }
@@ -351,29 +371,28 @@ fn a_push_service_that_never_answers_holds_up_no_post_and_no_read() {
         &subscription(1, ENDPOINT),
     );
     let (release, wait) = mpsc::channel();
+    let (entered, is_stuck) = mpsc::channel();
     let hub: Arc<Hub> = world.shared.push.clone();
     let store = Store::open(&world.config.database, world.clock.clone()).unwrap();
     let mut pusher = Pusher::new(
         world.config.clone(),
         world.clock.clone(),
         hub,
-        Arc::new(Silent(Mutex::new(wait))),
+        Arc::new(Silent {
+            entered: Mutex::new(entered),
+            release: Mutex::new(wait),
+        }),
         &store,
     )
     .unwrap();
-    let (stuck, is_stuck) = mpsc::channel();
     let sender = std::thread::spawn(move || {
         world_question(&store);
-        stuck.send(()).unwrap();
         pusher.tick(&store).unwrap();
     });
+    // The transport is inside its send, and stays there until `release`
+    // is dropped: the sender cannot have finished.
     is_stuck.recv().unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(
-        !sender.is_finished(),
-        "the sender is waiting on the push service"
-    );
-    let started = std::time::Instant::now();
+    assert!(!sender.is_finished());
     let (code, reply) = write(
         &world,
         &phone.session,
@@ -383,11 +402,7 @@ fn a_push_service_that_never_answers_holds_up_no_post_and_no_read() {
     assert_eq!(code, "200", "{reply}");
     read(&world, &phone.session, "/api/system");
     read(&world, &phone.session, "/api/push");
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(!sender.is_finished(), "still waiting on the push service");
     drop(release);
     sender.join().unwrap();
 }

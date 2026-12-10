@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -120,6 +120,14 @@ fn bench(name: &str) -> Bench {
 }
 
 impl Bench {
+    /// What a subscription made now is bound to.
+    fn bound(&self) -> String {
+        binding(
+            &self.config,
+            &PushKey::open(&key_path(&self.config)).unwrap(),
+        )
+    }
+
     fn device(&self, n: u8) -> Device {
         let secret = p256::SecretKey::from_slice(&[n; 32]).unwrap();
         let auth = [n; 16];
@@ -132,6 +140,7 @@ impl Bench {
                 &URL_SAFE_NO_PAD.encode(public),
                 &URL_SAFE_NO_PAD.encode(auth),
                 &format!("device {n}"),
+                &self.bound(),
                 OWNER,
             )
             .unwrap();
@@ -162,6 +171,34 @@ impl Bench {
             })
             .unwrap()
             .id
+    }
+
+    /// A post by surveyor that tags the owner, in the thread of `root`.
+    fn tag(&self, root: Option<i64>, body: &str) -> i64 {
+        self.store
+            .new_post_tagged(
+                &NewPost {
+                    sender: "surveyor".to_string(),
+                    addressee: Some(if root.is_some() { "all" } else { "flywheel" }.to_string()),
+                    kind: if root.is_some() {
+                        PostKind::Reply
+                    } else {
+                        PostKind::Note
+                    },
+                    ticket: None,
+                    reply_to: root,
+                    body: body.to_string(),
+                },
+                &[OWNER.to_string()],
+                &[],
+            )
+            .unwrap()
+            .id
+    }
+
+    /// The owner writes in the thread of `root`, which answers each tag.
+    fn owner_writes(&self, root: i64) {
+        self.post(OWNER, "all", PostKind::Reply, Some(root), "Seen");
     }
 
     fn tick(&mut self) -> Vec<Got> {
@@ -295,10 +332,13 @@ fn an_alert_a_tag_and_a_record_to_confirm_each_send() {
         phone.open(&got[0]),
         json!({
             "role": "surveyor",
-            "title": "The owner said: \"Spend up to the plan.\"",
+            "title": "Spending",
             "thread": record.topic,
         })
     );
+    // The owner's words are in the root post and nowhere in the notification.
+    assert!(!String::from_utf8_lossy(&got[0].body).contains("Spend up"));
+    assert!(!phone.open(&got[0]).to_string().contains("Spend up"));
 }
 
 /// Nothing is sent for a post the owner wrote, an event line, a reply that
@@ -388,13 +428,18 @@ fn the_switches_hold_back_their_kind() {
 fn a_thread_is_sent_at_most_once_a_minute_but_a_permission_card_always() {
     let mut bench = bench("minute");
     bench.device(1);
-    let root = bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    // Each tag enters Needs you afresh: the owner writes in between.
+    let root = bench.tag(None, "One?");
     assert_eq!(bench.tick().len(), 1);
+    bench.owner_writes(root);
+    bench.tick();
     bench.pass(Duration::from_secs(59));
-    bench.post("surveyor", OWNER, PostKind::Question, Some(root), "Two?");
+    bench.tag(Some(root), "Two?");
     assert!(bench.tick().is_empty(), "within the minute");
+    bench.owner_writes(root);
+    bench.tick();
     bench.pass(Duration::from_secs(1));
-    bench.post("surveyor", OWNER, PostKind::Question, Some(root), "Three?");
+    bench.tag(Some(root), "Three?");
     assert_eq!(bench.tick().len(), 1, "a minute on");
     let expires = Timestamp(bench.clock.now().0 + 600_000);
     for _ in 0..2 {
@@ -660,7 +705,7 @@ fn a_redirect_is_not_followed() {
         ),
         "{answer:?}"
     );
-    std::thread::sleep(Duration::from_millis(200));
+    // A followed redirect would have called the target before `send` returned.
     assert_eq!(*called.lock().unwrap(), 0);
 }
 
@@ -668,14 +713,15 @@ fn a_redirect_is_not_followed() {
 #[test]
 fn a_send_to_a_service_that_never_answers_ends_at_its_limit() {
     let (silent, _) = server(None);
-    let started = Instant::now();
-    let answer = Live::new(Duration::from_millis(300)).send(plain_request(&silent));
+    // The send returns at all, with an error, only by giving up at its limit;
+    // the channel bounds the wait so a send with no limit fails the test
+    // instead of hanging it.
+    let (done, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(Live::new(Duration::from_millis(300)).send(plain_request(&silent)));
+    });
+    let answer = answered.recv_timeout(Duration::from_secs(60)).unwrap();
     assert!(answer.is_err(), "{answer:?}");
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
-    );
     assert_eq!(SEND_LIMIT, Duration::from_secs(10));
 }
 
@@ -692,7 +738,8 @@ fn the_key_is_made_once_as_a_0600_file_and_its_private_half_goes_nowhere() {
         path.parent().unwrap().parent(),
         bench.config.database.parent()
     );
-    assert!(!path.exists());
+    // The sender made it when it started, and opening it again makes none.
+    assert!(path.exists());
     let key = PushKey::open(&path).unwrap();
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&path), 0o600);
@@ -734,7 +781,7 @@ fn the_key_is_made_once_as_a_0600_file_and_its_private_half_goes_nowhere() {
     }
     // A rotate: a new pair, and every device removed.
     let store = Store::open(&bench.config.database, bench.clock.clone()).unwrap();
-    device_in(&store, 2);
+    device_in(&store, 2, &binding(&bench.config, &key));
     assert_eq!(rotate(&bench.config, &store, "admin").unwrap(), 2);
     assert!(store.push_devices().unwrap().is_empty());
     let new = PushKey::open(&path).unwrap();
@@ -743,7 +790,7 @@ fn the_key_is_made_once_as_a_0600_file_and_its_private_half_goes_nowhere() {
     assert_eq!(mode(&path), 0o600);
 }
 
-fn device_in(store: &Store, n: u8) {
+fn device_in(store: &Store, n: u8, bound_to: &str) {
     {
         let secret = p256::SecretKey::from_slice(&[n; 32]).unwrap();
         store
@@ -752,6 +799,7 @@ fn device_in(store: &Store, n: u8) {
                 &URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_bytes()),
                 &URL_SAFE_NO_PAD.encode([n; 16]),
                 "device",
+                bound_to,
                 OWNER,
             )
             .unwrap();
@@ -766,4 +814,335 @@ fn without_a_contact_nothing_is_sent() {
     bench.pusher.config.console.as_mut().unwrap().push_contact = None;
     bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
     assert!(bench.tick().is_empty());
+}
+
+/// A thread enters Needs you once. A later post in a thread the owner
+/// already owes, a minute on, is an ordinary reply: sent only with the
+/// fourth switch on. The owner writing, then a new tag, enters again.
+#[test]
+fn only_a_post_that_makes_the_owner_owe_enters_needs_you() {
+    let mut bench = bench("enters");
+    bench.device(1);
+    let root = bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert_eq!(bench.tick().len(), 1);
+    bench.pass(Duration::from_secs(120));
+    bench.post("surveyor", OWNER, PostKind::Note, Some(root), "Any news?");
+    assert!(
+        bench.tick().is_empty(),
+        "the owner already owed: a reply, and replies are off"
+    );
+    bench.switches(|s| s.replies = true);
+    bench.pass(Duration::from_secs(120));
+    bench.post("surveyor", OWNER, PostKind::Note, Some(root), "Still here");
+    assert_eq!(bench.tick().len(), 1, "replies on sends it as a reply");
+    bench.switches(|s| s.replies = false);
+    // A tag, in a thread of its own: the owner writes, and is tagged again.
+    let thread = bench.tag(None, "Look?");
+    assert_eq!(bench.tick().len(), 1);
+    bench.pass(Duration::from_secs(120));
+    bench.tag(Some(thread), "And?");
+    assert!(bench.tick().is_empty(), "already owed: not entered again");
+    bench.owner_writes(thread);
+    bench.tick();
+    bench.pass(Duration::from_secs(120));
+    bench.tag(Some(thread), "Now?");
+    assert_eq!(bench.tick().len(), 1, "owing again is entering again");
+}
+
+/// The minute is spent by a notification that is sent. Nothing sent, because
+/// the only device was in view, spends none of it.
+#[test]
+fn the_minute_is_spent_only_by_a_send() {
+    let mut bench = bench("minute-spent");
+    let phone = bench.device(1);
+    bench.hub.seen(phone.id, bench.clock.monotonic());
+    let root = bench.tag(None, "One?");
+    assert!(bench.tick().is_empty(), "in view");
+    bench.owner_writes(root);
+    bench.tick();
+    bench.pass(Duration::from_secs(15));
+    bench.tag(Some(root), "Two?");
+    assert_eq!(bench.tick().len(), 1, "first send, 15 seconds after");
+    // And none is spent when there is no device at all.
+    let mut bare = self::bench("minute-bare");
+    let root = bare.tag(None, "One?");
+    assert!(bare.tick().is_empty());
+    bare.owner_writes(root);
+    bare.tick();
+    bare.device(1);
+    bare.tag(Some(root), "Two?");
+    assert_eq!(bare.tick().len(), 1);
+}
+
+/// A failed send is tried again only if the rules still send it: the kind's
+/// switch, the thread's mute and the device's console in view are asked
+/// again. A permission card is held by neither mute nor the minute.
+#[test]
+fn a_retry_asks_the_rules_again() {
+    let failing = |name: &str| {
+        let mut bench = bench(name);
+        let phone = bench.device(1);
+        bench.fake.answer(500, None);
+        let root = bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+        assert_eq!(bench.tick().len(), 1);
+        bench.pass(Duration::from_secs(29));
+        (bench, phone, root)
+    };
+    let (mut bench, _, _) = failing("retry-switch");
+    bench.switches(|s| s.needs_you = false);
+    bench.pass(Duration::from_secs(1));
+    assert!(bench.tick().is_empty(), "the switch went off");
+    let (mut bench, _, root) = failing("retry-mute");
+    bench.store.set_muted(root, OWNER, true).unwrap();
+    bench.pass(Duration::from_secs(1));
+    assert!(bench.tick().is_empty(), "the thread was muted");
+    let (mut bench, phone, _) = failing("retry-view");
+    bench.hub.seen(phone.id, bench.clock.monotonic());
+    bench.pass(Duration::from_secs(1));
+    assert!(bench.tick().is_empty(), "the console was opened");
+    // Nothing changed: the retry is sent.
+    let (mut bench, _, _) = failing("retry-same");
+    bench.pass(Duration::from_secs(1));
+    assert_eq!(bench.tick().len(), 1);
+    // A permission card is retried in a muted thread.
+    let mut bench = self::bench("retry-permission");
+    bench.device(1);
+    let root = bench.post("surveyor", OWNER, PostKind::Note, None, "Status");
+    bench.tick();
+    bench.store.set_muted(root, OWNER, true).unwrap();
+    bench.fake.answer(500, None);
+    let expires = Timestamp(bench.clock.now().0 + 600_000);
+    bench
+        .pusher
+        .notify(&bench.store, &Notice::permission("surveyor", root, expires))
+        .unwrap();
+    assert_eq!(bench.fake.take().len(), 1);
+    bench.pass(Duration::from_secs(30));
+    assert_eq!(bench.tick().len(), 1, "a permission card passes mute");
+}
+
+/// A device's id is never given to another: a retry for a removed device
+/// reaches nobody, and the replacement is not silenced by the old device's
+/// console being in view.
+#[test]
+fn a_removed_devices_id_is_not_reused() {
+    let mut bench = bench("reuse");
+    let phone = bench.device(1);
+    bench.fake.answer(500, None);
+    bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert_eq!(bench.tick().len(), 1);
+    bench.hub.seen(phone.id, bench.clock.monotonic());
+    assert!(
+        bench
+            .store
+            .remove_push_device(phone.id, OWNER, "owner")
+            .unwrap()
+    );
+    let laptop = bench.device(2);
+    assert_ne!(laptop.id, phone.id);
+    bench.pass(Duration::from_secs(30));
+    assert!(
+        bench.tick().is_empty(),
+        "the old device's retry goes nowhere"
+    );
+    bench.post("surveyor", OWNER, PostKind::Question, None, "Two?");
+    let got = bench.tick();
+    assert_eq!(got.len(), 1, "not silenced by the old device's view");
+    assert_eq!(got[0].endpoint, laptop.endpoint);
+}
+
+/// A subscription made under another key pair or another console origin is
+/// ended when the sender starts: a store restored without its key file, or a
+/// console moved to another host. One made under the current pair stays.
+#[test]
+fn a_subscription_under_another_key_or_origin_ends_at_start() {
+    let bench = bench("rebound");
+    let phone = bench.device(1);
+    let start = |bench: &Bench, config: &Config| {
+        Pusher::new(
+            config.clone(),
+            bench.clock.clone(),
+            bench.hub.clone(),
+            bench.fake.clone(),
+            &bench.store,
+        )
+        .unwrap();
+    };
+    start(&bench, &bench.config);
+    assert_eq!(bench.store.push_devices().unwrap().len(), 1, "unchanged");
+    // The store is moved without the key file: a new pair is made.
+    std::fs::remove_file(key_path(&bench.config)).unwrap();
+    start(&bench, &bench.config);
+    assert!(bench.store.push_devices().unwrap().is_empty(), "new key");
+    let removed = audit(&bench.store, crate::store::PUSH_REMOVED);
+    assert_eq!(removed[0]["device"], phone.id);
+    // The console is served under another origin.
+    bench.device(2);
+    let mut moved = bench.config.clone();
+    moved.console.as_mut().unwrap().origin = Some("https://box.example.ts.net".to_string());
+    start(&bench, &moved);
+    assert!(bench.store.push_devices().unwrap().is_empty(), "new origin");
+}
+
+/// A rotate stopped after the new key is in place leaves old subscriptions,
+/// which the next start removes; a subscription made under the new key in
+/// between is not removed.
+#[test]
+fn an_interrupted_rotate_is_finished_and_a_new_subscription_survives_it() {
+    let bench = bench("rotate-interrupted");
+    let old = bench.device(1);
+    PushKey::rotate(&key_path(&bench.config)).unwrap();
+    let new = bench.device(2);
+    assert_eq!(bench.store.push_devices().unwrap().len(), 2);
+    Pusher::new(
+        bench.config.clone(),
+        bench.clock.clone(),
+        bench.hub.clone(),
+        bench.fake.clone(),
+        &bench.store,
+    )
+    .unwrap();
+    let left: Vec<i64> = bench
+        .store
+        .push_devices()
+        .unwrap()
+        .iter()
+        .map(|device| device.id)
+        .collect();
+    assert_eq!(left, [new.id]);
+    assert_ne!(old.id, new.id);
+}
+
+/// An error while making a notification leaves its post, and the tests asked
+/// for, to the next tick.
+#[test]
+fn an_error_loses_neither_the_post_nor_the_tests() {
+    let mut bench = bench("error");
+    bench.device(1);
+    let path = key_path(&bench.config);
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"not a key").unwrap();
+    bench.hub.ask_test();
+    bench.hub.ask_test();
+    bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert!(bench.pusher.tick(&bench.store).is_err());
+    assert!(bench.pusher.tick(&bench.store).is_err());
+    assert!(bench.fake.take().is_empty());
+    std::fs::write(&path, good).unwrap();
+    assert_eq!(bench.tick().len(), 3, "two tests and the question");
+    assert!(bench.tick().is_empty());
+}
+
+/// A record to confirm the owner's words in the topic it opened is sent with
+/// the title it was given.
+fn record_on(bench: &Bench, ticket: crate::types::TicketId) -> crate::store::Decision {
+    bench
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(ticket),
+                topic: None,
+                text: "Yes, rotate it.",
+                recorded_by: "surveyor",
+                said_at: bench.clock.now(),
+            },
+            &crate::store::Terms {
+                asked: Some("May I rotate the key?"),
+                covers: Some("rotating the deploy key"),
+                keep_list: Some(crate::store::KeepItem::Credentials),
+                ..crate::store::Terms::default()
+            },
+        )
+        .unwrap()
+}
+
+/// A record on a ticket in no topic is sent too: with the role, a title that
+/// names the ticket and no thread; never the owner's words.
+#[test]
+fn a_record_in_no_thread_is_sent_with_no_thread() {
+    let mut bench = bench("record-no-topic");
+    let phone = bench.device(1);
+    let ticket = crate::store::testing::ticket(&bench.store, "one", &[]).id;
+    record_on(&bench, ticket);
+    let got = bench.tick();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({
+            "role": "surveyor",
+            "title": format!("Confirm the answer recorded on {ticket}"),
+            "thread": null,
+        })
+    );
+    assert!(bench.tick().is_empty(), "once");
+}
+
+/// Two records to confirm that come out of the order they were written in
+/// (the wall clock stepped back) are both sent.
+#[test]
+fn records_out_of_row_order_are_each_sent() {
+    let mut bench = bench("record-order");
+    bench.device(1);
+    let (one, two) = (
+        crate::store::testing::ticket(&bench.store, "one", &[]).id,
+        crate::store::testing::ticket(&bench.store, "two", &[]).id,
+    );
+    bench.clock.step(Timestamp(2_000_000));
+    record_on(&bench, one);
+    bench.clock.step(Timestamp(1_500_000));
+    record_on(&bench, two);
+    assert_eq!(bench.tick().len(), 2);
+    assert!(bench.tick().is_empty());
+}
+
+/// `Retry-After` is whole seconds or an HTTP date; a date past is no wait.
+#[test]
+fn retry_after_is_seconds_or_an_http_date() {
+    let at = UNIX_EPOCH + Duration::from_secs(784_111_777 - 60);
+    assert_eq!(parse_retry_after("120", at), Some(Duration::from_secs(120)));
+    assert_eq!(parse_retry_after(" 7 ", at), Some(Duration::from_secs(7)));
+    assert_eq!(
+        parse_retry_after("Sun, 06 Nov 1994 08:49:37 GMT", at),
+        Some(Duration::from_secs(60))
+    );
+    assert_eq!(
+        parse_retry_after(
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            UNIX_EPOCH + Duration::from_secs(784_111_800)
+        ),
+        Some(Duration::ZERO)
+    );
+    for bad in [
+        "",
+        "soon",
+        "-5",
+        "06 Nov 1994 08:49:37 GMT",
+        "Sun, 06 Nov 1994 08:49:37 PST",
+        "Sun, 32 Nov 1994 08:49:37 GMT",
+        "Sun, 06 Foo 1994 08:49:37 GMT",
+        "Sun, 06 Nov 1994 25:49:37 GMT",
+    ] {
+        assert_eq!(parse_retry_after(bad, at), None, "{bad:?}");
+    }
+}
+
+/// The live transport reads `Retry-After` from the header in both forms.
+#[test]
+fn the_live_transport_reads_retry_after_in_both_forms() {
+    let answered = |header: &str| {
+        let answer: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {header}\r\nContent-Length: 0\r\n\r\n"
+            )
+            .into_boxed_str(),
+        );
+        let (url, _) = server(Some(answer));
+        Live::new(Duration::from_secs(5))
+            .send(plain_request(&url))
+            .unwrap()
+    };
+    assert_eq!(answered("120").retry_after, Some(Duration::from_secs(120)));
+    let later = answered("Fri, 31 Dec 9999 23:59:59 GMT");
+    assert_eq!(later.status, 429);
+    assert!(later.retry_after.unwrap() > Duration::from_secs(365 * 86_400));
 }

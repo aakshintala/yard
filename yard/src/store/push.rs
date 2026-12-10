@@ -25,6 +25,8 @@ pub struct PushDevice {
     pub p256dh: String,
     pub auth: String,
     pub label: String,
+    /// The key pair and console origin it was made under.
+    pub bound_to: String,
     pub added_at: Timestamp,
     pub last_sent_at: Option<Timestamp>,
     pub failing_since: Option<Timestamp>,
@@ -51,7 +53,8 @@ impl Default for PushSwitches {
     }
 }
 
-const COLUMNS: &str = "id, endpoint, p256dh, auth, label, added_at, last_sent_at, failing_since";
+const COLUMNS: &str =
+    "id, endpoint, p256dh, auth, label, bound_to, added_at, last_sent_at, failing_since";
 
 fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
     Ok(PushDevice {
@@ -60,31 +63,33 @@ fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
         p256dh: row.get(2)?,
         auth: row.get(3)?,
         label: row.get(4)?,
-        added_at: Timestamp(row.get(5)?),
-        last_sent_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
-        failing_since: row.get::<_, Option<i64>>(7)?.map(Timestamp),
+        bound_to: row.get(5)?,
+        added_at: Timestamp(row.get(6)?),
+        last_sent_at: row.get::<_, Option<i64>>(7)?.map(Timestamp),
+        failing_since: row.get::<_, Option<i64>>(8)?.map(Timestamp),
     })
 }
 
 impl Store {
-    /// Store a device, or relabel and rekey the one with this endpoint.
-    /// Returns its id.
+    /// Store a device made under `bound_to`, or relabel and rekey the one
+    /// with this endpoint. Returns its id.
     pub fn add_push_device(
         &self,
         endpoint: &str,
         p256dh: &str,
         auth: &str,
         label: &str,
+        bound_to: &str,
         by: &str,
     ) -> Result<i64, StoreError> {
         let id: i64 = self.conn.query_row(
-            "INSERT INTO push_subscriptions (endpoint, p256dh, auth, label, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO push_subscriptions (endpoint, p256dh, auth, label, bound_to, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (endpoint) DO UPDATE SET
                  p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label,
-                 failing_since = NULL
+                 bound_to = excluded.bound_to, failing_since = NULL
              RETURNING id",
-            params![endpoint, p256dh, auth, label, self.now().0],
+            params![endpoint, p256dh, auth, label, bound_to, self.now().0],
             |row| row.get(0),
         )?;
         self.audit_push(by, PUSH_SUBSCRIBED, json!({ "device": id, "label": label }))?;
@@ -103,11 +108,24 @@ impl Store {
         Ok(removed)
     }
 
-    /// Remove every device, as a new key pair does. Returns how many.
-    pub fn remove_push_devices(&self, by: &str, why: &str) -> Result<usize, StoreError> {
+    /// Remove every device not made under `bound_to`, in one transaction:
+    /// each was made with a key pair or for a console origin that is no
+    /// longer the current one. Returns how many.
+    pub fn remove_push_devices_not_bound_to(
+        &self,
+        bound_to: &str,
+        by: &str,
+        why: &str,
+    ) -> Result<usize, StoreError> {
+        let tx = self.join()?;
         let mut removed = 0;
         for device in self.push_devices()? {
-            removed += usize::from(self.remove_push_device(device.id, by, why)?);
+            if device.bound_to != bound_to {
+                removed += usize::from(self.remove_push_device(device.id, by, why)?);
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
         }
         Ok(removed)
     }

@@ -15,11 +15,11 @@
 //! The payload is the role, the title and the thread's id, and nothing else,
 //! encrypted to the device's key (RFC 8291) by `web-push-native`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -29,7 +29,10 @@ use web_push_native::{WebPushBuilder, p256};
 
 use crate::config::Config;
 use crate::ports::clock::Clock;
-use crate::store::{OWNER, Post, PostKind, PushDevice, PushSwitches, Store, StoreError, YARDD};
+use crate::store::{
+    OWNER, Post, PostKind, PushDevice, PushSwitches, SessionAnswer, Store, StoreError, YARDD,
+    days_from_civil,
+};
 use crate::types::Timestamp;
 
 /// The body of a permission card's notification.
@@ -193,13 +196,43 @@ fn made_at(path: &Path) -> std::io::Result<Timestamp> {
     Ok(Timestamp(ms))
 }
 
-/// `yard push rotate`: a new pair, and every subscription removed, since
-/// each was made with the old one. Returns how many devices were removed.
+/// What a subscription is made under: the key pair's fingerprint and the
+/// console's origin. A change to either ends every subscription made under
+/// the old one (console-api.md, Amendment 2026-12-05 (9)).
+pub fn binding(config: &Config, key: &PushKey) -> String {
+    let origin =
+        config
+            .console
+            .as_ref()
+            .map_or_else(String::new, |console| match &console.origin {
+                Some(origin) => crate::config::canonical_origin(origin)
+                    .map_or_else(|| origin.clone(), |(origin, _)| origin),
+                None => format!("http://{}", console.listen),
+            });
+    format!("{}@{origin}", key.fingerprint())
+}
+
+/// End every subscription not made under `key` and this console's origin.
+/// Returns how many were removed.
+pub fn end_stale(
+    config: &Config,
+    store: &Store,
+    key: &PushKey,
+    by: &str,
+    why: &str,
+) -> Result<usize, StoreError> {
+    store.remove_push_devices_not_bound_to(&binding(config, key), by, why)
+}
+
+/// `yard push rotate`: a new pair, and every subscription made with the old
+/// one removed. The new file is in place first, so a stop between the two
+/// steps leaves old subscriptions that [`end_stale`] removes at the next
+/// start, and a device that subscribes in between keeps its subscription.
+/// Returns how many devices were removed.
 pub fn rotate(config: &Config, store: &Store, by: &str) -> Result<usize, String> {
-    PushKey::rotate(&key_path(config)).map_err(|error| format!("the push key: {error}"))?;
-    store
-        .remove_push_devices(by, "rotate")
-        .map_err(|error| error.to_string())
+    let key =
+        PushKey::rotate(&key_path(config)).map_err(|error| format!("the push key: {error}"))?;
+    end_stale(config, store, &key, by, "rotate").map_err(|error| error.to_string())
 }
 
 /// Why a notification is sent: which switch holds it.
@@ -347,7 +380,7 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
     let title = topic.title();
     let why = if post.kind == PostKind::Alert && to_owner {
         Why::Alert
-    } else if topic.owed_at(post.id, OWNER) {
+    } else if topic.entered_owing_at(post.id, OWNER) {
         Why::NeedsYou
     } else if topic.members.iter().any(|member| member == OWNER) {
         Why::Reply
@@ -437,6 +470,43 @@ pub struct Answer {
     pub retry_after: Option<Duration>,
 }
 
+/// A `Retry-After` value (RFC 9110, 10.2.3) as a wait from `now`: whole
+/// seconds, or an HTTP date in the form a sender must use, `Sun, 06 Nov 1994
+/// 08:49:37 GMT`; a date already past is no wait. `None` for anything else.
+pub fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return value.parse().ok().map(Duration::from_secs);
+    }
+    let parts: Vec<&str> = value.split_ascii_whitespace().collect();
+    let [weekday, day, month, year, time, "GMT"] = parts[..] else {
+        return None;
+    };
+    if !weekday.ends_with(',') {
+        return None;
+    }
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|name| *name == month)? as i64
+        + 1;
+    let clock: Vec<i64> = time
+        .split(':')
+        .map(|part| part.parse().ok())
+        .collect::<Option<_>>()?;
+    let [hour, minute, second] = clock[..] else {
+        return None;
+    };
+    let (day, year): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
+    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let at = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+    let now = i64::try_from(now.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    Some(Duration::from_secs(u64::try_from(at - now).unwrap_or(0)))
+}
+
 /// How a request reaches a push service.
 pub trait Transport: Send + Sync {
     /// Send `request`; `Err` when no answer came, within the limit or at all.
@@ -469,8 +539,7 @@ impl Transport for Live {
             .headers()
             .get("retry-after")
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
+            .and_then(|value| parse_retry_after(value, SystemTime::now()));
         Ok(Answer {
             status: response.status().as_u16(),
             retry_after,
@@ -516,8 +585,12 @@ impl Hub {
         self.lock().tests += 1;
     }
 
-    fn take_tests(&self) -> usize {
-        std::mem::take(&mut self.lock().tests)
+    /// Take one test asked for; false when none is waiting.
+    fn take_test(&self) -> bool {
+        let mut state = self.lock();
+        let waiting = state.tests > 0;
+        state.tests = state.tests.saturating_sub(1);
+        waiting
     }
 }
 
@@ -536,9 +609,12 @@ pub struct Pusher {
     pub clock: Arc<dyn Clock>,
     pub hub: Arc<Hub>,
     pub transport: Arc<dyn Transport>,
-    /// The newest post and confirm record already looked at.
+    /// The newest post already handled.
     seen_post: i64,
-    seen_record: i64,
+    /// The records to confirm already handled, by row, while each is still
+    /// to confirm. Rows, not a high-water mark: `pending_answers` is in
+    /// the order the owner said them, which is not the order written.
+    seen_records: HashSet<i64>,
     /// When each thread was last sent a notification.
     last_per_thread: HashMap<i64, Duration>,
     retries: Vec<Retry>,
@@ -549,7 +625,8 @@ const EVERY: Duration = Duration::from_secs(1);
 
 impl Pusher {
     /// A sender that sends only for what is written after `store`'s
-    /// present.
+    /// present. It first ends each subscription not made under the current
+    /// key pair and console origin.
     pub fn new(
         config: Config,
         clock: Arc<dyn Clock>,
@@ -557,16 +634,28 @@ impl Pusher {
         transport: Arc<dyn Transport>,
         store: &Store,
     ) -> Result<Pusher, StoreError> {
-        Ok(Pusher {
+        let pusher = Pusher {
             config,
             clock,
             hub,
             transport,
             seen_post: store.last_post_id()?,
-            seen_record: last_record(store)?,
+            seen_records: store
+                .pending_answers()?
+                .iter()
+                .map(|answer| answer.record.row)
+                .collect(),
             last_per_thread: HashMap::new(),
             retries: Vec::new(),
-        })
+        };
+        // A key that cannot be read is no reason not to start: each send
+        // reports it.
+        if pusher.config.console.is_some()
+            && let Err(error) = pusher.key(store)
+        {
+            eprintln!("yardd: notifications: {error}");
+        }
+        Ok(pusher)
     }
 
     pub fn run(mut self) {
@@ -582,32 +671,32 @@ impl Pusher {
 
     /// Send what is due: the tests asked for, what the posts and records
     /// written since the last tick send, and the retries whose time came.
+    /// A post or record counts as handled only once its notification is
+    /// made, so an error leaves it for the next tick.
     pub fn tick(&mut self, store: &Store) -> Result<(), StoreError> {
-        for _ in 0..self.hub.take_tests() {
-            self.notify(store, &Notice::test())?;
+        while self.hub.take_test() {
+            if let Err(error) = self.notify(store, &Notice::test()) {
+                self.hub.ask_test();
+                return Err(error);
+            }
         }
         for post in store.posts_after(self.seen_post)? {
-            self.seen_post = post.id;
             if let Some(notice) = notice_for(store, &post)? {
                 self.notify(store, &notice)?;
             }
+            self.seen_post = post.id;
         }
-        for answer in store.pending_answers()? {
-            if answer.record.row <= self.seen_record {
+        let pending = store.pending_answers()?;
+        self.seen_records
+            .retain(|row| pending.iter().any(|answer| answer.record.row == *row));
+        for answer in pending {
+            if self.seen_records.contains(&answer.record.row) {
                 continue;
             }
-            self.seen_record = answer.record.row;
-            let Some(thread) = answer.decision.topic else {
-                continue;
-            };
-            if store.muted(store.topic(thread)?.root.id, OWNER)? {
-                continue;
+            if let Some(notice) = record_notice(store, &answer)? {
+                self.notify(store, &notice)?;
             }
-            let topic = store.topic(thread)?;
-            let role = answer.decision.recorded_by.as_deref().unwrap_or(YARDD);
-            let notice =
-                Notice::in_thread(Why::NeedsYou, role, &topic.title(), Some(topic.root.id));
-            self.notify(store, &notice)?;
+            self.seen_records.insert(answer.record.row);
         }
         let now = self.clock.monotonic();
         let (due, later) = std::mem::take(&mut self.retries)
@@ -615,53 +704,103 @@ impl Pusher {
             .partition::<Vec<_>, _>(|retry| retry.due <= now);
         self.retries = later;
         if !due.is_empty() {
-            let key = self.key()?;
+            let key = self.key(store)?;
             for retry in due {
-                if let Some(device) = store.push_device(retry.device)? {
-                    self.send(store, &key, &device, &retry.notice, retry.failed)?;
+                let Some(device) = store.push_device(retry.device)? else {
+                    continue;
+                };
+                // The rules are asked again: the owner may have switched
+                // the kind off, muted the thread or opened the console.
+                if self.held_back(store, &retry.notice, Some(device.id), now)? {
+                    continue;
                 }
+                self.send(store, &key, &device, &retry.notice, retry.failed)?;
             }
         }
         Ok(())
     }
 
-    /// Send `notice` to each device the rules let it reach: the switches,
-    /// then one per thread in a minute, then the devices not in view. A
-    /// test passes every rule; a permission card passes the minute.
-    pub fn notify(&mut self, store: &Store, notice: &Notice) -> Result<(), StoreError> {
+    /// Whether the rules hold `notice` back now: its switch is off, its
+    /// thread is muted (a permission card excepted), or, with `device`, that
+    /// device's console is in view. A test is held back by none.
+    fn held_back(
+        &self,
+        store: &Store,
+        notice: &Notice,
+        device: Option<i64>,
+        now: Duration,
+    ) -> Result<bool, StoreError> {
         if !notice.switched_on(store.push_switches()?) {
+            return Ok(true);
+        }
+        if let (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) = (notice.thread, notice.why)
+            && store.muted(thread, OWNER)?
+        {
+            return Ok(true);
+        }
+        Ok(notice.why != Why::Test && device.is_some_and(|id| self.hub.in_view(id, now)))
+    }
+
+    /// Send `notice` to each device the rules let it reach: the switches and
+    /// mute, then one per thread in a minute, then the devices not in view.
+    /// A test passes every rule; a permission card passes the minute. The
+    /// minute counts only a notification that is sent.
+    pub fn notify(&mut self, store: &Store, notice: &Notice) -> Result<(), StoreError> {
+        let now = self.clock.monotonic();
+        if self.held_back(store, notice, None, now)? {
             return Ok(());
         }
-        let now = self.clock.monotonic();
-        if let (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) = (notice.thread, notice.why)
-        {
-            if self
+        let limited = match (notice.thread, notice.why) {
+            (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) => Some(thread),
+            _ => None,
+        };
+        if let Some(thread) = limited
+            && self
                 .last_per_thread
                 .get(&thread)
                 .is_some_and(|at| now.saturating_sub(*at) < ONE_PER_THREAD)
-            {
-                return Ok(());
-            }
-            self.last_per_thread.insert(thread, now);
+        {
+            return Ok(());
         }
-        let devices: Vec<PushDevice> = store
-            .push_devices()?
-            .into_iter()
-            .filter(|device| notice.why == Why::Test || !self.hub.in_view(device.id, now))
-            .collect();
+        if self
+            .config
+            .console
+            .as_ref()
+            .is_none_or(|console| console.push_contact.is_none())
+        {
+            return Ok(());
+        }
+        let key = self.key(store)?;
+        let mut devices = Vec::new();
+        for device in store.push_devices()? {
+            if !self.held_back(store, notice, Some(device.id), now)? {
+                devices.push(device);
+            }
+        }
         if devices.is_empty() {
             return Ok(());
         }
-        let key = self.key()?;
         for device in devices {
             self.send(store, &key, &device, notice, 0)?;
+        }
+        if let Some(thread) = limited {
+            self.last_per_thread.insert(thread, now);
         }
         Ok(())
     }
 
-    fn key(&self) -> Result<PushKey, StoreError> {
-        PushKey::open(&key_path(&self.config))
-            .map_err(|error| StoreError::Board(format!("the push key: {error}")))
+    /// The key pair, made first when there is none, after ending each
+    /// subscription not made under it and this console's origin.
+    fn key(&self, store: &Store) -> Result<PushKey, StoreError> {
+        let key = PushKey::open(&key_path(&self.config))
+            .map_err(|error| StoreError::Board(format!("the push key: {error}")))?;
+        let ended = end_stale(&self.config, store, &key, YARDD, "key or origin changed")?;
+        if ended > 0 {
+            eprintln!(
+                "yardd: notifications: {ended} subscription(s) ended: the key or origin changed"
+            );
+        }
+        Ok(key)
     }
 
     /// One request to one device, after `failed` failed tries: a success
@@ -724,13 +863,31 @@ impl Pusher {
     }
 }
 
-fn last_record(store: &Store) -> Result<i64, StoreError> {
-    Ok(store
-        .pending_answers()?
-        .iter()
-        .map(|answer| answer.record.row)
-        .max()
-        .unwrap_or(0))
+/// What a record waiting to be confirmed sends. A record in a thread is sent
+/// with that thread's title: the headline its own topic was opened with, not
+/// the owner's words that topic's root post holds. A record in no thread is
+/// sent with no thread id and a title that names its ticket.
+fn record_notice(store: &Store, answer: &SessionAnswer) -> Result<Option<Notice>, StoreError> {
+    let role = answer.decision.recorded_by.as_deref().unwrap_or(YARDD);
+    let Some(thread) = answer.decision.topic else {
+        let title = match answer.decision.ticket {
+            Some(ticket) => format!("Confirm the answer recorded on {ticket}"),
+            None => "Confirm a recorded answer".to_string(),
+        };
+        return Ok(Some(Notice::in_thread(Why::NeedsYou, role, &title, None)));
+    };
+    let topic = store.topic(thread)?;
+    let title = topic
+        .stored_title
+        .clone()
+        .or_else(|| topic.root.headline.clone())
+        .unwrap_or_else(|| topic.title());
+    Ok(Some(Notice::in_thread(
+        Why::NeedsYou,
+        role,
+        &title,
+        Some(topic.root.id),
+    )))
 }
 
 #[cfg(test)]

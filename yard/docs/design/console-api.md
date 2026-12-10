@@ -1495,7 +1495,7 @@ Each of the three kinds has a switch in the console, under More, "Notifications"
 
 Ruling D-287-1 (ticket 36) settles two points the rules above left open:
 
-- The payload is the role, the title and the thread's id, and nothing else. The id is an identifier, not content: it is the notification's tag, so a newer one for a thread replaces the older, and its link, so a press opens the thread. An alert to all, which is in no thread, is sent with its headline and no id.
+- The payload is the role, the title and the thread's id, and nothing else. The id is an identifier, not content: it is the notification's tag, so a newer one for a thread replaces the older, and its link, so a press opens the thread. An alert to all, which is in no thread, is sent with its headline and no id. So is a record to confirm that names no thread: its title names its ticket, never the owner's words. A record in a thread is sent with the title that thread was opened with.
 - "Send a test" sends one notification to every listed device and skips every rule: the switches, mute, the 60-second rule and the in-view rule. Its role is `yard`, its title "Test notification", and it has no thread id.
 
 Rejected: an outside notification service. Thread titles would pass through a third party in the clear. Rejected: the post's text in the notification. A lock screen is read by whoever holds the phone. Rejected: waiting for a native app. A permission card, and every question, expires or sits unseen until the console is opened.
