@@ -854,6 +854,8 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `posts[].card` | boolean | `true` for a post `yardd` wrote by the card rule (Amendment 14), whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
 | `posts[].tags`, `posts[].cc` | string[] | Names tagged and copied by this post | posts.tags, posts.cc |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
+| `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
+| `posts[].quote.id`, `posts[].quote.sender`, `posts[].quote.line` | integer, string, string | The quoted post's id and sender, and its headline or first line cut at 140 bytes | the quoted post |
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
 | `posts[].to` | string or null | For a question, the name it is put to: `owner` or a role. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |

@@ -409,6 +409,12 @@ pub enum Command {
         #[arg(long = "file-id", hide = true)]
         #[serde(default)]
         file_ids: Vec<i64>,
+        /// An earlier post of the same thread that this one answers, shown
+        /// above it as a quote line. Only for a post inside a thread; use it
+        /// when the post answered is not the latest in a long thread.
+        #[arg(long)]
+        #[serde(default)]
+        quote: Option<i64>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -3300,7 +3306,17 @@ pub fn execute_store_on(
             quiet,
             files,
             file_ids,
+            quote,
         } => {
+            // A quote is a post of the reply's own thread; a new root has
+            // none (D-289-1, 2).
+            if quote.is_some() && reply_to.is_none() {
+                return Err(CliError::Usage(
+                    "--quote needs --reply-to: a post quotes only one of its own thread, \
+                     and a new thread has none"
+                        .into(),
+                ));
+            }
             if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
                 return Err(CliError::Usage(format!(
                     "a post takes at most {} files",
@@ -3359,6 +3375,8 @@ pub fn execute_store_on(
                     .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
                 ids.push(row.id);
             }
+            // The quote is checked in the post's transaction: a refused one
+            // leaves no post behind.
             let post = store.joined(|| {
                 let post = store.write_post(
                     &new,
@@ -3370,6 +3388,9 @@ pub fn execute_store_on(
                     *quiet,
                 )?;
                 store.attach_files(post.id, &ids, from)?;
+                if let Some(quoted) = quote {
+                    store.quote_post(&post, *quoted)?;
+                }
                 Ok::<_, CliError>(post)
             })?;
             let mut notes: Vec<String> = store
@@ -11884,6 +11905,46 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             )
             .unwrap_err();
         assert!(refused.to_string().contains("--quiet"), "{refused}");
+    }
+
+    #[test]
+    fn post_quote_stores_an_earlier_post_of_the_thread_and_refuses_one_elsewhere() {
+        let world = World::new("quote");
+        // `args` is split on spaces, after the sender, body and headline.
+        let post = |args: &str| -> Result<i64, CliError> {
+            let base = [
+                "post",
+                "--from",
+                "surveyor",
+                "--text",
+                "x",
+                "--headline",
+                "Look",
+            ];
+            let args: Vec<&str> = base.into_iter().chain(args.split(' ')).collect();
+            Ok(world.yard(&args)?.text.parse().unwrap())
+        };
+        let note = "--to flywheel --kind note";
+        let (here, there) = (post(note).unwrap(), post(note).unwrap());
+        let reply = |root: i64| format!("--kind reply --reply-to {root}");
+        let first = post(&reply(here)).unwrap();
+        let elsewhere = post(&reply(there)).unwrap();
+        let quoted = post(&format!("{} --quote {first}", reply(here))).unwrap();
+        let unquoted = post(&reply(here)).unwrap();
+        let quotes = world.store.quotes_in(here).unwrap();
+        assert_eq!(quotes, [(quoted, first)].into());
+        assert!(!quotes.contains_key(&unquoted));
+
+        let count = || world.store.topic(here).unwrap().replies.len();
+        let before = count();
+        for bad in [elsewhere, 9999] {
+            let refused = post(&format!("{} --quote {bad}", reply(here))).unwrap_err();
+            assert!(refused.to_string().contains("--quote"), "{refused}");
+        }
+        assert_eq!(count(), before, "a refused quote leaves no post behind");
+        // A post that opens a thread quotes nothing.
+        let refused = post(&format!("{note} --quote {here}")).unwrap_err();
+        assert!(refused.to_string().contains("--quote"), "{refused}");
     }
 
     #[test]
