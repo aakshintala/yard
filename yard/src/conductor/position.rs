@@ -1182,8 +1182,13 @@ impl Facts {
                         }
                         // A ruling on a `surveyor` park releases the held
                         // findings it names from the hold: one fix round
-                        // runs, with the ruling in its brief (D-239-4).
-                        (Some(ruling), false) if last_park == Some(ParkReason::Surveyor) => {
+                        // runs, with the ruling in its brief (D-239-4). The
+                        // `UNDECIDED:` ones it closed with `findings.settled`
+                        // just before are not named, and buy no fix round
+                        // (t-263).
+                        (Some(ruling), false)
+                            if last_park == Some(ParkReason::Surveyor) && !findings.is_empty() =>
+                        {
                             facts.surveyor.retain(|id| !findings.contains(id));
                             facts.fix_owed = Some(ParkReason::Surveyor);
                             facts.answering = Some(ruling.clone());
