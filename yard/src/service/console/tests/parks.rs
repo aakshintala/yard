@@ -250,3 +250,26 @@ fn a_press_on_a_park_topic_that_is_no_longer_open_is_409_and_writes_nothing() {
     let (status, value) = signed(&world, &phone, &unpark, &body);
     assert_eq!(status, "200", "{value}");
 }
+
+/// A `ci_failed` park a role has taken puts nothing in front of the owner:
+/// no entry or alert in `GET /api/needs-you`, nothing added to
+/// `GET /api/nav`'s `needs_you`; the park still shows in System.
+#[test]
+fn a_role_taken_ci_failed_park_shows_the_owner_nothing() {
+    let world = world("ci-failed-no-owner", Duration::from_secs(5));
+    let read = |path: &str| -> Value {
+        serde_json::from_str(body(&get(world.addr, path))).unwrap()
+    };
+    let before = read("/api/nav")["needs_you"].clone();
+    let id = parked(&world, &[]);
+    world
+        .store
+        .move_park(id, "surveyor", "flywheel", "yours", || Ok(()))
+        .unwrap();
+    let needs = read("/api/needs-you");
+    assert_eq!(needs["topics"], json!([]), "{needs}");
+    assert_eq!(needs["alerts"], json!([]), "{needs}");
+    assert_eq!(read("/api/nav")["needs_you"], before);
+    let system = read("/api/system").to_string();
+    assert!(system.contains(&id.to_string()), "{system}");
+}
