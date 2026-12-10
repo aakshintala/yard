@@ -49,9 +49,12 @@ pub struct Attached {
     pub size: u64,
     /// The name of its copy in the folder of attached files.
     kept: String,
-    /// What Yard named it once uploaded: a retry does not upload it again.
+    /// What Yard named it once uploaded: a retry does not upload it again while the id is fresh.
     #[serde(default)]
     pub id: Option<u64>,
+    /// When `id` was given, in milliseconds since 1970 UTC.
+    #[serde(default)]
+    at: i64,
     /// Its bytes, until the draft is next restored: with no folder (a test, a `--snap` run)
     /// they are kept only here.
     #[serde(skip)]
@@ -60,7 +63,16 @@ pub struct Attached {
     pub up: Arc<Mutex<Up>>,
 }
 
+/// How long an id Yard gave is reused. Yard drops an upload that no post has taken after an
+/// hour, so a file whose id is older than this is uploaded again from its copy on the device.
+const FRESH_MS: i64 = 30 * 60 * 1000;
+
 impl Attached {
+    /// Whether its id, if it has one, is still one Yard holds, `now` being the time of the send.
+    fn fresh(&self, now: i64) -> Option<u64> {
+        self.id.filter(|_| (0..FRESH_MS).contains(&(now - self.at)))
+    }
+
     pub fn up(&self) -> Up {
         self.up.lock().map(|u| u.clone()).unwrap_or_default()
     }
@@ -154,26 +166,37 @@ pub fn add(st: &mut State, to: Target, picked: Vec<(String, Vec<u8>)>, tx: &mut 
     };
     let room = MOST.saturating_sub(list.len());
     let over = picked.len() > room;
+    let mut lost = Vec::new();
     for (name, bytes) in picked.into_iter().take(room) {
         let kept = unique();
-        if let Some(d) = &folder {
-            let wrote =
-                std::fs::create_dir_all(d).and_then(|()| std::fs::write(d.join(&kept), &bytes));
-            if let Err(e) = wrote {
-                eprintln!("yard: could not keep an attached file: {e}");
-            }
+        if let Some(d) = &folder
+            && std::fs::create_dir_all(d)
+                .and_then(|()| std::fs::write(d.join(&kept), &bytes))
+                .is_err()
+        {
+            // With no copy on the device the draft would lose it at a restart: it is not attached.
+            let _ = std::fs::remove_file(d.join(&kept));
+            lost.push(name);
+            continue;
         }
         list.push(Attached {
             name,
             size: bytes.len() as u64,
             kept,
             id: None,
+            at: 0,
             bytes: Some(Arc::new(bytes)),
             up: Arc::default(),
         });
     }
     keep(st, to);
-    if over {
+    if !lost.is_empty() {
+        notice(
+            st,
+            format!("Could not keep {} on this device.", lost.join(", ")),
+            tx,
+        );
+    } else if over {
         notice(st, format!("At most {MOST} files go on a post."), tx);
     }
 }
@@ -283,6 +306,8 @@ pub fn dropped(st: &mut State, to: Option<Target>, paths: &[PathBuf], tx: &mut T
 /// What the uploads of a send gave: Yard's id for each file that went, by its copy's name, and
 /// the first that failed.
 pub struct Uploads {
+    /// The time of the send, which stamps the ids that are new.
+    pub at: i64,
     pub ids: Vec<(String, u64)>,
     pub failed: Option<(String, WriteError)>,
 }
@@ -293,21 +318,24 @@ impl Uploads {
     }
 }
 
-/// Uploads each of `files` not yet uploaded, in order, stopping at the first that fails. Each
-/// one's progress goes to its chip, and `wake` draws it.
+/// Uploads each of `files` not yet uploaded, or uploaded before [`FRESH_MS`] ago at `now`, in
+/// order, stopping at the first that fails. Each one's progress goes to its chip, and `wake`
+/// draws it.
 pub fn upload(
     fetch: &dyn Fetch,
     origin: &str,
     dir: Option<&Path>,
     files: &[Attached],
+    now: i64,
     wake: &(dyn Fn() + Sync),
 ) -> Uploads {
     let mut out = Uploads {
+        at: now,
         ids: Vec::new(),
         failed: None,
     };
     for a in files {
-        if let Some(id) = a.id {
+        if let Some(id) = a.fresh(now) {
             out.ids.push((a.kept.clone(), id));
             continue;
         }
@@ -357,13 +385,19 @@ pub fn waker(handle: Option<AppHandle<State>>) -> impl Fn() + Sync + Send + 'sta
 /// Records the ids `got` gave the files of `to`.
 pub fn uploaded(st: &mut State, to: Target, got: &Uploads) {
     if let Some((_, list)) = slot(st, to) {
-        for a in list.iter_mut() {
-            if let Some((_, id)) = got.ids.iter().find(|(k, _)| *k == a.kept) {
-                a.id = Some(*id);
-            }
-        }
+        list.iter_mut().for_each(|a| record(a, got));
     }
     keep(st, to);
+}
+
+/// Notes the id `got` gave `a`, stamped with the send's time when it is a new one.
+fn record(a: &mut Attached, got: &Uploads) {
+    if let Some((_, id)) = got.ids.iter().find(|(k, _)| *k == a.kept)
+        && a.fresh(got.at) != Some(*id)
+    {
+        a.id = Some(*id);
+        a.at = got.at;
+    }
 }
 
 /// The console refused the post: the ids may be what it refused (used or unknown), so each file
@@ -375,6 +409,15 @@ pub fn forget_ids(st: &mut State, to: Target) {
         }
     }
     keep(st, to);
+}
+
+/// [`forget_ids`] for the draft kept under `draft` when its box is not open.
+pub fn forget_ids_closed(st: &mut State, draft: &str) {
+    edit_closed(st, draft, |list, _| {
+        for a in list.iter_mut() {
+            a.id = None;
+        }
+    });
 }
 
 /// The post carrying the files with `ids` was written: they leave the draft, and their copies
@@ -409,11 +452,7 @@ fn edit_closed(st: &mut State, draft: &str, f: impl FnOnce(&mut Vec<Attached>, O
 /// [`uploaded`] for the draft kept under `draft` when its box is not open.
 pub fn uploaded_closed(st: &mut State, draft: &str, got: &Uploads) {
     edit_closed(st, draft, |list, _| {
-        for a in list.iter_mut() {
-            if let Some((_, id)) = got.ids.iter().find(|(k, _)| *k == a.kept) {
-                a.id = Some(*id);
-            }
-        }
+        list.iter_mut().for_each(|a| record(a, got))
     });
 }
 
@@ -588,5 +627,47 @@ mod tests {
         assert_eq!(pasted("pasted-3.png"), Some(3));
         assert_eq!(pasted("pasted-x.png"), None);
         assert_eq!(pasted("plan.png"), None);
+    }
+
+    fn held(name: &str, id: Option<u64>, at: i64) -> Attached {
+        Attached {
+            name: name.into(),
+            size: 3,
+            kept: name.into(),
+            id,
+            at,
+            bytes: Some(Arc::new(b"abc".to_vec())),
+            up: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn an_id_older_than_half_an_hour_is_uploaded_again_and_a_fresh_one_is_used_as_it_is() {
+        let fake = crate::fixtures::Fake::console();
+        let now = 5 * FRESH_MS;
+        let mut files = [
+            held("stale", Some(7), now - FRESH_MS - 1),
+            held("fresh", Some(8), now - 1000),
+            // An id kept before ids carried their time: it cannot be told to be fresh.
+            held("unstamped", Some(9), 0),
+            held("new", None, 0),
+        ];
+        let got = upload(&fake, "https://yard.example", None, &files, now, &|| {});
+        assert!(got.failed.is_none());
+        assert_eq!(
+            got.ids,
+            [
+                ("stale".into(), 101),
+                ("fresh".into(), 8),
+                ("unstamped".into(), 102),
+                ("new".into(), 103)
+            ]
+        );
+        let names: Vec<_> = fake.uploads().into_iter().map(|u| u.1).collect();
+        assert_eq!(names, ["stale", "unstamped", "new"]);
+        files.iter_mut().for_each(|a| record(a, &got));
+        // A reused id keeps the time it was given; a new one takes the send's.
+        assert_eq!((files[1].id, files[1].at), (Some(8), now - 1000));
+        assert_eq!((files[0].id, files[0].at), (Some(101), now));
     }
 }

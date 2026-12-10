@@ -3,7 +3,7 @@
 //! the Objective-C runtime. A PNG or WebP comes as it is; any other photo, HEIC among them, comes
 //! through the platform's own conversion to JPEG.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Mutex, OnceLock};
 
 use block2::{Block, RcBlock};
@@ -25,6 +25,9 @@ type Done = Box<dyn FnOnce(Picked) + Send>;
 type FilesDone = Box<dyn FnOnce(PickedFiles) + Send>;
 
 thread_local! {
+    /// How many files the Files picker that is up may give: it cannot be limited, so what it
+    /// gave is counted before any is read.
+    static DOCUMENTS_MOST: Cell<usize> = const { Cell::new(0) };
     /// The files pickers' delegate while one is up, and what runs with the answer.
     static FILES: RefCell<Option<(Retained<AnyObject>, FilesDone)>> = const { RefCell::new(None) };
     /// The picker's delegate, held while the picker is up (the picker holds it weakly), and
@@ -55,7 +58,7 @@ pub fn pick_files<S: 'static>(
     let shown = unsafe {
         match from {
             From::Photos => present_photos(finish, most),
-            From::Files => present_documents(finish),
+            From::Files => present_documents(finish, most),
         }
     };
     if let Err(finish) = shown {
@@ -97,7 +100,7 @@ unsafe fn present_photos(finish: FilesDone, most: usize) -> Result<(), FilesDone
     Ok(())
 }
 
-unsafe fn present_documents(finish: FilesDone) -> Result<(), FilesDone> {
+unsafe fn present_documents(finish: FilesDone, most: usize) -> Result<(), FilesDone> {
     let Some(top) = (unsafe { top_controller() }) else {
         return Err(finish);
     };
@@ -117,6 +120,7 @@ unsafe fn present_documents(finish: FilesDone) -> Result<(), FilesDone> {
         let _: () = msg_send![&*picker, setAllowsMultipleSelection: true];
         let delegate: Retained<AnyObject> = msg_send![documents_class(), new];
         let _: () = msg_send![&*picker, setDelegate: &*delegate];
+        DOCUMENTS_MOST.with(|m| m.set(most));
         FILES.with(|p| *p.borrow_mut() = Some((delegate, finish)));
         let _: () = msg_send![
             &*top,
@@ -193,7 +197,7 @@ unsafe extern "C-unwind" fn documents_picked(
             }
         }
     }
-    done(super::read_all(&paths, usize::MAX));
+    done(super::read_within(&paths, DOCUMENTS_MOST.with(Cell::get)));
 }
 
 unsafe extern "C-unwind" fn documents_cancelled(

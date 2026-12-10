@@ -102,6 +102,16 @@ pub fn read_all(paths: &[std::path::PathBuf], most: usize) -> PickedFiles {
     paths.iter().take(most).map(|p| read_file(p)).collect()
 }
 
+/// All of `paths`, each read whole, when there are at most `most`: a picker that cannot be
+/// limited may give more, and none is read then, so that a long pick does not fill the device's
+/// memory before the limit is looked at.
+pub fn read_within(paths: &[std::path::PathBuf], most: usize) -> PickedFiles {
+    if paths.len() > most {
+        return Err(format!("Not attached: only {most} more can go on a post."));
+    }
+    read_all(paths, most)
+}
+
 /// A file's name and bytes, unless it is over [`MOST`].
 pub fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
     let name = path
@@ -128,4 +138,26 @@ fn read(path: &std::path::Path) -> Picked {
     std::fs::read(path)
         .map(Some)
         .map_err(|e| format!("Could not read that file: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pick_over_the_room_left_is_refused_before_any_file_is_read() {
+        // None of these exist: a read would say so, so the refusal is not a read's.
+        let paths: Vec<_> = (0..3)
+            .map(|n| std::path::PathBuf::from(format!("/none/{n}")))
+            .collect();
+        assert_eq!(
+            read_within(&paths, 2),
+            Err("Not attached: only 2 more can go on a post.".into())
+        );
+        assert!(
+            read_within(&paths, 3)
+                .unwrap_err()
+                .starts_with("Could not read")
+        );
+    }
 }

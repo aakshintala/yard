@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
+use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
@@ -42,6 +43,11 @@ impl Place {
         }
     }
 
+    /// Where a send of its box that got no answer is kept until a read says whether it went.
+    fn unsure_key(&self) -> String {
+        format!("unsure:{}", self.key())
+    }
+
     /// What its box starts with: the channel's `#<slug>`, or the role's `@<role>`.
     fn start(&self) -> Named {
         match self {
@@ -59,9 +65,10 @@ pub enum Read {
 }
 
 /// Whether a send that got no answer went through, as the read after it says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Check {
     /// No read has ended yet.
+    #[default]
     Reading,
     /// The last read failed; the next refresh reads again.
     Failed,
@@ -70,16 +77,21 @@ enum Check {
 }
 
 /// A send that got no answer: what was sent, when it started, and what the read after it found
-/// (D-298-1).
-#[derive(Clone)]
+/// (D-298-1). It is kept with the app's settings too, so that leaving the channel while a send
+/// is out does not turn it back into a draft that Send offers again before a read has said
+/// whether it went through.
+#[derive(Clone, Serialize, Deserialize)]
 struct Unsure {
     text: String,
     /// The files the send carried: they leave the draft if it went.
+    #[serde(default)]
     files: Vec<u64>,
     /// When the send started, in milliseconds since 1970 UTC.
     since: i64,
     /// The read of the list that is out to check it.
+    #[serde(skip)]
     read: Option<u64>,
+    #[serde(skip)]
     check: Check,
 }
 
@@ -247,6 +259,7 @@ pub fn open(st: &mut State, place: Place) {
     let saved = st.prefs.get::<Saved>(&place.key());
     let mut c = Channel::new(place, nav, saved);
     c.files = attach::restored(st, &c.place.key());
+    c.unsure = st.prefs.get::<Unsure>(&c.place.unsure_key());
     super::open_place(st, Screen::Channel(c));
     load(st, None);
 }
@@ -375,6 +388,9 @@ fn landed(
         }
         keep(st);
         attach::sent(st, Target::NewThread, &u.files);
+    }
+    if find(st).is_some_and(|c| !c.checking()) {
+        let _ = st.prefs.remove(&asked.unsure_key());
     }
     let Some(c) = find(st).filter(|c| c.place == *asked) else {
         return;
@@ -512,11 +528,12 @@ pub(super) fn send(st: &mut State) {
     c.draft.panel = None;
     let place = c.place.clone();
     let files = c.files.clone();
+    let _ = st.prefs.remove(&place.unsure_key());
     let since = now_ms();
     let fetch = Arc::clone(&st.fetch);
     let text = new.text.clone();
     let spawned = rune::task::spawn("new-thread", move || {
-        let up = attach::upload(&*fetch, &origin, dir.as_deref(), &files, &wake);
+        let up = attach::upload(&*fetch, &origin, dir.as_deref(), &files, since, &wake);
         let sent = match &up.failed {
             None => {
                 new.files = up.all();
@@ -531,6 +548,7 @@ pub(super) fn send(st: &mut State) {
         let held = find(st).map(|c| (c.place.clone(), c.draft.new_thread().text));
         if let Some((place, text)) = held {
             let none = attach::Uploads {
+                at: since,
                 ids: Vec::new(),
                 failed: None,
             };
@@ -548,7 +566,7 @@ fn sent_landed(
     sent: Option<Result<(), WriteError>>,
 ) {
     let Some(c) = find(st).filter(|c| c.place == *place) else {
-        return;
+        return left(st, place, text, since, up, sent);
     };
     c.sending = false;
     attach::uploaded(st, Target::NewThread, &up);
@@ -566,19 +584,61 @@ fn sent_landed(
         }
         // Nothing answered: the thread may be stored. Read the list to see (D-298-1).
         Some(Err(WriteError::NoAnswer)) => {
-            c.unsure = Some(Unsure {
+            let unsure = Unsure {
                 text,
                 files: up.all(),
                 since,
                 read: None,
                 check: Check::Reading,
-            });
+            };
+            c.unsure = Some(unsure.clone());
+            let _ = st.prefs.set(&place.unsure_key(), &unsure);
             load(st, None);
         }
         Some(Err(e)) => {
             c.line = Some(e.line());
             attach::forget_ids(st, Target::NewThread);
         }
+    }
+}
+
+/// A send landed after its channel was left: what it gave is recorded against the draft kept for
+/// the box, so that opening the channel again neither sends it twice nor loses what an unanswered
+/// send must read back.
+fn left(
+    st: &mut State,
+    place: &Place,
+    text: String,
+    since: i64,
+    up: attach::Uploads,
+    sent: Option<Result<(), WriteError>>,
+) {
+    let draft = place.key();
+    attach::uploaded_closed(st, &draft, &up);
+    match sent {
+        None => {}
+        Some(Ok(())) => {
+            // The draft is done with, unless it was edited since.
+            let same = st
+                .prefs
+                .get::<Saved>(&draft)
+                .is_none_or(|saved| Draft::restored(saved).new_thread().text == text);
+            if same {
+                let _ = st.prefs.remove(&draft);
+            }
+            attach::sent_closed(st, &draft, &up.all());
+        }
+        Some(Err(WriteError::NoAnswer)) => {
+            let unsure = Unsure {
+                text,
+                files: up.all(),
+                since,
+                read: None,
+                check: Check::Reading,
+            };
+            let _ = st.prefs.set(&place.unsure_key(), &unsure);
+        }
+        Some(Err(_)) => attach::forget_ids_closed(st, &draft),
     }
 }
 
@@ -1832,4 +1892,67 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A new thread "hi" with a pasted image, sent from the eval page while the upload is held
+    /// half sent, and the channel left before the upload ends.
+    fn left_while_sending(fake: &Arc<Fake>) -> Runtime<State> {
+        let mut rt = eval_page(fake);
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::End);
+        let image = rune::ClipboardImage::from_png(png()).unwrap();
+        rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "hi");
+        fake.hold_uploads();
+        rt.click("compose-send");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))
+            })
+        });
+        rt.click("back");
+        until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
+        rt
+    }
+
+    #[test]
+    fn a_thread_that_went_while_its_channel_was_closed_leaves_no_draft_to_send_again() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = left_while_sending(&fake);
+        fake.release_uploads();
+        until(&mut rt, |st| st.prefs.get::<Value>(&attach::key("draft:work:eval")).is_none());
+        assert_eq!(sent(&fake).len(), 1);
+        assert_eq!(read(&mut rt, |st| st.prefs.get::<Value>("draft:work:eval")), None);
+        rt.click("channel-eval");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        assert_eq!(held(&mut rt), (0, 0), "the file left with the post");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+    }
+
+    #[test]
+    fn a_thread_with_no_answer_while_its_channel_was_closed_is_read_back_when_it_opens() {
+        let fake = Arc::new(Fake::console());
+        let at = now_ms() + 60_000;
+        serve_eval(&fake, vec![]);
+        let body = json!({ "topics": [started(500, "#eval hi", at)] }).to_string();
+        fake.lose_writes(true);
+        fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let mut rt = left_while_sending(&fake);
+        fake.release_uploads();
+        until(&mut rt, |st| st.prefs.get::<Value>("unsure:draft:work:eval").is_some());
+        assert_eq!(
+            read(&mut rt, |st| st.prefs.get::<Value>(&attach::key("draft:work:eval")).unwrap()[0]["id"].clone()),
+            json!(101),
+            "the id of the upload is kept with its file"
+        );
+        rt.click("channel-eval");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, |st| {
+            ready(st) && settled(st) && st.prefs.get::<Value>("unsure:draft:work:eval").is_none()
+        });
+        assert_eq!(held(&mut rt), (0, 0), "it was there: the file left the draft");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(sent(&fake).len(), 1, "nothing is sent again");
+    }
 }

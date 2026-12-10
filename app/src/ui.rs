@@ -248,6 +248,13 @@ impl State {
         let entries = self.nav.entries().to_vec();
         self.screens
             .retain(|(i, _)| entries.contains(i) || leaving == Some(*i));
+        if !self
+            .screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Image(_)))
+        {
+            image::drop_full();
+        }
     }
 }
 

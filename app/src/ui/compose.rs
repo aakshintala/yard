@@ -619,7 +619,9 @@ pub fn panel<S: 'static>(
                     .on_press(move |st: &mut S| pick(st, copy.clone()))
                     .build(k)
                     .key(format!("copy-{role}"))
-                    // A click leaves the caret in the box; Tab still reaches it.
+                    // The panel closes when this is pressed, and focus falls to the first thing
+                    // that can take it: with the attach buttons ahead of the box, one of them
+                    // and not the box. Pressed by a click, it leaves the caret where it was.
                     .keyboard_focus_only(),
             );
         }

@@ -420,7 +420,7 @@ pub fn send(st: &mut State, id: u64) {
     let kept = origin.clone();
     let sent = words.clone();
     let work = move |fetch: &dyn crate::client::Fetch| {
-        let up = attach::upload(fetch, &origin, dir.as_deref(), &files, &wake);
+        let up = attach::upload(fetch, &origin, dir.as_deref(), &files, now, &wake);
         let wrote = match &up.failed {
             None => Some(client::reply(fetch, &origin, id, &sent, &up.all())),
             Some(_) => None,
@@ -1656,13 +1656,11 @@ mod tests {
         assert_eq!(text_of(&rt, "chip-status-0").as_deref(), Some("1.0 KB"));
         fake.hold_uploads();
         rt.click("send");
-        until(&mut rt, |_| true);
-        let start = std::time::Instant::now();
-        while text_of(&rt, "chip-status-0").as_deref() != Some("Uploading 50%") {
-            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", text_of(&rt, "chip-status-0"));
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        // The fake holds the upload half sent: its chip reaches half, and stays there.
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.files.first().is_some_and(|a| a.up() == attach::Up::Going(500)))
+        });
+        assert_eq!(text_of(&rt, "chip-status-0").as_deref(), Some("Uploading 50%"));
         assert!(writes(&fake, 10, "reply").is_empty(), "the post waits for its files");
         fake.release_uploads();
         until(&mut rt, sent_back);
@@ -1825,7 +1823,7 @@ mod tests {
     /// Opens image 7 by a press and waits for its pixels.
     fn image_open(rt: &mut Runtime<State>) {
         rt.click("file-7");
-        until(rt, |st| matches!(st.top(), Screen::Image(i) if image::loaded(&i.origin, i.id)));
+        until(rt, |st| matches!(st.top(), Screen::Image(i) if image::full_loaded(&i.origin, i.id)));
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
@@ -1890,4 +1888,119 @@ mod tests {
         assert!(zoomed(&mut rt), "a pinch does");
     }
 
+    #[test]
+    fn two_fingers_pinch_and_drag_an_image_on_the_phone() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        image_open(&mut rt);
+        let [x, y, w, h] = rect(&rt, "image-stage");
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        assert!(!zoomed(&mut rt));
+        rt.touch(1, rune::TouchPhase::Started, cx - 40.0, cy, 0.0);
+        rt.touch(2, rune::TouchPhase::Started, cx + 40.0, cy, 0.01);
+        rt.touch(1, rune::TouchPhase::Moved, cx - 50.0, cy, 0.02);
+        rt.touch(2, rune::TouchPhase::Moved, cx + 50.0, cy, 0.03);
+        rt.frame(0.04);
+        rt.touch(1, rune::TouchPhase::Moved, cx - 80.0, cy, 0.05);
+        rt.touch(2, rune::TouchPhase::Moved, cx + 80.0, cy, 0.06);
+        rt.frame(0.07);
+        assert!(zoomed(&mut rt), "a spread of two fingers zooms");
+        let before = rect(&rt, "image-full");
+        rt.touch(1, rune::TouchPhase::Moved, cx - 50.0, cy + 20.0, 0.08);
+        rt.touch(2, rune::TouchPhase::Moved, cx + 110.0, cy + 20.0, 0.09);
+        rt.frame(0.4);
+        let after = rect(&rt, "image-full");
+        assert!(after[0] != before[0] || after[1] != before[1], "a drag pans: {before:?} to {after:?}");
+        rt.touch(2, rune::TouchPhase::Ended, cx + 110.0, cy + 20.0, 0.10);
+        rt.touch(1, rune::TouchPhase::Ended, cx - 50.0, cy + 20.0, 0.11);
+        rt.frame(0.4);
+        rt.click("back");
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+    }
+
+    #[test]
+    fn an_image_opens_with_every_pixel_it_has_up_to_the_texture_limit() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        // File 7 is 3000 pixels wide: more than a tile is read at, less than the limit.
+        fake.file(7, &png(3000, 1500));
+        let mut rt = opened(&fake, PHONE, 500);
+        image_open(&mut rt);
+        assert_eq!(image::full_size(KEPT, 7), Some((3000, 1500)));
+        rt.click("back");
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(image::full_size(KEPT, 7), None, "it is let go when its screen closes");
+    }
+
+    #[test]
+    fn an_image_that_cannot_be_read_says_so_and_retry_reads_it_again() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        // The fake holds no bytes for file 12: the read fails, as it does offline.
+        rt.click("file-12");
+        until(&mut rt, |_| image::full_failed(KEPT, 12));
+        assert!(has(&rt, "image-failed"), "the screen says so");
+        assert!(!has(&rt, "image-loading"));
+        fake.file(12, &png(100, 100));
+        rt.click("image-retry");
+        until(&mut rt, |_| image::full_loaded(KEPT, 12));
+        assert!(has(&rt, "image-full"));
+        assert!(!has(&rt, "image-failed"));
+    }
+
+    #[test]
+    fn a_file_sent_before_a_reply_with_no_answer_is_uploaded_again_when_sent_a_day_later() {
+        static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(crate::ui_tests::NOW);
+        let fake = Arc::new(Fake::console());
+        let mut rt = crate::ui_tests::runtime_on(&fake, kept(KEPT), PHONE, || {
+            CLOCK.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        paste_image(&mut rt);
+        type_reply(&mut rt, "Yes");
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", with_owner_files("Yes", None));
+        rt.click("send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        assert_eq!(fake.uploads().len(), 1);
+        // The post is not there, so the draft is sent again; the hour its file's id lasts is over.
+        CLOCK.store(crate::ui_tests::NOW + crate::ui_tests::DAY, std::sync::atomic::Ordering::SeqCst);
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        rt.click("send");
+        until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
+        assert_eq!(fake.uploads().len(), 2, "the file goes up again from its copy");
+        assert_eq!(files_sent(&fake).last(), Some(&serde_json::json!([102])));
+    }
+
+    #[test]
+    fn a_file_whose_copy_cannot_be_kept_is_not_attached_and_the_owner_is_told() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-nocopy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file where the folder of copies belongs: it cannot be made.
+        std::fs::write(dir.join("attached"), b"in the way").unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        paste_image(&mut rt);
+        assert!(!has(&rt, "chip-0"), "a file that would not survive a restart is not shown as attached");
+        assert!(texts(&rt).contains(&"Could not keep pasted-1.png on this device.".to_owned()));
+        assert_eq!(read(&mut rt, |st| st.prefs.get::<serde_json::Value>(&attach::key(&draft_key(KEPT, 10)))), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
