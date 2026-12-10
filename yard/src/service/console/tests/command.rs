@@ -124,27 +124,102 @@ fn command(argv: &[&str]) -> Command {
 /// the value and in its text) is the same time with other digits. Shorter
 /// numbers, such as the ticket in a refusal's `lane:t-1`, stay as they are.
 fn same(socket: &Response, http: &Response) -> bool {
-    let flat = |response: &Response| {
-        let text = serde_json::to_string(response).unwrap();
-        let mut flat = String::new();
-        let mut run = String::new();
-        for c in text.chars().chain(std::iter::once(' ')) {
-            if c.is_ascii_digit() {
-                run.push(c);
-                continue;
-            }
-            if run.len() >= 13 {
-                flat.push('#');
-            } else {
-                flat.push_str(&run);
-            }
-            run.clear();
-            flat.push(c);
-        }
-        flat.pop();
-        flat
-    };
     flat(socket) == flat(http)
+}
+
+/// An answer as [`same`] compares it: its JSON, with each run of 13 digits
+/// or more as `#`.
+fn flat(response: &Response) -> String {
+    let text = serde_json::to_string(response).unwrap();
+    let mut flat = String::new();
+    let mut run = String::new();
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_digit() {
+            run.push(c);
+            continue;
+        }
+        if run.len() >= 13 {
+            flat.push('#');
+        } else {
+            flat.push_str(&run);
+        }
+        run.clear();
+        flat.push(c);
+    }
+    flat.pop();
+    flat
+}
+
+/// When the two answers to `at` are not [`same`], what a failure prints to
+/// say why (t-337): the command, both answers as [`same`] compared them,
+/// and the first byte where they differ with 80 bytes either side.
+fn mismatch(at: &str, socket: &Response, http: &Response) -> Option<String> {
+    let (a, b) = (flat(socket), flat(http));
+    if a == b {
+        return None;
+    }
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let first = x
+        .iter()
+        .zip(y)
+        .position(|(p, q)| p != q)
+        .unwrap_or(x.len().min(y.len()));
+    let near = |bytes: &[u8]| {
+        let from = first.saturating_sub(80);
+        let to = (first + 80).min(bytes.len());
+        String::from_utf8_lossy(&bytes[from.min(to)..to]).into_owned()
+    };
+    Some(format!(
+        "the answers differ: {at}\n\
+         socket: {a}\n\
+         http:   {b}\n\
+         first difference at byte {first}:\n\
+         socket near it: {}\n\
+         http near it:   {}",
+        near(x),
+        near(y)
+    ))
+}
+
+/// Records in `wrong` that the answers to `at` differ, first printing
+/// [`mismatch`]'s report so a failure in CI says why.
+fn compare(at: &str, socket: &Response, http: &Response, wrong: &mut Vec<String>) {
+    if let Some(report) = mismatch(at, socket, http) {
+        eprintln!("{report}");
+        wrong.push(format!("{at}: socket {socket:?}, http {http:?}"));
+    }
+}
+
+#[test]
+#[should_panic(expected = "[\"status\"] as lane: socket")]
+fn a_command_answered_differently_prints_both_answers_and_fails() {
+    let text =
+        |tail: &str| Response::Error(format!("{}{tail}{}", "a".repeat(100), "z".repeat(100)));
+    let (socket, http) = (text("socket"), text("http"));
+    let at = "[\"status\"] as lane";
+    let report = mismatch(at, &socket, &http).unwrap();
+    let (a, b) = (flat(&socket), flat(&http));
+    // `{"error":"` is 10 bytes, then the 100 `a`s: `s` and `h` differ next.
+    let first = 110;
+    assert!(report.contains(at), "{report}");
+    assert!(report.contains(&format!("socket: {a}\n")), "{report}");
+    assert!(report.contains(&format!("http:   {b}\n")), "{report}");
+    assert!(report.contains(&format!("at byte {first}:")), "{report}");
+    assert!(
+        report.contains(&format!("socket near it: {}\n", &a[first - 80..first + 80])),
+        "{report}"
+    );
+    assert!(
+        report.ends_with(&format!("http near it:   {}", &b[first - 80..first + 80])),
+        "{report}"
+    );
+    assert!(mismatch(at, &socket, &socket).is_none());
+    let mut wrong = Vec::new();
+    compare(at, &socket, &socket, &mut wrong);
+    assert!(wrong.is_empty());
+    compare(at, &socket, &http, &mut wrong);
+    // The parity test's own assertion, unchanged.
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -574,9 +649,7 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
             } else {
                 by_http(&http, argv, token)
             };
-            if !same(&a, &b) {
-                wrong.push(format!("{at}: socket {a:?}, http {b:?}"));
-            }
+            compare(&at, &a, &b, &mut wrong);
             if snapshot(&socket) != snapshot(&http) {
                 let (x, y) = (snapshot(&socket), snapshot(&http));
                 let diff: Vec<_> = x
