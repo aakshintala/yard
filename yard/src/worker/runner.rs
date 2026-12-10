@@ -97,7 +97,45 @@ impl Peer {
         // SAFETY: `fd` is the writer's, which lives as long as `self`; a
         // zero timeout polls once and reads nothing.
         let polled = unsafe { libc::poll(&mut poll, 1, 0) };
-        polled <= 0 || poll.revents & (libc::POLLHUP | libc::POLLERR | HANGUP_EVENT) == 0
+        if polled > 0 && poll.revents & (libc::POLLHUP | libc::POLLERR | HANGUP_EVENT) != 0 {
+            return false;
+        }
+        !self.read_side_ended()
+    }
+
+    /// macOS poll hides a hangup while bytes are unread; a kqueue read
+    /// filter reports the peer's end (`EV_EOF`) whatever is queued.
+    #[cfg(target_os = "macos")]
+    fn read_side_ended(&self) -> bool {
+        // SAFETY: the kqueue is made and closed here; `fd` outlives `self`;
+        // the zero timeout makes one non-blocking pass that reads nothing.
+        unsafe {
+            let kq = libc::kqueue();
+            if kq < 0 {
+                return false;
+            }
+            let change = libc::kevent {
+                ident: self.fd as libc::uintptr_t,
+                filter: libc::EVFILT_READ,
+                flags: libc::EV_ADD | libc::EV_ONESHOT,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            let mut out: libc::kevent = std::mem::zeroed();
+            let none = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            let got = libc::kevent(kq, &change, 1, &mut out, 1, &none);
+            libc::close(kq);
+            got > 0 && out.flags & libc::EV_EOF != 0
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn read_side_ended(&self) -> bool {
+        false
     }
 }
 
