@@ -8734,6 +8734,58 @@ fn activation_cost_quality_lists_each_figure_with_its_ids() {
     assert!(error.contains("yesterday"), "{error}");
 }
 
+/// Harness ticket H9: `yard job wait` is for an activation, as `yard job
+/// run` is: a role's own token, outside an activation, is refused.
+#[test]
+fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
+    let charter = std::env::temp_dir().join(format!("yard-wait-charter-{}.md", std::process::id()));
+    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
+    let world = enforcing_with(
+        "wait",
+        &format!(
+            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        ),
+    );
+    let store = Store::open(&world.config().database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config().park_routing());
+    let opener = role_token(&world, "surveyor");
+    let open = [
+        "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "look",
+    ];
+    let Response::Ok(root) = ask_as(&world, &open, role_uid(), Some(&opener)) else {
+        panic!("the topic was not opened");
+    };
+    let subject = yard::store::Subject::parse(&format!("post:{}", root.text)).unwrap();
+    let id = store
+        .start_activation("coordinator", subject, "admin")
+        .unwrap()
+        .id;
+    let started = yard::store::Started {
+        key: "act-1".to_string(),
+        stable_hash: "0".repeat(16),
+        ..yard::store::Started::default()
+    };
+    store.mark_running(id, &started).unwrap();
+    let hash = yard::service::actor::hash("yard_activation_1");
+    store
+        .issue_activation_token(id, "coordinator", &hash, Timestamp(i64::MAX))
+        .unwrap();
+    let coordinator = role_token(&world, "coordinator");
+    let wait = ["job", "wait", "7"];
+    let refused = refusal(ask_as(&world, &wait, role_uid(), Some(&coordinator)));
+    assert!(refused.contains("activation's own token"), "{refused}");
+    // With the activation's token it gets past that check.
+    let other = match ask_as(&world, &wait, role_uid(), Some("yard_activation_1")) {
+        Response::Error(error) => error,
+        Response::Ok(output) => format!("{output:?}"),
+    };
+    assert!(!other.contains("activation's own token"), "{other}");
+    let _ = std::fs::remove_file(&charter);
+}
+
 /// Roles ticket R14: a journal line is written only with an activation's
 /// token and stamped from it; a role's token reads only its own lines, and
 /// admin reads any.

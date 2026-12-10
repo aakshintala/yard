@@ -39,6 +39,11 @@ pub enum JobKind {
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
     Activation,
+    /// A job an activation starts with `yard job run`
+    /// (`docs/design/harness.md`, section 1): it reads and computes for
+    /// the activation, its parent, and writes nothing to the store. A row
+    /// in `jobs` with no run.
+    Helper,
     /// The console's summary of a topic (`console-api.md`, "Summarise"): one
     /// short model session the owner waits for. It is outside the job cap
     /// (D-340-1): it takes no job slot and no build slot.
@@ -57,7 +62,7 @@ pub struct ActivationJob {
     pub timeout_ms: u64,
     /// The role's token for this activation, set in the job's environment
     /// as `YARD_TOKEN`: valid while the activation runs (roles.md
-    /// section 7).
+    /// section 7). Empty for a helper job, which runs with no token.
     pub token: String,
 }
 

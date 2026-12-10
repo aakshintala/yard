@@ -686,6 +686,130 @@ fn three_findings(world: &World, ticket: TicketId) {
     world.verify_closes(ticket);
 }
 
+/// t-292: a finding a verify kept open goes to the next fix with that
+/// verify's file, line and `why` under it, as the verify wrote them; one no
+/// verify has seen shows only its own text. A fix that answers the kept
+/// finding as already fixed without quoting the `why` is recorded as a
+/// `pipeline.smell`; one that quotes it is not.
+#[test]
+fn a_fix_is_sent_the_verify_s_why_and_an_answer_without_it_is_a_smell() {
+    const WHY: &str = "The real-time smoke test's child (`sleep 30`) races the watchdog, \
+                       and the test fails if it is descheduled for 32 s.";
+    fix_why_round("fix-why", WHY, "round 3 already closes the finding", true);
+}
+
+/// t-292, D-292-1: a `why` the verify wrapped over lines is quoted by a
+/// one-line claim that folds the wrap, and that is no smell.
+#[test]
+fn a_one_line_claim_quoting_a_wrapped_why_is_no_smell() {
+    const WHY: &str = "The real-time smoke test's child (`sleep 30`) races\nthe watchdog, and the test fails\nif it is descheduled for 32 s.";
+    let line = "already fixed: \"races the watchdog, and the test fails if it is descheduled\" no longer holds";
+    fix_why_round("fix-why-wrap", WHY, line, false);
+}
+
+fn fix_why_round(name: &str, why: &str, answer: &str, smell: bool) {
+    let world = World::new(name);
+    let ticket = world.ticket();
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
+    let findings = json!({"findings": [
+        {"text": "tests/smoke.rs:12: the smoke test races", "cause": "implementation"},
+        {"text": "b.rs:2: two", "cause": "implementation"},
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", findings.to_string());
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+    let fix = |claims: serde_json::Value| {
+        json!({
+            "changed": "- The smoke test waits on a pipe.",
+            "check": "- `cargo test smoke`: 1 test passes",
+            "left_out": "",
+            "weakened": "none",
+            "claims": claims,
+        })
+        .to_string()
+    };
+    // Round 1 fixes 2 and claims 1 fixed; the verify keeps 1 open, quoted.
+    world.ends_with(
+        JobKind::Fix,
+        ticket,
+        "done",
+        fix(json!({
+            "F-1": {"claim": "fixed", "line": "tests/smoke.rs:12 smoke_waits"},
+            "F-2": {"claim": "fixed", "line": "b.rs:2 two_is_kept"},
+        })),
+    );
+    let kept = json!({
+        "findings": {"1": "open", "2": "closed"},
+        "quotes": {"1": {"file": "tests/smoke.rs", "line": "Command::new(\"sleep\").arg(\"30\")", "why": why}},
+    });
+    world.ends_with(JobKind::Verify, ticket, "findings", kept.to_string());
+    // Round 2 answers it as already fixed, quoting none of the `why`.
+    world.ends_with(
+        JobKind::Fix,
+        ticket,
+        "done",
+        fix(json!({"F-1": {"claim": "not_a_defect", "line": answer}})),
+    );
+    world.verify_closes(ticket);
+
+    let mut report = world.run(ticket);
+    for _ in 0..4 {
+        let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = &report.outcome
+        else {
+            break;
+        };
+        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PR, green).unwrap();
+        report = world.run(ticket);
+    }
+
+    let fixes: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Fix)
+        .collect();
+    assert_eq!(fixes.len(), 2, "{report:?}");
+    // Round 1: no verify has seen either finding.
+    let first: Vec<&str> = fixes[0].findings.iter().map(|f| f.body.as_str()).collect();
+    assert_eq!(
+        first,
+        ["tests/smoke.rs:12: the smoke test races", "b.rs:2: two"]
+    );
+    // Round 2: the kept finding carries the verify's file, line and why.
+    let body = &fixes[1].findings[0].body;
+    assert!(
+        body.starts_with("tests/smoke.rs:12: the smoke test races\n"),
+        "{body}"
+    );
+    assert!(body.contains("`tests/smoke.rs`"), "{body}");
+    assert!(
+        body.contains("    > Command::new(\"sleep\").arg(\"30\")"),
+        "{body}"
+    );
+    for part in why.lines() {
+        assert!(body.contains(&format!("> {part}")), "{body}");
+    }
+
+    let smells = world.named(ticket, "pipeline.smell");
+    if !smell {
+        assert!(smells.is_empty(), "{smells:?}");
+        return;
+    }
+    assert_eq!(smells.len(), 1, "{smells:?}");
+    assert_eq!(smells[0]["finding"], 1);
+    assert_eq!(smells[0]["smell"], "why_not_quoted");
+    assert_eq!(smells[0]["line"], answer);
+    assert_eq!(smells[0]["why"], why);
+}
+
 /// P3: a fix ends through the tool. Its `claims` replace the finding lines:
 /// a finding with no `fixed` claim is unclaimed and shown to the verify
 /// first, with its claim beside it. Its `evidence` replaces the `EVIDENCE`
