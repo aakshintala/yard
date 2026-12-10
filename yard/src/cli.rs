@@ -6358,7 +6358,6 @@ mod tests {
     /// The budget is the size the tree built in before that, less 0.2 MiB.
     #[test]
     fn the_command_tree_builds_in_a_small_stack() {
-        use clap::CommandFactory;
         std::thread::Builder::new()
             .stack_size(1_800_000)
             .spawn(|| Cli::command().debug_assert())
