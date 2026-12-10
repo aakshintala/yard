@@ -955,7 +955,8 @@ impl Store {
     /// Set or clear a ticket's `run` mark (parks.md, "Tickets no lane
     /// works"). Refused while a job of it has not ended. Setting it releases
     /// every claim on the ticket in the same transaction, so its lane is
-    /// free; a park stays open, and the worktree and branch stay as they are.
+    /// free and its open wait row ends; a park stays open, and the worktree
+    /// and branch stay as they are.
     pub fn set_run_mark(
         &self,
         id: TicketId,
@@ -983,6 +984,8 @@ impl Store {
         if !clear {
             self.conn
                 .execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
+            // No pass visits it again to end the row its last tick wrote.
+            self.end_open_wait(id)?;
         }
         let row = self.append_event(
             id,

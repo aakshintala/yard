@@ -10801,6 +10801,47 @@ fn the_run_mark_is_refused_while_a_job_has_not_ended() {
     assert_eq!(world.store.events(a).unwrap().len(), before);
 }
 
+/// D-378-1: a close pending on a ticket marked `run` does not let `yard run`
+/// start its pass: the dispatcher's own close goes on, an explicit run is
+/// refused and writes nothing, no wait row included.
+#[test]
+fn a_pending_close_does_not_let_yard_run_past_the_run_mark() {
+    let world = World::new("run-mark-pending-close");
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    world.ask(&["pause"]);
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "done", "--by", "surveyor",
+    ]);
+    let before = world.store.events(a).unwrap().len();
+    for args in [&["run", "t-1"][..], &["run", "t-1", "--host", "lane-host"]] {
+        let error = refused(&world, args);
+        assert!(
+            error.contains(&RUN_MARKED.replace("t-2", "t-1")),
+            "{args:?}: {error}"
+        );
+    }
+    assert_eq!(world.store.events(a).unwrap().len(), before);
+    assert!(world.store.open_wait(a).unwrap().is_none());
+    assert!(!world.store.is_claimed(a).unwrap());
+}
+
+/// D-378-1: marking a ticket that waits ends its open wait row, which no
+/// pass visits again to end.
+#[test]
+fn marking_a_waiting_ticket_run_ends_its_wait() {
+    let mut world = World::new("run-mark-wait");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    assert!(world.store.open_wait(a).unwrap().is_some());
+    world.ask(&["ticket", "mark", "t-1", "run"]);
+    assert!(world.store.open_wait(a).unwrap().is_none());
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), []);
+    assert!(world.store.open_wait(a).unwrap().is_none());
+}
+
 /// parks.md, "Tickets no lane works": `yard ticket close` closes a ticket
 /// marked `run` as any other.
 #[test]

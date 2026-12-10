@@ -1946,8 +1946,11 @@ mod tests {
         let slots = BuildSlots::new(4);
         let (store, _) = store();
         let id = ticket(&store, "t", &[]).id;
-        store.claim(id, HOLDER, LEASE).unwrap();
         store.set_run_mark(id, false, "surveyor").unwrap();
+        // The pass's claim is live: only the mark can stop each start. (A
+        // close claim is the one the mark leaves alone.)
+        store.claim_for_close(id, HOLDER, LEASE).unwrap();
+        assert!(store.holds_claim(id, HOLDER).unwrap());
         let gate = gate(&jobs, &slots, &store, FOREVER);
         for kind in [
             JobKind::Diagnose,
