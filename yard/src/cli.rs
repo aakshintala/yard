@@ -10578,7 +10578,15 @@ mod tests {
     fn a_direct_run_stops_before_a_review_and_leaves_the_ticket_for_yardd() {
         let world = World::new("run-needs-yardd");
         world.new_ticket("Work", &[]);
-        let refused = world.yard(&["job", "end", "approved", "--form", "form.json"]);
+        let refused = world.yard(&[
+            "job",
+            "end",
+            "approved",
+            "--form",
+            "form.json",
+            "--job",
+            "t-1-review",
+        ]);
         assert_eq!(
             refused.unwrap_err().to_string(),
             "job end needs yardd: run it without --direct"
