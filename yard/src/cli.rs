@@ -97,16 +97,34 @@ pub struct Cli {
 /// "Before" runs the build on the caller's thread; "after" is this code. The
 /// parser thread itself needs 1593 KiB for the build and a parse, whichever
 /// test calls it; 32 MiB is reserved, not committed (only the pages the build
-/// touches are used), 20 times that. Not measured: Linux. This session had no
-/// Linux host, so the Linux debug peak is unknown. Linux CI overflowed the
-/// 2 MiB test thread where macOS peaks at 1.6 MiB, so its parser peak is
-/// larger, but the callers no longer hold it, and the parser's own stack has
-/// 32 MiB. CI guards the Linux margin: the test
-/// `the_command_tree_builds_in_a_quarter_of_the_parser_stack` fails if the
-/// tree outgrows 8 MiB, a quarter of the reservation. To measure a peak,
-/// run the test binary with `RUST_MIN_STACK=<bytes> <binary> --exact <test>
-/// --test-threads 2` and halve the size until it aborts.
+/// touches are used), 20 times that. Not measured by hand: Linux, which this
+/// session had no host for. CI measures its margin instead: the test
+/// `the_overflowing_network_api_tests_pass_at_half_the_parser_stack` runs the
+/// three tests above with the parser thread at 16 MiB, half the reservation,
+/// and the test `the_command_tree_builds_in_a_quarter_of_the_parser_stack`
+/// fails if the tree outgrows 8 MiB, so a Linux debug peak above 16 MiB fails
+/// CI. To measure a peak, run the test binary with
+/// `RUST_MIN_STACK=<bytes> <binary> --exact <test> --test-threads 2` and halve
+/// the size until it aborts.
 const PARSER_STACK: usize = 32 << 20;
+
+/// Names the parser thread's stack, in bytes, for a test process another test
+/// runs. Read only by test builds.
+#[cfg(test)]
+const PARSER_STACK_TEST_VAR: &str = "YARD_TEST_PARSER_STACK";
+
+/// The stack the parser thread gets: [`PARSER_STACK`], or in a test build what
+/// [`PARSER_STACK_TEST_VAR`] names.
+fn parser_stack() -> usize {
+    #[cfg(test)]
+    if let Some(bytes) = std::env::var(PARSER_STACK_TEST_VAR)
+        .ok()
+        .and_then(|bytes| bytes.parse().ok())
+    {
+        return bytes;
+    }
+    PARSER_STACK
+}
 
 /// Runs `build` on a thread with [`PARSER_STACK`], so building the parser
 /// never draws on the caller's stack, whatever it has left.
@@ -114,7 +132,7 @@ fn on_parser_stack<T: Send>(build: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("yard-cli-parser".into())
-            .stack_size(PARSER_STACK)
+            .stack_size(parser_stack())
             .spawn_scoped(scope, build)
             .unwrap_or_else(|error| panic!("start the parser thread: {error}"))
             .join()
@@ -6395,6 +6413,48 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// The three tests that overflowed a Linux debug test thread (t-493) pass
+    /// with the parser thread at half its stack, 16 MiB, so the margin is
+    /// shown on every CI host, Linux included. Each runs alone in a child of
+    /// this test binary, with [`PARSER_STACK_TEST_VAR`] set. The control runs
+    /// one at 256 KiB, below the 1.6 MiB the build needs, and it must fail:
+    /// that shows the child honours the variable, so the passes above are at
+    /// 16 MiB and not at the default.
+    #[test]
+    fn the_overflowing_network_api_tests_pass_at_half_the_parser_stack() {
+        const TESTS: [&str; 3] = [
+            "service::console::tests::command::the_network_api_answers_each_command_as_the_socket_does",
+            "worker::tests::park_bundle::a_remote_hosts_bundle_comes_back_over_the_network_api",
+            "ports::job_runner::live::tests::no_live_check_test_starts_the_machines_sccache_server",
+        ];
+        let run = |test: &str, stack: usize| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--test-threads", "1"])
+                .env(PARSER_STACK_TEST_VAR, stack.to_string())
+                .env(
+                    crate::worker::tests::YARD_TEST_BINARY,
+                    crate::worker::tests::yard_binary(),
+                )
+                .output()
+                .unwrap()
+        };
+        let control = run(TESTS[1], 256 << 10);
+        assert!(
+            !control.status.success(),
+            "{} at 256 KiB passed, so the variable is not read",
+            TESTS[1]
+        );
+        for test in TESTS {
+            let output = run(test, PARSER_STACK / 2);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{test} at 16 MiB:\n{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     /// `yard flake list` gives each test seen flaky with its open ticket or
