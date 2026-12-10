@@ -9808,6 +9808,7 @@ mod tests {
                 "outside": false,
                 "host_mark": null,
                 "not_harness": [],
+                "run_mark": false,
             })
         );
         let body = world.dir.join("body.md");
