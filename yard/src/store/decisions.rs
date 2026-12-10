@@ -1184,6 +1184,7 @@ mod tests {
         }
         let verified = Event::Verified {
             unquoted: Vec::new(),
+            warning: None,
             node: None,
             reading: None,
             job: JobId(9),
@@ -1245,6 +1246,7 @@ mod tests {
         let (store, id, findings) = held_park(["UNDECIDED: a?", "UNDECIDED: b?"], "surveyor");
         let verified = Event::Verified {
             unquoted: Vec::new(),
+            warning: None,
             node: None,
             reading: None,
             job: crate::types::JobId(10),
@@ -1289,6 +1291,7 @@ mod tests {
         // `implementation`.
         let causes = Event::Verified {
             unquoted: Vec::new(),
+            warning: None,
             node: None,
             reading: None,
             job: crate::types::JobId(10),

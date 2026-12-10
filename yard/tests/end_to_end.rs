@@ -15213,6 +15213,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
         .script(JobKind::Review, JobState::Succeeded, review);
     let held = JobOutput::Verify {
         quotes: quoted(&[FindingId(1)]),
+        titles: Default::default(),
         reading: None,
         open: vec![FindingId(1)],
         new: Vec::new(),
