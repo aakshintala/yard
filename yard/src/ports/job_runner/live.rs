@@ -545,6 +545,14 @@ pub const ORDER: &str = "order.json";
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
 
+/// An empty file in a check's job dir from its launch until the wait on it
+/// ends. That wait is what starts the check's base run, which runs through
+/// the check's tools link, so from the check's `exit` to the base run's dir
+/// only this file says the check's version is still wanted. It is on disk,
+/// so a runner that restarts in that window still keeps the version and
+/// waits on the check again.
+pub const BASE_WAIT: &str = "base-wait";
+
 pub struct LiveJobRunner {
     config: LiveConfig,
     /// Adds and removes the base run's worktrees under the clone's lock.
@@ -1904,6 +1912,8 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
         std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
     }
     if order.kind == JobKind::Check {
+        let wait = temp.join(BASE_WAIT);
+        fs::write(&wait, "").map_err(io_failed(&wait))?;
         let lane = order
             .worktree
             .to_str()
@@ -2788,6 +2798,14 @@ impl JobRunner for LiveJobRunner {
             let state = self.wait_check(key, timeout)?;
             if state.is_some() {
                 self.forget_token(key);
+                // The wait is over: its base run has ended, or none is due.
+                let wait = self.dir(key).join(BASE_WAIT);
+                match fs::remove_file(&wait) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(io_failed(&wait)(error));
+                    }
+                    _ => {}
+                }
             }
             return Ok(state);
         }

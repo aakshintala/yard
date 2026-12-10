@@ -1941,6 +1941,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -2478,6 +2479,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2720,6 +2722,7 @@ mod tests {
         Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -2863,6 +2866,7 @@ mod tests {
         Event::Verified {
             unquoted: ids(unquoted),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&format!("f{round}")),
@@ -3907,6 +3911,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -4059,6 +4064,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -4099,6 +4105,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -4184,6 +4191,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),

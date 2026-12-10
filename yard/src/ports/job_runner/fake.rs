@@ -387,6 +387,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             preexisting: Vec::new(),
             causes: Vec::new(),
             elsewhere: Vec::new(),
+            titles: Default::default(),
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
