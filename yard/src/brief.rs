@@ -2703,6 +2703,33 @@ mod tests {
         }
     }
 
+    /// Where a role's thread goes (console-api.md, Amendment 2026-12-08
+    /// (22), "Channels are not tied to tickets"): the thread it is in; else
+    /// the channel whose subject fits; else a new channel, not General.
+    #[test]
+    fn the_preamble_says_where_a_roles_thread_goes() {
+        let rule = PREAMBLE
+            .lines()
+            .find(|line| line.contains("`yard work open`"))
+            .unwrap();
+        let order = [
+            "stays in its thread",
+            "Else start one with `--work <slug>` in the channel whose subject fits",
+            "if none fits, open one with `yard work open`, not General",
+        ];
+        let at: Vec<usize> = order
+            .iter()
+            .map(|said| rule.find(said).unwrap_or_else(|| panic!("{said}: {rule}")))
+            .collect();
+        assert!(at.is_sorted(), "{rule}");
+        // A role closes a thread it finished.
+        let close = PREAMBLE
+            .lines()
+            .find(|line| line.starts_with("- `yard close "))
+            .unwrap();
+        assert!(close.contains("once its work is done and you owe nothing in it"));
+    }
+
     /// Section 10, Looking things up: the three layers, and an example of
     /// each command.
     #[test]
