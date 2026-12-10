@@ -1799,6 +1799,13 @@ pub fn admission(
         return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
+    // A ticket roles work by hand starts no pass of work, whoever asks
+    // (parks.md, "Tickets no lane works"); a close goes on, as on any other.
+    if let Some(bar) = crate::store::run_bar(&ticket)
+        && !store.close_requested()?.contains(&id)
+    {
+        return Ok(Err(Refusal::RunMarked(bar)));
+    }
     let events = store.events(id)?;
     let host = match (pinned(&events, config), asked) {
         (Some(pinned), Some(asked)) if pinned != asked => {

@@ -212,6 +212,18 @@ A ticket that can run only on some hosts is not a park: it carries the `host:<na
 
 A park that needs code no lane can write, such as a fix to yard itself, becomes a ticket the role files, with the parked ticket blocked on it.
 
+### Tickets no lane works
+
+Some tickets are worked by roles, not lanes: an eval run, say, whose evidence is the deliverable and which closes with that evidence's pull request (ticket 378). `yard ticket mark <ticket> run` (a role or admin; it needs `yardd`) marks one, and `run --clear` removes the mark. Each appends `ticket.run_marked` {`by`, `cleared`}, its own event, so readers of `ticket.marked` keep reading host marks only. The ticket carries `run_mark`; `yard ticket show` prints `run: closed by hand, no lane` and `GET /api/tickets/<id>` shows `run: true`.
+
+| Rule | Detail |
+|---|---|
+| Never placed, never given a job | A marked ticket is off the ready list, whatever its blockers or parks. The dispatcher never places it, and `Store::claim`, `admit` and the build gate refuse it, so no pass or job starts: build, fix, review, verify, merge or CI repair |
+| Every way a job starts | `yard run <t>`, `yard run --host`, `yard claim` and `yard --direct` are refused too, writing nothing, with "t-N is marked run: roles work it by hand; clear the mark to start a job (`yard ticket mark t-N run --clear`)". The way out for a role is `--clear`, which leaves an event; there is no second door past the mark (D-378-1) |
+| Setting it | Refused while a job of the ticket is running or pending, naming the job: cancel it first, as with a move. With no such job it is accepted whatever else the ticket holds, and in the same transaction its claim and lane are released and it leaves its place on the ready list. A park stays open and on the board; `yard unpark` then records the unpark and starts nothing. The worktree and branch are left as they are |
+| Clearing it | `--clear` puts the ticket back on the ready list under the ordinary rules; nothing is restored |
+| Closed by hand | `yard ticket close` works on a marked ticket as on any other: the close runs, past the mark. Nothing else closes it |
+
 UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as often as a session in the worktree would. The measure is in section 5.
 
 ### 3a. A ruling on a failed check or a merge conflict (D-239-1, D-239-2, D-239-4)
