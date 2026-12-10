@@ -622,6 +622,8 @@ fn check_env_values<'a>(
     let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
     for entry in entries {
         let (name, value) = match entry.split_once('=') {
+            // `PATH` is `[jobs] path` alone: an assignment cannot move it.
+            Some(("PATH", _)) => continue,
             Some((name, value)) => (name, Some(value.into())),
             None => match entry {
                 "PATH" => (entry, Some(path.into())),

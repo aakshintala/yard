@@ -4895,6 +4895,14 @@ fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
     );
 }
 
+/// settings.md: `PATH` is `[jobs] path` alone; a `PATH=...` entry does not move it.
+#[test]
+fn a_check_env_path_assignment_does_not_override_the_jobs_path() {
+    let path = OsString::from("/pinned");
+    let values = super::check_env_values(["PATH", "PATH=/other/bin"].into_iter(), &path);
+    assert_eq!(values, [("PATH", OsString::from("/pinned"))]);
+}
+
 /// repos.md section 5: with a build cap the check gets `RUST_TEST_THREADS`
 /// and `CARGO_BUILD_JOBS` of the cores over it, rounded down and at least 1;
 /// with none, neither. A `check_env` entry naming one, an inherit entry
