@@ -528,13 +528,16 @@ impl Thread {
         self.member(OWNER) && (!self.in_stream() || self.owed())
     }
 
-    /// Direct with `role`: no piece of work, and its members are the owner
-    /// and that role only.
+    /// Direct with `role`: no piece of work, its members are the owner and
+    /// that role only, and its root tags no one but the owner. A General
+    /// thread that tags the triage role, its addressee, has the same two
+    /// members, and the tag keeps it in General (D-408-1, t-439).
     fn direct_with(&self, role: &str) -> bool {
         self.work.is_none()
             && self.topic.members.len() == 2
             && self.member(OWNER)
             && self.member(role)
+            && self.topic.root.tags.iter().all(|name| name == OWNER)
     }
 
     /// Direct with any of `roles`.
@@ -706,6 +709,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
         "headline": last.headline,
         "members": topic.members,
+        "root_tags": topic.root.tags,
         "sightings_7d": sightings,
         "last_id": last.id,
         "last_from": last.sender,

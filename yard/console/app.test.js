@@ -77,6 +77,16 @@ test("fixture paging follows closing-post ids, even with one closed_at", async (
   assert.deepEqual(seen, [...seen].sort((a, b) => b - a));
 });
 
+test("a General thread whose one tag is the triage role is not Direct and is listed in General (t-439)", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const row = (id, root_tags) => ({ id, work: null, state: "open", owes: [], members: ["owner", "surveyor"], root_tags });
+  const all = JSON.stringify({ topics: [row(1, ["surveyor"]), row(2, [])] });
+  assert.equal(page.run(`isDirect(${JSON.stringify(row(1, ["surveyor"]))})`), false, "tagged: General");
+  assert.equal(page.run(`isDirect(${JSON.stringify(row(2, []))})`), true, "untagged: Direct, as before");
+  assert.equal(page.run(`isDirect({ work: null, members: ["owner", "surveyor"] })`), true, "a row without root_tags reads as before");
+  assert.deepEqual(JSON.parse(page.run(`fixtureThreads("threads?general=1", ${JSON.stringify(all)})`)).topics.map(t => t.id), [1]);
+});
+
 test("fixture threads under state=any page by the last post id, newest first, open and closed together", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const all = JSON.stringify({ topics: closedTopics(45, { members: ["owner"], work: null }).map((t, i) => ({ ...t, state: i % 2 ? "open" : "closed", last_id: 5000 + ((i * 7) % 45) })) });

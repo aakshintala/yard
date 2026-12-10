@@ -50,7 +50,9 @@ function fixtureTopics(name, text) {
   const page = ts.slice(0, PAGE);
   return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_post : null });
 }
-const isDirect = t => !t.work && t.members.length === 2 && t.members.includes("owner");
+/* Direct: no work, the owner and one role, and a root that tags no one but the owner (a General thread tagging the triage
+   role has the same two members, t-439). */
+const isDirect = t => !t.work && t.members.length === 2 && t.members.includes("owner") && (t.root_tags || []).every(n => n === "owner");
 const owed = t => t.state === "open" && t.owes.includes("owner");
 function fixtureThreads(name, text) {
   const q = new URLSearchParams(name.split("?")[1]), st = q.get("state") || "open";
