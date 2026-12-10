@@ -2435,7 +2435,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         return wait_retrying(
             &Pace::real(),
             &request,
-            &mut |request| send(config.as_ref(), request),
+            &mut |request, within| send_within(config.as_ref(), request, within),
             &mut |line| eprintln!("yard: {line}"),
         );
     }
@@ -2482,10 +2482,19 @@ pub fn write_bundle(mut output: Output, out: &Path) -> Result<Output, CliError> 
 /// Send `request` to `yardd`: to the network API at [`api_url`], else on the
 /// config's socket.
 fn send(config: Option<&Config>, request: &Request) -> Result<Output, CliError> {
+    send_within(config, request, None)
+}
+
+/// [`send`], giving up on an answer that takes longer than `within`.
+fn send_within(
+    config: Option<&Config>,
+    request: &Request,
+    within: Option<Duration>,
+) -> Result<Output, CliError> {
     let env = std::env::var("YARD_URL").ok();
     match (api_url(config, &request.command, env), config) {
-        (Some(url), _) => server::ask_url(&url, request),
-        (None, Some(config)) => server::ask(&config.service.socket, request),
+        (Some(url), _) => server::ask_url_within(&url, request, within),
+        (None, Some(config)) => server::ask_within(&config.service.socket, request, within),
         (None, None) => Err(CliError::Usage(
             "name the config with --config or YARD_CONFIG, or the network API with YARD_URL"
                 .to_string(),
@@ -4930,47 +4939,68 @@ impl Pace<'static> {
     }
 }
 
+/// One ask of `yardd`: the request and how long the answer may take.
+type Ask<'a> = dyn FnMut(&Request, Option<Duration>) -> Result<Output, CliError> + 'a;
+
 /// The first pause before `yard wait` asks `yardd` again, and the longest.
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
+/// How long past its `--timeout` one ask may take before it counts as
+/// unanswered: `yardd` ends a wait at its timeout, on a read twice a second,
+/// and the answer needs time to arrive.
+const ASK_GRACE: Duration = Duration::from_secs(2);
+
 /// `yard wait` through `yardd`, asked again while `yardd` gives no answer
 /// ([`CliError::Unreachable`]), as across a restart: after 1 s, doubling to
 /// 30 s, with one line to `warn` per retry. Each ask keeps `--after`, so no
-/// post is skipped or given twice, and carries what is left of `--timeout`,
-/// which bounds the whole wait. When it runs out and the last ask did not
-/// reach `yardd`, the wait fails with [`CliError::WaitUnreachable`]. Any
-/// other error is returned at once.
+/// post is skipped or given twice. `--timeout` bounds the whole wait: the
+/// first ask carries it as given, each retry what is left of it (rounded up
+/// to a whole second), no ask starts once it has run out, and `ask` is given
+/// how long it may take, the time left and [`ASK_GRACE`], so a `yardd` that
+/// accepts and says nothing does not hold the wait past it. When it runs out
+/// and the last ask did not reach `yardd`, the wait fails with
+/// [`CliError::WaitUnreachable`]. Any other error is returned at once.
 fn wait_retrying(
     pace: &Pace<'_>,
     request: &Request,
-    ask: &mut dyn FnMut(&Request) -> Result<Output, CliError>,
+    ask: &mut Ask<'_>,
     warn: &mut dyn FnMut(&str),
 ) -> Result<Output, CliError> {
-    let start = pace.clock.monotonic();
     let deadline = match &request.command {
-        Command::Wait { timeout, .. } => timeout.map(|secs| start + Duration::from_secs(secs)),
+        Command::Wait { timeout, .. } => {
+            timeout.map(|secs| pace.clock.monotonic() + Duration::from_secs(secs))
+        }
         _ => None,
     };
     let mut request = request.clone();
     let mut pause = RETRY_FIRST;
-    let mut down_since = None;
+    // When the first failed ask ended, and what the last one said.
+    let mut down: Option<(Duration, String)> = None;
     loop {
-        if let (Some(deadline), Command::Wait { timeout, .. }) = (deadline, &mut request.command) {
-            *timeout = Some(deadline.saturating_sub(pace.clock.monotonic()).as_secs());
+        let now = pace.clock.monotonic();
+        let left = deadline.map(|deadline| deadline.saturating_sub(now));
+        if let (Some(Duration::ZERO), Some((since, error))) = (left, &down) {
+            return Err(CliError::WaitUnreachable(format!(
+                "yardd was unreachable for {}s when --timeout ran out: {error}",
+                now.saturating_sub(*since).as_secs()
+            )));
         }
-        let error = match ask(&request) {
+        if let (Some(left), Some(_), Command::Wait { timeout, .. }) =
+            (left, &down, &mut request.command)
+        {
+            *timeout = Some(u64::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u64::MAX));
+        }
+        let error = match ask(&request, left.map(|left| left + ASK_GRACE)) {
             Err(CliError::Unreachable(error)) => error,
             answer => return answer,
         };
         let now = pace.clock.monotonic();
-        let down_since = *down_since.get_or_insert(now);
+        let since = down.as_ref().map_or(now, |(since, _)| *since);
+        down = Some((since, error.clone()));
         let left = deadline.map(|deadline| deadline.saturating_sub(now));
         if left == Some(Duration::ZERO) {
-            return Err(CliError::WaitUnreachable(format!(
-                "yardd was unreachable for {}s when --timeout ran out: {error}",
-                now.saturating_sub(down_since).as_secs()
-            )));
+            continue;
         }
         let sleep = left.map_or(pause, |left| left.min(pause));
         warn(&format!("{error}; asking again in {sleep:?}"));
@@ -12238,6 +12268,175 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             board_wait(&store, &clock, &idle, Some(Duration::ZERO)).unwrap(),
             vec![made]
         );
+    }
+
+    /// What `wait_retrying` did against a `yardd` that answers as `answers`
+    /// says, one per ask (the last one repeats): the `--timeout` and the
+    /// transport limit of each ask, the pauses, the stderr lines, the clock
+    /// at each ask, and the result. An ask takes `took` of the clock.
+    struct Retried {
+        asked: Vec<(Option<u64>, Option<Duration>, Duration)>,
+        slept: Vec<Duration>,
+        lines: Vec<String>,
+        result: Result<Output, CliError>,
+    }
+
+    fn retried(
+        timeout: Option<u64>,
+        took: Duration,
+        answers: &[fn() -> Result<Output, CliError>],
+    ) -> Retried {
+        use std::cell::RefCell;
+        let clock = FakeClock::new(Timestamp(0));
+        let slept = RefCell::new(Vec::new());
+        let sleep = |pause: Duration| {
+            slept.borrow_mut().push(pause);
+            clock.advance(pause);
+        };
+        let pace = Pace {
+            clock: &clock,
+            sleep: &sleep,
+        };
+        let request = Request {
+            command: Command::Wait {
+                for_name: "surveyor".to_string(),
+                after: 7,
+                timeout,
+            },
+            stdin: String::new(),
+            token: None,
+        };
+        let mut asked = Vec::new();
+        let mut lines = Vec::new();
+        let result = wait_retrying(
+            &pace,
+            &request,
+            &mut |request, within| {
+                let Command::Wait { after, timeout, .. } = &request.command else {
+                    panic!("not a wait");
+                };
+                assert_eq!(*after, 7, "a retry keeps --after");
+                let at = clock.monotonic();
+                asked.push((*timeout, within, at));
+                clock.advance(took);
+                answers[(asked.len() - 1).min(answers.len() - 1)]()
+            },
+            &mut |line| lines.push(line.to_string()),
+        );
+        Retried {
+            asked,
+            slept: slept.into_inner(),
+            lines,
+            result,
+        }
+    }
+
+    fn down() -> Result<Output, CliError> {
+        Err(CliError::Unreachable("no answer".to_string()))
+    }
+
+    fn up() -> Result<Output, CliError> {
+        Output::new(Vec::<Post>::new(), String::new())
+    }
+
+    #[test]
+    fn a_wait_asks_again_after_1_s_doubling_to_30_s_and_says_so_once_per_retry() {
+        let secs = Duration::from_secs;
+        let mut answers: Vec<fn() -> Result<Output, CliError>> = vec![down; 8];
+        answers.push(up);
+        let got = retried(None, Duration::ZERO, &answers);
+        assert!(got.result.is_ok());
+        assert_eq!(
+            got.slept,
+            [1, 2, 4, 8, 16, 30, 30, 30].map(secs),
+            "1 s doubling to a 30 s cap"
+        );
+        assert_eq!(got.lines.len(), 8, "one line per retry: {:?}", got.lines);
+        assert!(got.lines[0].contains("no answer; asking again in 1s"));
+        assert_eq!(got.asked.len(), 9);
+        assert!(
+            got.asked
+                .iter()
+                .all(|(timeout, within, _)| timeout.is_none() && within.is_none())
+        );
+    }
+
+    #[test]
+    fn a_wait_that_answers_the_first_time_writes_no_line() {
+        let got = retried(Some(5), Duration::ZERO, &[up]);
+        assert!(got.result.is_ok());
+        assert!(got.lines.is_empty());
+        assert!(got.slept.is_empty());
+    }
+
+    #[test]
+    fn the_first_ask_carries_the_timeout_as_given_and_a_retry_what_is_left_rounded_up() {
+        let secs = Duration::from_secs;
+        // The first ask takes 0.4 s before it fails.
+        let got = retried(Some(10), Duration::from_millis(400), &[down, up]);
+        assert!(got.result.is_ok());
+        assert_eq!(
+            got.asked[0].0,
+            Some(10),
+            "no second is lost on the first ask"
+        );
+        assert_eq!(got.asked[0].1, Some(secs(10) + ASK_GRACE));
+        // 0.4 s for the first ask and 1 s of pause have gone.
+        assert_eq!(got.asked[1].0, Some(9), "8.6 s left rounds up to 9");
+        assert_eq!(
+            got.asked[1].1,
+            Some(Duration::from_millis(8_600) + ASK_GRACE)
+        );
+    }
+
+    #[test]
+    fn a_wait_asks_no_more_once_its_timeout_has_run_out_and_ends_unreachable() {
+        let secs = Duration::from_secs;
+        // Asks at 0, 1 and 3 s fail; the last pause, 1 s, ends at the deadline.
+        let got = retried(Some(4), Duration::ZERO, &[down]);
+        assert_eq!(got.slept, [1, 2, 1].map(secs));
+        assert_eq!(
+            got.asked.len(),
+            3,
+            "no ask is made at the deadline, though one would answer: {:?}",
+            got.asked
+        );
+        let error = got.result.unwrap_err();
+        assert_eq!(error.code(), EXIT_UNREACHABLE);
+        assert!(
+            error.to_string().contains("yardd was unreachable for 4s"),
+            "{error}"
+        );
+        assert_eq!(got.lines.len(), 3);
+    }
+
+    #[test]
+    fn a_wait_with_no_time_asks_once_and_ends_unreachable_without_a_pause() {
+        let got = retried(Some(0), Duration::ZERO, &[down, up]);
+        assert_eq!(got.asked.len(), 1);
+        assert!(got.slept.is_empty());
+        assert!(got.lines.is_empty());
+        assert_eq!(got.result.unwrap_err().code(), EXIT_UNREACHABLE);
+    }
+
+    #[test]
+    fn a_wait_whose_ask_runs_past_its_timeout_ends_unreachable_and_asks_no_more() {
+        // An ask that hangs until its limit (timeout 5 s + grace) and gives no answer.
+        let got = retried(Some(5), Duration::from_secs(7), &[down, up]);
+        assert_eq!(got.asked.len(), 1, "{:?}", got.asked);
+        assert_eq!(got.result.unwrap_err().code(), EXIT_UNREACHABLE);
+    }
+
+    #[test]
+    fn a_real_error_ends_the_wait_at_once() {
+        fn refused() -> Result<Output, CliError> {
+            Err(CliError::Service("unknown role".to_string()))
+        }
+        let got = retried(Some(30), Duration::ZERO, &[refused, up]);
+        assert_eq!(got.asked.len(), 1);
+        assert!(got.lines.is_empty());
+        let error = got.result.unwrap_err();
+        assert_eq!(error.code(), 1);
     }
 
     #[test]

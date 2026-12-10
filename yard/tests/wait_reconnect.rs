@@ -119,15 +119,7 @@ fn a_wait_started_while_yardd_is_down_asks_again_until_it_answers() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
         .arg("--config")
         .arg(dir.join("yard.toml"))
-        .args([
-            "wait",
-            "--for",
-            "surveyor",
-            "--after",
-            "7",
-            "--timeout",
-            "20",
-        ])
+        .args(["wait", "--for", "surveyor", "--after", "7"])
         .env_remove("YARD_URL")
         .env_remove("YARD_TOKEN")
         .stdout(Stdio::piped())
@@ -151,37 +143,39 @@ fn a_wait_started_while_yardd_is_down_asks_again_until_it_answers() {
         String::from_utf8_lossy(&out.stdout),
         "8\tpost from flywheel\n"
     );
-    assert_eq!(rest, "", "one line per retry, none on success");
-    let (after_id, timeout) = after(&request);
-    assert_eq!(after_id, 7);
-    // The retry carries what is left of --timeout, not all of it again.
-    assert!(timeout.is_some_and(|secs| secs < 20), "{timeout:?}");
+    // If this test was descheduled past the pause, the wait asked again
+    // first: more retry lines, and nothing else after the answer.
+    assert!(
+        rest.lines().all(|line| line.contains("asking again in")),
+        "one line per retry, none on success: {rest}"
+    );
+    assert_eq!(after(&request), (7, None));
 }
 
 #[test]
-fn a_wait_that_never_reaches_yardd_ends_at_its_timeout_with_its_own_exit() {
+fn a_wait_with_no_time_that_never_reaches_yardd_ends_with_its_own_exit() {
+    // Nothing listens, and --timeout 0 leaves no time to ask again: one
+    // attempt, no pause, no line but the one it ends on. Backoff and expiry
+    // are covered on a fake clock in the unit tests of `wait_retrying`.
     let (dir, _socket) = setup("timeout");
-    let started = Instant::now();
-    let out = wait(&dir, &["--timeout", "2"]);
-    let took = started.elapsed();
+    let out = wait(&dir, &["--timeout", "0"]);
     assert_eq!(out.status.code(), Some(3), "{out:?}");
     assert!(out.stdout.is_empty(), "{out:?}");
-    assert!(
-        took >= Duration::from_secs(2) && took < Duration::from_secs(5),
-        "{took:?}"
-    );
     let lines = stderr_lines(&out);
-    // Two retries (after 1 s, then the last 1 s), then the line it ends on.
-    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[2].contains("yardd was unreachable for 2s"),
+        lines[0].contains("yardd was unreachable for 0s"),
         "{lines:?}"
     );
 }
 
 #[test]
 fn a_refusal_or_a_reply_that_is_not_json_ends_the_wait_at_once() {
-    for (name, reply) in [("refused", None), ("garbage", Some("not json\n"))] {
+    for (name, reply) in [
+        ("refused", None),
+        ("garbage", Some(&b"not json\n"[..])),
+        ("not-utf8", Some(&b"\xff\n"[..])),
+    ] {
         let (dir, socket) = setup(name);
         let listener = UnixListener::bind(&socket).unwrap();
         let peer = std::thread::spawn(move || {
@@ -191,7 +185,7 @@ fn a_refusal_or_a_reply_that_is_not_json_ends_the_wait_at_once() {
                     stream,
                     &Response::Error("unknown role surveyor".to_string()),
                 ),
-                Some(text) => stream.write_all(text.as_bytes()).unwrap(),
+                Some(bytes) => stream.write_all(bytes).unwrap(),
             }
             drop(listener);
         });
@@ -203,4 +197,104 @@ fn a_refusal_or_a_reply_that_is_not_json_ends_the_wait_at_once() {
         assert!(out.stdout.is_empty(), "{name}: {out:?}");
         assert_eq!(stderr_lines(&out).len(), 1, "{name}: {out:?}");
     }
+}
+
+/// Answer one request on a loopback port with `reply`, a whole HTTP
+/// response, then stop listening, so a retry would be refused.
+fn serve_http(reply: &'static [u8]) -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut seen = Vec::new();
+        let mut byte = [0u8; 1];
+        while !seen.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            seen.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&seen).to_lowercase();
+        let length: usize = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map_or(0, |value| value.trim().parse().unwrap());
+        stream.read_exact(&mut vec![0u8; length]).unwrap();
+        stream.write_all(reply).unwrap();
+        drop(listener);
+    });
+    (url, peer)
+}
+
+#[test]
+fn a_network_reply_that_is_not_json_or_not_text_ends_the_wait_at_once() {
+    let bad_gateway: &[u8] =
+        b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot json";
+    let not_text: &[u8] =
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\xff\n";
+    for (name, reply) in [("502-with-a-body", bad_gateway), ("not-utf8", not_text)] {
+        let (url, peer) = serve_http(reply);
+        // A retry would find nothing listening, print a line and end at the
+        // timeout with exit 3.
+        let out = Command::new(env!("CARGO_BIN_EXE_yard"))
+            .args([
+                "wait",
+                "--for",
+                "surveyor",
+                "--after",
+                "7",
+                "--timeout",
+                "3",
+            ])
+            .env("YARD_URL", &url)
+            .env("YARD_TOKEN", "token")
+            .env_remove("YARD_CONFIG")
+            .output()
+            .unwrap();
+        peer.join().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert!(out.stdout.is_empty(), "{name}: {out:?}");
+        assert_eq!(stderr_lines(&out).len(), 1, "{name}: {out:?}");
+    }
+}
+
+#[test]
+fn an_ask_that_gets_no_answer_in_the_time_it_is_given_is_unreachable() {
+    use yard::cli::CliError;
+    let request = Request {
+        command: YardCommand::Wait {
+            for_name: "surveyor".to_string(),
+            after: 7,
+            timeout: None,
+        },
+        stdin: String::new(),
+        token: Some("token".to_string()),
+    };
+    let limit = Some(Duration::from_millis(100));
+    // The server accepts, reads and says nothing until the client has given
+    // up, so the end can only be the client's own limit.
+    let (done, wait_done) = std::sync::mpsc::channel::<()>();
+    let (dir, socket) = setup("hung");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = accept(&listener);
+        let _ = wait_done.recv();
+        drop(stream);
+    });
+    let error = yard::service::server::ask_within(&socket, &request, limit).unwrap_err();
+    done.send(()).unwrap();
+    peer.join().unwrap();
+    assert!(matches!(error, CliError::Unreachable(_)), "{error}");
+    drop(dir);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (done, wait_done) = std::sync::mpsc::channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let _ = wait_done.recv();
+        drop(stream);
+    });
+    let error = yard::service::server::ask_url_within(&url, &request, limit).unwrap_err();
+    done.send(()).unwrap();
+    peer.join().unwrap();
+    assert!(matches!(error, CliError::Unreachable(_)), "{error}");
 }
