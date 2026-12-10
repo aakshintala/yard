@@ -1009,6 +1009,60 @@ test("typing @ opens the panel; a pick writes @name and is a tag; the line says 
   assert.equal(page.run(`store.get(PICKS("30"))`), null, "a sent draft's picks go with it");
 });
 
+test("a Direct box lists its own role only, under a line pointing to a channel; other letters show the line alone (Amendment 2026-12-09 (24))", async () => {
+  const NOTE = '<li class="note">For another role, start a thread in a channel.</li>';
+  for (const [hash, id] of [["#dm/coordinator", "dm.coordinator"], ["#dm/coordinator/topic/90", "90"], ["#needs/topic/90", "90"]]) {
+    const posts = [];
+    const page = await liveAt(hash, posts);
+    const ta = boxNow(page, id);
+    typeIn(page, ta, "@");
+    assert.deepEqual(rowsOf(page), ["coordinator"], hash);
+    assert.ok(panelOf(page).endsWith(`${NOTE}</ul>`), hash + ": the line is under the role");
+    assert.deepEqual([...panelOf(page).matchAll(/data-cc="([^"]*)"/g)].map(m => m[1]), ["coordinator"], hash + ": no Copy for another role");
+    typeIn(page, ta, "des");
+    assert.deepEqual(rowsOf(page), [], hash);
+    assert.match(panelOf(page), new RegExp(`<ul class="picker" aria-label="Roles">${NOTE}</ul>`), hash + ": the line alone");
+    assert.doesNotMatch(panelOf(page), /<button|No role by that name/, hash + ": nothing to press or Tab to");
+    // The whole name and a space is plain text here; the thread's own role is still a pick.
+    typeIn(page, ta, "ign ");
+    assert.equal(page.run("state.panel"), null);
+    typeIn(page, ta, "and @");
+    await page.click({ dataset: { tag: "coordinator" } });
+    assert.equal(ta.value, "@design and @coordinator ");
+    page.run(`data["direct/coordinator"] && (data["direct/coordinator"].standing = 90)`);
+    await page.click({ dataset: { send: id }, disabled: false });
+    assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text: "@design and @coordinator", reply_to: null, tags: ["coordinator"], cc: [] }, false], hash);
+  }
+});
+
+test("a draft restored into a Direct box drops its picks of other roles and keeps its text", async () => {
+  for (const [hash, id] of [["#dm/coordinator", "dm.coordinator"], ["#dm/coordinator/topic/90", "90"]]) {
+    const posts = [], store = new Map(), text = "@design cc @flywheel cc @coordinator look";
+    store.set(`yard.picks.${id}`, JSON.stringify([{ kind: "tag", name: "design", at: 0 }, { kind: "cc", name: "flywheel", at: 8 }, { kind: "cc", name: "coordinator", at: 21 }]));
+    const page = await liveAt(hash, posts, undefined, { store });
+    page.run(`draft.set(${JSON.stringify(id)}, ${JSON.stringify(text)})`);
+    page.run(`data["direct/coordinator"] && (data["direct/coordinator"].standing = 90)`);
+    box(page, id, text);
+    page.run("syncComposer()");
+    assert.doesNotMatch(page.el(".cfoot").innerHTML, /Design|Flywheel/, hash + ": the line names no other role");
+    await page.click({ dataset: { send: id }, disabled: false });
+    assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text, reply_to: null, tags: [], cc: ["coordinator"] }, false], hash);
+  }
+});
+
+test("in a channel thread and a new thread's box the panel lists every role, each with Copy", async () => {
+  const all = ["surveyor", "flywheel", "switchyard", "coordinator", "design"];
+  for (const [hash, id] of [["#w/fiber-cutover/topic/30", "30"], ["#needs/topic/10", "10"], ["#dm/design/new/thread", "new"], ["#needs/new/thread", "new"]]) {
+    for (const open of [liveAt, phoneAt]) {
+      const page = await open(hash, []);
+      typeIn(page, boxNow(page, id), "@");
+      assert.deepEqual(rowsOf(page), all, hash);
+      assert.deepEqual([...panelOf(page).matchAll(/data-cc="([^"]*)"/g)].map(m => m[1]), all, hash);
+      assert.doesNotMatch(panelOf(page), /class="note"/, hash);
+    }
+  }
+});
+
 test("Enter sends and Shift+Enter makes a new line; Enter while composing or on a touch keyboard does not send", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const act = (key, ctx, mods = {}) => page.run(`keyAction(${JSON.stringify({ key, ...mods })}, ${JSON.stringify({ typing: true, composer: true, sheet: false, g: false, touch: false, ...ctx })})`);

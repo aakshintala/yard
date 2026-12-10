@@ -1425,6 +1425,13 @@ function namesOf(b) {
   const cc = uniq(ps.filter(p => p.kind === "cc").map(p => p.name));
   return { tags: uniq(ps.filter(p => p.kind === "tag").map(p => p.name)).filter(n => !cc.includes(n)), cc, chan: ps.filter(isChan).pop() || null };
 }
+/* A Direct box, the Direct composer or a Direct thread's reply box, names its own role and no other (Amendment 2026-12-09
+   (24)): the role, or null for any other box. */
+const directRole = c => c.direct || (c.thread && Array.isArray(c.thread.members) && isDirect(c.thread) ? c.thread.members.find(m => m !== "owner") : null);
+const mayName = (c, name) => !directRole(c) || name === directRole(c);
+/* The box's picks as a send reads them: in a Direct box a pick of another role, restored with a draft, is dropped and its
+   name stays as plain text. */
+const boxFor = (c, b) => ({ text: b.text, picks: b.picks.filter(p => isChan(p) || mayName(c, p.name)) });
 /* Where a new thread goes, by its picks ("Where a new thread goes"). */
 function newThreadTo(b) {
   const { tags, cc, chan } = namesOf(b);
@@ -1480,7 +1487,7 @@ function panelRows(c) {
 function rowsFor(c, kind, typed) {
   const q = typed.toLowerCase();
   const m = (slug, name) => !q || slug.toLowerCase().includes(q) || name.toLowerCase().includes(q);
-  if (kind === "role") return roles().filter(r => m(r, nameOf(r))).map(r => ({ kind: "tag", name: r, label: nameOf(r) }));
+  if (kind === "role") return roles().filter(r => mayName(c, r) && m(r, nameOf(r))).map(r => ({ kind: "tag", name: r, label: nameOf(r) }));
   if (!c.isNew) return [];
   const ws = works(), row = w => ({ kind: "work", name: w.slug, label: w.name });
   return ws.filter(w => !w.hidden && m(w.slug, w.name)).map(row)
@@ -1492,9 +1499,11 @@ function panelHtml(c) {
   const p = state.panel;
   if (!p) return "";
   const rows = panelRows(c), mk = Math.min(p.mark, rows.length - 1);
+  // In a Direct box a line, not a control, points elsewhere; letters that match only another role show it alone.
+  const only = p.kind === "role" && directRole(c) ? `<li class="note">For another role, start a thread in a channel.</li>` : "";
   if (p.kind === "role") return `<ul class="picker" aria-label="Roles">${rows.map((r, i) =>
     `<li><button type="button" class="tagit${i === mk ? " marked" : ""}" data-tag="${esc(r.name)}"${i === mk ? ' aria-current="true"' : ""}>${mark(r.name, true)}${esc(r.label)}</button><button type="button" class="ccit" data-cc="${esc(r.name)}" aria-label="Copy ${esc(r.label)} in">Copy</button></li>`).join("")
-    || `<li class="ph">No role by that name</li>`}</ul>`;
+    || (only ? "" : `<li class="ph">No role by that name</li>`)}${only}</ul>`;
   return `<ul class="picker" aria-label="Channels">${rows.map((r, i) =>
     `<li><button type="button" class="tagit${i === mk ? " marked" : ""}" data-chan="${esc(r.kind === "general" ? "" : r.name)}"${i === mk ? ' aria-current="true"' : ""}>#${esc(r.kind === "general" ? "general" : r.name)} <span class="lbl">${esc(r.label)}${r.hidden ? ", hidden" : ""}</span></button></li>`).join("")
     || `<li class="ph">No channel by that name</li>`}</ul>`;
@@ -1518,7 +1527,7 @@ function boxInput(ta, data, inputType) {
       // A channel: the marked row when its slug is the name typed (a channel whose slug is general, marked, is
       // that channel), else the channel of that slug.
       const rows = m && p.kind === "chan" ? rowsFor(c, "chan", name) : [], marked = rows[Math.min(p.mark, rows.length - 1)];
-      const hit = !m ? null : p.kind === "role" ? (roles().includes(name) ? { kind: "tag", name } : null)
+      const hit = !m ? null : p.kind === "role" ? (roles().includes(name) && mayName(c, name) ? { kind: "tag", name } : null)
         : marked && marked.name === name ? { kind: marked.kind, name }
         : name === "general" ? { kind: "general", name } : workOf(name) ? { kind: "work", name } : null;
       if (hit) {
@@ -1585,7 +1594,7 @@ function composerFoot(c) {
   const t = c.thread, u = unsure[c.id];
   const maybe = !u ? "" : u.reading ? `<p class="unsure">Checking whether it sent…</p>` : `<p class="unsure">This may not have sent.</p>`;
   if (c.isNew) return `${maybe}<p class="starts" hidden></p>`;
-  const { tags, cc } = namesOf(boxOf(c.id));
+  const { tags, cc } = namesOf(boxFor(c, boxOf(c.id)));
   const line = startsLine(t ? t.reading : [], tags, cc);
   const hint = t && t.reading.length ? `${andList(t.reading.map(r => nameOf(r.role)))} ${t.reading.length > 1 ? "are" : "is"} reading now.` : "";
   return `${maybe}<p class="starts"${line ? "" : " hidden"}>${esc(line)}</p>${hint ? `<p class="hint">${esc(hint)}</p>` : ""}`;
@@ -2684,7 +2693,7 @@ async function sendComposer(b) {
     // Files alone make a reply; a new thread needs text, as its first line is its title (D-319-1, 1).
     if (!text && (c.isNew || !files.length)) { ta.focus(); toast("Write something first"); return; }
     // The picks still whole in the box say where it goes; the box's own text is what was typed (a pick lives in it).
-    const named = { text: ta.value, picks: boxOf(c.id).picks }, { tags, cc } = namesOf(named);
+    const named = boxFor(c, { text: ta.value, picks: boxOf(c.id).picks }), { tags, cc } = namesOf(named);
     if (c.isNew) {
       path = "topics"; done = "Thread started";
       body = { text, ...newThreadTo(named), continues: state.continues ? state.continues.id : null };
