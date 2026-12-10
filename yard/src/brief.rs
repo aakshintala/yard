@@ -2889,6 +2889,22 @@ mod tests {
     }
 
     #[test]
+    fn the_built_preamble_says_when_to_quote_a_post() {
+        let (store, _) = store();
+        let topic = write(&store, PostKind::Note, None, "Look at the panes.");
+        let text = brief(&store, &format!("topic:{}", topic.id)).text();
+        let preamble = text.split("## How an activation works\n\n").nth(1).unwrap();
+        let quote = preamble
+            .lines()
+            .find(|line| line.contains("`--quote <id>`"))
+            .unwrap();
+        assert!(
+            quote.contains("only when the post you answer is not the latest in a long thread"),
+            "{quote}"
+        );
+    }
+
+    #[test]
     fn two_subjects_share_the_stable_part_and_only_an_always_lesson_changes_it() {
         let (store, clock) = store();
         let t1 = ticket(&store, "subject", &[]).id;
