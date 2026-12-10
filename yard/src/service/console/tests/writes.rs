@@ -1864,6 +1864,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
     };
 
     let building = std::thread::spawn(move || {

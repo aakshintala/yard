@@ -10657,6 +10657,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             docs: String::new(),
             head: None,
             builds: None,
+            lane: Default::default(),
         };
         let order = |config: &Config| {
             let live = live_ports(

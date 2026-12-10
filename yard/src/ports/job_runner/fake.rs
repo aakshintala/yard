@@ -39,6 +39,12 @@ pub struct FakeJobRunner {
     refused: RefCell<Vec<String>>,
     resumable: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
+    /// The harness session each started job ran in, by handle: a new one
+    /// for a start, its `from`'s for a resume. Reported as the job's
+    /// `session_id` once [`FakeJobRunner::resumable`] is set.
+    sessions: RefCell<HashMap<String, String>>,
+    /// The spec each resume was given, oldest first.
+    resumed_specs: RefCell<Vec<JobSpec>>,
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
     held: std::cell::Cell<bool>,
@@ -86,6 +92,8 @@ impl FakeJobRunner {
             refused: RefCell::new(Vec::new()),
             resumable: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
+            sessions: RefCell::new(HashMap::new()),
+            resumed_specs: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
             held: std::cell::Cell::new(false),
@@ -216,6 +224,16 @@ impl FakeJobRunner {
         self.resumed.borrow().clone()
     }
 
+    /// The spec each resume was given, oldest first.
+    pub fn resumed_specs(&self) -> Vec<JobSpec> {
+        self.resumed_specs.borrow().clone()
+    }
+
+    /// The harness session the job `handle` ran in.
+    pub fn session_of(&self, handle: &str) -> Option<String> {
+        self.sessions.borrow().get(handle).cloned()
+    }
+
     /// Make the next `stop` fail, as a job that will not end would.
     pub fn fail_next_stop(&self) {
         self.fail_stop.set(true);
@@ -232,7 +250,12 @@ impl FakeJobRunner {
         self.fail_start.set(Some(launched));
     }
 
-    fn begin(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+    fn begin(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        from: Option<&JobHandle>,
+    ) -> Result<JobHandle, PortError> {
         self.keys.borrow_mut().push(key.to_string());
         let (state, output, text) = self
             .scripted
@@ -269,6 +292,12 @@ impl FakeJobRunner {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
         let handle = format!("job-{}", jobs.len());
+        let session = match from {
+            Some(from) => self.sessions.borrow().get(&from.0).cloned(),
+            None => None,
+        };
+        let session = session.unwrap_or_else(|| format!("session-{}", jobs.len()));
+        self.sessions.borrow_mut().insert(handle.clone(), session);
         if let Some(errors) = errors {
             self.error_files.borrow_mut().insert(handle.clone(), errors);
         }
@@ -440,10 +469,10 @@ impl JobRunner for FakeJobRunner {
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         match self.fail_start.take() {
-            None => self.begin(key, spec),
+            None => self.begin(key, spec, None),
             Some(launched) => {
                 if launched {
-                    self.begin(key, spec)?;
+                    self.begin(key, spec, None)?;
                 }
                 Err(PortError::Failed {
                     port: "job_runner",
@@ -478,7 +507,8 @@ impl JobRunner for FakeJobRunner {
         self.resumed
             .borrow_mut()
             .push((from.clone(), prompt.to_string()));
-        self.begin(key, spec)
+        self.resumed_specs.borrow_mut().push(spec.clone());
+        self.begin(key, spec, Some(from))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -528,10 +558,14 @@ impl JobRunner for FakeJobRunner {
             });
         }
         let (_, output, log) = self.job(job)?;
+        let mut usage = self.usage.borrow().clone();
+        if self.resumable.get() && usage.session_id.is_none() {
+            usage.session_id = self.session_of(&job.0);
+        }
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: self.tokens.get(),
-            usage: self.usage.borrow().clone(),
+            usage,
             output,
             errors: self.error_files.borrow().get(&job.0).cloned(),
         })

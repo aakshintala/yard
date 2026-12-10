@@ -1112,6 +1112,7 @@ impl Lanes for LiveLanes {
             head: None,
             builds: None,
             token: None,
+            lane: Default::default(),
         };
         jobs.pick(&spec)
     }

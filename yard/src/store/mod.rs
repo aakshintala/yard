@@ -61,6 +61,8 @@ mod session_log;
 mod session_read;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
+mod lane_sessions;
+pub use lane_sessions::{LanePlace, LaneSession, lane_key};
 mod sessions;
 pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
@@ -119,8 +121,8 @@ pub use files::{
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    AUTHOR_NODES, Handoff, JOB_ENDED, finding_key, form, node_of, question_role, reviewer_claims,
-    validate,
+    AUTHOR_NODES, Handoff, JOB_ENDED, SESSION_NODES, earlier_handoffs_section, finding_key, form,
+    node_of, question_role, reviewer_claims, validate,
 };
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;

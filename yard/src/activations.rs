@@ -298,6 +298,7 @@ fn start(
         conflict: None,
         merge_review: None,
         docs: String::new(),
+        lane: Default::default(),
         // The activation's own token travels in `ActivationJob`; it is not a
         // lane's.
         token: None,

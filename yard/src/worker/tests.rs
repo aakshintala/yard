@@ -284,6 +284,8 @@ fn check_order(lane: &Path) -> Order {
         tools: None,
         pin_tools: false,
         review: None,
+        restore: None,
+        compact_window_tokens: None,
     }
 }
 
@@ -877,6 +879,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         docs: String::new(),
         activation: None,
         token: None,
+        lane: Default::default(),
     };
     lane.jobs.start("t-1-check-1000-1", &spec).unwrap();
     let rc = |name: &str| worktree.path.join(name);
@@ -1012,6 +1015,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
         docs: String::new(),
         activation: None,
         token: None,
+        lane: Default::default(),
     };
     let error = lane.jobs.start("t-1-check-1000-1", &spec).unwrap_err();
     assert!(error.to_string().contains("no token for t-1"), "{error}");
@@ -3241,6 +3245,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(wait::bound()).unwrap();
@@ -3603,6 +3608,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
         };
         let case = format!("reconnect: {reconnect}");
         let before = gate.start("t-1-check-1000-1", &spec);
@@ -7287,6 +7293,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         activation: None,
         docs: String::new(),
         not_harness: Vec::new(),
+        lane: Default::default(),
     };
     runner.start("t-1-check-1000-1", &spec).unwrap();
     assert!(
@@ -7831,6 +7838,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         activation: None,
         not_harness: Vec::new(),
         token: None,
+        lane: Default::default(),
     };
     router.start(&before.key, &spec).unwrap();
     assert_eq!(lanes.started().len(), 1);
@@ -7953,6 +7961,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         token: Some(crate::ports::job_runner::LaneToken(
             "a-lane-token".to_string(),
         )),
+        lane: Default::default(),
     };
     for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
         assert_eq!(router.recorded_by(kind).as_deref(), Some(REVIEW_WORKER));
@@ -8162,6 +8171,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
     };
     let pick = runner.pick(&spec).unwrap();
     assert_eq!(pick.chosen, None);

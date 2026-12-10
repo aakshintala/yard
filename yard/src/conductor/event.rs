@@ -455,6 +455,16 @@ pub enum Event {
         /// a record from before it was kept.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         list: Vec<Listed>,
+        /// The session the job runs in (`docs/design/pipeline.md`, section
+        /// 4): `resumed`, the lane's author session; `new`, a new author
+        /// session; `fresh`, one that ends with the job. Absent from a
+        /// record from before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        /// Why a `continue` node started a new session: `first`, `model`,
+        /// `harness`, `worktree`, `refused` or `reset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `stopped` and no retry

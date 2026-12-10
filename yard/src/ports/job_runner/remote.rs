@@ -916,7 +916,10 @@ impl JobRunner for RemoteJobRunner {
         }
         let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         order.pin_tools = self.workers.pinning();
-        order.prompt = Some(prompt.to_string());
+        // A lane's resume has its prompt from `prepare`.
+        if spec.lane.news.is_none() {
+            order.prompt = Some(prompt.to_string());
+        }
         order.resume = Some(from.0.clone());
         self.for_review(&mut order, spec)?;
         let key = key.to_string();

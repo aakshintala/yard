@@ -93,7 +93,7 @@ The conductor runs the common path of one ticket with no orchestrator session ab
 10. After merge: close the ticket and publish its resolution, list the tickets it unblocks, delete the worktree and build output, delete the remote lane branch. A close request first closes its open PR with a comment naming the reason.
 
 Rules:
-- Each step is a fresh model job started by yard's own harness layer (`docs/design/harness.md`). A fix job gets the findings and the diff, not a resumed builder context. The harness layer carries a contract test for each harness output yard parses.
+- Each step is a model job started by yard's own harness layer (`docs/design/harness.md`). A lane has one author session: the diagnosis, the build, every check repair and every fix resume it, and a new one starts only when it cannot be resumed, from the earlier jobs' handoffs. Reviews, verifies and the question pass are always fresh (`docs/design/pipeline.md`, section 4). The harness layer carries a contract test for each harness output yard parses.
 - The conductor picks each job's model from the model ladder and quota headroom at launch, and does not go up a rung on failure (#2). A role may run a bug's diagnosis once more one rung up (`yard diagnose again`), on the `deep` list of `[models.diagnose]`.
 - No state file. The conductor appends events to the store and works out a ticket's position from the PR and the event log on every run. It reads GitHub only at step boundaries.
 - Every PR read compares the PR's head to the commit the conductor pushed. A different head or an empty check list means "wait", not a state. (GitHub can return the old head just after a push.)

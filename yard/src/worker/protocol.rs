@@ -933,6 +933,8 @@ mod tests {
             }),
             pin_tools: true,
             review: None,
+            restore: None,
+            compact_window_tokens: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());

@@ -1651,3 +1651,275 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
     );
     assert_eq!(build.state, Some(JobState::Succeeded), "{build:?}");
 }
+
+/// The `job.model_picked` of each job of `kind`, oldest first: its
+/// `session` and `why`.
+fn sessions_picked(
+    world: &World,
+    ticket: TicketId,
+    kind: JobKind,
+) -> Vec<(String, Option<String>)> {
+    let jobs: Vec<i64> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == kind)
+        .map(|job| job.id.0)
+        .collect();
+    world
+        .named(ticket, "job.model_picked")
+        .into_iter()
+        .filter(|picked| jobs.contains(&picked["job"].as_i64().unwrap()))
+        .map(|picked| {
+            (
+                picked["session"].as_str().unwrap_or_default().to_string(),
+                picked["why"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// A build, a code review with one finding, a behaviour review that
+/// approves, a fix and a verify that closes the finding, each through the
+/// tool, run until the verify has started. The build's form carries
+/// `approach` `APPROACH-7f1`.
+fn build_then_fix(world: &World, ticket: TicketId) {
+    let mut build =
+        serde_json::from_str::<serde_json::Value>(&done_form("- The build's.")).unwrap();
+    build["approach"] = json!("APPROACH-7f1: the widget counts its items first.");
+    world.ends_with(JobKind::Build, ticket, "done", build.to_string());
+    let finding = json!({"findings": [
+        {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", finding.to_string());
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+    world.ends_with(JobKind::Fix, ticket, "done", done_form("- The fix's."));
+    world.verify_closes(ticket);
+    for _ in 0..12 {
+        if let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = world.run(ticket).outcome
+        {
+            let snapshot = FakeGitHub::snapshot(&pushed, CheckState::Passed);
+            world.github.set_pr(PR, snapshot).unwrap();
+        }
+        if world.started(JobKind::Verify) > 0 {
+            break;
+        }
+    }
+    assert_eq!(world.started(JobKind::Fix), 1);
+}
+
+/// The harness session each job of `ticket` reported, with its kind.
+fn job_sessions(world: &World, ticket: TicketId) -> Vec<(JobKind, String)> {
+    world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter_map(|job| Some((job.kind, job.usage.session_id?)))
+        .collect()
+}
+
+/// pipeline.md section 4: the fix after a build resumes the builder's
+/// session, so the lane has one author session with two jobs, and is sent
+/// what is new and not the ticket again. A reviewer's job never has a
+/// session another job had.
+#[test]
+fn a_fix_after_a_build_is_one_session_with_two_jobs() {
+    let world = World::new("lane-one");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1:high", "a");
+    for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+        world.jobs.use_model(kind, "example/r-1", "r");
+    }
+
+    build_then_fix(&world, ticket);
+
+    let builds: Vec<_> = world.store.jobs(ticket).unwrap();
+    let build = builds
+        .iter()
+        .find(|job| job.kind == JobKind::Build)
+        .unwrap();
+    let fix = builds.iter().find(|job| job.kind == JobKind::Fix).unwrap();
+    let resumed = world.jobs.resumed();
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert_eq!(Some(resumed[0].0.0.as_str()), build.handle.as_deref());
+    assert_eq!(
+        build.usage.session_id, fix.usage.session_id,
+        "the fix runs in the build's session"
+    );
+    assert!(build.usage.session_id.is_some());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Build),
+        [("new".to_string(), None)]
+    );
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("resumed".to_string(), None)]
+    );
+    // The resume is sent what is new, not the ticket again, and its brief is
+    // put back after a compaction.
+    let spec = &world.jobs.resumed_specs()[0];
+    let news = spec.lane.news.as_deref().unwrap();
+    assert!(!news.contains("A full widget drops items."), "{news}");
+    assert!(
+        news.contains("## Amendments since your last prompt"),
+        "{news}"
+    );
+    let restore = spec.lane.restore.as_deref().unwrap();
+    assert!(restore.contains("A full widget drops items."), "{restore}");
+    assert!(
+        restore.contains("the fourth item is still dropped"),
+        "{restore}"
+    );
+    assert_eq!(spec.lane.compact_window_tokens, Some(150_000));
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(lane.job, fix.handle);
+
+    // Reviews and verifies are always fresh.
+    let sessions = job_sessions(&world, ticket);
+    for (kind, session) in &sessions {
+        if matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify) {
+            let shared = sessions
+                .iter()
+                .filter(|(_, other)| other == session)
+                .count();
+            assert_eq!(shared, 1, "{kind}'s session {session} is another job's too");
+            assert_eq!(
+                sessions_picked(&world, ticket, *kind),
+                [("fresh".to_string(), None)]
+            );
+        }
+    }
+    assert!(
+        resumed
+            .iter()
+            .all(|(from, _)| Some(from.0.as_str()) == build.handle.as_deref())
+    );
+}
+
+/// pipeline.md section 4: a fix whose pick lands on another model cannot
+/// resume the build's session. It starts a new one, which becomes the
+/// lane's, and its brief carries the build's handoff, whole.
+#[test]
+fn a_fix_on_another_model_starts_new_and_is_sent_the_builds_handoff() {
+    let world = World::new("lane-model");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/b-1", "b");
+
+    build_then_fix(&world, ticket);
+
+    assert_eq!(world.jobs.resumed(), Vec::new());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("new".to_string(), Some("model".to_string()))]
+    );
+    let started = world.jobs.started();
+    let fix = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Fix)
+        .unwrap();
+    assert!(
+        fix.brief.contains("## Earlier work on this ticket"),
+        "{}",
+        fix.brief
+    );
+    assert!(fix.brief.contains("another model"), "{}", fix.brief);
+    assert!(fix.brief.contains("APPROACH-7f1"), "{}", fix.brief);
+    assert!(fix.brief.contains("- The build's."), "{}", fix.brief);
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    assert!(!build.brief.contains("## Earlier work"), "{}", build.brief);
+    let sessions = job_sessions(&world, ticket);
+    let of = |kind| {
+        sessions
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, s)| s.clone())
+    };
+    assert_ne!(of(JobKind::Build), of(JobKind::Fix));
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(lane.model.as_deref(), Some("example/b-1"));
+}
+
+/// pipeline.md section 4: a worktree at a new path is one of the causes of
+/// a new session: a harness finds a session by the directory it ran in.
+#[test]
+fn a_session_whose_worktree_moved_is_not_resumed() {
+    let world = World::new("lane-moved");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    // The build's session ran in another directory than the fix runs in.
+    let open = world.opener();
+    world.jobs.on_start(JobKind::Review, move |_| {
+        let store = open();
+        let lane = store.lane_session(ticket).unwrap().unwrap();
+        let place = yard::store::LanePlace {
+            model: lane.model.as_deref(),
+            host: "test-host",
+            worktree: "/somewhere/else",
+        };
+        store
+            .lane_session_prompted(ticket, lane.job.as_deref().unwrap(), &place, 1, true)
+            .unwrap();
+    });
+
+    build_then_fix(&world, ticket);
+
+    assert_eq!(world.jobs.resumed(), Vec::new());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("new".to_string(), Some("worktree".to_string()))]
+    );
+}
+
+/// pipeline.md section 5: a failed check goes back to the session that
+/// wrote the code, resumed with the failure.
+#[test]
+fn a_failed_check_resumes_the_authors_session() {
+    let world = World::new("lane-repair");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
+    let failed = JobOutput::Check {
+        failed: vec!["widgets::holds_three".to_string()],
+        failed_on_base: Vec::new(),
+        exit: "exit 101".to_string(),
+        running: Vec::new(),
+        base_timed_out: false,
+        flaky: Vec::new(),
+    };
+    world.jobs.script(JobKind::Check, JobState::Failed, failed);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The repair's."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let resumed = world.jobs.resumed_specs();
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert_eq!(resumed[0].kind, JobKind::Build);
+    assert!(resumed[0].repair.is_some());
+    assert!(resumed[0].lane.news.is_some());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Build),
+        [("new".to_string(), None), ("resumed".to_string(), None)]
+    );
+}

@@ -133,6 +133,14 @@ pub fn run(
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
     };
+    // A lane's session compacts at its node's window, where the harness
+    // takes one (`docs/design/pipeline.md`, section 4).
+    if let Some(window) = order
+        .compact_window_tokens
+        .and_then(|tokens| driver.compact_window(tokens))
+    {
+        spec.env.push(window);
+    }
     File::create(dir.join("stdout"))?;
     File::create(dir.join("stderr"))?;
     let mut events = OpenOptions::new()
@@ -183,7 +191,14 @@ pub fn run(
             spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
         }
     }
+    let restore = order.restore.as_deref().map(restored);
     let finished = harness::run(&spec, &handle, &mut |event| {
+        // After a compaction the brief is put back: what a summary may not
+        // paraphrase. It is given as any message sent to the run is, and
+        // nobody waits for its answer here, in the stream's own thread.
+        if let (Event::Compacted { .. }, Some(restore)) = (event, &restore) {
+            drop(handle.post(restore));
+        }
         if let Event::Session(id) = event
             && let Err(error) = supervise::write_atomic(&session, id)
         {
@@ -264,6 +279,16 @@ pub fn run(
         )),
         _ => Ok(ended),
     }
+}
+
+/// The message that puts a lane's brief back into its session after the
+/// harness compacted it.
+pub fn restored(brief: &str) -> String {
+    format!(
+        "Your context was just compacted. What follows is put back word for word, since a \
+         summary may not paraphrase it. Go on with the work where you were.\n\n{}",
+        brief.trim()
+    )
 }
 
 /// What a session that does not get the job's environment is told so it
