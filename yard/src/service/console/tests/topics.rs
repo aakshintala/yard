@@ -172,6 +172,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
