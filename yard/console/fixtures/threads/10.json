@@ -28,6 +28,8 @@
     "flywheel",
     "coordinator"
   ],
+  "root_tags": [],
+  "triage_note": false,
   "sightings_7d": null,
   "last_id": 18,
   "last_from": "design",

@@ -571,7 +571,8 @@ impl Store {
                  input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
                  cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
                  session_id = ?12, harness = ?13, harness_version = ?14,
-                 model_reported = ?15, retries = ?16, sends_refused = ?17
+                 model_reported = ?15, retries = ?16, sends_refused = ?17,
+                 cost_source = ?18
              WHERE id = ?1",
             params![
                 job.0,
@@ -591,6 +592,7 @@ impl Store {
                 usage.model_reported,
                 usage.retries,
                 usage.sends_refused,
+                usage.cost_source(),
             ],
         )?;
         // A run stored while the job ran holds what the job row knew then:
@@ -638,6 +640,15 @@ impl Store {
     pub fn append_with_next_write(&self, ticket: TicketId, name: &str, payload: &Value) {
         let event = (ticket, name.to_string(), payload.clone());
         self.ending.borrow_mut().events.push(event);
+    }
+
+    /// The payload of the first event named `name` held for `ticket` and not
+    /// yet written by [`Store::append_with_next_write`].
+    pub fn held_event(&self, ticket: TicketId, name: &str) -> Option<Value> {
+        let pending = self.ending.borrow();
+        let held = pending.events.iter();
+        let mut held = held.filter(|(held, event, _)| *held == ticket && event == name);
+        held.next().map(|(_, _, payload)| payload.clone())
     }
 
     /// Drop a job end, and events held with it, not yet written. The job

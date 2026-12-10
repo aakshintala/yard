@@ -19,7 +19,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use webauthn_rs::prelude::{
-    Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
+    AuthenticationResult, Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
     RegisterPublicKeyCredential, Url, Uuid, Webauthn, WebauthnBuilder,
 };
 
@@ -138,22 +138,37 @@ struct Signature {
     action_hash: String,
     session_hash: Option<String>,
     credential: OwnerCredential,
-    /// The passkey as it is after this assertion.
-    passkey: String,
-    counter: u32,
+    /// What the assertion changes in the stored passkey.
+    result: AuthenticationResult,
 }
 
 impl Signature {
-    /// Consume the challenge, in the caller's transaction.
+    /// Consume the challenge, in the caller's transaction, and apply the
+    /// assertion to the passkey as it is stored in that transaction, not
+    /// as it was when the assertion was checked: two assertions checked
+    /// against one stored passkey each update the one the other left.
     fn consume(&self, store: &Store, refuse: fn(&str) -> Refusal) -> Result<(), Refusal> {
-        let consumed = store.consume_challenge(
-            &self.challenge,
-            &self.action_hash,
-            self.session_hash.as_deref(),
-            self.credential.id,
-            &self.passkey,
-            self.counter,
-        )?;
+        let consumed = store.joined(|| {
+            let stored = store
+                .owner_credentials()?
+                .into_iter()
+                .find(|credential| credential.id == self.credential.id);
+            let Some(stored) = stored else {
+                return Ok::<_, Refusal>(Consumed::Refused);
+            };
+            let mut passkey: Passkey = serde_json::from_str(&stored.passkey)?;
+            passkey.update_credential(&self.result);
+            // The library compared the counter with the one the challenge
+            // was issued with; the store compares it with the one it holds.
+            Ok(store.consume_challenge(
+                &self.challenge,
+                &self.action_hash,
+                self.session_hash.as_deref(),
+                self.credential.id,
+                &serde_json::to_string(&passkey)?,
+                self.result.counter(),
+            )?)
+        })?;
         match consumed {
             Consumed::Done => Ok(()),
             Consumed::Gone => Err(refuse(USED)),
@@ -461,17 +476,12 @@ impl Console {
             .into_iter()
             .find(|credential| credential.credential_id == id)
             .ok_or_else(|| refuse("that passkey is revoked"))?;
-        let mut passkey: Passkey = serde_json::from_str(&credential.passkey)?;
-        passkey.update_credential(&result);
-        // The library compared the counter with the one the challenge was
-        // issued with; the store compares it with the one it holds now.
         Ok(Signature {
             challenge: challenge.to_string(),
             action_hash: action.to_string(),
             session_hash: session_hash.map(str::to_string),
             credential,
-            passkey: serde_json::to_string(&passkey)?,
-            counter: result.counter(),
+            result,
         })
     }
 

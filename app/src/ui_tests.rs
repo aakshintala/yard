@@ -42,11 +42,24 @@ fn device(size: (f32, f32), profile: Profile) -> Device {
         },
         now: || NOW,
         zone: utc,
+        pane: [size.0, size.1],
     }
 }
 
 pub(crate) fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
     runtime_with(fake, prefs, device(size, Profile::None), size)
+}
+
+/// [`runtime`] with its clock at `now`.
+pub(crate) fn runtime_on(
+    fake: &Arc<Fake>,
+    prefs: Prefs,
+    size: (f32, f32),
+    now: fn() -> i64,
+) -> Runtime<State> {
+    let mut device = device(size, Profile::None);
+    device.now = now;
+    runtime_with(fake, prefs, device, size)
 }
 
 fn runtime_with(
@@ -736,6 +749,7 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         info: Info::unbundled(),
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
         zone: utc,
+        pane: [PHONE.0, PHONE.1],
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));

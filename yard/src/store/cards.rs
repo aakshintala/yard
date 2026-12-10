@@ -486,12 +486,88 @@ impl Store {
         why: &str,
     ) -> Result<(), StoreError> {
         for (key, root) in self.open_cards(&red_check_prefix(ticket))? {
-            if keep.is_some_and(|head| key == red_check_key(ticket, head)) {
+            if keep.is_some_and(|head| red_check_of(&key, ticket, head)) {
                 continue;
             }
             self.close_topic(root, super::commitments::YARDD, Some(why))?;
         }
         Ok(())
+    }
+
+    /// The owner's alert that `ticket` can merge only past a failing check
+    /// on `head`, written after the `ci_failed` park that needs it: once for
+    /// each park (D-356-1). Nothing while an alert for this ticket and head
+    /// is open, since it already asks for the same decision. A park that
+    /// ended and came back on the same head is a new park: its alert is a
+    /// new one that says so and names the closed one, which keeps its
+    /// answer. Returns the post when it wrote.
+    pub fn red_check_alert(
+        &self,
+        ticket: TicketId,
+        head: &str,
+        card: Card,
+    ) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        let base = red_check_key(ticket, head);
+        let open = self.open_cards(&base)?;
+        if open.iter().any(|(key, _)| red_check_of(key, ticket, head)) {
+            return Ok(None);
+        }
+        let events = self.events(ticket)?;
+        let Some((last, reason)) = events.iter().rev().find_map(|event| {
+            Some((
+                event,
+                super::parks::stop_reason(&event.name, &event.payload)?,
+            ))
+        }) else {
+            return Ok(None);
+        };
+        let park = super::parks::run_start(&events, last, &reason).seq;
+        let card = match self.last_red_check(ticket, head)? {
+            Some(earlier) => Card {
+                means: format!(
+                    "{} The check failed again on this commit after the earlier alert, \
+                     post {earlier}, was closed.",
+                    card.means
+                ),
+                ..card
+            },
+            None => card,
+        };
+        let post = self.card_once(
+            PostKind::Alert,
+            super::OWNER,
+            Some(ticket),
+            &red_check_park_key(ticket, head, park),
+            card,
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(post)
+    }
+
+    /// The latest failing-check alert of `ticket` at `head`, open or closed.
+    fn last_red_check(&self, ticket: TicketId, head: &str) -> Result<Option<i64>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT r.id, r.detail FROM posts r
+             WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
+               AND r.kind = ?1 AND instr(r.detail, ?2) > 0
+             ORDER BY r.id DESC",
+        )?;
+        let rows: Vec<(i64, String)> = statement
+            .query_map(
+                params![
+                    PostKind::Alert.word(),
+                    key_line(&red_check_key(ticket, head))
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(rows.into_iter().find_map(|(id, detail)| {
+            let key = detail.lines().last()?.strip_prefix("card: ")?;
+            red_check_of(key, ticket, head).then_some(id)
+        }))
     }
 
     /// The open cards from `yardd` to the owner whose key starts with
@@ -765,6 +841,20 @@ pub fn red_check_card(
 /// The key of the failing-check card of `ticket` at head `head`.
 pub fn red_check_key(ticket: TicketId, head: &str) -> String {
     format!("{}{head}", red_check_prefix(ticket))
+}
+
+/// The key of the failing-check alert of `ticket` at head `head` for the
+/// park that began with event `park`.
+pub fn red_check_park_key(ticket: TicketId, head: &str, park: i64) -> String {
+    format!("{} park {park}", red_check_key(ticket, head))
+}
+
+/// Whether `key` is a failing-check card's of `ticket` at `head`: with a
+/// park, or written before alerts had one.
+fn red_check_of(key: &str, ticket: TicketId, head: &str) -> bool {
+    let base = red_check_key(ticket, head);
+    key.strip_prefix(&base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" park "))
 }
 
 fn red_check_prefix(ticket: TicketId) -> String {

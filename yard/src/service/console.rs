@@ -30,8 +30,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{Lanes, Shared};
-
-use crate::dispatcher::{held_and_running, lanes_in_use};
+use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
 use crate::store::Store;
 use crate::types::{TicketId, Timestamp};
@@ -975,9 +974,7 @@ impl Console {
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
-            let (held, running_here) =
-                held_and_running(&store, &self.config.get(), &self.shared, name)?;
-            let lanes = lanes_in_use(&store, &held, &running_here, None)?;
+            let lanes = host_lanes(&store, &self.config.get(), &self.shared, name)?;
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
                 running.push(tickets::running(&store, *ticket, name)?);

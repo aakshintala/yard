@@ -44,11 +44,13 @@ use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
-use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, Usage};
-use std::rc::Rc;
+use crate::ports::job_runner::{
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+};
 use crate::store::{EventRow, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
+use std::rc::Rc;
 
 use gate::{BuildSlots, Gated, Starts};
 use hold::HoldMerges;
@@ -292,6 +294,13 @@ impl Shared {
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The state if no one holds it now, for a test that checks the lock is
+    /// held across a read.
+    #[cfg(test)]
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+        self.state.try_lock().ok()
     }
 
     /// The build slots of `host`.
@@ -667,6 +676,7 @@ pub fn run_pass(
                 || config.check_timeout(),
                 |repo| config.repo_check_timeout(repo),
             ),
+            title_max: config.tickets.title_max,
         },
     };
     conductor.run(ticket)
@@ -888,6 +898,7 @@ pub fn stop_jobs(
 /// A pass's job runner that is made again from the config in force when a
 /// job or check starts, so a reload between two of a pass's jobs is seen by
 /// the second. The runner a job started on goes on serving it.
+#[allow(clippy::type_complexity)]
 struct FreshJobs<'a> {
     live: &'a crate::config::Live,
     build: &'a dyn Fn(&Config) -> Result<Box<dyn JobRunner>, ConductorError>,
@@ -895,6 +906,7 @@ struct FreshJobs<'a> {
 }
 
 impl<'a> FreshJobs<'a> {
+    #[allow(clippy::type_complexity)]
     fn new(
         live: &'a crate::config::Live,
         build: &'a dyn Fn(&Config) -> Result<Box<dyn JobRunner>, ConductorError>,
