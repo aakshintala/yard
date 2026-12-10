@@ -26,7 +26,7 @@ def issue(n, size, type_="enhancement", **over):
 
 
 def pool(issues, left_out=()):
-    return {"cutoff": CUTOFF, "issues": issues, "left_out": [{"issue": n, "title": "x", "rules": [{"rule": "reopened", "why": "it was reopened"}]} for n in left_out]}
+    return {"product": "acme/widget", "cutoff": CUTOFF, "issues": issues, "left_out": [{"issue": n, "title": "x", "rules": [{"rule": "reopened", "why": "it was reopened"}]} for n in left_out]}
 
 
 def wide_pool():
@@ -84,6 +84,12 @@ class Base(unittest.TestCase):
         code, out, err = self.run_cmd("draw", "--pool", path, "--seed", str(seed), "--dir", self.dir)
         self.assertEqual(code, 0, err)
         return m.load_draw(self.dir)
+
+    def real_pins(self, p):
+        """The pool with every pin the clone's own pin commit, for tests that run the check."""
+        for i in p["issues"]:
+            i["pin"] = self.pin
+        return p
 
     def write_texts(self, out):
         for path, e in m.frozen_texts(self.dir, out).items():
@@ -198,7 +204,7 @@ class Draw(Base):
             self.make(p)
 
     def test_check_names_each_missing_frozen_text(self):
-        out = self.make(wide_pool())
+        out = self.make(self.real_pins(wide_pool()))
         code, _, err = self.check()
         self.assertEqual(code, m.SETUP_FAULT)
         self.assertIn("01.md: missing", err)
@@ -207,7 +213,7 @@ class Draw(Base):
         self.assertEqual(self.check()[0], 0)
 
     def test_reserves_take_pairs_11_to_16_in_the_order_used_and_pair_17_is_refused(self):
-        out = self.make(wide_pool())
+        out = self.make(self.real_pins(wide_pool()))
         self.write_texts(out)
         used = []
         for replaces in ("06", "02", "07", "09", "01", "10"):
@@ -296,7 +302,7 @@ class Draw(Base):
         self.assertEqual(len(out["seeds"]), first + 1)
 
     def test_an_interrupted_use_reserve_is_finished_by_running_it_again(self):
-        out = self.make(wide_pool())
+        out = self.make(self.real_pins(wide_pool()))
         self.write_texts(out)
         real = m.save_draw
         with mock.patch.object(m, "save_draw", side_effect=KeyboardInterrupt):
@@ -419,6 +425,98 @@ class FrozenText(Base):
             f.write(self.BAD % self.later[:12])
         with self.assertRaises(SystemExit):
             self.run_cmd("pass-over", "--dir", self.dir, "--issue", str(out["pairs"]["02"]["issue"]), "--repo-dir", self.repo, "--lanes", self.lanes)
+
+    def test_a_commit_after_the_pin_is_rejected_in_capitals_and_as_an_all_digit_abbreviation(self):
+        self.drawn_with_real_pins()
+        tree = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD^{tree}"], capture_output=True, text=True, check=True).stdout.strip()
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com", GIT_AUTHOR_DATE="2026-11-20T00:00:00Z", GIT_COMMITTER_DATE="2026-11-20T00:00:00Z")
+        for k in range(20000):
+            sha = subprocess.run(["git", "-C", self.repo, "commit-tree", tree, "-p", self.pin, "-m", "after %d" % k], capture_output=True, text=True, check=True, env=env).stdout.strip()
+            if sha[:7].isdigit():
+                break
+        else:
+            self.fail("no all-digit commit abbreviation found")
+        with open(os.path.join(self.dir, "03.md"), "a") as f:
+            f.write("Upper %s and digits %s and a plain 2026111.\n" % (self.later[:12].upper(), sha[:7]))
+        code, _, err = self.check()
+        self.assertEqual(code, m.SETUP_FAULT)
+        self.assertIn("%r (a commit after the pin" % self.later[:12].upper(), err)
+        self.assertIn("%r (a commit after the pin" % sha[:7], err)
+        self.assertNotIn("'2026111'", err)
+
+    def test_a_missing_shallow_or_wrong_clone_fails_the_check_instead_of_passing_it(self):
+        self.drawn_with_real_pins()
+        self.assertEqual(self.check()[0], 0)
+        code, _, err = self.run_cmd("check", "--dir", self.dir, "--repo-dir", os.path.join(self.tmp.name, "nowhere"), "--lanes", self.lanes)
+        self.assertEqual((code, "not a git clone" in err), (m.SETUP_FAULT, True), err)
+        elsewhere = os.path.join(self.tmp.name, "other")
+        os.mkdir(elsewhere)
+        subprocess.run(["git", "-C", elsewhere, "init", "-q"], check=True)
+        code, _, err = self.run_cmd("check", "--dir", self.dir, "--repo-dir", elsewhere, "--lanes", self.lanes)
+        self.assertEqual((code, "is not a commit of" in err), (m.SETUP_FAULT, True), err)
+        shallow = os.path.join(self.tmp.name, "shallow")
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + self.repo, shallow], check=True, capture_output=True)
+        code, _, err = self.run_cmd("check", "--dir", self.dir, "--repo-dir", shallow, "--lanes", self.lanes)
+        self.assertEqual((code, "shallow" in err), (m.SETUP_FAULT, True), err)
+        # A failing git is a fault too, not "no commit found".
+        with mock.patch.object(m, "git_run", return_value=subprocess.CompletedProcess([], 128, "", "fatal: bad")):
+            with self.assertRaises(m.SetupFault):
+                m.after_pin(self.repo, "1234567", self.pin)
+
+    def test_a_number_of_another_repository_is_let_through_and_the_products_is_not(self):
+        out = self.drawn_with_real_pins()[1]
+        with open(os.path.join(self.dir, "04.md"), "a") as f:
+            f.write("Needs https://github.com/other/dep/issues/5 and other/dep#7, not https://github.com/acme/widget/pull/9 or acme/widget#10.\n")
+        code, _, err = self.check()
+        self.assertEqual(code, m.SETUP_FAULT)
+        self.assertIn("'https://github.com/acme/widget/pull/9'", err)
+        self.assertIn("'acme/widget#10'", err)
+        self.assertNotIn("other/dep", err)
+
+    def test_pass_over_is_refused_once_the_run_start_is_recorded_though_no_reserve_is_used(self):
+        _, out = self.drawn_with_real_pins()
+        code, got, err = self.run_cmd("start", "--dir", self.dir)
+        self.assertEqual(code, 0, err)
+        self.assertRegex(json.loads(got)["started"], r"^\d{4}-\d\d-\d\dT")
+        with self.assertRaises(SystemExit):
+            self.run_cmd("start", "--dir", self.dir)
+        with open(os.path.join(self.dir, "02.md"), "a") as f:
+            f.write(self.BAD % self.later[:12])
+        before = m.load_draw(self.dir)
+        with self.assertRaises(SystemExit) as e:
+            self.run_cmd("pass-over", "--dir", self.dir, "--issue", str(out["pairs"]["02"]["issue"]), "--repo-dir", self.repo, "--lanes", self.lanes)
+        self.assertIn("the run has started", str(e.exception))
+        self.assertEqual(m.load_draw(self.dir), before)
+
+    def test_an_interrupted_pass_over_is_finished_by_running_it_again(self):
+        _, out = self.drawn_with_real_pins()
+        gone = out["pairs"]["02"]["issue"]
+        argv = ("pass-over", "--dir", self.dir, "--issue", str(gone), "--repo-dir", self.repo, "--lanes", self.lanes)
+        with open(os.path.join(self.dir, "02.md"), "a") as f:
+            f.write(self.BAD % self.later[:12])
+        # Interrupted before the draw is saved: 02.md is still there and the run goes through.
+        with mock.patch.object(m, "save_draw", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_cmd(*argv)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "02.md")))
+        self.assertEqual(m.load_draw(self.dir)["passed_over"], [])
+        # Interrupted after the draw is saved, before the old text is removed.
+        with mock.patch.object(m.os, "remove", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_cmd(*argv)
+        self.assertEqual(len(m.load_draw(self.dir)["passed_over"]), 1)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "02.md")))
+        code, _, err = self.run_cmd(*argv)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "02.md")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "passed-over-%d.md" % gone)))
+        self.assertEqual(len(m.load_draw(self.dir)["passed_over"]), 1)
+        # Once the role has written the new text, running it again leaves that text alone.
+        after = m.load_draw(self.dir)
+        self.write_texts(after)
+        self.assertEqual(self.run_cmd(*argv)[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "02.md")))
+        self.assertEqual(self.check()[0], 0)
 
 
 if __name__ == "__main__":

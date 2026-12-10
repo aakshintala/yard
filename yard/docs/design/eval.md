@@ -292,7 +292,7 @@ Blocked on E1 to E4, E7 and section 11. No lane does this ticket: it is a run th
 - [ ] The check of section 8.2 has passed on the recorded commit, its check pair is archived, and the run's second `yardd` is built from that commit and started, before the first pair is claimed.
 - [ ] The real `yardd`'s caps are set back to what the run's log recorded, whichever way the run ends.
 
-- [ ] Before either arm starts, the triage role has run the draw with E4's tools, in this order: it names the cutoff, lists what the pool leaves out and sizes the pool; it draws; it writes the frozen text of each drawn issue and each reserve, and runs its check; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
+- [ ] Before either arm starts, the triage role has run the draw with E4's tools, in this order: it names the cutoff, lists what the pool leaves out and sizes the pool; it draws; it writes the frozen text of each drawn issue and each reserve, and runs its check; it records the run start with `draw.py start`, after which nothing is passed over; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
 - [ ] Each of the 10, or the reserve that took its place, has ended in both arms, merged or stopped, under section 8. A place section 8 leaves empty, because its stratum had no reserve left when its ticket was dropped, is logged and is not owed.
 - [ ] The ruling log is complete and every replay is marked.
 

@@ -30,6 +30,7 @@ class FakeGitHub:
 
     def __init__(self):
         self.issues, self.pulls, self.commits, self.calls = {}, {}, [], []
+        self.more = set()  # connections to report as cut short: "closers", "edits", "closes"
 
     def issue(self, n, title=None, body="The body.", closed=MERGED, reason="completed", labels=(), events=(), created=at(10), edits=None, last_edited=None):
         self.issues[n] = {
@@ -38,8 +39,12 @@ class FakeGitHub:
             "edits": edits or [], "last_edited": last_edited,
         }
 
-    def pull(self, k, closes=(), names=(), branch="lane-x", merged=MERGED, lines=30, files=("src/a.rs",), title="A fix", body=""):
+    def pull(self, k, closes=(), names=(), branch="lane-x", merged=MERGED, lines=30, files=("src/a.rs",), title="A fix", body="", commits=1, parents=1, tip_lines=None):
+        """`commits` is the pull request's own commit count; `parents` and `tip_lines` shape
+        the commit GitHub reports as its merge commit (a merge commit, or a rebase merge's
+        last commit, which holds only `tip_lines` of the diff)."""
         self.pulls[k] = {
+            "_parents": parents, "_tip_lines": lines if tip_lines is None else tip_lines, "commits": commits,
             "number": k, "title": title, "body": body, "merged_at": merged, "merge_commit_sha": "%040x" % (k * 7919) if merged else None,
             "head": {"ref": branch}, "additions": lines - lines // 3, "deletions": lines // 3, "changed_files": len(files), "files": list(files),
             "closes": list(closes), "names": list(names),
@@ -47,7 +52,7 @@ class FakeGitHub:
 
     def fixed(self, n, branch=None, **kw):
         """Issue n closed by its own merged pull request 1000+n from its lane's branch."""
-        pr = {k: kw.pop(k) for k in ("lines", "files", "names") if k in kw}
+        pr = {k: kw.pop(k) for k in ("lines", "files", "names", "commits", "parents", "tip_lines") if k in kw}
         self.issue(n, **kw)
         self.pull(1000 + n, closes=[n], branch=branch or "lane-%d" % n, **pr)
 
@@ -62,7 +67,10 @@ class FakeGitHub:
             n = int(next(a for a in args if a.startswith("n="))[2:])
             i = self.issues[n]
             closers = [{"number": p["number"], "merged": bool(p["merged_at"]), "closingIssuesReferences": {"nodes": [{"number": c} for c in p["closes"]]}} for p in self.pulls.values() if n in p["closes"]]
-            return {"data": {"repository": {"issue": {"lastEditedAt": i["last_edited"], "userContentEdits": {"nodes": i["edits"]}, "closedByPullRequestsReferences": {"nodes": closers}}}}}
+            for c in closers:
+                c["closingIssuesReferences"]["pageInfo"] = {"hasNextPage": "closes" in self.more}
+            more = lambda k: {"hasNextPage": k in self.more}
+            return {"data": {"repository": {"issue": {"lastEditedAt": i["last_edited"], "userContentEdits": {"pageInfo": more("edits"), "nodes": i["edits"]}, "closedByPullRequestsReferences": {"pageInfo": more("closers"), "nodes": closers}}}}}
         path = [a for a in args[1:] if not a.startswith("--")][0]
         route, _, query = path.partition("?")
         parts = route.split("/")
@@ -72,17 +80,19 @@ class FakeGitHub:
             assert "state=all" in query, query
             return [[{k: v for k, v in i.items() if k not in ("events", "edits", "last_edited")} for i in self.issues.values()]]
         if tail == ["pulls"]:
-            return [[{k: v for k, v in p.items() if k not in ("files", "closes", "names")} for p in self.pulls.values()]]
+            return [[{k: v for k, v in p.items() if k not in ("files", "closes", "names") and not k.startswith("_")} for p in self.pulls.values()]]
         if tail[:1] == ["issues"] and tail[2:] == ["timeline"]:
             return [self.timeline(int(tail[1]))]
         if tail[:1] == ["pulls"] and tail[2:] == ["files"]:
             return [[{"filename": f} for f in self.pulls[int(tail[1])]["files"]]]
         if tail[:1] == ["pulls"]:
-            return {k: v for k, v in self.pulls[int(tail[1])].items() if k not in ("files", "closes", "names")}
+            return {k: v for k, v in self.pulls[int(tail[1])].items() if k not in ("files", "closes", "names") and not k.startswith("_")}
         if tail == ["commits"]:
             return [self.commits]
         if tail[:1] == ["commits"]:
-            return {"sha": tail[1], "parents": [{"sha": "%040x" % (int(tail[1], 16) - 1)}]}
+            p = next(p for p in self.pulls.values() if p["merge_commit_sha"] == tail[1])
+            tip = p["_tip_lines"]
+            return {"sha": tail[1], "parents": [{"sha": "%040x" % (int(tail[1], 16) - 1 - k)} for k in range(p["_parents"])], "stats": {"additions": tip - tip // 3, "deletions": tip // 3}}
         raise AssertionError("fake GitHub: no route %s" % (args,))
 
 
@@ -252,6 +262,36 @@ class Pool(unittest.TestCase):
         by = {i["number"]: i for i in pool["issues"]}
         self.assertEqual((by[1]["title_at_start"], by[1]["body_at_start"]), ("Widgets break", "As filed."))
         self.assertEqual(by[4]["body_at_start"], "Edited before.")
+
+    def test_the_body_at_start_is_the_latest_edit_before_it_when_edited_before_and_again_after(self):
+        history = [{"editedAt": at(10), "deletedAt": None, "diff": "As filed."}, {"editedAt": at(15), "deletedAt": None, "diff": "Clarified before the start."}, {"editedAt": at(19), "deletedAt": None, "diff": "Answer given after the start."}]
+        self.good(1, body="Answer given after the start.", edits=history, last_edited=at(19))
+        pool = self.build()
+        self.assertEqual(pool["issues"][0]["body_at_start"], "Clarified before the start.")
+
+    def test_a_fix_that_is_not_one_commit_on_the_base_branch_is_left_out_as_its_pin_would_hold_part_of_it(self):
+        self.good(1, commits=3, lines=60, tip_lines=20)  # rebase merge: the reported commit holds the last of three
+        self.good(2, commits=3, lines=60)  # squash merge of three commits: the commit holds the whole diff
+        self.good(3, parents=2)  # a merge commit
+        self.good(4, commits=1, lines=60)
+        pool = self.build()
+        self.assertEqual(self.left(pool), {1: ["fix shape"], 3: ["fix shape"]})
+        why = {e["issue"]: e["rules"][0]["why"] for e in pool["left_out"]}
+        self.assertIn("rebase merge", why[1])
+        self.assertIn("2 parents", why[3])
+        self.assertEqual([i["number"] for i in pool["issues"]], [2, 4])
+
+    def test_a_connection_cut_short_leaves_the_issue_out_rather_than_guessing(self):
+        self.good(1, body="Edited after the start.", edits=[{"editedAt": at(10), "deletedAt": None, "diff": "As filed."}, {"editedAt": at(19), "deletedAt": None, "diff": "Edited after the start."}], last_edited=at(19))
+        self.good(2)
+        self.good(3)
+        for more, left in (("edits", "frozen text"), ("closers", "incomplete history"), ("closes", "incomplete history")):
+            self.gh.more = {more}
+            pool = self.build()
+            want = {1: [left]} if more == "edits" else {1: [left], 2: [left], 3: [left]}
+            self.assertEqual(self.left(pool), want, more)
+        self.gh.more = set()
+        self.assertEqual(self.left(self.build()), {})
 
     def test_an_issue_breaking_several_rules_lists_each(self):
         self.good(1, title="flaky on macOS", files=["macos/x.swift"], events=[{"event": "reopened", "created_at": at(19)}])

@@ -4,6 +4,7 @@
   draw.py draw         draw the 10 and each stratum's two reserves by seed, into <dir>/draw.json
   draw.py check        every drawn issue has its frozen text, and no frozen text holds a string section 4 rejects
   draw.py pass-over    before either arm starts, replace a drawn issue or reserve whose frozen text failed the check
+  draw.py start        record that the first pair is about to be claimed: nothing is passed over after it
   draw.py use-reserve  give a stratum's next reserve the next pair number, 11 to 16; none left logs an empty place
 
 The pool is the file `pool.py build` writes from the product repo's closed issues,
@@ -20,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STRATA = {"small": 4, "medium": 4, "needs-plan": 2}
@@ -269,29 +271,65 @@ NUMBERS = (
     (r"/issues/\d+\b|\bissue\s*#?\d+\b", "an issue number"),
     (r"(?<![\w&/])(?:#|GH-)\d+\b", "an issue or pull request number"),
 )
+# A reference that names its repository: a link, or `owner/name#N`. Only the product's
+# own are rejected; another repository's number is no clue to the answer.
+NAMED = (
+    (r"(?:https?://)?(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/\d+\b", "an issue or pull request number"),
+    (r"(?<![\w/.-])([\w.-]+/[\w.-]+)#\d+\b", "an issue or pull request number"),
+)
 
 
-def after_pin(repo_dir, sha, pin):
-    """Whether `sha` names a commit of the clone that is not the pin or before it."""
-    def git(*a):
-        return subprocess.run(["git", "-C", repo_dir, *a], capture_output=True, text=True)
+def git_run(repo_dir, *a):
+    return subprocess.run(["git", "-C", repo_dir, *a], capture_output=True, text=True)
 
-    found = git("rev-parse", "--verify", "-q", sha + "^{commit}")
+
+def check_clone(repo_dir, pins):
+    """The clone must be a whole git clone that holds every pin as a commit; otherwise the
+    commit scan has nothing to compare against and a text could pass that it should not."""
+    if not os.path.isdir(repo_dir) or git_run(repo_dir, "rev-parse", "--git-dir").returncode:
+        raise SetupFault("--repo-dir %s is not a git clone" % repo_dir)
+    if git_run(repo_dir, "rev-parse", "--is-shallow-repository").stdout.strip() == "true":
+        raise SetupFault("--repo-dir %s is a shallow clone: the check needs the base branch's history" % repo_dir)
+    for pin in sorted(set(pins)):
+        if git_run(repo_dir, "cat-file", "-e", pin + "^{commit}").returncode:
+            raise SetupFault("the pin %s is not a commit of --repo-dir %s" % (pin[:12], repo_dir))
+
+
+def after_pin(repo_dir, token, pin):
+    """Whether `token`, an abbreviated or full commit id, names a commit of the clone that
+    is not the pin or before it. Every object the abbreviation fits is tried, so an
+    ambiguous one cannot hide a later commit. A git failure is a setup fault, not a pass."""
+    found = git_run(repo_dir, "rev-parse", "--disambiguate=" + token.lower())
     if found.returncode:
-        return False
-    return git("merge-base", "--is-ancestor", found.stdout.strip(), pin).returncode != 0
+        raise SetupFault("git rev-parse failed in %s: %s" % (repo_dir, found.stderr.strip()))
+    for oid in found.stdout.split():
+        if git_run(repo_dir, "cat-file", "-t", oid).stdout.strip() != "commit":
+            continue
+        up = git_run(repo_dir, "merge-base", "--is-ancestor", oid, pin)
+        if up.returncode == 1:
+            return True
+        if up.returncode:
+            raise SetupFault("git merge-base failed in %s: %s" % (repo_dir, up.stderr.strip()))
+    return False
 
 
-def rejects(text, pin, repo_dir, branches, ruling_id):
+def rejects(text, pin, repo_dir, branches, ruling_id, product=""):
     """Each string of a frozen text that section 4's check rejects, as (string, why), in
     the order found: a ruling id, an issue or pull request number of the product repo, a
-    commit that exists only after the pin, a lane branch name."""
-    found = []
+    commit that exists only after the pin, a lane branch name. A reference that names
+    another repository is let through; with no `product` every named one is rejected."""
+    found, other = [], []
 
     def add(span, s, why):
-        if not any(a <= span[0] < b for (a, b), _, _ in found):
+        if not any(a <= span[0] < b for (a, b), _, _ in found) and not any(a <= span[0] < b for a, b in other):
             found.append((span, s, why))
 
+    for pattern, why in NAMED:
+        for m in re.finditer(pattern, text, re.I):
+            if product and m.group(1).lower() != product.lower():
+                other.append(m.span())
+            else:
+                add(m.span(), m.group(0), why)
     for m in re.finditer(ruling_id, text):
         add(m.span(), m.group(0), "a ruling id")
     for b in branches:
@@ -300,8 +338,9 @@ def rejects(text, pin, repo_dir, branches, ruling_id):
     for pattern, why in NUMBERS:
         for m in re.finditer(pattern, text, re.I):
             add(m.span(), m.group(0), why)
-    # A run of digits alone is read as a number, not a commit.
-    for m in re.finditer(r"\b(?=[0-9]*[a-f])[0-9a-f]{7,40}\b", text):
+    # Any run of 7 to 40 hex digits, in either case, may abbreviate a commit, digits only
+    # or not; it is rejected only when it resolves to a commit after the pin.
+    for m in re.finditer(r"\b[0-9a-fA-F]{7,40}\b", text):
         if after_pin(repo_dir, m.group(0), pin):
             add(m.span(), m.group(0), "a commit after the pin %s" % pin[:12])
     return [(s, why) for _, s, why in sorted(found)]
@@ -311,11 +350,12 @@ def check_texts(d, out, args):
     """{file name: rejects} for every frozen text present that holds a rejected string."""
     cfg = load_config(args.config)
     branches = lane_branches(args.lanes or cfg["pool"]["lanes_file"])
+    check_clone(args.repo_dir, [e["pin"] for e in frozen_texts(d, out).values()])
     bad = {}
     for path, e in sorted(frozen_texts(d, out).items()):
         if os.path.exists(path):
             with open(path) as f:
-                got = rejects(f.read(), e["pin"], args.repo_dir, branches, cfg["frozen_check"]["ruling_id"])
+                got = rejects(f.read(), e["pin"], args.repo_dir, branches, cfg["frozen_check"]["ruling_id"], out["pool"].get("product", ""))
             if got:
                 bad[os.path.basename(path)] = got
     return bad
@@ -357,21 +397,55 @@ def slot_of(out, n):
     raise SystemExit("#%s is not drawn" % n)
 
 
+def resume_pass_over(d, out, issue):
+    """Finishes a pass-over that was interrupted after `draw.json` was saved and before the
+    old text was removed: the issue is logged as passed over, its kept copy exists, and its
+    old file is still where it was. Removes the old file when it is that same text; true
+    when the issue was already passed over."""
+    done = next((p for p in out["passed_over"] if p["issue"] == issue), None)
+    if done is None:
+        return False
+    kept = os.path.join(d, "passed-over-%s.md" % issue)
+    old = os.path.join(d, "%s.md" % done["slot"].split()[1]) if done["slot"].startswith("pair ") else reserve_text(d, issue)
+    if os.path.exists(old) and os.path.exists(kept) and open(old, "rb").read() == open(kept, "rb").read():
+        os.remove(old)
+        print("#%s was passed over already; removed its old text %s" % (issue, os.path.basename(old)), file=sys.stderr)
+    else:
+        print("#%s was passed over already: nothing to do" % issue, file=sys.stderr)
+    return True
+
+
+def cmd_start(args):
+    """Records the run-start boundary (section 4: a frozen text is passed over before either
+    arm starts). The role runs it after the check passes and before the first pair is
+    claimed; `pass-over` refuses once it is recorded."""
+    out = load_draw(args.dir)
+    if out.get("started"):
+        raise SystemExit("the run was already recorded as started at %s" % out["started"])
+    out["started"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    save_draw(args.dir, out)
+    print(json.dumps({"started": out["started"]}))
+
+
 def cmd_pass_over(args):
     """Passes over a drawn issue or reserve whose frozen text failed the check, before
     either arm starts (section 4): the next issue in the standing seed's order of its
     stratum that meets every rule takes its place, the draw is checked again, and the one
     passed over is logged with the strings that failed it."""
     out = load_draw(args.dir)
-    if out["used"] or out.get("empty"):
-        raise SystemExit("a reserve has been used: the run has started, and nothing is passed over now")
+    if resume_pass_over(args.dir, out, args.issue):
+        return
+    if out.get("started") or out["used"] or out.get("empty"):
+        raise SystemExit("the run has started (%s): nothing is passed over now" % ("recorded at %s" % out["started"] if out.get("started") else "a reserve has been used"))
     kind, where = slot_of(out, args.issue)
     path = os.path.join(args.dir, "%s.md" % where) if kind == "pair" else reserve_text(args.dir, args.issue)
     if not os.path.exists(path):
         raise SystemExit("%s: missing; only a frozen text that fails the check is passed over" % os.path.basename(path))
     cfg = load_config(args.config)
+    pin = (out["pairs"][where] if kind == "pair" else next(r for r in out["reserves"][where] if r["issue"] == args.issue))["pin"]
+    check_clone(args.repo_dir, [pin])
     with open(path) as f:
-        got = rejects(f.read(), (out["pairs"][where] if kind == "pair" else next(r for r in out["reserves"][where] if r["issue"] == args.issue))["pin"], args.repo_dir, lane_branches(args.lanes or cfg["pool"]["lanes_file"]), cfg["frozen_check"]["ruling_id"])
+        got = rejects(f.read(), pin, args.repo_dir, lane_branches(args.lanes or cfg["pool"]["lanes_file"]), cfg["frozen_check"]["ruling_id"], out["pool"].get("product", ""))
     if not got:
         raise SystemExit("%s passes the check: nothing to pass over" % os.path.basename(path))
     pool = out["pool"]
@@ -403,9 +477,11 @@ def cmd_pass_over(args):
     out["reserves"] = reserves_out(pool, t2, r2)
     if not all(all(r["checks"].values()) for rs in out["reserves"].values() for r in rs):
         raise SetupFault("the draw does not stand with #%s in place of #%s" % (c["number"], args.issue))
+    # Copy, record, then remove the source: an interruption leaves a state a rerun finishes.
     kept = os.path.join(args.dir, "passed-over-%s.md" % args.issue)
-    os.replace(path, kept)
+    shutil.copyfile(path, kept)
     save_draw(args.dir, out)
+    os.remove(path)
     print(json.dumps({"passed_over": args.issue, "taken": c["number"], "slot": out["passed_over"][-1]["slot"]}))
     print("%s; the triage role writes %s for #%s" % (say_rejects(os.path.basename(kept), got), os.path.basename(new_path), c["number"]), file=sys.stderr)
 
@@ -451,7 +527,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", default=os.path.join(HERE, "config"))
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("draw", "check", "pass-over", "use-reserve"):
+    for name in ("draw", "check", "pass-over", "start", "use-reserve"):
         s = sub.add_parser(name)
         s.add_argument("--dir", required=True, help="the run's directory under eval/, holding draw.json and the frozen texts")
         if name == "draw":
@@ -467,7 +543,7 @@ def main(argv=None):
             s.add_argument("--replaces", required=True, help="the dropped pair, two digits")
     args = p.parse_args(argv)
     try:
-        {"draw": cmd_draw, "check": cmd_check, "pass-over": cmd_pass_over, "use-reserve": cmd_use_reserve}[args.cmd](args)
+        {"draw": cmd_draw, "check": cmd_check, "pass-over": cmd_pass_over, "start": cmd_start, "use-reserve": cmd_use_reserve}[args.cmd](args)
     except ShortPool as e:
         print("short pool: %s" % e, file=sys.stderr)
         return 2

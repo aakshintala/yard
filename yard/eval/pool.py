@@ -29,15 +29,19 @@ TYPE_LABELS = ("bug", "test-only", "enhancement")
 
 # One query per issue: what GitHub records as closing it, each closing pull request's
 # own closing references, and the body's edit history. `diff` of a UserContentEdit is
-# the body as it stood after that edit.
+# the whole body as it stood after that edit, and the oldest edit is the body as filed
+# (read from live issues: the newest edit's `diff` equals the issue's body, the oldest
+# edit is stamped with the creation time). Each connection says whether it holds every
+# node; a history cut short is not read (`hasNextPage`).
 QUERY = """
 query($owner: String!, $name: String!, $n: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $n) {
       lastEditedAt
-      userContentEdits(first: 100) { nodes { editedAt deletedAt diff } }
+      userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editedAt deletedAt diff } }
       closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
-        nodes { number merged closingIssuesReferences(first: 20) { nodes { number } } }
+        pageInfo { hasNextPage }
+        nodes { number merged closingIssuesReferences(first: 20) { pageInfo { hasNextPage } nodes { number } } }
       }
     }
   }
@@ -133,6 +137,8 @@ def at_start(issue, timeline, edits, started):
     last = edits.get("lastEditedAt")
     if not last or when(last) <= started:
         return title, issue.get("body") or ""
+    if edits["userContentEdits"]["pageInfo"]["hasNextPage"]:
+        return None
     before = [e for e in edits.get("userContentEdits", {}).get("nodes", []) if e.get("editedAt") and when(e["editedAt"]) <= started]
     if not before:
         return None
@@ -179,8 +185,8 @@ class Repo:
     def files(self, n):
         return [f["filename"] for f in pages("repos/%s/pulls/%d/files?per_page=100" % (self.product, n))]
 
-    def parent(self, sha):
-        return gh("api", "repos/%s/commits/%s" % (self.product, sha))["parents"][0]["sha"]
+    def commit(self, sha):
+        return gh("api", "repos/%s/commits/%s" % (self.product, sha))
 
 
 def judge(repo, cfg, issue, lane, hand):
@@ -194,13 +200,17 @@ def judge(repo, cfg, issue, lane, hand):
     g = repo.graph(n)
     timeline = repo.timeline(n)
     closers = [p for p in g["closedByPullRequestsReferences"]["nodes"] if p["merged"]]
-    fix = pr = None
-    if len(closers) != 1:
+    fix = pr = commit = None
+    if g["closedByPullRequestsReferences"]["pageInfo"]["hasNextPage"]:
+        leave("incomplete history", "more than %d pull requests reference it, so the one that closed it cannot be told" % len(g["closedByPullRequestsReferences"]["nodes"]))
+    elif len(closers) != 1:
         leave("one fix", "closed by %d merged pull requests%s" % (len(closers), (": " + ", ".join("#%d" % p["number"] for p in closers)) if closers else ""))
     else:
         fix = closers[0]
         others = sorted({c["number"] for c in fix["closingIssuesReferences"]["nodes"]} - {n})
-        if others:
+        if fix["closingIssuesReferences"]["pageInfo"]["hasNextPage"]:
+            leave("incomplete history", "its fix #%d closes more issues than were read" % fix["number"])
+        elif others:
             leave("one fix", "its fix #%d also closes %s" % (fix["number"], ", ".join("#%d" % o for o in others)))
     named = sorted(
         {e["source"]["issue"]["number"] for e in timeline if e.get("event") == "cross-referenced" and (e.get("source", {}).get("issue", {}).get("pull_request") or {}).get("merged_at")}
@@ -214,6 +224,15 @@ def judge(repo, cfg, issue, lane, hand):
         pr = repo.pull(fix["number"])
         if lane is not None and pr["head"]["ref"] != lane["branch"]:
             leave("from a lane", "its fix #%d came from %s, not the lane's branch %s" % (fix["number"], pr["head"]["ref"], lane["branch"]))
+        # The pin is the parent of the fix's commit, so the fix must be one commit on the
+        # base branch that holds its whole diff: a squash merge (or a one-commit pull
+        # request). A merge commit has two parents; a rebase merge reports its last
+        # commit, whose parent already holds the earlier ones.
+        commit = repo.commit(pr["merge_commit_sha"])
+        if len(commit["parents"]) != 1:
+            leave("fix shape", "its fix #%d landed as a merge commit with %d parents, not one squash commit" % (fix["number"], len(commit["parents"])))
+        elif pr["commits"] > 1 and (commit["stats"]["additions"], commit["stats"]["deletions"]) != (pr["additions"], pr["deletions"]):
+            leave("fix shape", "its fix #%d has %d commits and the merged commit holds only part of its diff: a rebase merge, not one squash commit" % (fix["number"], pr["commits"]))
     started = lane["started"] if lane else None
     labels = labels_at(timeline, started) if started else set()
     if started:
@@ -256,7 +275,7 @@ def judge(repo, cfg, issue, lane, hand):
         "started": lane["started"].strftime("%Y-%m-%dT%H:%M:%SZ"),
         "branch": lane["branch"],
         "fix": pr["number"],
-        "pin": repo.parent(pr["merge_commit_sha"]),
+        "pin": commit["parents"][0]["sha"],
         "lines": lines,
         "files": pr["changed_files"],
         "needs_plan": plan,
