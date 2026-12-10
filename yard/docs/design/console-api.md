@@ -2970,3 +2970,31 @@ Done when:
 - [ ] `[console] start_command` loads as a kept setting and is in the read (test).
 
 Tickets 46 and 69 depend on it.
+
+## Amendment 2026-12-09 (24): a Direct thread is the owner and one role
+
+A Direct thread has two members, the owner and one role ("The place", Amendment 19). The box let the owner end that without meaning to: a tag or a copy of a second role in a Direct thread adds a member, so the thread stops being Direct and moves from the role's row to General. Two other shapes were mocked and turned down: a Direct thread that keeps a second role, and group rows under Direct. A talk with several roles is a thread in a channel.
+
+| Item | Rule |
+|---|---|
+| The `@` panel in Direct | In the Direct composer and in the reply box of a Direct thread, the panel lists the thread's own role and no other. Under it is one line of text, not a control: "For another role, start a thread in a channel." Letters that match only another role show that line alone |
+| Copy | The same: the panel's "Copy" control is on no other role's row, because no such row is drawn |
+| A name typed or pasted | Plain text, as Amendment 17 has it. It tags nobody |
+| A draft | A draft restored into a Direct box drops a pick of another role and keeps its text. The name stays as plain text |
+| Bringing a role in | Forward (Amendment 22) on any post of the thread opens a new thread in a channel or with a role, quoting the post. It is the one route the page offers, and it is unchanged |
+| "Direct" in the left column | No "+", on the Mac or the phone. "Channels" keeps its own |
+| A role's own tag | Unchanged. A role that tags or copies another role into a Direct thread through `yard post` adds a member, and the thread shows in General from then (D-382-1) |
+| The API | Unchanged. `POST /api/topics` and a reply take `tags` and `cc` as before; the page stops sending another role's name from a Direct box |
+
+Rejected: a Direct thread that keeps a second role and stays in the first role's row. The thread is then found under one role and not the other. Rejected: group rows under Direct, made with a "+" and a sheet of roles. A group is a channel without a name, and a channel named for its subject says more. Rejected: refusing the tag in the store. A role pulling another role in is how work is handed on, and the thread's move to General already says what it became.
+
+### 76. A Direct box tags one role
+
+Depends on ticket 53.
+
+Done when:
+- [ ] In the Direct composer and a Direct thread's reply box, `@` lists the thread's role only, with the line of text under it; letters matching another role show the line alone (rendered tests, Mac and phone widths).
+- [ ] No "Copy" control for another role is reachable there by pointer or by Tab (test).
+- [ ] A draft holding a pick of another role, restored into a Direct box, sends no `tags` or `cc` for it and keeps its text (test).
+- [ ] In a channel thread and in a new thread's box the panel lists every role, as before (test).
+- [ ] "Direct" has no "+" at any width (rendered test).
