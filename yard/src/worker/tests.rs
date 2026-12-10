@@ -8863,6 +8863,51 @@ fn a_runner_ends_an_old_empty_lock_job_as_lost() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A heartbeat that read the jobs while one ran, held until that job's
+/// `finished` has gone, does not count it when it is sent after.
+#[test]
+fn a_heartbeat_read_before_a_finished_and_sent_after_it_does_not_count_the_job() {
+    let dir = temp_dir("beat-across-finished");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    let (built, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    *worker.hold_beat.lock().unwrap() = Some((built, released));
+    let key = "t-1-check-1000-1";
+    // The job stays up until the test makes `release`, not for a time.
+    let mut order = check_order(&lane);
+    order.check.as_mut().unwrap().check =
+        "touch ran; while [ ! -e release ]; do sleep 0.05; done".to_string();
+    let reply = launched(&mut yardd, 1, key, order);
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+    held.recv_timeout(Duration::from_secs(30))
+        .expect("a heartbeat to read the job running");
+    wait_until("the job to run", || lane.join("ran").exists());
+    let lock = fs::read_to_string(worker.config.state.join(key).join("lock")).unwrap();
+    let pid: libc::pid_t = lock.split_whitespace().next().unwrap().parse().unwrap();
+    // SAFETY: kill takes plain integers; the pid is the job's supervisor.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    yardd.until("the job to finish", |line| match line {
+        Message::Finished { key: got, .. } if got == key => Some(()),
+        _ => None,
+    });
+    release.send(()).unwrap();
+    fs::write(lane.join("release"), "").unwrap();
+    let running = yardd.until("the held heartbeat", |line| match line {
+        Message::Heartbeat { running, .. } => Some(running),
+        _ => None,
+    });
+    assert_eq!(
+        running, 0,
+        "a heartbeat sent after the finish counted the job"
+    );
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A job whose supervisor is killed ends as it did: its `exit` is written
 /// `lost`, and `finished` goes out once.
 #[test]

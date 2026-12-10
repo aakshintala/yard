@@ -4771,7 +4771,7 @@ impl Conductor<'_> {
                     self.jobs.stop(&job.key)?;
                     let log =
                         "discarded: it started before review trust, so its result would not count";
-                    self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                    self.finish_stopped(job.id, &job.key, log)?;
                     continue;
                 }
                 match on {
@@ -4779,8 +4779,7 @@ impl Conductor<'_> {
                         self.jobs.stop(&job.key)?;
                         let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
                         let log = format!("discarded: started on {started}, not {commit}");
-                        self.store
-                            .finish_job(job.id, JobState::Failed, &log, None)?;
+                        self.finish_stopped(job.id, &job.key, &log)?;
                     }
                     Some(commit) if !left_behind => {
                         self.store.set_job_commit(job.id, commit)?;
@@ -4818,7 +4817,7 @@ impl Conductor<'_> {
                         self.jobs.stop(&job.key)?;
                         let log = "discarded: its inputs were written for another revision of the ticket, \
                              or for an entry its not-harness marks pass over";
-                        self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                        self.finish_stopped(job.id, &job.key, log)?;
                         continue;
                     };
                     // The runner marks a job it sends to the review worker, as
@@ -4864,7 +4863,7 @@ impl Conductor<'_> {
                         Err(StoreError::Refused { ticket, reason }) => {
                             self.jobs.stop(&key)?;
                             let log = format!("stopped: {reason}");
-                            self.store.finish_job(job, JobState::Failed, &log, None)?;
+                            self.finish_stopped(job, &key, &log)?;
                             return Err(StoreError::Refused { ticket, reason }.into());
                         }
                         Err(other) => return Err(other.into()),
@@ -5298,6 +5297,19 @@ impl Conductor<'_> {
             rule: rule.to_string(),
             commit: facts.head,
         }))
+    }
+
+    /// Record that `job`, whose job `key` was just stopped, failed with `log`,
+    /// with the tokens and cost its runner kept: a stopped job still ran its
+    /// turns, and its row names its runner.
+    fn finish_stopped(&self, job: JobId, key: &str, log: &str) -> Result<(), StoreError> {
+        let kept = match self.jobs.find(key) {
+            Ok(Some(handle)) => self.jobs.result(&handle).ok(),
+            _ => None,
+        };
+        let (tokens, usage) = kept.map_or((None, Usage::default()), |r| (r.tokens, r.usage));
+        self.store
+            .finish_job_using(job, JobState::Failed, log, tokens, &usage)
     }
 
     /// Start `job`, or, when it is the `no_block` retry of a job the runner

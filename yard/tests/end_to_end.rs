@@ -9418,6 +9418,15 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
     world.git.set_head(sha("B"));
+    // t-456: the job it discards keeps what its runner reports it used.
+    let usage = yard::ports::job_runner::Usage {
+        input_tokens: Some(10),
+        cost_usd: Some(0.5),
+        cost_estimated: Some(false),
+        harness: Some("claude".to_string()),
+        ..Default::default()
+    };
+    world.jobs.use_usage(usage.clone());
 
     assert_eq!(world.run(ticket), done());
 
@@ -9427,6 +9436,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     let jobs = world.store.jobs(ticket).unwrap();
     let ended = jobs.iter().find(|job| job.id == stale.id).unwrap();
     assert_eq!(ended.state, Some(JobState::Failed));
+    assert_eq!(ended.usage, usage);
     let checks = world.store.events(ticket).unwrap();
     let check = checks
         .iter()
