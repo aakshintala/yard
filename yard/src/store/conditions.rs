@@ -16,6 +16,7 @@
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | flywheel |
+//! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] host` |
 //!
 //! Each alert to a role is the root of a topic, which `yardd` closes with
 //! the clearing line when the condition ends (console-api.md Amendment 15).
@@ -72,7 +73,7 @@ pub struct WaitStat {
 pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
     match name.split_once(':').map_or(name, |(kind, _)| kind) {
         "github" if name == "github" => ("switchyard", &["flywheel"]),
-        "host" | "ci" => ("switchyard", &[]),
+        "host" | "ci" | "fit" => ("switchyard", &[]),
         "main" | "quota" => ("flywheel", &[]),
         _ => (OWNER, &[]),
     }
@@ -104,6 +105,15 @@ pub fn harness_condition(host: &str) -> String {
 /// The host of a `host:<name>:harness` condition, or `None` for any other.
 pub fn harness_host(name: &str) -> Option<&str> {
     name.strip_prefix("host:")?.strip_suffix(":harness")
+}
+
+/// Clears `flag` when dropped, on every return path of the post that set it.
+struct ResetFlag<'a>(&'a std::cell::Cell<bool>);
+
+impl Drop for ResetFlag<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 /// Minutes from `since` to `now`, never below zero.
@@ -153,6 +163,13 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             "No entry of the {what} model list has quota to run, for {minutes} minutes; \
              {tickets} tickets wait."
         ),
+        "fit" => format!(
+            "No host can run every step of the pipeline of {tickets} tickets, the first \
+             blocked being {what}: each host refuses the harness of, or the ticket's marks \
+             pass over, every entry of the step it is named for below; the tickets stay \
+             ready. The cure is an entry on a harness a host runs, added to the list, or \
+             that harness on a host."
+        ),
         _ => String::new(),
     };
     let detail = detail.filter(|detail| !detail.is_empty());
@@ -182,6 +199,7 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "ci" => format!("The CI wait on {what}"),
         "ci-queued" => format!("The queued CI job on {what}"),
         "quota" => format!("The quota wait on the {what} list"),
+        "fit" => format!("A host fits the {what} step again: the wait"),
         _ => name.to_string(),
     };
     format!("Wait {name}: {what} cleared after {minutes} minutes.")
@@ -660,7 +678,7 @@ impl Store {
                 continue;
             }
             let after = match open.name.split_once(':') {
-                Some(("ci" | "ci-queued", _)) => 0,
+                Some(("ci" | "ci-queued" | "fit", _)) => 0,
                 _ => after_minutes,
             };
             if self.condition_alert(&open.name, after, None)? {
@@ -821,6 +839,7 @@ impl Store {
         match alert_kind(name) {
             Some(kind) => kind.role(alerts).to_string(),
             None if name.starts_with("host:") && !host_wait(name) => alerts.host.clone(),
+            None if name.starts_with("fit:") => alerts.host.clone(),
             None => condition_roles(name).0.to_string(),
         }
     }
@@ -993,6 +1012,10 @@ impl Store {
         let (role, also) = self.condition_roles_now(name);
         let role = role.as_str();
         let mut first = 0;
+        // `fit:<step>` names each host and the harness it refuses: the post
+        // redactor's host mask would read "[host]" for each (models.md M6).
+        self.keep_hosts.set(name.starts_with("fit:"));
+        let _reset = ResetFlag(&self.keep_hosts);
         for to in std::iter::once(role).chain(also.iter().copied()) {
             let reply_to = match alert {
                 Some(alert) if to != role => self.alert_copy(alert, to)?,
@@ -1119,6 +1142,45 @@ mod tests {
                 .condition_alert("ci-queued:r", 0, Some("down again"))
                 .unwrap()
         );
+    }
+
+    /// models.md M6: the `fit:<step>` alert names each host. The post
+    /// redactor masks configured host names in every other post.
+    #[test]
+    fn the_fit_alert_names_the_hosts_the_post_redactor_would_mask() {
+        let (store, _) = store();
+        let store = store.with_redactor(crate::ports::github::redact::Known::new(
+            vec![],
+            None,
+            vec!["lane-host".to_string()],
+        ));
+        let a = ticket(&store, "a", &[]).id;
+        let detail = "lane-host: review: codex (this host refuses harness codex)";
+        store.condition_hold("fit:review", a).unwrap();
+        assert!(
+            store
+                .condition_alert("fit:review", 0, Some(detail))
+                .unwrap()
+        );
+        let alerts = posts_to(&store, "switchyard");
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert!(alerts[0].body.contains(detail), "{}", alerts[0].body);
+
+        // Any other post still has the host masked, including the next
+        // one the alert's own write made.
+        let note = store
+            .new_post(&crate::store::posts::NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("all".to_string()),
+                kind: PostKind::Note,
+                ticket: None,
+                reply_to: None,
+                body: "see lane-host".to_string(),
+            })
+            .unwrap();
+        assert_eq!(note.body, "see [host]");
+        // The clearing note names no host and closes the topic.
+        assert!(store.condition_release("fit:review", a).unwrap());
     }
 
     #[test]
