@@ -1050,6 +1050,20 @@ test("a draft restored into a Direct box drops its picks of other roles and keep
   }
 });
 
+test("a pick of another role dropped from a Direct box stays dropped when the thread moves to General", async () => {
+  const posts = [], store = new Map(), text = "@design look";
+  store.set("yard.picks.90", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
+  const page = await liveAt("#dm/coordinator/topic/90", posts, undefined, { store });
+  page.run(`draft.set("90", ${JSON.stringify(text)})`);
+  page.run(`data["direct/coordinator"] && (data["direct/coordinator"].standing = 90)`);
+  box(page, "90", text);
+  page.run("syncComposer()");
+  page.run(`data["topics/90"].members = ["owner", "coordinator", "design"]`);
+  page.run("syncComposer()");
+  await page.click({ dataset: { send: "90" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text, reply_to: null, tags: [], cc: [] }, false]);
+});
+
 test("in a channel thread and a new thread's box the panel lists every role, each with Copy", async () => {
   const all = ["surveyor", "flywheel", "switchyard", "coordinator", "design"];
   for (const [hash, id] of [["#w/fiber-cutover/topic/30", "30"], ["#needs/topic/10", "10"], ["#dm/design/new/thread", "new"], ["#needs/new/thread", "new"]]) {

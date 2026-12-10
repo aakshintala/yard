@@ -1432,6 +1432,13 @@ const mayName = (c, name) => !directRole(c) || name === directRole(c);
 /* The box's picks as a send reads them: in a Direct box a pick of another role, restored with a draft, is dropped and its
    name stays as plain text. */
 const boxFor = (c, b) => ({ text: b.text, picks: b.picks.filter(p => isChan(p) || mayName(c, p.name)) });
+/* A Direct box drops the stored picks of other roles when it is drawn: the thread may move to General later, and a pick
+   that was only hidden would then come back and send. */
+function dropOthers(c) {
+  if (!directRole(c)) return;
+  const ps = picksOf(c.id), keep = ps.filter(p => isChan(p) || mayName(c, p.name));
+  if (keep.length !== ps.length) store.set(PICKS(c.id), keep.length ? JSON.stringify(keep) : "");
+}
 /* Where a new thread goes, by its picks ("Where a new thread goes"). */
 function newThreadTo(b) {
   const { tags, cc, chan } = namesOf(b);
@@ -1601,6 +1608,7 @@ function composerFoot(c) {
 }
 const sendLabel = () => state.pick ? "Send answer" : "Send";
 function composerHtml(c) {
+  dropOthers(c);
   const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
   const label = c.isNew ? "The first message" : c.thread && c.thread.state === "closed" ? "Write in this thread, which reopens it" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : c.channel ? `Start a thread in ${chatTitle()}` : "Write in this thread";
   return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
@@ -1613,6 +1621,7 @@ function syncComposer() {
   const f = $("#thread .composer");
   if (!f) return;
   const c = composerCtx();
+  dropOthers(c);
   f.querySelector(".ctop").innerHTML = composerTop(c);
   f.querySelector(".cfoot").innerHTML = composerFoot(c);
   const b = f.querySelector("[data-send]");
