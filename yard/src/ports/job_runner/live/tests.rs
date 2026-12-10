@@ -5289,5 +5289,8 @@ fn kill_group_returns_once_the_whole_group_is_gone() {
     thread::sleep(std::time::Duration::from_millis(1500));
     let pid = child.id();
     kill_group(pid, Some(&mut child));
-    assert!(!group_alive(pid as i32), "group still alive after leader reaped");
+    assert!(
+        !group_alive(pid as i32),
+        "group still alive after leader reaped"
+    );
 }
