@@ -25,9 +25,10 @@ use super::{Lanes, Shared, holder};
 use crate::cli::{
     ActivationCommand, BuildCommand, CacheCommand, CliError, Command, CommitmentCommand,
     DecisionCommand, DiagnoseCommand, HostCommand, ImportCommand, JobCommand, LaneCommand,
-    LessonCommand, Output, Pace, ParkCommand, RestartCommand, ReviewCommand, SessionCommand,
-    SlotCommand, TicketCommand, ToolsCommand, TopicCommand, WorkCommand, adopted, execute_store_on,
-    named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    LessonCommand, Output, Pace, ParkCommand, PostArgs, RestartCommand, ReviewCommand,
+    SessionCommand, SlotCommand, TicketCommand, ToolsCommand, TopicCommand, UnparkArgs,
+    WorkCommand, adopted, execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs,
+    stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -1005,7 +1006,7 @@ impl Server {
                     // A push a role records as run is checked against the
                     // commits it pushes, read on the ticket's host before
                     // the write's transaction.
-                    Command::Unpark {
+                    Command::Unpark(UnparkArgs {
                         ticket,
                         by,
                         overrides: true,
@@ -1013,7 +1014,7 @@ impl Server {
                         ran: true,
                         ran_as,
                         ..
-                    } => {
+                    }) => {
                         crate::cli::check_unpark_flags(command)?;
                         // The park's recorded command names the commits a
                         // push would send; for any other command there
@@ -1637,7 +1638,7 @@ fn age(minutes: i64) -> String {
 fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(
         command,
-        Command::Post { .. } | Command::Close { .. } | Command::Work { .. } | Command::Topic { .. }
+        Command::Post(_) | Command::Close { .. } | Command::Work { .. } | Command::Topic { .. }
     );
     // A park's topic is closed by the store when the park ends, never by a
     // caller who names yardd: that would leave the ticket stopped and
@@ -1708,18 +1709,18 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Unblock { .. } => None,
         },
         // A post's files go up in chunks first and travel as ids.
-        Command::Post { files, .. } if !files.is_empty() => Some("file"),
+        Command::Post(PostArgs { files, .. }) if !files.is_empty() => Some("file"),
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
         Command::File { .. } => None,
-        Command::Answer { text_file, .. } | Command::Post { text_file, .. } => text_file
+        Command::Answer { text_file, .. } | Command::Post(PostArgs { text_file, .. }) => text_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
-        Command::Unpark {
+        Command::Unpark(UnparkArgs {
             ruling_file, body, ..
-        } => [(ruling_file, "ruling_file"), (body, "body")]
+        }) => [(ruling_file, "ruling_file"), (body, "body")]
             .into_iter()
             .find(|(path, _)| path.as_ref().is_some_and(|path| path.as_os_str() != "-"))
             .map(|(_, field)| field),
@@ -1753,7 +1754,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Resume { .. }
         | Command::Caps { .. }
         | Command::Status { .. }
-        | Command::Read { .. }
+        | Command::Read(_)
         | Command::Close { .. }
         | Command::Wait { .. }
         | Command::Work { .. }
@@ -1786,6 +1787,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Credential { .. }
         | Command::Pipeline { .. }
         | Command::Waits { .. }
+        | Command::Flake { .. }
         | Command::Check { .. } => None,
     }
 }
@@ -1871,7 +1873,7 @@ fn adds_for_a_role(command: &Command) -> bool {
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
         Command::Ack { by, .. }
-        | Command::Unpark { by, .. }
+        | Command::Unpark(UnparkArgs { by, .. })
         | Command::Adopt { by, .. }
         | Command::Import {
             command: ImportCommand::Github { by, .. },
@@ -1956,7 +1958,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Ticket {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
-        Command::Close { by: name, .. } | Command::Post { from: name, .. } => Some(name),
+        Command::Close { by: name, .. } | Command::Post(PostArgs { from: name, .. }) => Some(name),
         Command::Status { role, .. } => role.as_deref(),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },

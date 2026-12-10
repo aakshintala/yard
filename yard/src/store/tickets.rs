@@ -1421,6 +1421,7 @@ impl Store {
         let unblocked = self.close(id)?;
         // No `after_merge.done` follows, so `closed` commitments fire too.
         self.fire_on_close(id, false)?;
+        self.reopen_if_sighted_in_close(id)?;
         tx.commit()?;
         Ok(unblocked)
     }
@@ -1568,6 +1569,7 @@ impl Store {
             self.append_event(held.ticket, &name, &payload)?;
             self.fire_on_close(held.ticket, false)?;
             self.release_claim(held.ticket, held.holder)?;
+            self.reopen_if_sighted_in_close(held.ticket)?;
             Ok(unblocked)
         })
     }

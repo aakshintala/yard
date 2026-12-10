@@ -22,7 +22,11 @@
 //! is its log, and `worktree` the lane it ran in. A failed check that names
 //! failing tests runs them again in `<key>-base` when the repo sets
 //! `check_tests`: a detached worktree at the base branch's tip, removed once
-//! that run ends. Its `stdout` is its log.
+//! that run ends. Its `stdout` is its log. Before that, a check that failed
+//! as a run is run again once in `<key>-rerun`, in the lane worktree on the
+//! same head: its failed tests with `check_tests`, or the whole check when it
+//! names none or the repo has no `check_tests` (D-424-1). Only the tests that
+//! fail again go on to the base run.
 //!
 //! A supervisor that died with no `exit` written leaves a job that may still
 //! run. Before it is recorded as `lost`, and so before the ticket can start
@@ -57,7 +61,7 @@ use super::{
 use crate::config::Harness;
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
-use crate::ports::github::{FailedTestPattern, RUNNING_TEST_PATTERN, failed_tests};
+use crate::ports::github::{FailedTestPattern, RUNNING_TEST_PATTERN, TestPatterns, failed_tests};
 use crate::store::{Finding, TicketKind};
 use crate::types::{TicketId, Tier};
 
@@ -263,9 +267,9 @@ pub struct LiveConfig {
     pub check_timeout: Duration,
     /// How long a failed check's base run may run before it is killed.
     pub base_timeout: Duration,
-    /// The repo's `failed_test_pattern`: a regex whose first group names a
+    /// The repo's `failed_test_pattern`: regexes whose first group names a
     /// failed test in the check's log. `None`: the libtest line.
-    pub failed_test_pattern: Option<String>,
+    pub failed_test_pattern: Option<TestPatterns>,
     /// The repo's `cache_max_gb`: a slot directory over it is removed before
     /// the next build in it. `None`: no cap.
     pub cache_max_gb: Option<u64>,
@@ -484,6 +488,9 @@ pub const TOOLS_LINK: &str = "tools";
 /// What a check's base run's key adds to the check's.
 pub const BASE_SUFFIX: &str = "-base";
 
+/// The suffix of a failed check's rerun's job dir: `<check key>-rerun`.
+pub const RERUN_SUFFIX: &str = "-rerun";
+
 /// The commit a review runner fetches, and from where.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewOrder {
@@ -516,7 +523,7 @@ pub struct CheckOrder {
     pub base_timeout_ms: Option<u64>,
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
-    pub failed_test_pattern: Option<String>,
+    pub failed_test_pattern: Option<TestPatterns>,
     /// The repo's `cache_max_gb`: a slot directory over it is removed
     /// before the next build in it. Absent: no cap.
     #[serde(default)]
@@ -1216,15 +1223,18 @@ impl LiveJobRunner {
         Ok(PathBuf::from(lane))
     }
 
+    /// The tests a check's log names as failed. Empty when it has no log.
+    pub(crate) fn check_failed(&self, key: &str) -> Result<Vec<String>, PortError> {
+        Ok(self.check_named(key)?.0)
+    }
+
     /// The tests a check's log names as failed, and, when it was killed at
     /// its timeout, the tests it names as still running then. Each empty
     /// when it has no log.
     fn check_named(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
         let named = match &self.config.failed_test_pattern {
-            Some(pattern) => FailedTestPattern::new(pattern)
-                .map_err(failed)?
-                .failed_tests(&log),
+            Some(patterns) => patterns.compile().map_err(failed)?.failed_tests(&log),
             None => failed_tests(&log),
         };
         if !self.timed_out_check(key)? {
@@ -1257,7 +1267,132 @@ impl LiveJobRunner {
         Ok(CheckEnd::of(&exit) == CheckEnd::TimedOut)
     }
 
-    /// The inputs of a check's base run, written once.
+    /// What a failed check leaves for the rest of the failed-check path
+    /// after its rerun: the tests that failed again, and those that passed
+    /// on the rerun (flaky). A check with no rerun keeps every test its log
+    /// names. A rerun that passed leaves none failed: each test it ran by
+    /// name is flaky, and one that ran the whole check names none (the
+    /// conductor records that as the check's own flake). A rerun that failed
+    /// as a run leaves flaky each test of the check that its log shows passing
+    /// (its own `test <name> ... ok` line): a test it never reached, because
+    /// an earlier command failed first, is not shown to pass, and stays
+    /// failed. A rerun
+    /// that ended some other way (lost, timed out, stopped) leaves them all
+    /// failed. A test the rerun names failed that the first run did not goes
+    /// on beside the first run's unresolved ones. When every test is flaky
+    /// yet the rerun failed, what the rerun itself names failed goes on.
+    pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let first = self.check_failed(key)?;
+        let rerun = rerun_key(key);
+        let Some(again) = read(&self.dir(&rerun).join("exit"))? else {
+            return Ok((first, Vec::new()));
+        };
+        if again.trim() == "0" {
+            return Ok(match self.rerun_names(key)? {
+                Some(_) => (Vec::new(), first),
+                None => (Vec::new(), Vec::new()),
+            });
+        }
+        if CheckEnd::of(&again) != CheckEnd::Failed {
+            return Ok((first, Vec::new()));
+        }
+        let named = self.check_failed(&rerun)?;
+        let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
+        let (flaky, still): (Vec<String>, Vec<String>) = first
+            .into_iter()
+            .partition(|test| !named.contains(test) && passes_in(&log, test));
+        if still.is_empty() {
+            return Ok((named, flaky));
+        }
+        // A test the rerun names that the first run did not is a failure
+        // too: it goes on beside the first run's unresolved ones.
+        let fresh: Vec<String> = named
+            .into_iter()
+            .filter(|test| !still.contains(test))
+            .collect();
+        Ok((still.into_iter().chain(fresh).collect(), flaky))
+    }
+
+    /// The tests a failed check's rerun runs by name, or `None` when it runs
+    /// the whole check: when the check's recorded order has no `check_tests`
+    /// or its log names no failed test.
+    fn rerun_names(&self, key: &str) -> Result<Option<Vec<String>>, PortError> {
+        let names = self.check_failed(key)?;
+        let tests = self.recorded_check_order(key)?.check_tests;
+        Ok((tests.is_some() && !names.is_empty()).then_some(names))
+    }
+
+    /// The check settings the order of `key` recorded; this runner's own when
+    /// it recorded none.
+    fn recorded_check_order(&self, key: &str) -> Result<CheckOrder, PortError> {
+        let recorded = read(&self.dir(key).join(ORDER))?;
+        let recorded = recorded.and_then(|text| serde_json::from_str::<Order>(&text).ok());
+        Ok(recorded
+            .and_then(|order| order.check)
+            .unwrap_or_else(|| self.check_order()))
+    }
+
+    /// Start a failed check's rerun, once, in its lane worktree on the head
+    /// it checked: its failed tests with the check's `check_tests`, or the
+    /// whole check ([`LiveJobRunner::rerun_names`]). It runs under the
+    /// check's own limit: what is left of `check_timeout` after the check's
+    /// run. With nothing left it is stopped before it starts, and the
+    /// failure stands.
+    fn start_rerun(&self, key: &str, rerun: &str) -> Result<(), PortError> {
+        self.write_base_inputs(rerun)?;
+        let dir = self.dir(rerun);
+        if dir.join("lock").exists() {
+            return Ok(());
+        }
+        // The check ran with a token this runner lost in a restart (tokens
+        // are never on disk): a rerun with none would fail to authenticate.
+        // It is stopped before it starts and the failure stands, so the
+        // check's own failed-check path goes on as it would with no rerun.
+        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
+            return self.stop_run(rerun);
+        }
+        // The check's settings are the ones its order recorded, as for the
+        // run it reruns.
+        let mut order = self.recorded_check_order(key)?;
+        let names = self.rerun_names(key)?.unwrap_or_default();
+        let limit = Duration::from_millis(order.check_timeout_ms);
+        let left = limit.saturating_sub(self.ran_for(key));
+        if left < Duration::from_secs(1) {
+            return self.stop_run(rerun);
+        }
+        let shell = match (&order.check_tests, names.is_empty()) {
+            (Some(tests), false) => {
+                let mut shell = vec![
+                    "-c".to_string(),
+                    format!("{tests} \"$@\""),
+                    "sh".to_string(),
+                ];
+                shell.extend(names.iter().cloned());
+                shell
+            }
+            _ => vec!["-c".to_string(), order.check.clone()],
+        };
+        order.check_timeout_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        let lane = self.lane(key)?;
+        let mut command = self.check_command_for(rerun, &dir, &lane, &shell, &order)?;
+        // The rerun uses its check's tools.
+        self.tools_env(&mut command, &self.dir(key), &[]);
+        let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
+        self.spawn_supervisor(&dir, command)
+    }
+
+    /// How long the job under `key` ran: from its supervisor taking the lock
+    /// to its `exit`. Zero when either time cannot be read.
+    fn ran_for(&self, key: &str) -> Duration {
+        let dir = self.dir(key);
+        let modified = |name: &str| fs::metadata(dir.join(name)).and_then(|meta| meta.modified());
+        match (modified("lock"), modified("exit")) {
+            (Ok(start), Ok(end)) => end.duration_since(start).unwrap_or_default(),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// The inputs of a check's base run or rerun, written once.
     fn write_base_inputs(&self, base: &str) -> Result<(), PortError> {
         if self.dir(base).join("kind").is_file() {
             return Ok(());
@@ -1698,6 +1833,10 @@ impl LiveJobRunner {
             self.stop_run(&base)?;
             self.await_base_start(&base);
             self.drop_base(key, &base)?;
+            // So does its rerun, claimed the same way.
+            let rerun = rerun_key(key);
+            self.write_base_inputs(&rerun)?;
+            self.stop_run(&rerun)?;
         }
         Ok(())
     }
@@ -1781,16 +1920,19 @@ impl LiveJobRunner {
         Ok(JobState::Failed)
     }
 
-    /// Wait for a check. A check that fails and names failing tests runs them
-    /// again on the base when the repo sets `check_tests` and the branch holds
-    /// the base's head (a branch behind it gets no base run: it is stale, and
-    /// the conductor merges the base in first), unless it ended
-    /// some other way than a failed run or a timeout (see [`CheckEnd`]): its
-    /// result says which fail there too. A check killed at its timeout runs
-    /// its failed tests and the ones still running at the kill. A check that
-    /// names no test, a build error for one, or that has no `check_tests`
-    /// fails at once with no base run. Such a check also stops any base run
-    /// left from before, so none keeps running or holds a checkout.
+    /// Wait for a check. A check that failed as a run (see [`CheckEnd`]) is
+    /// run again once on the same head first (D-424-1): a rerun that passes
+    /// makes the check succeed, its failed tests flaky. Of a rerun that
+    /// fails, only the tests that failed again go on. Those run again on the
+    /// base when the repo sets `check_tests` and the branch holds the base's
+    /// head (a branch behind it gets no base run: it is stale, and the
+    /// conductor merges the base in first): its result says which fail there
+    /// too. A check killed at its timeout gets no rerun: it runs its failed
+    /// tests and the ones still running at the kill on the base. A check that
+    /// ended some other way gets neither. One that names no test, a build
+    /// error for one, or that has no `check_tests` fails with no base run.
+    /// Such a check also stops any base run left from before, so none keeps
+    /// running or holds a checkout.
     fn wait_check(&self, key: &str, timeout: Duration) -> Result<Option<JobState>, PortError> {
         let begun = Instant::now();
         let Some(ended) = self.supervised(key, timeout)? else {
@@ -1799,10 +1941,27 @@ impl LiveJobRunner {
         if check_state(&ended) == JobState::Succeeded {
             return Ok(Some(JobState::Succeeded));
         }
-        let (mut failed, running) = self.check_named(key)?;
-        failed.extend(running);
+        let end = CheckEnd::of(&ended);
+        let failed = if end == CheckEnd::Failed {
+            let rerun = rerun_key(key);
+            if !self.dir(&rerun).join("lock").exists() {
+                self.start_rerun(key, &rerun)?;
+            }
+            let left = timeout.saturating_sub(begun.elapsed());
+            let Some(again) = self.supervised(&rerun, left)? else {
+                return Ok(None);
+            };
+            if check_state(&again) == JobState::Succeeded {
+                self.stop_base(key)?;
+                return Ok(Some(JobState::Succeeded));
+            }
+            self.after_rerun(key)?.0
+        } else {
+            let (failed, running) = self.check_named(key)?;
+            failed.into_iter().chain(running).collect()
+        };
         let no_base = self.config.check_tests.is_none();
-        let ran = matches!(CheckEnd::of(&ended), CheckEnd::Failed | CheckEnd::TimedOut);
+        let ran = matches!(end, CheckEnd::Failed | CheckEnd::TimedOut);
         if failed.is_empty() || no_base || !ran {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
@@ -1913,6 +2072,29 @@ fn harness_of(order: &Order) -> Result<&HarnessOrder, PortError> {
 /// The key of a failed check's base run.
 fn base_key(key: &str) -> String {
     format!("{key}{BASE_SUFFIX}")
+}
+
+/// Whether `log` shows `test` passing: its own libtest line
+/// `test <test> ... ok`, with or without the timestamp prefix. A name in a
+/// failure message, a longer name or a runner that prints no pass line shows
+/// nothing.
+fn passes_in(log: &str, test: &str) -> bool {
+    let line = format!("test {test} ... ok");
+    log.lines().any(|text| {
+        text.trim_end()
+            .strip_suffix(line.as_str())
+            .is_some_and(|head| {
+                !head
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+    })
+}
+
+/// The key of a failed check's rerun.
+fn rerun_key(key: &str) -> String {
+    format!("{key}{RERUN_SUFFIX}")
 }
 
 /// Whether the process a `lock` file names, `<pid> <start time>`, still runs:
@@ -2794,7 +2976,8 @@ impl JobRunner for LiveJobRunner {
             errors: None,
         };
         if kind == JobKind::Check {
-            let (failed, running) = self.check_named(key)?;
+            let (failed, flaky) = self.after_rerun(key)?;
+            let running = self.check_named(key)?.1;
             // With no `check_tests` there is no base run, so none fails there.
             // A base run killed at its timeout fails the tests it names as
             // still running too.
@@ -2830,6 +3013,7 @@ impl JobRunner for LiveJobRunner {
                         .unwrap_or_default()
                         .trim()
                         .to_string(),
+                    flaky,
                     running,
                     base_timed_out,
                 },
